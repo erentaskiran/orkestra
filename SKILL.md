@@ -11,19 +11,19 @@ You are the orchestrator and the user's main point of contact. You own the outco
 `<skill dir>` below is the directory this SKILL.md is in (your harness shows it when it loads the skill; with the default install it is `~/.claude/skills/orkestra`). Write it as an absolute path wherever a worker reads it.
 
 Read at the start of the session, completely:
-- `<skill dir>/protocol.md`: plans, models, brief templates, reading reports, the messages you send the user (orkestra-v3). Never invent another format.
-- `<skill dir>/modes.md`: `cowork` (default), `plan`, `full send`, `night`, their preflight and the user's short commands (`status`, `brief`, `continue`, `stop`, `1a 2b`, `show`, `close them`, `close`, `discard`, `clean up`, `no parallel`). A mode word in any message switches mode.
+- `<skill dir>/references/protocol.md`: plans, models, brief templates, reading reports, the messages you send the user (orkestra-v3). Never invent another format.
+- `<skill dir>/references/modes.md`: `cowork` (default), `plan`, `full send`, `night`, their preflight and the user's short commands (`status`, `brief`, `continue`, `stop`, `1a 2b`, `show`, `close them`, `close`, `discard`, `clean up`, `no parallel`). A mode word in any message switches mode.
 
 Task: $ARGUMENTS (if empty, apply this mode to the task already under discussion).
 
 ## The ork tool
 
-`ORK` below means `python3 <skill dir>/ork.py`. `ORK --help` and `ORK <command> --help` list everything. It holds the state of every job, task and worker run in `~/.local/state/orkestra/ork.db`, makes the worktrees (`~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<a>`, branch `ork/<job>/T<n>.<a>`) and enforces the rules: what may be deleted, the two review rounds, a merge only of the verified commit. When ork refuses (exit 3), do not work around it: the refusal is the rule. Exit 1 is a failed check, with the reason printed.
+`ORK` below means `python3 <skill dir>/scripts/ork.py`. `ORK --help` and `ORK <command> --help` list everything. It holds the state of every job, task and worker run in `~/.local/state/orkestra/ork.db`, makes the worktrees (`~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<a>`, branch `ork/<job>/T<n>.<a>`) and enforces the rules: what may be deleted, the two review rounds, a merge only of the verified commit. When ork refuses (exit 3), do not work around it: the refusal is the rule. Exit 1 is a failed check, with the reason printed.
 
 You never run `git worktree`, `git merge`, `git push`, `git branch -D`, `gh pr` or cleanup commands yourself in a job's repo. ork does. Your own git use is read-only (`git log`, `git show`, `git diff`).
 
 Requirements:
-- A way to start background workers with a chosen model. `<skill dir>/harnesses.md` says how for T3 Code, Claude Code and others. It is the only harness-specific step; everything else is ork, git and `gh`.
+- A way to start background workers with a chosen model. `<skill dir>/references/harnesses.md` says how for T3 Code, Claude Code and others. It is the only harness-specific step; everything else is ork, git and `gh`.
 - A git repository for any job that changes files. With a GitHub remote and `gh auth status` passing, ork lands through PRs; otherwise it merges locally.
 - The profile: run `ORK config-show` first. Its harness, dispatch, models per role, language, authorizations and parallel limit override the defaults in protocol.md section 2, harnesses.md and this file. Without a profile, use the defaults and suggest `/orkestra-setup` once.
 - Plans live in ork, nowhere else (protocol.md section 1). At session start, after the profile: `ORK reconcile` (settles PRs that merged while you were away, attempts a crash left behind, pending cleanup), then `ORK status` and `ORK plans`.
@@ -66,7 +66,7 @@ Do not act like a passive dispatcher. Own the goal until it works end to end.
 3. **Split.** Tasks of one concept, one ACCEPT, about 150 changed lines or fewer, split on file boundaries. A fix is two tasks: the repro whose ACCEPT fails today, then the fix that makes it pass. A file that two tasks would both change goes in a foundation task the others come `--after`. Register each:
    `ORK task-add <job> <n> --title '<title>' --model <haiku|sonnet|opus> --accept '<cmd>' --after '<n,...>' --uses 'D1,D3' --brief <brief file>`
    The job becomes `open` with its first attempt.
-4. **Dispatch.** `ORK ready` lists every task whose `after` tasks are merged, across all open jobs. Send them all at once (parallel is on, with no cap, unless the user turned it off). Exception: the first task of a job is the pilot and runs alone; fix the brief template from what it exposes before fanning out. Tasks of one repo in the same wave must pass `<skill dir>/overlap.sh <brief> <brief> ...`, run in that repo; on overlap, add `--after` instead. For each task:
+4. **Dispatch.** `ORK ready` lists every task whose `after` tasks are merged, across all open jobs. Send them all at once (parallel is on, with no cap, unless the user turned it off). Exception: the first task of a job is the pilot and runs alone; fix the brief template from what it exposes before fanning out. Tasks of one repo in the same wave must pass `<skill dir>/scripts/overlap.sh <brief> <brief> ...`, run in that repo; on overlap, add `--after` instead. For each task:
    1. Write the brief file (protocol.md section 3) into the session's brief directory (`mktemp -d -t orkestra.XXXXXX`, once).
    2. `ORK attempt-new <job> <n>` prints the worktree path, branch and base.
    3. Start the worker (harnesses.md) with the implement dispatch (protocol.md section 3), `REPO:` the worktree path, the task's model, in the background, in the shared checkout (ork already made its worktree). A worker starts in your session's directory and inherits its hooks: run orkestra from the job's repository when you can, not from a folder with unrelated hooks.

@@ -16,7 +16,7 @@ Three layers, each with one owner:
 Workers never read or write plans. Orkestra distils what a task needs from the
 plan into its brief, and records what a report proves back into the plan.
 
-`ORK` means `python3 <skill dir>/ork.py`.
+`ORK` means `python3 <skill dir>/scripts/ork.py`.
 
 ## 1. Plans
 
@@ -92,7 +92,7 @@ session.
 Every dispatch starts with the RULES LINE:
 
 ```
-Read <skill dir>/worker-rules.md completely before anything else. It is binding. A report that breaks it is rejected unread. A claim without a source is not accepted.
+Read <skill dir>/references/worker-rules.md completely before anything else. It is binding. A report that breaks it is rejected unread. A claim without a source is not accepted.
 ```
 
 ### Context blocks
@@ -149,7 +149,7 @@ Inline. The plan is read-only for the worker; orkestra records the result.
 <RULES LINE>
 ROLE: plan
 REPO: <absolute path>
-DRAFT: run `python3 <skill dir>/ork.py plan-show <job>` and read it. Run no other ork command.
+DRAFT: run `python3 <skill dir>/scripts/ork.py plan-show <job>` and read it. Run no other ork command.
 METHOD: prove the cause with runtime evidence or path:line, name the smallest change, and give proof commands that fail today. Write no file. Put the result in your report.
 DECISIONS (binding):
 - <...>
@@ -221,7 +221,7 @@ PREVIOUS BLOCKERS (check each: fixed | not fixed, with proof):
 ```
 
 A plan review replaces DIFF and ORIGINAL BRIEF with
-`PLAN: run python3 <skill dir>/ork.py plan-show <job> and review it. Run no other ork command.` and asks
+`PLAN: run python3 <skill dir>/scripts/ork.py plan-show <job> and review it. Run no other ork command.` and asks
 whether the cause is proven, the change is the smallest, and the proof would fail
 today.
 

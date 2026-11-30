@@ -18,6 +18,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Shell syntax
-        run: bash -n install.sh snap.sh overlap.sh
+        run: bash -n install.sh scripts/snap.sh scripts/overlap.sh
       - name: ork tests
         run: python3 -I tests/test_ork.py -v

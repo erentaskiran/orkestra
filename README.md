@@ -50,7 +50,7 @@ Each task runs in its own branch (`ork/<job>/T<n>.<attempt>`) and git worktree. 
 | Python | 3.10 or newer, standard library only (`sqlite3` included) |
 | git | 2.17 or newer (`git worktree remove`) |
 | [`gh`](https://cli.github.com/) | Optional. Used for `github.com` PRs when authenticated; without it, `ork` merges locally. Gitea PRs use Python's standard library and need no extra tool |
-| Agent harness | Must load skills and start background agents with a chosen model. Tested end to end on T3 Code; Claude Code and others are documented in [harnesses.md](harnesses.md) |
+| Agent harness | Must load skills and start background agents with a chosen model. Tested end to end on T3 Code; Claude Code and others are documented in [harnesses.md](references/harnesses.md) |
 | Models | Defaults to Claude Haiku, Sonnet, and Opus 5.5; run `/orkestra-setup` to route roles to other models and providers without editing skill files |
 
 ## Install
@@ -65,7 +65,7 @@ Install the orkestra skill from https://github.com/erentaskiran/orkestra:
 2. Run ./install.sh --check and show me the output. If a required item is missing, stop and tell me how to install it on this OS.
 3. Run ./install.sh (add --all if I also use Codex or ~/.agents/skills).
 4. Run python3 -I tests/test_ork.py and show me the summary line.
-5. Run python3 ~/.claude/skills/orkestra/ork.py --help to confirm the link works.
+5. Run python3 ~/.claude/skills/orkestra/scripts/ork.py --help to confirm the link works.
 6. If gh is not logged in, tell me that orkestra will merge locally until I run gh auth login.
 7. Read ~/.local/share/orkestra-src/orkestra-setup/SKILL.md and follow it to pick my models and provider for each role.
 Then tell me in three lines how to start: open my project, run /orkestra, and describe the job.
@@ -207,7 +207,7 @@ Both `GITEA_IGNORE_CHECKS` and `GITEA_REVIEWERS` are optional comma-separated ke
 
 ## The `ork` CLI
 
-The orchestrator calls `ork.py`, and you can call it directly to inspect or manage state. Run `python3 ork.py --help` or `python3 ork.py <command> --help` for full usage.
+The orchestrator calls `ork.py`, and you can call it directly to inspect or manage state. Run `python3 scripts/ork.py --help` or `python3 scripts/ork.py <command> --help` for full usage.
 
 | Area | Commands |
 |---|---|
@@ -236,23 +236,28 @@ The orchestrator calls `ork.py`, and you can call it directly to inspect or mana
 
 ## Repository layout
 
-| Path | Purpose |
-|---|---|
-| [`SKILL.md`](SKILL.md) | Orchestrator instructions and end-to-end workflow |
-| [`protocol.md`](protocol.md) | Plan schema, model routing, brief templates, report handling, message formats |
-| [`modes.md`](modes.md) | `cowork`, `plan`, `full send`, and `night` modes, preflight, and short commands |
-| [`worker-rules.md`](worker-rules.md) | Binding worker contract and report schema (`orkestra-v3`) |
-| [`harnesses.md`](harnesses.md) | Worker dispatch, tracking, and cancellation per agent harness |
-| [`ork.py`](ork.py) | Single-file, dependency-free state and git CLI |
-| [`install.sh`](install.sh) | Requirement checker and symlink installer |
-| [`orkestra-setup/`](orkestra-setup/SKILL.md) | Setup skill: choose models and providers per role, saved as your profile |
-| [`snap.sh`](snap.sh), [`overlap.sh`](overlap.sh) | Working-tree snapshot helper and brief file-overlap checker |
-| [`tests/`](tests) | `ork.py` tests against scratch repositories with a fake `gh` and fake Gitea |
+```text
+orkestra/
+├── SKILL.md              the orchestrator skill: workflow, ownership, review gate
+├── references/           read by the orchestrator and its workers
+│   ├── protocol.md       plans, model routing, brief templates, message formats
+│   ├── modes.md          cowork, plan, full send, night; preflight; short commands
+│   ├── worker-rules.md   the contract every worker reads first (orkestra-v3)
+│   └── harnesses.md      starting, tracking and cancelling workers per harness
+├── scripts/
+│   ├── ork.py            single-file state and git CLI (Python standard library)
+│   ├── snap.sh           working-tree snapshot helper
+│   └── overlap.sh        checks that parallel briefs touch disjoint files
+├── orkestra-setup/       setup skill: models and providers per role
+├── install.sh            requirement check and symlink installer
+├── tests/                ork tests with scratch repos, a fake gh and a fake Gitea
+└── .github/              CI, release workflow, issue and PR templates
+```
 
 ## Limitations
 
 - **GitHub and Gitea PRs only.** Pull request landing supports `github.com` (via `gh`) and Gitea (via its REST API). Other remotes land via local merge into the base branch.
-- **Tested end to end on T3 Code only.** Claude Code and other harnesses are documented in [harnesses.md](harnesses.md) but have not been verified end to end.
+- **Tested end to end on T3 Code only.** Claude Code and other harnesses are documented in [harnesses.md](references/harnesses.md) but have not been verified end to end.
 - **Local state.** All plans, attempts, and logs live in a single local SQLite file and do not sync between machines.
 - **Claude-oriented model routing.** The default routing table targets Claude Haiku, Sonnet, and Opus 5.5; run `/orkestra-setup` to route roles to other models and providers.
 - **Unix only.** `ork.py` uses `fcntl` for locking and `install.sh` uses `bash` and symlinks.

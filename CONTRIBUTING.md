@@ -8,11 +8,11 @@ Clone the repository and verify the baseline checks before making changes:
 
 ```bash
 ./install.sh --check
-bash -n install.sh snap.sh overlap.sh
+bash -n install.sh scripts/snap.sh scripts/overlap.sh
 python3 -I tests/test_ork.py -v
 ```
 
-CI runs `bash -n install.sh snap.sh overlap.sh` and `python3 -I tests/test_ork.py -v` on Ubuntu across Python 3.10 through 3.14.
+CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and `python3 -I tests/test_ork.py -v` on Ubuntu across Python 3.10 through 3.14.
 
 ## Design constraints
 
@@ -50,5 +50,5 @@ The release workflow (`.github/workflows/release.yml`) runs `python3 -I tests/te
 Open an issue with:
 
 - The command that failed, its full output, and its exit code.
-- Output from `python3 ~/.claude/skills/orkestra/ork.py status` and `python3 ~/.claude/skills/orkestra/ork.py log -n 50` (they contain no secrets, but review them for local paths you would rather redact).
+- Output from `python3 ~/.claude/skills/orkestra/scripts/ork.py status` and `python3 ~/.claude/skills/orkestra/scripts/ork.py log -n 50` (they contain no secrets, but review them for local paths you would rather redact).
 - Your OS, Python version, git version, agent harness, and model.
