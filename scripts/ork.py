@@ -1221,6 +1221,8 @@ def cmd_reconcile(a):
         c = db()
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
         for job in jobs:
+            if job["landing"] == "gitea" and job["repo"]:
+                install_credential_helper(job["repo"])  # repairs the helper path if ork.py moved
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
                                 "('pr_open','approved')", (job["id"],)).fetchall():
                 print(f"{at['id']}: {at['state']} -> {settle_pr(c, job, at)}")
@@ -1401,7 +1403,7 @@ def cmd_config_show(a):
     c = db()
     rows = {r["key"]: r["value"] for r in c.execute("SELECT * FROM config")}
     if not rows:
-        print("no profile yet: run the orkestra-setup skill, or use the defaults in protocol.md and harnesses.md")
+        print("no profile yet: run the orkestra-setup skill, or use the defaults in references/protocol.md and references/harnesses.md")
         return
     for k, why in CONFIG_KEYS.items():
         print(f"{k} = {rows.get(k, '(default)')}    # {why}")

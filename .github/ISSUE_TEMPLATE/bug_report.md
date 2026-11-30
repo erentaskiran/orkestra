@@ -24,7 +24,7 @@ Include the exact command, exit code, and full output:
 
 ## State output
 
-Output of `python3 ~/.claude/skills/orkestra/ork.py status` and `python3 ~/.claude/skills/orkestra/ork.py log -n 50` (review for local paths you would rather redact):
+Output of `python3 ~/.claude/skills/orkestra/scripts/ork.py status` and `python3 ~/.claude/skills/orkestra/scripts/ork.py log -n 50` (review for local paths you would rather redact):
 
 ```text
 ```

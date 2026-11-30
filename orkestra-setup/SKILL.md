@@ -11,7 +11,7 @@ answers go into the ork database as the profile, and orkestra reads the profile
 at the start of every session (`ORK config-show`). The skill files stay as
 installed, so `git pull` keeps updating them.
 
-`ORK` means `python3 <orkestra skill dir>/ork.py`. This skill lives inside the
+`ORK` means `python3 <orkestra skill dir>/scripts/ork.py`. This skill lives inside the
 orkestra checkout, so the orkestra skill directory is the parent of this skill's
 real path: `dirname "$(realpath <this skill's directory>)"`. With the default
 install it is reachable as `~/.claude/skills/orkestra`.
@@ -93,7 +93,7 @@ The other keys take fixed shapes:
 ## 5. Prove it
 
 Start one worker with the `model.lookup` value and this task:
-`Read <orkestra skill dir>/worker-rules.md, then answer as ROLE: lookup: which
+`Read <orkestra skill dir>/references/worker-rules.md, then answer as ROLE: lookup: which
 Python version is installed? QUESTIONS: 1. python3 --version`. Accept it only if
 the report starts with `RULES: orkestra-v3`. If it fails, show the error, fix
 the value with the user, and try once more.

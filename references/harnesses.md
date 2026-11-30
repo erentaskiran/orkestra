@@ -9,7 +9,7 @@ To run orkestra as designed, a harness must be able to:
 1. Start a worker asynchronously in the background so the main conversation never blocks.
 2. Select a model per dispatch (Haiku, Sonnet, or Opus per [protocol.md](protocol.md), section 2).
 3. Start the worker with only the dispatch text and no parent conversation history.
-4. Return a worker identifier that the orchestrator can record (`python3 <skill dir>/ork.py attempt-set <attempt> --thread <id>`) and use to cancel the worker.
+4. Return a worker identifier that the orchestrator can record (`python3 <skill dir>/scripts/ork.py attempt-set <attempt> --thread <id>`) and use to cancel the worker.
 
 ## Worktrees and working directory
 
@@ -58,7 +58,7 @@ claude -p --model sonnet "<dispatch>" > report.txt &
 
 If a harness cannot choose a model, tell the user and use what the harness provides. Never downgrade a task that the routing table assigns to Opus without asking first.
 
-If you test orkestra on another harness, pull requests updating this file are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+If you test orkestra on another harness, pull requests updating this file are welcome (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Fallback: no background workers
 

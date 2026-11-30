@@ -6,7 +6,7 @@ sys.dont_write_bytecode = True
 from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ORK = os.path.join(os.path.dirname(HERE), "ork.py")
+ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
 
 
 def run(*a, cwd=None):
