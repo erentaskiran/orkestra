@@ -1,0 +1,54 @@
+# Contributing
+
+Contributions are welcome. orkestra stays small and predictable by keeping hard rules in code and avoiding unnecessary dependencies.
+
+## Development setup and checks
+
+Clone the repository and verify the baseline checks before making changes:
+
+```bash
+./install.sh --check
+bash -n install.sh snap.sh overlap.sh
+python3 -I tests/test_ork.py -v
+```
+
+CI runs `bash -n install.sh snap.sh overlap.sh` and `python3 -I tests/test_ork.py -v` on Ubuntu across Python 3.10 through 3.14.
+
+## Design constraints
+
+- `ork.py` stays a single file using only the Python standard library.
+- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards) goes in `ork.py` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
+
+## Where changes belong
+
+| Change | Location | Notes |
+|---|---|---|
+| Enforced state, git, PR, or cleanup rules | `ork.py`, `tests/test_ork.py` | Add a test covering both pass and refusal or failure paths |
+| Orchestrator workflow, modes, or templates | `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `ork.py` |
+| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v3` together in `protocol.md`, `worker-rules.md`, and `SKILL.md` |
+| Agent harness support | `harnesses.md` | State explicitly whether the harness was tested end to end |
+| Installer or shell helpers | `install.sh`, `snap.sh`, `overlap.sh` | Check syntax with `bash -n` |
+
+## Pull requests
+
+- Keep each pull request focused on one topic.
+- Explain what changed, why, and the exact commands you ran to verify it.
+- Add a concise entry under `## [Unreleased]` in `CHANGELOG.md`.
+
+## Releases
+
+Releases are cut from `main`:
+
+1. Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new `## [x.y.z] - YYYY-MM-DD` section and update the comparison links at the bottom of the file.
+2. Update `VERSION` to `x.y.z`.
+3. Tag `v<x.y.z>` on `main` and push the tag.
+
+The release workflow (`.github/workflows/release.yml`) runs `python3 -I tests/test_ork.py`, verifies that `VERSION` matches the tag, extracts the version's section from `CHANGELOG.md`, builds a `.tar.gz` archive with `git archive`, and publishes the GitHub release.
+
+## Reporting bugs
+
+Open an issue with:
+
+- The command that failed, its full output, and its exit code.
+- Output from `python3 ~/.claude/skills/orkestra/ork.py status` and `python3 ~/.claude/skills/orkestra/ork.py log -n 50` (they contain no secrets, but review them for local paths you would rather redact).
+- Your OS, Python version, git version, agent harness, and model.

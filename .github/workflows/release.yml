@@ -1,0 +1,32 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python3 -I tests/test_ork.py
+      - name: Version matches tag
+        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 {on=1; next} /^## \[|^\[/ {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Archive
+        run: git archive --format=tar.gz --prefix="orkestra-${GITHUB_REF_NAME}/" -o "orkestra-${GITHUB_REF_NAME}.tar.gz" "${GITHUB_REF_NAME}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "orkestra ${GITHUB_REF_NAME}" --notes-file notes.md "orkestra-${GITHUB_REF_NAME}.tar.gz"
