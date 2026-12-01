@@ -57,6 +57,17 @@ Protocol version `orkestra-v4`.
   text changes nothing; `ork note` does not repeat an open pitfall or context note.
 - A SETUP of `none` means no setup.
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- Every pull request bumps the version: the `version` workflow commits the new
+  `VERSION` and moves the `Unreleased` entries into its `CHANGELOG.md` section
+  (`scripts/version.py`; a `major`, `minor` or `patch` label picks the level, otherwise
+  Added/Changed/Removed entries mean minor and the rest patch).
+- Every merge to `main` with a new version publishes a GitHub release: tests, release
+  notes from the changelog, a source archive and the `v<VERSION>` tag.
+
 ### Fixed
 
 - `ork plans` and `ork status` no longer count cancelled tasks in a job's
@@ -102,5 +113,6 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/erentaskiran/orkestra/releases/tag/v0.1.0

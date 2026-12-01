@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Tests for scripts/version.py. Run: python3 -I tests/test_version.py -v"""
+import os, shutil, subprocess, sys, tempfile, unittest
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(os.path.dirname(HERE), "scripts", "version.py")
+
+CHANGELOG = """# Changelog
+
+Intro.
+
+## [Unreleased]
+
+{unreleased}
+## [0.1.0] - 2026-12-01
+
+### Added
+
+- First release.
+
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/erentaskiran/orkestra/releases/tag/v0.1.0
+"""
+
+
+class Version(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="version-test-")
+        self.write("### Fixed\n\n- a bug.\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def write(self, unreleased, version="0.1.0"):
+        with open(os.path.join(self.d, "CHANGELOG.md"), "w") as f:
+            f.write(CHANGELOG.format(unreleased=unreleased))
+        with open(os.path.join(self.d, "VERSION"), "w") as f:
+            f.write(version + "\n")
+
+    def run_(self, *a, code=0):
+        p = subprocess.run([sys.executable, "-I", SCRIPT, *a], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def read(self, name):
+        with open(os.path.join(self.d, name)) as f:
+            return f.read()
+
+    def test_fixed_only_is_a_patch(self):
+        self.assertEqual(self.run_("level", "--base", "0.1.0").strip(), "patch")
+        self.assertEqual(self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02").strip(), "0.1.1")
+        log = self.read("CHANGELOG.md")
+        self.assertIn("## [Unreleased]\n\n## [0.1.1] - 2026-12-02\n\n### Fixed\n\n- a bug.", log)
+        self.assertIn("[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.1.1...HEAD", log)
+        self.assertIn("[0.1.1]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.1.1", log)
+        self.assertEqual(self.read("VERSION"), "0.1.1\n")
+        self.assertIn("0.1.0 -> 0.1.1 ok", self.run_("check", "--base", "0.1.0"))
+        self.assertEqual(self.run_("notes", "0.1.1").strip(), "### Fixed\n\n- a bug.")
+
+    def test_added_is_a_minor_and_label_wins(self):
+        self.write("### Added\n\n- a command.\n")
+        self.assertEqual(self.run_("level", "--base", "0.1.0").strip(), "minor")
+        self.assertEqual(self.run_("level", "--base", "0.1.0", "--label", "major").strip(), "major")
+
+    def test_apply_is_idempotent_and_follows_a_label_change(self):
+        self.write("### Added\n\n- a command.\n")
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")
+        first = self.read("CHANGELOG.md")
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")
+        self.assertEqual(self.read("CHANGELOG.md"), first)
+        self.assertEqual(self.read("VERSION"), "0.2.0\n")
+        self.run_("apply", "--base", "0.1.0", "--label", "major", "--date", "2026-12-02")
+        log = self.read("CHANGELOG.md")
+        self.assertIn("## [1.0.0] - 2026-12-02", log)
+        self.assertNotIn("## [0.2.0]", log)
+        self.assertNotIn("[0.2.0]:", log)
+        self.assertIn("[1.0.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v1.0.0", log)
+
+    def test_base_moved_after_merge_renumbers(self):
+        self.write("### Added\n\n- a command.\n")
+        base = os.path.join(self.d, "base.md")
+        with open(base, "w") as f:  # main after another PR released 0.2.0 first
+            f.write(CHANGELOG.format(unreleased="").replace(
+                "## [0.1.0]", "## [0.2.0] - 2026-12-02\n\n### Added\n\n- theirs.\n\n## [0.1.0]"))
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")  # 0.2.0, ours
+        self.run_("apply", "--base", "0.2.0", "--base-changelog", base, "--date", "2026-12-03")
+        self.assertEqual(self.read("VERSION"), "0.3.0\n")
+        log = self.read("CHANGELOG.md")
+        self.assertIn("## [0.3.0] - 2026-12-03", log)
+        self.assertIn("[0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0", log)
+
+    def test_no_entries_refuses(self):
+        self.write("")
+        self.assertIn("no entries under ## [Unreleased]", self.run_("apply", "--base", "0.1.0", code=1))
+
+    def test_check_needs_a_bump(self):
+        self.assertIn("not above", self.run_("check", "--base", "0.1.0", code=1))
+
+
+if __name__ == "__main__":
+    unittest.main()
