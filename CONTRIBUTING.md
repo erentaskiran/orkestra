@@ -37,13 +37,12 @@ CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and `python3 -I 
 
 ## Releases
 
-Releases are cut from `main`:
+Every merged pull request is a release; nobody tags by hand.
 
-1. Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new `## [x.y.z] - YYYY-MM-DD` section and update the comparison links at the bottom of the file.
-2. Update `VERSION` to `x.y.z`.
-3. Tag `v<x.y.z>` on `main` and push the tag.
-
-The release workflow (`.github/workflows/release.yml`) runs `python3 -I tests/test_ork.py`, verifies that `VERSION` matches the tag, extracts the version's section from `CHANGELOG.md`, builds a `.tar.gz` archive with `git archive`, and publishes the GitHub release.
+1. Describe your change under `## [Unreleased]` in `CHANGELOG.md`.
+2. Open the pull request. The `version` workflow (`.github/workflows/version.yml`) bumps `VERSION` relative to `main` and moves your entries into a `## [x.y.z] - YYYY-MM-DD` section, then commits that to your branch. The level comes from a `major`, `minor` or `patch` label on the PR; without one, `### Added`, `### Changed` or `### Removed` entries mean minor and anything else patch. Change the label and it renumbers. From a fork, run `python3 scripts/version.py apply --base <main's VERSION>` yourself; the workflow then only checks.
+3. If `main` moved on while your PR was open, update your branch from `main`; the workflow renumbers your section above the new base. On a `CHANGELOG.md` conflict keep `main`'s sections and put yours back under `## [Unreleased]`.
+4. After the merge, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section, builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag.
 
 ## Reporting bugs
 

@@ -1,32 +1,58 @@
 name: release
 
+# A merge to main whose VERSION has no tag yet publishes that version: tests, release
+# notes from its CHANGELOG.md section, a source archive, the v<VERSION> tag and the
+# GitHub release. Pull requests bump VERSION (version.yml), so every merged PR releases.
+
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: New version?
+        id: v
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "v$v is already released"; echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.v.outputs.new == 'true'
         with:
           python-version: "3.12"
       - name: Tests
-        run: python3 -I tests/test_ork.py
-      - name: Version matches tag
-        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
+        if: steps.v.outputs.new == 'true'
+        run: python3 -I tests/test_ork.py && python3 -I tests/test_version.py
       - name: Release notes from CHANGELOG.md
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          awk -v v="$v" 'index($0, "## [" v "]") == 1 {on=1; next} /^## \[|^\[/ {on=0} on' CHANGELOG.md > notes.md
-          test -s notes.md
+        if: steps.v.outputs.new == 'true'
+        run: python3 -I scripts/version.py notes "${VERSION#v}" > notes.md
+        env:
+          VERSION: ${{ steps.v.outputs.tag }}
       - name: Archive
-        run: git archive --format=tar.gz --prefix="orkestra-${GITHUB_REF_NAME}/" -o "orkestra-${GITHUB_REF_NAME}.tar.gz" "${GITHUB_REF_NAME}"
+        if: steps.v.outputs.new == 'true'
+        run: git archive --format=tar.gz --prefix="orkestra-${TAG}/" -o "orkestra-${TAG}.tar.gz" HEAD
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
       - name: Publish
+        if: steps.v.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" --title "orkestra ${GITHUB_REF_NAME}" --notes-file notes.md "orkestra-${GITHUB_REF_NAME}.tar.gz"
+          TAG: ${{ steps.v.outputs.tag }}
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "orkestra $TAG" --notes-file notes.md "orkestra-${TAG}.tar.gz"
