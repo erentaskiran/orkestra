@@ -646,6 +646,10 @@ def cmd_decide(a):
         c = db()
         p = "P" if scope_of(c, a.job) == "program" else "D"
         if a.replace:
+            m = re.match(r"^([DdPp]?)(\d+)$", str(a.replace).strip())
+            if not m or (m.group(1) and m.group(1).upper() != p):
+                raise Usage(f"--replace {a.replace}: {a.job} numbers its decisions {p}<n>")
+            a.replace = int(m.group(2))
             old = c.execute("SELECT * FROM decisions WHERE job=? AND n=?", (a.job, a.replace)).fetchone()
             if not old:
                 raise Usage(f"no {p}{a.replace} in {a.job}")
@@ -839,7 +843,8 @@ def jobs_waited_on(c, job):
     """The jobs this job comes --after-jobs that are not done yet."""
     j = c.execute("SELECT after_jobs FROM jobs WHERE id=?", (job,)).fetchone()
     deps = [x for x in ((j["after_jobs"] if j else "") or "").split(",") if x]
-    return [d for d in deps if (c.execute("SELECT state FROM jobs WHERE id=?", (d,)).fetchone() or {"state": "-"})["state"] != "done"]
+    return [d for d in deps if (c.execute("SELECT state FROM jobs WHERE id=?", (d,)).fetchone()
+                                or {"state": "-"})["state"] not in ("done", "discarded")]
 
 
 def ready_tasks(c, job):
@@ -926,8 +931,10 @@ def cmd_attempt_new(a):
         waiting = jobs_waited_on(c, a.job)
         if waiting:
             raise Refused(f"{a.job} comes after {', '.join(waiting)}, which is not done (ork close) yet")
-        if not c.execute("SELECT 1 FROM checks WHERE job=? AND kind='preflight' AND ok=1", (a.job,)).fetchone():
-            raise Refused(f"{a.job} has no passed preflight: run ork preflight {a.job} first")
+        first = not c.execute("SELECT 1 FROM attempts WHERE job=?", (a.job,)).fetchone()
+        if first and not check_passed(c, a.job, None, "preflight"):
+            raise Refused(f"{a.job} has no passed preflight (its newest one failed, or ran with --no-run): "
+                          f"run ork preflight {a.job} first")
         run = current_run(c)
         if run and run_over(run):
             raise Refused(f"the {run['mode']} run ended at {run['until']}: dispatch nothing new; "
@@ -1013,9 +1020,8 @@ def cmd_verify(a):
         if n_lines > cap:
             problems.append(f"collapsed attempt changed {n_lines} lines (limit.collapse_lines {cap}): "
                             "this is worker work; start a new attempt and ork dispatch it")
-    last_rv = c.execute("SELECT * FROM reviews WHERE attempt=? AND verdict != 'skipped' ORDER BY rowid DESC LIMIT 1",
-                        (a.id,)).fetchone()
-    if not problems and at["state"] == "review_block" and last_rv and last_rv["head"]:
+    last_rv = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid DESC LIMIT 1", (a.id,)).fetchone()
+    if not problems and last_rv and last_rv["verdict"] == "block" and last_rv["head"] and last_rv["head"] != head:
         n_lines, cap = changed_lines(wt, last_rv["head"], head), limit(c, "limit.fix_lines")
         if n_lines > cap:
             problems.append(f"the fix after the round-{last_rv['round']} block changed {n_lines} lines "
@@ -1061,11 +1067,10 @@ def review_round(c, at):
     """(round number the next review of this attempt gets, the previous review row or None).
     Rounds count from the last pass: a pass on an older head (work committed after an
     approval) needs a new review of the new head, and that starts again at round 1."""
-    rows = c.execute("SELECT * FROM reviews WHERE attempt=? AND verdict != 'skipped' ORDER BY rowid",
-                     (at["id"],)).fetchall()
+    rows = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid", (at["id"],)).fetchall()
     since = []
     for r in rows:
-        since = [] if r["verdict"] == "pass" else since + [r]
+        since = [] if r["verdict"] in ("pass", "skipped") else since + [r]
     return len(since) + 1, (rows[-1] if rows else None)
 
 
@@ -1742,6 +1747,14 @@ def cmd_followups(a):
 
 # ---------- checks before work: preflight (job) and brief-check (task) ----------
 
+def check_passed(c, job, n, kind, key=None):
+    """The newest check of this kind (and key) passed."""
+    q = "SELECT ok FROM checks WHERE job=? AND kind=?" + (" AND n=?" if n is not None else "") \
+        + (" AND key=?" if key is not None else "") + " ORDER BY rowid DESC LIMIT 1"
+    r = c.execute(q, tuple(x for x in (job, kind, n, key) if x is not None)).fetchone()
+    return bool(r and r["ok"])
+
+
 def record_check(c, job, n, kind, key, ok, detail):
     c.execute("INSERT INTO checks VALUES(?,?,?,?,?,?,?)", (job, n, kind, key, 1 if ok else 0, detail, now()))
     event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
@@ -1828,11 +1841,12 @@ def cmd_preflight(a):
         print(line)
     with locked():
         c = db()
-        record_check(c, a.job, None, "preflight", base or "", not problems,
+        record_check(c, a.job, None, "preflight", base or "", not problems and not a.no_run,
                      "; ".join(p.splitlines()[0] for p in problems) or f"base {base[:12]}")
         c.commit()
     report(problems, warnings, f"PREFLIGHT OK {a.job} | base {base_ref(job)} at {base[:12]}"
-           + (" | setup and suite not run (--no-run)" if a.no_run else " | setup and suite pass"),
+           + (" | setup and suite not run (--no-run): this does not unlock attempt-new" if a.no_run
+              else " | setup and suite pass"),
            "PREFLIGHT FAILED")
 
 
@@ -1941,8 +1955,7 @@ def cmd_dispatch(a):
         if a.role == "implement":
             if at["state"] != "live":
                 raise Refused(f"{a.id} is {at['state']}; an implement worker starts on a live attempt")
-            if not c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief' AND key=? AND ok=1",
-                             (at["job"], at["n"], h)).fetchone():
+            if not check_passed(c, at["job"], at["n"], "brief", h):
                 raise Refused(f"the stored brief of T{at['n']} (hash {h}) has not passed a brief-check: "
                               f"ork brief-check {at['job']} {at['n']}")
             lines = [rules_line(), f"Then read {path} completely. It is your task.",
@@ -1997,6 +2010,7 @@ def stall_report(c, stale):
     lines, stalled = [f"run {run['id']} · {run['mode']} · until {run['until'] or 'queue done'}"], False
     t = now()
     if run_over(run):
+        stalled = True
         lines.append(f"PAST END: the run ended at {run_end(run)}; dispatch nothing new, close what can close, "
                      "write the brief (ork run-end)")
     last = c.execute("SELECT MAX(ts) FROM events WHERE kind != 'watchdog-wake'").fetchone()[0] or run["started"]
@@ -2030,19 +2044,21 @@ def cmd_watchdog(a):
               f"[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n\n"
               "# then: systemctl --user daemon-reload && systemctl --user enable --now orkestra-watchdog.timer")
         return
-    with locked():
+    wake_cmd, woke = None, None
+    with locked():  # decide and record under the lock; the wake command may itself run ork
         c = db()
         stale = a.stale or limit(c, "watchdog.stale_minutes")
         lines, stalled = stall_report(c, stale)
         wake = c.execute("SELECT value FROM config WHERE key='watchdog.wake'").fetchone()
-        woke = None
         if stalled and wake and wake["value"].strip():
             last = c.execute("SELECT MAX(ts) FROM events WHERE kind='watchdog-wake'").fetchone()[0]
             if not last or minutes_between(last, now()) >= stale:
-                code, out = sh(wake["value"], check=False, env=dict(os.environ, ORK_WATCHDOG_REASON="; ".join(lines)))
-                woke = f"wake command exit {code}" + (f": {tail(out, 3)}" if code else "")
-                event(c, None, "watchdog", "watchdog-wake", woke)
+                wake_cmd = wake["value"]
+                event(c, None, "watchdog", "watchdog-wake", "; ".join(lines)[:300])
                 c.commit()
+    if wake_cmd:
+        code, out = sh(wake_cmd, check=False, env=dict(os.environ, ORK_WATCHDOG_REASON="; ".join(lines)))
+        woke = f"wake command exit {code}" + (f": {tail(out, 3)}" if code else "")
     print("\n".join(lines))
     if woke:
         print(woke)
@@ -2142,7 +2158,7 @@ def main(argv=None):
 
     x = s.add_parser("decide", help="record a decision in a job (D<n>) or a program (P<n>); --replace <n> changes one")
     x.add_argument("job"); x.add_argument("text"); x.add_argument("--by", default="user")
-    x.add_argument("--replace", type=lambda v: int(str(v).lstrip("DdPp"))); x.set_defaults(f=cmd_decide)
+    x.add_argument("--replace", help="D<n> (job) or P<n> (program), or just n"); x.set_defaults(f=cmd_decide)
 
     x = s.add_parser("note", help="ruled-out, followup, question, context or pitfall (job or program)")
     x.add_argument("job"); x.add_argument("kind", choices=NOTE_KINDS); x.add_argument("text")

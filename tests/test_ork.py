@@ -1146,5 +1146,80 @@ class Watch(Base):
         self.assertIn("ork dispatch", out)
 
 
+class ReviewFixes(Base):
+    def test_fix_cap_survives_a_second_verify(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        self.work(at["wt"], "src/t1.txt", "fixed\n")
+        self.ork("verify", at["attempt"])
+        self.work(at["wt"], "src/t1.txt", "".join(f"line {i}\n" for i in range(200)))
+        self.assertIn("limit.fix_lines", self.ork("verify", at["attempt"], code=1))
+
+    def test_newest_brief_check_counts(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        with open(os.path.join(self.repo, "src", "t1.txt"), "w") as f:
+            f.write("already there\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "t1 lands elsewhere")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+        self.ork("brief-check", "j", "1", code=1)
+        at = json.loads(self.ork("attempt-new", "j", "1"))
+        self.assertIn("brief-check", self.ork("dispatch", at["attempt"], code=3))
+
+    def test_preflight_no_run_does_not_unlock(self):
+        self.ork("plan-new", "Other", "--id", "k")
+        self.ork("plan-set", "k", "--repo", self.repo, "--landing", "pr", "--suite", "true", "--done-cond", "x")
+        self.ork("plan-move", "k", "next")
+        self.ork("task-add", "k", "1", "--title", "t", "--accept", "false")
+        self.assertIn("does not unlock", self.ork("preflight", "k", "--no-run"))
+        self.ork("attempt-new", "k", "1", code=3)
+
+    def test_replace_with_the_wrong_prefix(self):
+        self.ork("decide", "j", "one")
+        self.ork("decide", "j", "two", "--replace", "P1", code=2)
+        self.assertIn("D1", self.ork("decide", "j", "two", "--replace", "D1"))
+
+    def test_skip_resets_the_round_count(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        self.work(at["wt"], "src/t1.txt", "fix\n")
+        self.ork("verify", at["attempt"])
+        self.ork("review", at["attempt"], "--dangerously-skip-review", "--reason", "user said so")
+        self.work(at["wt"], "src/t1.txt", "fix 2\n")
+        self.ork("verify", at["attempt"])
+        self.assertIn("ROUND: 1", self.ork("dispatch", at["attempt"], "--role", "review"))
+
+
+class WatchFixes(Base):
+    def later(self, minutes, *a, code=0, timeout=20):
+        import time as _t
+        stamp = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(_t.time() + minutes * 60))
+        p = subprocess.run([sys.executable, ORK, *a], env=dict(self.env, ORK_NOW=stamp), capture_output=True,
+                           text=True, timeout=timeout)
+        self.assertEqual(p.returncode, code, f"{p.stdout}\n{p.stderr}")
+        return p.stdout + p.stderr
+
+    def test_wake_command_may_call_ork(self):
+        self.ork("run-start", "--mode", "night")
+        self.ork("config-set", "watchdog.wake", f"{sys.executable} {ORK} run-note log woke")
+        self.later(30, "watchdog", code=1)
+        self.assertIn("log: woke", self.ork("run-show"))
+
+    def test_past_end_alone_is_flagged(self):
+        import time as _t
+        until = _t.strftime("%H:%M", _t.localtime(_t.time() + 60))
+        self.ork("run-start", "--mode", "night", "--until", until)
+        self.ork("note", "j", "context", "fresh event")
+        out = self.later(3, "watchdog", code=1)
+        self.assertIn("PAST END", out)
+        self.assertNotIn("no ork event", out)
+
+
 if __name__ == "__main__":
     unittest.main()
