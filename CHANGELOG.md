@@ -7,6 +7,56 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+Gaps found in the first real full-send run (six jobs, 33 PRs, about 24 hours) are now
+enforced by `ork` instead of left to prose that faded after context compaction.
+Protocol version `orkestra-v4`.
+
+### Added
+
+- `ork dispatch <attempt> [--role review]` prints and records the exact text a worker
+  starts with: the rules line, the stored brief's path, REPO, SETUP and a COMMIT line
+  that forbids attribution. Retries take `--previous-failure`, review round 2
+  `--previous-blockers`.
+- `ork brief-check <job> <n>`: required fields, EDIT paths that exist on the newest
+  base, CREATE paths that do not, `--uses` decisions that exist, attribution lines,
+  test files beside EDIT paths that are out of scope (warning), and ACCEPT failing on
+  the base. `ork dispatch` refuses a brief that has not passed it.
+- `ork preflight <job>`: fetches origin, warns when the local base is behind and which
+  commits since the plan touch the tasks' paths, checks git identity and landing
+  access, and runs SETUP and the suite on the newest base. A job's first attempt needs it.
+- Programs: `ork program-new`, `ork program-show`, `ork plan-set --program` and
+  `--after-jobs`. Program decisions (P<n>) and notes bind every job in it; jobs wait
+  for the jobs they come after.
+- `ork followups <job> [--promote <draft>]` lists open follow-ups or moves them into
+  a draft plan.
+- `ork watchdog` reports a stalled run or one past its end time and runs the profile's
+  `watchdog.wake` command; `--units` prints a systemd user timer.
+- `ork handoff`: the whole state in one block for a compacted or new session, with
+  the user's instructions recorded by `ork run-note user`.
+- `ork review --dangerously-skip-review --reason` approves without a reviewer, logged
+  and shown in `ork status` and the closing card.
+- `ork attempt-new --collapse` for a small change the orchestrator makes itself.
+- Profile keys `limit.collapse_lines` (40), `limit.fix_lines` (10),
+  `watchdog.stale_minutes` (15) and `watchdog.wake`.
+
+### Changed
+
+- `ork review` needs a review dispatch for that round at the attempt's current head;
+  `--round` is optional. A commit after an approval needs a new review.
+- `ork attempt-set --state` may only move an attempt to kept, failed or discarded;
+  approved and the other states come only from the commands that own them.
+- `ork land` refuses an attempt no worker was dispatched for, unless it is collapsed.
+- `ork verify` caps collapsed attempts and fixes after a review block by changed lines,
+  and checks scope against the brief stored in the database.
+- `ork close` refuses while follow-ups are open, marks merged tasks as merged, and
+  lists skipped reviews.
+- `ork attempt-new` refuses after the run's end time and before the job's preflight.
+- Briefs are stored under `~/.local/share/orkestra/briefs` (`ORK_BRIEFS`) instead of a
+  temporary directory.
+- `ork decide` does not record the same decision twice, and `--replace` with the same
+  text changes nothing; `ork note` does not repeat an open pitfall or context note.
+- A SETUP of `none` means no setup.
+
 ### Fixed
 
 - `ork plans` and `ork status` no longer count cancelled tasks in a job's

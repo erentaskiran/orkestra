@@ -14,6 +14,9 @@ worker's thread id with `ork attempt-set`.
 Environment (for tests and other machines):
   ORK_STATE      state dir   (default ~/.local/state/orkestra)
   ORK_WORKTREES  worktrees   (default ~/.local/share/orkestra/worktrees)
+  ORK_BRIEFS     briefs      (default ~/.local/share/orkestra/briefs; ork writes every brief
+                 here from the database, so a reboot or a lost /tmp loses nothing)
+  ORK_NOW        "YYYY-MM-DD HH:MM" to pretend the clock says that (tests)
   ORK_GH         gh binary   (default gh)
   ORK_GITEA_ENV  Gitea token file (default ~/.config/orkestra/gitea.env; KEY=VALUE lines
                  GITEA_URL, GITEA_USER, GITEA_TOKEN; read only when mode 0600 and yours;
@@ -28,6 +31,7 @@ import argparse
 import contextlib
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -45,6 +49,10 @@ import urllib.request
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
+BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS", "~/.local/share/orkestra/briefs"))
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROTOCOL = "orkestra-v4"
+TIME = "%Y-%m-%d %H:%M"
 GH = os.environ.get("ORK_GH", "gh")
 GITEA_ENV = os.path.expanduser(os.environ.get("ORK_GITEA_ENV", "~/.config/orkestra/gitea.env"))
 
@@ -64,6 +72,11 @@ FLOW = {
     "cleaned": set(),
 }
 OPEN_STATES = {"planned", "live", "verified", "review_block", "approved", "pr_open"}
+# states only ork's own commands set; attempt-set --state may not
+OWNED_STATES = {"planned": "attempt-new", "live": "attempt-new", "verified": "verify",
+                "review_block": "review", "approved": "review", "pr_open": "land",
+                "merged": "land or reconcile", "superseded": "attempt-new", "cleaned": "clean"}
+LIMIT_DEFAULTS = {"limit.collapse_lines": 40, "limit.fix_lines": 10, "watchdog.stale_minutes": 15}
 
 
 class Refused(Exception):
@@ -81,7 +94,12 @@ class Usage(Exception):
 # ---------- helpers ----------
 
 def now():
-    return time.strftime("%Y-%m-%d %H:%M")
+    return os.environ.get("ORK_NOW") or time.strftime(TIME)
+
+
+def minutes_between(a, b):
+    """Whole minutes from timestamp a to timestamp b (both TIME strings)."""
+    return int((time.mktime(time.strptime(b, TIME)) - time.mktime(time.strptime(a, TIME))) // 60)
 
 
 def sh(cmd, cwd=None, check=True, env=None):
@@ -141,8 +159,54 @@ def db():
     CREATE TABLE IF NOT EXISTS reviews(attempt TEXT, round INTEGER, verdict TEXT, blockers INTEGER,
       followups INTEGER, dismissed INTEGER, thread TEXT, ts TEXT);
     CREATE TABLE IF NOT EXISTS events(ts TEXT, job TEXT, ref TEXT, kind TEXT, detail TEXT);
+    CREATE TABLE IF NOT EXISTS programs(id TEXT PRIMARY KEY, title TEXT, created TEXT);
+    CREATE TABLE IF NOT EXISTS dispatches(id INTEGER PRIMARY KEY, attempt TEXT, role TEXT, round INTEGER,
+      head TEXT, hash TEXT, path TEXT, ts TEXT);
+    CREATE TABLE IF NOT EXISTS checks(job TEXT, n INTEGER, kind TEXT, key TEXT, ok INTEGER, detail TEXT,
+      ts TEXT);
     """)
+    for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
+                       ("attempts", "collapsed")):
+        if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     return c
+
+
+def limit(c, key):
+    r = c.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
+    try:
+        return int(r["value"]) if r else LIMIT_DEFAULTS[key]
+    except ValueError:
+        return LIMIT_DEFAULTS[key]
+
+
+def brief_hash(text):
+    return hashlib.sha256((text or "").encode()).hexdigest()[:16]
+
+
+def brief_file(job, n, text):
+    """Write the task's brief from the database to the persistent briefs dir; its path."""
+    path = os.path.join(BRIEFS, job, f"T{n}.md")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path) or open(path).read() != text:
+        with open(path, "w") as f:
+            f.write(text)
+    return path
+
+
+def setup_cmd(job):
+    """The job's SETUP, or None. "none", "-" and blanks mean no setup."""
+    s = (job["setup"] or "").strip()
+    return None if s.lower() in ("", "none", "-", "n/a") else s
+
+
+def changed_lines(wt, old, new):
+    """Lines added plus removed between two commits (binary files count 0)."""
+    total = 0
+    for line in git(wt, "diff", "--numstat", old, new).splitlines():
+        a, d = line.split("\t")[:2]
+        total += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+    return total
 
 
 def event(c, job, ref, kind, detail=""):
@@ -478,6 +542,8 @@ def cmd_plan_new(a):
         c = db()
         if c.execute("SELECT 1 FROM jobs WHERE id=?", (jid,)).fetchone():
             raise Usage(f"job {jid} exists")
+        if c.execute("SELECT 1 FROM programs WHERE id=?", (jid,)).fetchone():
+            raise Usage(f"{jid} is a program; pick another job id")
         c.execute("INSERT INTO jobs(id, title, state, goal, created) VALUES(?,?,?,?,?)",
                   (jid, a.title, "draft", a.goal, now()))
         event(c, jid, jid, "draft", a.title)
@@ -485,7 +551,7 @@ def cmd_plan_new(a):
     print(jid)
     if a.repo or a.suite:
         a.job = jid
-        for k in ("title", "cause", "change", "done_cond", "base", "done", "setup"):
+        for k in ("title", "cause", "change", "done_cond", "base", "done", "setup", "program", "after_jobs"):
             setattr(a, k, getattr(a, k, None))
         a.landing = "auto"
         a.title = None
@@ -498,6 +564,17 @@ def cmd_plan_set(a):
         job = get_job(c, a.job)
         fields = {"title": a.title, "goal": a.goal, "cause": a.cause, "change": a.change,
                   "done_cond": a.done_cond, "suite": a.suite, "done_cmd": a.done, "setup": getattr(a, "setup", None)}
+        if getattr(a, "program", None):
+            if not c.execute("SELECT 1 FROM programs WHERE id=?", (a.program,)).fetchone():
+                raise Usage(f"no program {a.program} (ork program-new)")
+            fields["program"] = a.program
+        if getattr(a, "after_jobs", None) is not None:
+            deps = [x.strip() for x in a.after_jobs.split(",") if x.strip()]
+            for d in deps:
+                get_job(c, d)
+                if d == a.job:
+                    raise Usage("a job cannot come after itself")
+            fields["after_jobs"] = ",".join(deps)
         if a.repo:
             repo = os.path.abspath(a.repo)
             git(repo, "rev-parse", "--git-dir")
@@ -549,30 +626,58 @@ def cmd_plans(a):
               + (f" | {qs} open questions" if qs else ""))
 
 
+def scope_of(c, sid):
+    """"job" or "program" for an id that names one; Usage otherwise. Decisions and notes
+    of a program bind every job in it; theirs are numbered P<n> instead of D<n>."""
+    if c.execute("SELECT 1 FROM jobs WHERE id=?", (sid,)).fetchone():
+        return "job"
+    if c.execute("SELECT 1 FROM programs WHERE id=?", (sid,)).fetchone():
+        return "program"
+    raise Usage(f"no job or program {sid}")
+
+
+def program_of(c, job):
+    j = c.execute("SELECT program FROM jobs WHERE id=?", (job,)).fetchone()
+    return j["program"] if j and j["program"] else None
+
+
 def cmd_decide(a):
     with locked():
         c = db()
-        get_job(c, a.job)
+        p = "P" if scope_of(c, a.job) == "program" else "D"
         if a.replace:
             old = c.execute("SELECT * FROM decisions WHERE job=? AND n=?", (a.job, a.replace)).fetchone()
             if not old:
-                raise Usage(f"no D{a.replace} in {a.job}")
-            event(c, a.job, f"D{a.replace}", "decision-replaced", f"was: {old['text']} | by {old['by']} {old['date']}")
+                raise Usage(f"no {p}{a.replace} in {a.job}")
+            if old["text"] == a.text:
+                print(f"{p}{a.replace} unchanged")
+                return
+            event(c, a.job, f"{p}{a.replace}", "decision-replaced", f"was: {old['text']} | by {old['by']} {old['date']}")
             c.execute("UPDATE decisions SET text=?, by=?, date=? WHERE job=? AND n=?",
                       (a.text, a.by, now(), a.job, a.replace))
             n = a.replace
         else:
+            same = c.execute("SELECT n FROM decisions WHERE job=? AND text=?", (a.job, a.text)).fetchone()
+            if same:
+                print(f"{p}{same['n']} (already recorded)")
+                return
             n = (c.execute("SELECT MAX(n) FROM decisions WHERE job=?", (a.job,)).fetchone()[0] or 0) + 1
             c.execute("INSERT INTO decisions VALUES(?,?,?,?,?)", (a.job, n, a.text, a.by, now()))
-            event(c, a.job, f"D{n}", "decision", a.text)
+            event(c, a.job, f"{p}{n}", "decision", a.text)
         c.commit()
-    print(f"D{n}" + (f" (replaced; ork uses {a.job} D{n} lists what to cancel)" if a.replace else ""))
+    print(f"{p}{n}" + (f" (replaced; ork uses {a.job} {p}{n} lists what to cancel)" if a.replace else ""))
 
 
 def cmd_note(a):
     with locked():
         c = db()
-        get_job(c, a.job)
+        scope_of(c, a.job)
+        if a.kind == "pitfall" or a.kind == "context":
+            same = c.execute("SELECT id FROM notes WHERE job=? AND kind=? AND text=? AND state='open'",
+                             (a.job, a.kind, a.text)).fetchone()
+            if same:
+                print(f"N{same['id']} (already recorded)")
+                return
         cur = c.execute("INSERT INTO notes(job, kind, text, source, state, ts) VALUES(?,?,?,?,?,?)",
                         (a.job, a.kind, a.text, a.source, "open", now()))
         event(c, a.job, f"N{cur.lastrowid}", a.kind, a.text)
@@ -601,7 +706,18 @@ def cmd_plan_show(a):
             out += [f"## {label}", j[key], ""]
     out += ["## Proof", f"- repo: {j['repo'] or '-'} | base: {j['base'] or '-'} | landing: {j['landing'] or '-'}",
             f"- setup: `{j['setup'] or '-'}`", f"- suite: `{j['suite'] or '-'}`",
-            f"- done check: `{j['done_cmd'] or '-'}`", ""]
+            f"- done check: `{j['done_cmd'] or '-'}`"]
+    if j["program"] or j["after_jobs"]:
+        out.append(f"- program: {j['program'] or '-'} | after jobs: {j['after_jobs'] or 'none'}")
+    out.append("")
+    if j["program"]:
+        ps = c.execute("SELECT * FROM decisions WHERE job=? ORDER BY n", (j["program"],)).fetchall()
+        pn = c.execute("SELECT * FROM notes WHERE job=? AND state='open' AND kind IN ('pitfall','context','ruled-out')"
+                       " ORDER BY id", (j["program"],)).fetchall()
+        if ps or pn:
+            out += [f"## Program {j['program']} (binds every job in it)"]
+            out += [f"- P{d['n']} {d['text']} | by: {d['by']} | {d['date']}" for d in ps]
+            out += [f"- N{n['id']} {n['kind']}: {n['text']}" for n in pn] + [""]
     ds = c.execute("SELECT * FROM decisions WHERE job=? ORDER BY n", (a.job,)).fetchall()
     if ds:
         out += ["## Decisions"] + [f"- D{d['n']} {d['text']} | by: {d['by']} | {d['date']}" for d in ds] + [""]
@@ -635,6 +751,23 @@ def cmd_plan_show(a):
 
 def current_run(c):
     return c.execute("SELECT * FROM runs WHERE ended IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def run_end(run):
+    """The run's end as a TIME string: the first <until> (HH:MM) at or after its start; None if open."""
+    m = re.match(r"^(\d{1,2}):(\d{2})$", (run["until"] or "").strip())
+    if not m:
+        return None
+    start = time.strptime(run["started"], TIME)
+    end = time.mktime(start[:3] + (int(m.group(1)), int(m.group(2)), 0) + start[6:])
+    if end < time.mktime(start):
+        end += 24 * 3600
+    return time.strftime(TIME, time.localtime(end))
+
+
+def run_over(run):
+    end = run_end(run)
+    return bool(end) and now() >= end
 
 
 def cmd_run_start(a):
@@ -693,15 +826,26 @@ def cmd_task_add(a):
         after = ",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
         text = open(a.brief).read() if a.brief else None
+        path = brief_file(a.job, a.n, text) if text is not None else None
         c.execute("INSERT OR REPLACE INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, a.brief, "queued", uses, text))
+                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, path, "queued", uses, text))
         event(c, a.job, f"T{a.n}", "task", a.title)
         c.commit()
-    print(f"{a.job} T{a.n} queued")
+    print(f"{a.job} T{a.n} queued" + (f" | brief {path}" if text is not None else "")
+          + " | next: ork brief-check " + f"{a.job} {a.n}")
+
+
+def jobs_waited_on(c, job):
+    """The jobs this job comes --after-jobs that are not done yet."""
+    j = c.execute("SELECT after_jobs FROM jobs WHERE id=?", (job,)).fetchone()
+    deps = [x for x in ((j["after_jobs"] if j else "") or "").split(",") if x]
+    return [d for d in deps if (c.execute("SELECT state FROM jobs WHERE id=?", (d,)).fetchone() or {"state": "-"})["state"] != "done"]
 
 
 def ready_tasks(c, job):
     out = []
+    if jobs_waited_on(c, job):
+        return out
     for t in c.execute("SELECT * FROM tasks WHERE job=? ORDER BY n", (job,)):
         if task_merged(c, job, t["n"]) or t["state"] in ("cancelled", "parked"):
             continue
@@ -739,18 +883,28 @@ def cmd_attempt_show(a):
 
 
 def cmd_uses(a):
-    """Which tasks carried a decision, and what to do with each when it changes."""
+    """Which tasks carried a decision, and what to do with each when it changes. For a
+    program, every job in it is searched (its decisions are P<n>)."""
     c = db()
-    for t in c.execute("SELECT * FROM tasks WHERE job=? ORDER BY n", (a.job,)):
-        if a.decision not in (t["uses"] or "").split(","):
-            continue
-        if task_merged(c, a.job, t["n"]):
-            print(f"T{t['n']} merged: ask the user whether it needs rework")
-            continue
-        for at in c.execute("SELECT * FROM attempts WHERE job=? AND n=? AND state IN "
-                            f"({','.join('?' * len(OPEN_STATES))})", (a.job, t["n"], *OPEN_STATES)):
-            print(f"T{t['n']} {at['id']} {at['state']} thread {at['thread'] or '-'}: cancel the worker, "
-                  f"then ork attempt-set {at['id']} --state kept --note 'stale: {a.decision} changed'")
+    if scope_of(c, a.job) == "program":
+        jobs = [r["id"] for r in c.execute("SELECT id FROM jobs WHERE program=? ORDER BY created", (a.job,))]
+    else:
+        jobs = [a.job]
+    for job in jobs:
+        for t in c.execute("SELECT * FROM tasks WHERE job=? ORDER BY n", (job,)):
+            if a.decision not in (t["uses"] or "").split(","):
+                continue
+            label = f"{job} T{t['n']}" if len(jobs) > 1 or job != a.job else f"T{t['n']}"
+            if task_merged(c, job, t["n"]):
+                print(f"{label} merged: ask the user whether it needs rework")
+                continue
+            running = c.execute("SELECT * FROM attempts WHERE job=? AND n=? AND state IN "
+                                f"({','.join('?' * len(OPEN_STATES))})", (job, t["n"], *OPEN_STATES)).fetchall()
+            for at in running:
+                print(f"{label} {at['id']} {at['state']} thread {at['thread'] or '-'}: cancel the worker, "
+                      f"then ork attempt-set {at['id']} --state kept --note 'stale: {a.decision} changed'")
+            if not running and t["state"] != "cancelled":
+                print(f"{label} {t['state']}: rewrite its brief (ork task-add) before it is dispatched")
 
 
 def cmd_ready(a):
@@ -769,6 +923,15 @@ def cmd_attempt_new(a):
         job = get_job(c, a.job)
         if job["state"] not in LIVE_JOBS:
             raise Refused(f"{a.job} is {job['state']}; a job needs to be in next (ork plan-move) to start work")
+        waiting = jobs_waited_on(c, a.job)
+        if waiting:
+            raise Refused(f"{a.job} comes after {', '.join(waiting)}, which is not done (ork close) yet")
+        if not c.execute("SELECT 1 FROM checks WHERE job=? AND kind='preflight' AND ok=1", (a.job,)).fetchone():
+            raise Refused(f"{a.job} has no passed preflight: run ork preflight {a.job} first")
+        run = current_run(c)
+        if run and run_over(run):
+            raise Refused(f"the {run['mode']} run ended at {run['until']}: dispatch nothing new; "
+                          "close what can close and write the brief (ork run-end), or start a new run")
         t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
         if not t:
             raise Usage(f"no task T{a.n} in {a.job}")
@@ -788,8 +951,9 @@ def cmd_attempt_new(a):
         branch = f"ork/{a.job}/T{a.n}.{n_a}"
         wt = os.path.join(WT_ROOT, os.path.basename(job["repo"]), a.job, f"T{a.n}.{n_a}")
         # record before acting
-        c.execute("INSERT INTO attempts VALUES(?,?,?,?,?,NULL,?,?,NULL,NULL,NULL,NULL,'planned',NULL,?,?)",
-                  (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now()))
+        c.execute("INSERT INTO attempts(id, job, n, a, role, wt, branch, state, created, updated, collapsed)"
+                  " VALUES(?,?,?,?,?,?,?,'planned',?,?,?)",
+                  (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now(), "1" if a.collapse else "0"))
         c.commit()
         base = fresh_base(job)
         parent_tree = json.dumps(parent_dirty(job["repo"]))
@@ -806,6 +970,10 @@ def cmd_attempt_set(a):
     with locked():
         c = db()
         at = get_attempt(c, a.id)
+        if a.state in OWNED_STATES:
+            raise Refused(f"{a.state} is set only by ork {OWNED_STATES[a.state]}; by hand you may move an "
+                          "attempt to kept, failed or discarded (to approve without a review: "
+                          "ork review --dangerously-skip-review --reason '<why>')")
         if a.thread:
             c.execute("UPDATE attempts SET thread=? WHERE id=?", (a.thread, a.id))
         if a.state:
@@ -834,8 +1002,24 @@ def cmd_verify(a):
     if head == at["base_sha"]:
         problems.append("no commit on top of base")
     changed = git(wt, "diff", "--name-only", at["base_sha"], head).splitlines()
-    brief = a.brief or t["brief"]
-    text = open(brief).read() if brief and os.path.exists(brief) else t["brief_text"]
+    if a.brief:
+        text = open(a.brief).read()
+    elif t["brief_text"]:
+        text = t["brief_text"]
+    else:
+        text = open(t["brief"]).read() if t["brief"] and os.path.exists(t["brief"]) else None
+    if not problems and at["collapsed"] == "1":
+        n_lines, cap = changed_lines(wt, at["base_sha"], head), limit(c, "limit.collapse_lines")
+        if n_lines > cap:
+            problems.append(f"collapsed attempt changed {n_lines} lines (limit.collapse_lines {cap}): "
+                            "this is worker work; start a new attempt and ork dispatch it")
+    last_rv = c.execute("SELECT * FROM reviews WHERE attempt=? AND verdict != 'skipped' ORDER BY rowid DESC LIMIT 1",
+                        (a.id,)).fetchone()
+    if not problems and at["state"] == "review_block" and last_rv and last_rv["head"]:
+        n_lines, cap = changed_lines(wt, last_rv["head"], head), limit(c, "limit.fix_lines")
+        if n_lines > cap:
+            problems.append(f"the fix after the round-{last_rv['round']} block changed {n_lines} lines "
+                            f"(limit.fix_lines {cap}): a larger fix is a new attempt (ork attempt-new)")
     if text:
         out = [p for p in changed if not in_scope(p, brief_paths(text))]
         if out:
@@ -873,28 +1057,56 @@ def cmd_verify(a):
     print(f"VERIFIED {a.id} head {head} | {len(changed)} files")
 
 
+def review_round(c, at):
+    """(round number the next review of this attempt gets, the previous review row or None).
+    Rounds count from the last pass: a pass on an older head (work committed after an
+    approval) needs a new review of the new head, and that starts again at round 1."""
+    rows = c.execute("SELECT * FROM reviews WHERE attempt=? AND verdict != 'skipped' ORDER BY rowid",
+                     (at["id"],)).fetchall()
+    since = []
+    for r in rows:
+        since = [] if r["verdict"] == "pass" else since + [r]
+    return len(since) + 1, (rows[-1] if rows else None)
+
+
 def cmd_review(a):
     with locked():
         c = db()
         at = get_attempt(c, a.id)
-        rounds = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY round", (a.id,)).fetchall()
-        expected = len(rounds) + 1
-        if expected > 2:
+        expected, _ = review_round(c, at)
+        if expected > 2 and not a.dangerously_skip_review:
             raise Refused("round limit: this attempt already had 2 review rounds. "
                           "Cowork: ask the user (merge + follow-up / fix yourself / drop). Night: park it.")
-        if a.round != expected:
-            raise Usage(f"next round is {expected}, not {a.round}")
-        if expected == 2 and rounds[0]["verdict"] != "block":
-            raise Refused("round 2 only follows a blocked round 1")
         if at["state"] != "verified":
             raise Refused(f"{a.id} is {at['state']}; run ork verify first (after any fix)")
-        c.execute("INSERT INTO reviews VALUES(?,?,?,?,?,?,?,?)",
-                  (a.id, a.round, a.verdict, a.blockers, a.followups, a.dismissed, a.thread, now()))
-        detail = f"r{a.round} {a.verdict}: {a.blockers} blockers, {a.followups} follow-ups, {a.dismissed} dismissed"
+        if a.dangerously_skip_review:
+            if not (a.reason or "").strip():
+                raise Usage("--dangerously-skip-review needs --reason '<why no reviewer>'")
+            c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
+                      " VALUES(?,?,?,?,?,?,?,?,?)", (a.id, 0, "skipped", 0, 0, 0, a.reason, now(), at["head"]))
+            event(c, at["job"], a.id, "review-skipped", a.reason)
+            move(c, at, "approved", f"REVIEW SKIPPED: {a.reason}")
+            c.commit()
+            print("APPROVED WITHOUT REVIEW (logged; the closing card lists it): land it (ork land)")
+            return
+        if not a.verdict:
+            raise Usage("--verdict pass|block (or --dangerously-skip-review --reason)")
+        if a.round and a.round != expected:
+            raise Usage(f"next round is {expected}, not {a.round}")
+        if at["collapsed"] is not None and not c.execute(
+                "SELECT 1 FROM dispatches WHERE attempt=? AND role='review' AND round=? AND head=?",
+                (a.id, expected, at["head"])).fetchone():
+            raise Refused(f"no review worker was dispatched for {a.id} round {expected} at head {at['head'][:12]}: "
+                          f"ork dispatch {a.id} --role review prints its dispatch; start the reviewer with it "
+                          "(or, only when the user agreed, --dangerously-skip-review --reason '<why>')")
+        c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
+                  " VALUES(?,?,?,?,?,?,?,?,?)",
+                  (a.id, expected, a.verdict, a.blockers, a.followups, a.dismissed, a.thread, now(), at["head"]))
+        detail = f"r{expected} {a.verdict}: {a.blockers} blockers, {a.followups} follow-ups, {a.dismissed} dismissed"
         if a.verdict == "pass":
             move(c, at, "approved", detail)
             msg = "APPROVED: land it (ork land)"
-        elif a.round == 1:
+        elif expected == 1:
             move(c, at, "review_block", detail)
             msg = "BLOCKED r1: fix once (small fix in the worktree, or a new attempt), ork verify, then round 2"
         else:
@@ -920,10 +1132,11 @@ def in_fresh_worktree(job, base, fn):
 
 
 def run_setup(job, wt):
-    if not job["setup"]:
+    cmd = setup_cmd(job)
+    if not cmd:
         return None
-    code, out = sh(job["setup"], cwd=wt, check=False)
-    return None if code == 0 else f"SETUP failed in a fresh worktree:\n$ {job['setup']}\n{tail(out)}"
+    code, out = sh(cmd, cwd=wt, check=False)
+    return None if code == 0 else f"SETUP failed in a fresh worktree:\n$ {cmd}\n{tail(out)}"
 
 
 def trial_merge(job, head):
@@ -961,6 +1174,11 @@ def cmd_land(a):
             raise Refused(f"{a.id} is {at['state']}; only an approved attempt lands")
         if git(at["wt"], "rev-parse", "HEAD") != at["head"]:
             raise Refused("the worktree head moved after verification; run ork verify and review again")
+        # collapsed is NULL for attempts made before ork recorded dispatches: those are not checked
+        if at["collapsed"] == "0" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'",
+                                                 (a.id,)).fetchone():
+            raise Refused(f"no worker was dispatched for {a.id} (ork dispatch {a.id}); a small change you make "
+                          "yourself is a collapsed attempt (ork attempt-new <job> <n> --collapse)")
         if job["landing"] == "gitea":
             if a.squash:
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
@@ -1309,6 +1527,12 @@ def cmd_close(a):
                          (a.job, *OPEN_STATES)).fetchall()
         if live:
             raise Refused("live attempts: " + ", ".join(r["id"] for r in live))
+        fus = c.execute("SELECT id, text FROM notes WHERE job=? AND kind='followup' AND state='open' ORDER BY id",
+                        (a.job,)).fetchall()
+        if fus:
+            raise Refused(f"{len(fus)} open follow-ups; triage each before closing: ork followups {a.job} --promote "
+                          f"<draft job> moves them into a draft plan, ork note-close {a.job} N<id> --reason '<why "
+                          "not>' drops one\n" + "\n".join(f"- N{f['id']} {f['text']}" for f in fus))
         base = fresh_base(job)
         results = []
 
@@ -1330,6 +1554,11 @@ def cmd_close(a):
         kept = c.execute("SELECT id, state, note FROM attempts WHERE job=? AND state='kept'", (a.job,)).fetchall()
         prs = c.execute("SELECT pr FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN ('merged','cleaned')",
                         (a.job,)).fetchall()
+        skipped = c.execute("SELECT r.attempt, r.thread FROM reviews r JOIN attempts t ON t.id = r.attempt "
+                            "WHERE t.job=? AND r.verdict='skipped' ORDER BY r.rowid", (a.job,)).fetchall()
+        for t in c.execute("SELECT n FROM tasks WHERE job=?", (a.job,)).fetchall():
+            if task_merged(c, a.job, t["n"]):
+                c.execute("UPDATE tasks SET state='merged' WHERE job=? AND n=?", (a.job, t["n"]))
         c.execute("UPDATE jobs SET state='done', closed=? WHERE id=?", (now(), a.job))
         event(c, a.job, a.job, "job-closed", f"proof {base[:12]}")
         c.commit()
@@ -1341,6 +1570,8 @@ def cmd_close(a):
     print(f"Cleaned: {sum(1 for x in cleaned if x.startswith('remove'))} attempts")
     for k in kept:
         print(f"Kept for you: {k['id']} | {k['note']}")
+    for r in skipped:
+        print(f"Review skipped: {r['attempt']} | {r['thread']}")
 
 
 def task_line(c, t):
@@ -1376,6 +1607,16 @@ def cmd_status(a):
             groups["Next"].append(f"{job['id']} T{t['n']} {t['title']}")
         done, total = merge_count(c, job["id"])
         groups["Done"].append(f"{job['id']} | {done}/{total} tasks merged | landing {job['landing']}")
+    for pid in sorted({j["program"] for j in jobs if j["program"]}):
+        for d in c.execute("SELECT * FROM decisions WHERE job=? AND by LIKE 'orkestra%'", (pid,)):
+            groups["Decided for you"].insert(0, f"{pid} P{d['n']} {d['text']}")
+    for job in jobs:
+        for r in c.execute("SELECT r.attempt, r.thread FROM reviews r JOIN attempts t ON t.id = r.attempt "
+                           "WHERE t.job=? AND r.verdict='skipped'", (job["id"],)):
+            groups["Decided for you"].append(f"{r['attempt']} review skipped: {r['thread']}")
+        waiting = jobs_waited_on(c, job["id"])
+        if waiting:
+            groups["Next"].append(f"{job['id']} waits for {', '.join(waiting)} to close")
     for g, lines in groups.items():
         for l in lines:
             print(f"{g}: {l}")
@@ -1395,6 +1636,10 @@ CONFIG_KEYS = {
     "language": "language to talk to the user in",
     "authorized": "default authorizations, comma separated",
     "parallel": "max workers at once, or none for no cap",
+    "limit.collapse_lines": "max changed lines of a collapsed attempt (default 40)",
+    "limit.fix_lines": "max changed lines of a fix after a review block (default 10)",
+    "watchdog.stale_minutes": "minutes without an ork event before a run counts as stalled (default 15)",
+    "watchdog.wake": "shell command ork watchdog runs on a stall (gets ORK_WATCHDOG_REASON), e.g. notify-send",
 }
 
 
@@ -1426,6 +1671,438 @@ def cmd_log(a):
         print(f"{e['ts']} {e['ref']} {e['kind']} {e['detail']}")
 
 
+# ---------- programs: decisions and notes that bind several jobs ----------
+
+def cmd_program_new(a):
+    with locked():
+        c = db()
+        if c.execute("SELECT 1 FROM programs WHERE id=?", (a.id,)).fetchone():
+            raise Usage(f"program {a.id} exists")
+        if c.execute("SELECT 1 FROM jobs WHERE id=?", (a.id,)).fetchone():
+            raise Usage(f"{a.id} is a job; pick another program id")
+        c.execute("INSERT INTO programs VALUES(?,?,?)", (a.id, a.title, now()))
+        event(c, a.id, a.id, "program", a.title)
+        c.commit()
+    print(f"{a.id} | decisions here are P<n> and bind every job you put in it (ork plan-set <job> --program {a.id})")
+
+
+def cmd_program_show(a):
+    c = db()
+    p = c.execute("SELECT * FROM programs WHERE id=?", (a.id,)).fetchone()
+    if not p:
+        raise Usage(f"no program {a.id}")
+    out = [f"# {p['title']}  (program {p['id']})", "", "## Decisions"]
+    out += [f"- P{d['n']} {d['text']} | by: {d['by']} | {d['date']}"
+            for d in c.execute("SELECT * FROM decisions WHERE job=? ORDER BY n", (a.id,))] or ["- none"]
+    notes = c.execute("SELECT * FROM notes WHERE job=? AND state='open' ORDER BY id", (a.id,)).fetchall()
+    if notes:
+        out += ["", "## Notes"] + [f"- N{n['id']} {n['kind']}: {n['text']}" for n in notes]
+    out += ["", "## Jobs (in order)"]
+    for j in c.execute("SELECT * FROM jobs WHERE program=? ORDER BY created", (a.id,)):
+        merged, total = merge_count(c, j["id"])
+        out.append(f"- {j['id']} | {j['state']} | {merged}/{total} merged | after: {j['after_jobs'] or 'none'}")
+    print("\n".join(out))
+
+
+def cmd_followups(a):
+    """List a job's open follow-ups; --promote moves them into a draft plan (created when
+    missing, in the same program) and closes them here."""
+    with locked():
+        c = db()
+        job = get_job(c, a.job)
+        fus = c.execute("SELECT * FROM notes WHERE job=? AND kind='followup' AND state='open' ORDER BY id",
+                        (a.job,)).fetchall()
+        if not a.promote:
+            for f in fus:
+                print(f"N{f['id']} {f['text']}" + (f" | source: {f['source']}" if f["source"] else ""))
+            if not fus:
+                print("no open follow-ups")
+            return
+        if not fus:
+            print("no open follow-ups")
+            return
+        target = c.execute("SELECT * FROM jobs WHERE id=?", (a.promote,)).fetchone()
+        if target and target["state"] not in ("draft", "next"):
+            raise Refused(f"{a.promote} is {target['state']}; follow-ups go into a draft or next plan")
+        if not target:
+            if c.execute("SELECT 1 FROM programs WHERE id=?", (a.promote,)).fetchone():
+                raise Usage(f"{a.promote} is a program")
+            c.execute("INSERT INTO jobs(id, title, state, created, program) VALUES(?,?,?,?,?)",
+                      (a.promote, a.title or f"Follow-ups from {a.job}", "draft", now(), job["program"]))
+            event(c, a.promote, a.promote, "draft", a.title or f"Follow-ups from {a.job}")
+        for f in fus:
+            cur = c.execute("INSERT INTO notes(job, kind, text, source, state, ts) VALUES(?,?,?,?,?,?)",
+                            (a.promote, "followup", f["text"], f"{a.job} N{f['id']}" + (f" | {f['source']}" if f["source"] else ""),
+                             "open", now()))
+            c.execute("UPDATE notes SET state='closed' WHERE id=?", (f["id"],))
+            event(c, a.job, f"N{f['id']}", "closed", f"promoted to {a.promote} N{cur.lastrowid}")
+        c.commit()
+    print(f"{len(fus)} follow-ups moved to draft {a.promote}")
+
+
+# ---------- checks before work: preflight (job) and brief-check (task) ----------
+
+def record_check(c, job, n, kind, key, ok, detail):
+    c.execute("INSERT INTO checks VALUES(?,?,?,?,?,?,?)", (job, n, kind, key, 1 if ok else 0, detail, now()))
+    event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
+
+
+def report(problems, warnings, ok_line, fail_line):
+    for w in warnings:
+        print(f"warning: {w}")
+    if problems:
+        raise Failed(fail_line + "\n- " + "\n- ".join(problems))
+    print(ok_line)
+
+
+def cmd_preflight(a):
+    """Before a job's first attempt: is the plan written against the world as it is?
+    Fetches origin, shows how far the base moved since the plan was made (and which of
+    those commits touch the tasks' paths), checks git identity and landing access, and
+    runs SETUP and the suite on the newest base in a throwaway worktree."""
+    c = db()
+    job = get_job(c, a.job)
+    if not job["repo"]:
+        raise Usage(f"{a.job} has no repo (ork plan-set {a.job} --repo ...)")
+    repo, problems, warnings, info = job["repo"], [], [], []
+    has_origin = bool(git(repo, "remote", "get-url", "origin", check=False))
+    if has_origin:
+        code, out = sh(["git", "-C", repo, "fetch", "-q", "origin"], check=False)
+        if code:
+            problems.append("git fetch origin failed: " + tail(out, 3))
+    if job["landing"] in ("pr", "gitea") or has_origin:
+        local = git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{job['base']}", check=False)
+        remote = git(repo, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{job['base']}", check=False)
+        if local and remote and local != remote:
+            behind = git(repo, "rev-list", "--count", f"{local}..{remote}", check=False) or "0"
+            ahead = git(repo, "rev-list", "--count", f"{remote}..{local}", check=False) or "0"
+            if behind != "0":
+                warnings.append(f"local {job['base']} is {behind} commits behind origin/{job['base']} (ahead {ahead}): "
+                                "plans and briefs written against the local checkout may be stale")
+    base = git(repo, "rev-parse", base_ref(job), check=False)
+    if not base:
+        problems.append(f"base {base_ref(job)} does not exist")
+    else:
+        since = job["created"]
+        paths = []
+        for t in c.execute("SELECT brief_text FROM tasks WHERE job=? AND state != 'cancelled'", (a.job,)):
+            paths += [(":(glob)" + p) if any(ch in p for ch in "*?[") else p for p in brief_paths(t["brief_text"] or "")]
+        moved = git(repo, "log", "--format=%h %ad %s", "--date=format:%Y-%m-%d %H:%M",
+                    f"--since={since}", base, check=False).splitlines() if since else []
+        if moved:
+            info.append(f"{len(moved)} commits on {base_ref(job)} since the plan was made ({since}); newest: "
+                        + "; ".join(moved[:5]))
+            if paths:
+                touching = git(repo, "log", "--format=%h %s", f"--since={since}", base, "--", *sorted(set(paths)),
+                               check=False).splitlines()
+                if touching:
+                    warnings.append(f"{len(touching)} of them touch task paths (re-read the briefs): "
+                                    + "; ".join(touching[:10]))
+    for key in ("user.name", "user.email"):
+        if not git(repo, "config", key, check=False):
+            problems.append(f"git {key} is not set for {repo}: commits by workers and ork will fail")
+    if job["landing"] == "gitea":
+        try:
+            st, _ = Gitea(repo).call("GET", "")
+            if st != 200:
+                problems.append(f"Gitea API answered HTTP {st} for the repository")
+        except (Usage, Refused, Failed) as e:
+            problems.append(f"Gitea access: {e}")
+    elif job["landing"] == "pr" and gh("auth", "status", check=False)[0] != 0:
+        problems.append("gh auth status fails: PR landing needs it")
+    if base and not problems and not a.no_run:
+        def go(wt):
+            err = run_setup(job, wt)
+            if err:
+                return [err]
+            if job["suite"]:
+                code, out = sh(job["suite"], cwd=wt, check=False)
+                if code:
+                    return [f"the suite fails on the base {base[:12]} before any change:\n$ {job['suite']}\n{tail(out)}"]
+                if git(wt, "status", "--porcelain"):
+                    return ["SETUP or the suite leave files behind on the base (add them to .gitignore, or "
+                            "every verify fails):\n" + git(wt, "status", "--porcelain")]
+            return []
+        problems += in_fresh_worktree(job, base, go)
+    for line in info:
+        print(line)
+    with locked():
+        c = db()
+        record_check(c, a.job, None, "preflight", base or "", not problems,
+                     "; ".join(p.splitlines()[0] for p in problems) or f"base {base[:12]}")
+        c.commit()
+    report(problems, warnings, f"PREFLIGHT OK {a.job} | base {base_ref(job)} at {base[:12]}"
+           + (" | setup and suite not run (--no-run)" if a.no_run else " | setup and suite pass"),
+           "PREFLIGHT FAILED")
+
+
+BRIEF_FIELDS = {"implement": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT"),
+                "design": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT")}
+TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)|_test\.|\.test\.|_spec\.|\.spec\.")
+
+
+def cmd_brief_check(a):
+    """Lint one task's brief before dispatch: the fields the protocol needs, EDIT paths that
+    exist on the base and CREATE paths that do not, every --uses decision present in the plan
+    and named in the brief, test files beside EDIT paths that are out of scope (warning), and
+    ACCEPT failing on the newest base (a passing ACCEPT proves nothing)."""
+    c = db()
+    job = get_job(c, a.job)
+    t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
+    if not t:
+        raise Usage(f"no task T{a.n} in {a.job}")
+    text, problems, warnings = t["brief_text"] or "", [], []
+    if not text:
+        problems.append("no brief stored: ork task-add ... --brief <file>")
+    keys = {m.group(1) for m in re.finditer(r"^([A-Z][A-Z ]*[A-Z]):", text, re.M)}
+    for k in BRIEF_FIELDS.get(t["role"], ()):
+        if k not in keys:
+            problems.append(f"the brief has no {k}: line")
+    if re.search(r"co-authored-by|generated with", text, re.I):
+        problems.append("the brief asks for an attribution line; worker-rules rule 11 forbids it")
+    base = fresh_base(job) if job["repo"] else ""
+    if base:
+        tree = set(git(job["repo"], "ls-tree", "-r", "--name-only", base).splitlines())
+        dirs = {os.path.dirname(p) for p in tree}
+        scope = brief_paths(text)
+        for line in text.splitlines():
+            m = re.match(r"^(EDIT|CREATE):\s*(.*)$", line)
+            if not m:
+                continue
+            for e in (x for x in brief_paths(line) if x):
+                globby = any(ch in e for ch in "*?[")
+                if m.group(1) == "EDIT":
+                    if globby and not any(fnmatch.fnmatch(p, e) for p in tree):
+                        warnings.append(f"EDIT {e} matches nothing on the base")
+                    elif not globby and e not in tree and e.rstrip("/") not in dirs:
+                        problems.append(f"EDIT {e} does not exist on {base_ref(job)} {base[:12]} (stale brief, "
+                                        "or it belongs under CREATE)")
+                elif not globby and e in tree:
+                    warnings.append(f"CREATE {e} already exists on the base")
+        for e in scope:
+            if any(ch in e for ch in "*?[") or e not in tree:
+                continue
+            d = os.path.dirname(e)
+            for p in sorted(tree):
+                if os.path.dirname(p) == d and p != e and TEST_NAME.search(os.path.basename(p)) \
+                        and not in_scope(p, scope):
+                    warnings.append(f"{p} sits beside EDIT {e} and is out of scope: if the change breaks or must "
+                                    "cover it, add it to EDIT")
+    plan_ds = {f"D{r['n']}" for r in c.execute("SELECT n FROM decisions WHERE job=?", (a.job,))}
+    if job["program"]:
+        plan_ds |= {f"P{r['n']}" for r in c.execute("SELECT n FROM decisions WHERE job=?", (job["program"],))}
+    for u in [x for x in (t["uses"] or "").split(",") if x]:
+        if u not in plan_ds:
+            problems.append(f"--uses {u}: no such decision in {a.job}" + (f" or {job['program']}" if job["program"] else ""))
+        elif not re.search(rf"\b{u}\b", text):
+            warnings.append(f"the task uses {u} but the brief does not carry it under DECISIONS")
+    if base and not problems and t["accept"]:
+        def go(wt):
+            err = run_setup(job, wt)
+            if err:
+                return [err]
+            code, out = sh(t["accept"], cwd=wt, check=False)
+            if code == 0:
+                return [f"ACCEPT passes on the base {base[:12]} before any change, so it proves nothing:\n"
+                        f"$ {t['accept']}\n{tail(out, 5)}"]
+            print(f"BEFORE on {base[:12]}: $ {t['accept']} -> exit {code}\n{tail(out, 5)}")
+            return []
+        problems += in_fresh_worktree(job, base, go)
+    with locked():
+        c = db()
+        record_check(c, a.job, a.n, "brief", brief_hash(text), not problems,
+                     "; ".join(p.splitlines()[0] for p in problems) or "ok")
+        c.commit()
+    report(problems, warnings, f"BRIEF OK {a.job} T{a.n} | hash {brief_hash(text)} | ork dispatch can use it",
+           f"BRIEF CHECK FAILED {a.job} T{a.n}")
+
+
+# ---------- dispatch: the exact text a worker starts with ----------
+
+def rules_line():
+    return (f"Read {os.path.join(SKILL_DIR, 'references', 'worker-rules.md')} completely before anything else. "
+            "It is binding. A report that breaks it is rejected unread. A claim without a source is not accepted.")
+
+
+def cmd_dispatch(a):
+    """Print the dispatch for an attempt's worker, built from the database, and record it.
+    Start the worker with exactly this text. implement: needs a passed brief-check of the
+    stored brief. review: the attempt must be verified; the round and the DIFF come from ork."""
+    with locked():
+        c = db()
+        at = get_attempt(c, a.id)
+        job = get_job(c, at["job"])
+        t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
+        text = t["brief_text"]
+        if not text:
+            raise Refused(f"T{at['n']} has no stored brief (ork task-add --brief)")
+        h = brief_hash(text)
+        path = brief_file(at["job"], at["n"], text)
+        if a.role == "implement":
+            if at["state"] != "live":
+                raise Refused(f"{a.id} is {at['state']}; an implement worker starts on a live attempt")
+            if not c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief' AND key=? AND ok=1",
+                             (at["job"], at["n"], h)).fetchone():
+                raise Refused(f"the stored brief of T{at['n']} (hash {h}) has not passed a brief-check: "
+                              f"ork brief-check {at['job']} {at['n']}")
+            lines = [rules_line(), f"Then read {path} completely. It is your task.",
+                     f"REPO: {at['wt']}. Your shell may start elsewhere: run every command as `cd {at['wt']} && "
+                     "<command>`, and never read or write outside REPO except the brief file.",
+                     f"SETUP: {setup_cmd(job) or 'none'}",
+                     f"COMMIT: yes, on your current branch, message \"{t['title']}\". No Co-Authored-By line and "
+                     "no AI or tool attribution."]
+            if a.previous_failure:
+                lines += ["PREVIOUS ATTEMPT FAILED:", open(a.previous_failure).read().rstrip(),
+                          "Fix this. Everything else in the brief still holds."]
+            rnd, head = None, at["head"]
+        else:
+            if at["state"] != "verified":
+                raise Refused(f"{a.id} is {at['state']}; a reviewer starts on a verified attempt (ork verify)")
+            rnd, prev = review_round(c, at)
+            if rnd > 2:
+                raise Refused("round limit: this attempt already had 2 review rounds")
+            head = at["head"]
+            if rnd == 2 and prev and prev["head"]:
+                diff = f"git diff {prev['head']} {head}   (the fix only)"
+            else:
+                diff = f"git diff {at['base_sha']} {head}"
+            lines = [rules_line(), "ROLE: review",
+                     f"REPO: {at['wt']}. Run every command as `cd {at['wt']} && <command>`. Do not edit, commit or "
+                     "leave files behind.",
+                     f"DIFF: {diff}",
+                     f"ORIGINAL BRIEF: read {path} completely. Its ROLE line is the implementer's; your ROLE is "
+                     "review. Its DECISIONS are binding on the change: a change that breaks one is a critical issue.",
+                     f"ROUND: {rnd}"]
+            if rnd == 2:
+                if not a.previous_blockers:
+                    raise Usage("round 2 needs --previous-blockers <file> with the round-1 blocking findings, verbatim")
+                lines += ["PREVIOUS BLOCKERS (check each: fixed | not fixed, with proof):",
+                          open(a.previous_blockers).read().rstrip()]
+        out = "\n".join(lines) + "\n"
+        c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
+                  (a.id, a.role, rnd, head, h, path, now()))
+        event(c, at["job"], a.id, "dispatch", f"{a.role}" + (f" r{rnd}" if rnd else "") + f" brief {h}")
+        c.commit()
+    print(out, end="")
+
+
+# ---------- watchdog and handoff: surviving a dead session and a compaction ----------
+
+def stall_report(c, stale):
+    """(lines, stalled) for the current run: end time, minutes since the last ork event, open
+    attempts that have not moved for a long time."""
+    run = current_run(c)
+    if not run:
+        return ["no active run"], False
+    lines, stalled = [f"run {run['id']} · {run['mode']} · until {run['until'] or 'queue done'}"], False
+    t = now()
+    if run_over(run):
+        lines.append(f"PAST END: the run ended at {run_end(run)}; dispatch nothing new, close what can close, "
+                     "write the brief (ork run-end)")
+    last = c.execute("SELECT MAX(ts) FROM events WHERE kind != 'watchdog-wake'").fetchone()[0] or run["started"]
+    idle = minutes_between(max(last, run["started"]), t)
+    opened = c.execute(f"SELECT * FROM attempts WHERE state IN ({','.join('?' * len(OPEN_STATES))}) ORDER BY updated",
+                       tuple(OPEN_STATES)).fetchall()
+    ready = sum(len(ready_tasks(c, j["id"])) for j in c.execute("SELECT id FROM jobs WHERE state IN ('next','open')"))
+    if idle >= stale:
+        stalled = True
+        lines.append(f"STALLED: no ork event for {idle} min (limit {stale}); {len(opened)} open attempts, "
+                     f"{ready} tasks ready")
+    for at in opened:
+        age = minutes_between(at["updated"], t)
+        if age >= 4 * stale:
+            lines.append(f"stuck? {at['id']} {at['state']} for {age} min (thread {at['thread'] or '-'})")
+    return lines, stalled
+
+
+def cmd_watchdog(a):
+    """Run from a timer (ork watchdog --units prints a systemd user timer). Exit 1 when the
+    current run is stalled; with the profile key watchdog.wake set, run that command (once per
+    stale period) with ORK_WATCHDOG_REASON in its environment, to wake the orchestrator or
+    notify the user."""
+    if a.units:
+        me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))}"
+        env = "".join(f"Environment={k}={shlex.quote(os.environ[k])}\n" for k in ("ORK_STATE", "ORK_WORKTREES")
+                      if k in os.environ)
+        print(f"# ~/.config/systemd/user/orkestra-watchdog.service\n[Unit]\nDescription=orkestra watchdog\n\n"
+              f"[Service]\nType=oneshot\n{env}ExecStart={me} watchdog\n\n"
+              f"# ~/.config/systemd/user/orkestra-watchdog.timer\n[Unit]\nDescription=orkestra watchdog every 5 min\n\n"
+              f"[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n\n"
+              "# then: systemctl --user daemon-reload && systemctl --user enable --now orkestra-watchdog.timer")
+        return
+    with locked():
+        c = db()
+        stale = a.stale or limit(c, "watchdog.stale_minutes")
+        lines, stalled = stall_report(c, stale)
+        wake = c.execute("SELECT value FROM config WHERE key='watchdog.wake'").fetchone()
+        woke = None
+        if stalled and wake and wake["value"].strip():
+            last = c.execute("SELECT MAX(ts) FROM events WHERE kind='watchdog-wake'").fetchone()[0]
+            if not last or minutes_between(last, now()) >= stale:
+                code, out = sh(wake["value"], check=False, env=dict(os.environ, ORK_WATCHDOG_REASON="; ".join(lines)))
+                woke = f"wake command exit {code}" + (f": {tail(out, 3)}" if code else "")
+                event(c, None, "watchdog", "watchdog-wake", woke)
+                c.commit()
+    print("\n".join(lines))
+    if woke:
+        print(woke)
+    if stalled:
+        raise Failed("orkestra run stalled")
+
+
+def cmd_handoff(a):
+    """A short, complete state block for a fresh or compacted orchestrator session: read it
+    instead of trusting a summary."""
+    c = db()
+    cfg = {r["key"]: r["value"] for r in c.execute("SELECT * FROM config")}
+    out = [f"== orkestra handoff {now()} · protocol {PROTOCOL} ==",
+           f"Before the next dispatch, re-read {os.path.join(SKILL_DIR, 'SKILL.md')}, "
+           f"{os.path.join(SKILL_DIR, 'references', 'protocol.md')} (section 3) and "
+           f"{os.path.join(SKILL_DIR, 'references', 'modes.md')}. Every worker starts with the text "
+           "`ork dispatch` prints; never write a dispatch by hand."]
+    prof = [f"{k}={v}" for k, v in cfg.items() if k.startswith(("model.", "limit.", "parallel", "language", "watchdog"))]
+    if prof:
+        out.append("profile: " + " | ".join(prof))
+    run = current_run(c)
+    if run:
+        out.append(f"run {run['id']}: {run['mode']} since {run['started']} until {run['until'] or 'queue done'} | "
+                   f"authorized: {run['authorized']} | end action: {run['end_action']} | when dry: {run['when_dry']}")
+        notes = c.execute("SELECT * FROM run_notes WHERE run=? ORDER BY rowid", (run["id"],)).fetchall()
+        said = [n for n in notes if n["kind"] == "user"][-10:]
+        if said:
+            out.append("the user said (newest last, verbatim):")
+            out += [f"  {n['ts']} {n['text']}" for n in said]
+        out += [f"parked: {n['text']}" for n in notes if n["kind"] == "parked"]
+        out += [f"service: {n['text']}" for n in notes if n["kind"] == "service"]
+    else:
+        out.append("run: none (cowork)")
+    jobs = c.execute("SELECT * FROM jobs WHERE state IN ('draft','next','open') ORDER BY created").fetchall()
+    for pid in sorted({j["program"] for j in jobs if j["program"]}):
+        out.append(f"program {pid}:")
+        out += [f"  P{d['n']} {d['text']}" for d in c.execute("SELECT * FROM decisions WHERE job=? ORDER BY n", (pid,))]
+    for j in jobs:
+        merged, total = merge_count(c, j["id"])
+        out.append(f"job {j['id']} ({j['state']}) {j['title']} | {merged}/{total} merged | base {j['base'] or '-'} | "
+                   f"landing {j['landing'] or '-'}" + (f" | after {j['after_jobs']}" if j["after_jobs"] else ""))
+        for d in c.execute("SELECT * FROM decisions WHERE job=? AND by LIKE 'orkestra%' ORDER BY n", (j["id"],)):
+            out.append(f"  decided for the user: D{d['n']} {d['text']}")
+        for q in c.execute("SELECT * FROM notes WHERE job=? AND kind='question' AND state='open'", (j["id"],)):
+            out.append(f"  waiting on the user: N{q['id']} {q['text']}")
+        for at in c.execute(f"SELECT * FROM attempts WHERE job=? AND state IN ({','.join('?' * len(OPEN_STATES))})"
+                            " OR (job=? AND state='kept') ORDER BY n, a", (j["id"], *OPEN_STATES, j["id"])):
+            out.append(f"  {at['id']} {at['state']} | thread {at['thread'] or '-'} | pr {at['pr'] or '-'}"
+                       f" | {at['note'] or ''}")
+        for t in ready_tasks(c, j["id"]):
+            out.append(f"  ready: T{t['n']} {t['title']} ({t['model']})")
+        fu = c.execute("SELECT COUNT(*) FROM notes WHERE job=? AND kind='followup' AND state='open'",
+                       (j["id"],)).fetchone()[0]
+        if fu:
+            out.append(f"  {fu} open follow-ups (ork followups {j['id']})")
+    lines, _ = stall_report(c, limit(c, "watchdog.stale_minutes"))
+    out += ["watchdog: " + l for l in lines]
+    print("\n".join(out))
+
+
 # ---------- CLI ----------
 
 def main(argv=None):
@@ -1440,6 +2117,8 @@ def main(argv=None):
     x.add_argument("job")
     for k in ("title", "goal", "cause", "change", "done-cond", "repo", "base", "suite", "done", "setup"):
         x.add_argument(f"--{k}")
+    x.add_argument("--program", help="put the job in a program (its P<n> decisions bind this job)")
+    x.add_argument("--after-jobs", help="jobs that must be closed before this job's tasks start, comma separated")
     x.add_argument("--landing", choices=["auto", "pr", "gitea", "local"]); x.set_defaults(f=cmd_plan_set)
 
     x = s.add_parser("git-credential", help="git credential helper for the Gitea host (get only)")
@@ -1455,11 +2134,17 @@ def main(argv=None):
     x.add_argument("job"); x.add_argument("-n", type=int, default=20, help="log lines")
     x.set_defaults(f=cmd_plan_show)
 
-    x = s.add_parser("decide", help="record a decision (or --replace <n> to change D<n>)")
-    x.add_argument("job"); x.add_argument("text"); x.add_argument("--by", default="user")
-    x.add_argument("--replace", type=lambda v: int(str(v).lstrip("Dd"))); x.set_defaults(f=cmd_decide)
+    x = s.add_parser("program-new", help="a program: decisions and notes that bind several jobs")
+    x.add_argument("id"); x.add_argument("--title", required=True); x.set_defaults(f=cmd_program_new)
 
-    x = s.add_parser("note", help="ruled-out, followup, question, context or pitfall")
+    x = s.add_parser("program-show", help="a program's decisions, notes and jobs")
+    x.add_argument("id"); x.set_defaults(f=cmd_program_show)
+
+    x = s.add_parser("decide", help="record a decision in a job (D<n>) or a program (P<n>); --replace <n> changes one")
+    x.add_argument("job"); x.add_argument("text"); x.add_argument("--by", default="user")
+    x.add_argument("--replace", type=lambda v: int(str(v).lstrip("DdPp"))); x.set_defaults(f=cmd_decide)
+
+    x = s.add_parser("note", help="ruled-out, followup, question, context or pitfall (job or program)")
     x.add_argument("job"); x.add_argument("kind", choices=NOTE_KINDS); x.add_argument("text")
     x.add_argument("--source"); x.set_defaults(f=cmd_note)
 
@@ -1475,7 +2160,9 @@ def main(argv=None):
     x.set_defaults(f=cmd_run_start)
 
     x = s.add_parser("run-note", help="service (what show started), parked, or log")
-    x.add_argument("kind", choices=["service", "parked", "log"]); x.add_argument("text")
+    x.add_argument("kind", choices=["service", "parked", "log", "user"],
+                   help="user: an instruction the user gave, verbatim (ork handoff shows the last 10)")
+    x.add_argument("text")
     x.set_defaults(f=cmd_run_note)
 
     x = s.add_parser("run-show", help="the current run"); x.set_defaults(f=cmd_run_show)
@@ -1506,9 +2193,25 @@ def main(argv=None):
     x.set_defaults(f=cmd_ready)
 
     x = s.add_parser("attempt-new", help="record an attempt and make its worktree")
-    x.add_argument("job"); x.add_argument("n", type=int); x.set_defaults(f=cmd_attempt_new)
+    x.add_argument("job"); x.add_argument("n", type=int)
+    x.add_argument("--collapse", action="store_true",
+                   help="you make this small change yourself (no worker); verify caps it at limit.collapse_lines")
+    x.set_defaults(f=cmd_attempt_new)
 
-    x = s.add_parser("attempt-set", help="record the worker's thread id, or move state by hand")
+    x = s.add_parser("preflight", help="before a job's first attempt: origin moved?, identity, access, setup+suite on base")
+    x.add_argument("job"); x.add_argument("--no-run", action="store_true", help="skip running setup and the suite")
+    x.set_defaults(f=cmd_preflight)
+
+    x = s.add_parser("brief-check", help="lint a task's brief; ACCEPT must fail on the base (dispatch needs it)")
+    x.add_argument("job"); x.add_argument("n", type=int); x.set_defaults(f=cmd_brief_check)
+
+    x = s.add_parser("dispatch", help="print and record the exact text a worker starts with")
+    x.add_argument("id"); x.add_argument("--role", choices=["implement", "review"], default="implement")
+    x.add_argument("--previous-failure", help="file: the failed command and its output (implement retry)")
+    x.add_argument("--previous-blockers", help="file: the round-1 blocking findings, verbatim (review round 2)")
+    x.set_defaults(f=cmd_dispatch)
+
+    x = s.add_parser("attempt-set", help="record the worker's thread id, or move to kept, failed or discarded")
     x.add_argument("id"); x.add_argument("--thread"); x.add_argument("--state", choices=list(FLOW))
     x.add_argument("--note"); x.set_defaults(f=cmd_attempt_set)
 
@@ -1516,11 +2219,14 @@ def main(argv=None):
     x.add_argument("id"); x.add_argument("--brief"); x.add_argument("--allow-parent-change", action="store_true")
     x.set_defaults(f=cmd_verify)
 
-    x = s.add_parser("review", help="record a review round (max 2)")
-    x.add_argument("id"); x.add_argument("--round", type=int, required=True)
-    x.add_argument("--verdict", choices=["pass", "block"], required=True)
+    x = s.add_parser("review", help="record a review round (max 2); needs a review dispatch at this head")
+    x.add_argument("id"); x.add_argument("--round", type=int, help="optional; ork knows the round")
+    x.add_argument("--verdict", choices=["pass", "block"])
     x.add_argument("--blockers", type=int, default=0); x.add_argument("--followups", type=int, default=0)
     x.add_argument("--dismissed", type=int, default=0); x.add_argument("--thread")
+    x.add_argument("--dangerously-skip-review", action="store_true",
+                   help="approve with no reviewer; logged and listed in status and the closing card")
+    x.add_argument("--reason", help="why no reviewer (needed with --dangerously-skip-review)")
     x.set_defaults(f=cmd_review)
 
     x = s.add_parser("land", help="trial merge on newest base, then PR + merge or local merge")
@@ -1548,7 +2254,18 @@ def main(argv=None):
                                            " what can go (--dry-run only lists)")
     x.add_argument("--dry-run", action="store_true"); x.set_defaults(f=cmd_cleanup)
 
-    x = s.add_parser("close", help="final proof on the base, sweep, close the job")
+    x = s.add_parser("followups", help="a job's open follow-ups; --promote <job> moves them into a draft plan")
+    x.add_argument("job"); x.add_argument("--promote"); x.add_argument("--title")
+    x.set_defaults(f=cmd_followups)
+
+    x = s.add_parser("watchdog", help="is the current run stalled or past its end? (--units: a systemd timer)")
+    x.add_argument("--stale", type=int, help="minutes (default: watchdog.stale_minutes or 15)")
+    x.add_argument("--units", action="store_true"); x.set_defaults(f=cmd_watchdog)
+
+    x = s.add_parser("handoff", help="compact state for a fresh or compacted orchestrator session")
+    x.set_defaults(f=cmd_handoff)
+
+    x = s.add_parser("close", help="final proof on the base, sweep, close the job (follow-ups triaged first)")
     x.add_argument("job"); x.set_defaults(f=cmd_close)
 
     x = s.add_parser("config-set", help="set a profile value (orkestra-setup writes these)")

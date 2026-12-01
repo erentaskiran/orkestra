@@ -122,12 +122,17 @@ Before starting, orkestra runs a single preflight: it checks missing decisions, 
 
 - **Plans and history in one database.** Goal, cause, change summary, numbered decisions (with replacement history), ruled-out approaches, open questions, tasks, attempts, reviews, and an event log live in SQLite. `ork plan-show <job>` prints any plan as Markdown.
 - **Role-based model routing.** Haiku for lookups, Sonnet for scouting and standard implementation, Opus for planning, review, UI design, and hard implementation (auth, persistence, concurrency, public interfaces, cross-module changes). Failed Sonnet attempts escalate to Opus; tasks are never downgraded.
-- **Structured worker protocol (`orkestra-v3`).** Every brief carries only the relevant decisions, ruled-out paths, sourced context, and known pitfalls. Every worker report must follow a fixed schema, cite sources for every claim, and surface open questions and assumptions.
+- **Structured worker protocol (`orkestra-v4`).** Every brief carries only the relevant decisions, ruled-out paths, sourced context, and known pitfalls. Every worker report must follow a fixed schema, cite sources for every claim, and surface open questions and assumptions.
+- **Dispatches come from ork.** `ork dispatch` prints the exact text a worker starts with, from the brief stored in the database (kept under `~/.local/share/orkestra/briefs`, so a reboot loses nothing), and records it. `ork brief-check` must pass first: required fields, `EDIT` paths that exist on the newest base, decisions the task uses, and an `ACCEPT` that fails on the base.
+- **Preflight before work.** `ork preflight <job>` fetches origin, warns when the plan was written against a base that has since moved (and which commits touch the tasks' paths), checks git identity and landing access, and runs `SETUP` and the suite on the newest base. A job's first attempt needs it.
+- **Programs.** Decisions and notes that bind several jobs live once in a program (`P1`, `P2`, ...), and `--after-jobs` orders jobs, so a multi-job run needs no copying and no manual sequencing.
 - **Verification in code.** `ork verify` rejects uncommitted work, commits outside the brief's `EDIT`/`CREATE` paths, stray writes to your parent checkout, and failing acceptance or suite commands.
-- **Bounded review gate.** Every implementation task gets an independent Opus review. Only findings with concrete proof block; non-blocking items become follow-up notes. `ork review` allows at most two rounds so review and fix cannot loop indefinitely.
+- **Bounded review gate.** Every implementation task gets an independent Opus review. Only findings with concrete proof block; non-blocking items become follow-up notes. `ork review` allows at most two rounds so review and fix cannot loop indefinitely, accepts a verdict only after a review worker was dispatched for that commit, and is the only way to approve: a commit after an approval needs a new review, and skipping one takes `--dangerously-skip-review --reason`, which shows up in the status and the closing card.
+- **The orchestrator stays an orchestrator.** It edits code only in a collapsed attempt (`attempt-new --collapse`, at most `limit.collapse_lines` changed lines) or as the one fix after a review block (at most `limit.fix_lines`); `ork land` refuses an attempt no worker was dispatched for.
+- **Follow-ups do not pile up.** `ork close` refuses while a follow-up is open; `ork followups <job> --promote <draft>` moves them into a draft plan.
 - **Safe landing.** `ork land` runs a trial merge against the newest base with `SETUP` and the full test suite in a throwaway worktree first. For GitHub PRs (`pr`), it merges with `--match-head-commit` and falls back to auto-merge when required checks are pending. For Gitea PRs (`gitea`), `ork` checks commit statuses and reviews itself and merges only the verified commit without auto-merge. See [Landing](#landing).
 - **Safe cleanup.** `ork` removes only worktrees and branches it created, only after merge or confirmed discard, and never when uncommitted files or unrecorded commits exist. Discarded commit hashes are logged before removal.
-- **Crash recovery.** `ork reconcile` settles PRs that merged or closed while the session was away, resolves attempts interrupted mid-creation, and finishes pending cleanup.
+- **Crash recovery.** `ork reconcile` settles PRs that merged or closed while the session was away, resolves attempts interrupted mid-creation, and finishes pending cleanup. `ork handoff` prints the whole state (run, the user's recorded instructions, jobs, ready tasks) for a compacted or new session, and `ork watchdog`, run from a systemd user timer, notices a run that stalled or passed its end time and runs a wake command.
 
 ## Modes and commands
 
@@ -211,11 +216,11 @@ The orchestrator calls `ork.py`, and you can call it directly to inspect or mana
 
 | Area | Commands |
 |---|---|
-| Plans | `plan-new` `plan-set` `plan-move` `plans` `plan-show` `decide` `note` `note-close` |
-| Tasks | `task-add` `task-set` `ready` `uses` |
-| Attempts and checks | `attempt-new` `attempt-set` `attempt-show` `verify` `review` |
+| Plans | `plan-new` `plan-set` `plan-move` `plans` `plan-show` `decide` `note` `note-close` `program-new` `program-show` `followups` |
+| Tasks | `task-add` `task-set` `ready` `uses` `preflight` `brief-check` |
+| Attempts and checks | `attempt-new` `attempt-set` `attempt-show` `dispatch` `verify` `review` |
 | Landing and cleanup | `land` `pr` `reconcile` `clean` `close` `discard` `cleanup` `git-credential` |
-| Runs, config, and inspection | `run-start` `run-note` `run-show` `run-end` `config-set` `config-show` `status` `log` |
+| Runs, config, and inspection | `run-start` `run-note` `run-show` `run-end` `config-set` `config-show` `status` `log` `handoff` `watchdog` |
 
 **Paths and environment variables**
 
@@ -223,6 +228,7 @@ The orchestrator calls `ork.py`, and you can call it directly to inspect or mana
 |---|---|---|
 | State database | `~/.local/state/orkestra/ork.db` | `ORK_STATE` (directory) |
 | Worktrees | `~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<attempt>` | `ORK_WORKTREES` (root directory) |
+| Briefs | `~/.local/share/orkestra/briefs/<job>/T<n>.md` | `ORK_BRIEFS` (root directory) |
 | GitHub CLI binary | `gh` | `ORK_GH` |
 | Gitea credentials file | `~/.config/orkestra/gitea.env` | `ORK_GITEA_ENV` (file path) |
 | Gitea PR poll interval | `30` seconds (`ork pr --wait`) | `ORK_POLL_SECONDS` |
@@ -242,7 +248,7 @@ orkestra/
 ├── references/           read by the orchestrator and its workers
 │   ├── protocol.md       plans, model routing, brief templates, message formats
 │   ├── modes.md          cowork, plan, full send, night; preflight; short commands
-│   ├── worker-rules.md   the contract every worker reads first (orkestra-v3)
+│   ├── worker-rules.md   the contract every worker reads first (orkestra-v4)
 │   └── harnesses.md      starting, tracking and cancelling workers per harness
 ├── scripts/
 │   ├── ork.py            single-file state and git CLI (Python standard library)

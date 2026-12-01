@@ -23,21 +23,32 @@ On a switch to `full send` or `night`, before dispatching anything:
    suite, the ACCEPT and decisions of its first task). For a draft, list the forks you can see
    and ask them now; a fork you cannot settle now leaves the draft to a `plan`
    worker during the run, and its implementation waits for the user.
-3. Look ahead for blockers. For each job, walk its tasks and list every host,
+3. Run `ORK preflight <job>` for every job in the queue: it fetches origin and warns
+   when the plan was written against a base that has moved (a scout re-checks such a
+   plan before its briefs), and runs SETUP and the suite on the newest base. Then
+   `ORK brief-check` each first-wave task. Several jobs that share decisions or must
+   run in order go in one program (`ORK program-new`, `ORK plan-set <job> --program
+   <id> --after-jobs <job,...>`); ork then orders them, so you do not.
+4. Look ahead for blockers. For each job, walk its tasks and list every host,
    secret, login, service and permission it will touch. Test access now (for
    example `ssh -o BatchMode=yes -o ConnectTimeout=5 <host> true`,
    `gh auth status`, a `curl` to the service). A secret the user must give goes
    through your harness's private secret prompt (T3: `request_secret`), never
    a chat message, and now, not at 3 am.
-4. Show the authorizations (protocol.md 6.1) with their defaults. They are in
+5. Show the authorizations (protocol.md 6.1) with their defaults. They are in
    force already; the user only names what to turn off or on. Do not wait on them.
-5. Night only: the end action and what to do when the queue runs dry. Do not
+6. Night only: the end action and what to do when the queue runs dry. Do not
    ask for an end time; a night run goes until its queue is done. If the user
    names a time anyway, use it.
-6. Send it all as one kickoff card. The user answers once ("ok", or "1a 2b merge no").
+7. Send it all as one kickoff card. The user answers once ("ok", or "1a 2b merge no").
    Then `ORK run-start --mode <mode> --end-action <...> --when-dry <...>
    --authorized <defaults minus what the user turned off>` (add `--until <HH:MM>`
-   only if the user named a time), and start.
+   only if the user named a time), and start. From then on, every instruction the user
+   gives goes in `ORK run-note user '<their words>'` the same turn.
+8. Make sure the watchdog runs (once per machine): `ORK watchdog --units` prints a
+   systemd user timer; install it, and set `ORK config-set watchdog.wake '<command>'`
+   to what should happen on a stall (harnesses.md). A session that dies or stops at
+   night is then noticed within minutes instead of in the morning.
 
 If the user says "night mode" and leaves without answering, use the defaults on the
 card (push, PR and merge included), run only the jobs whose plans are complete,
@@ -76,12 +87,13 @@ later `night` or `full send` runs.
 Everything in full send, plus:
 
 - **Nothing waits for the user.** A question goes to the parked list, and the job
-  moves to its next independent task. Every complete plan in the queue runs at
+  moves to its next independent task. No gate the user did not set blocks anything:
+  a check you think is missing becomes a parked question, not a wait. Every complete plan in the queue runs at
   the same time, not one after another; plans in one repo share waves as
   `overlap.sh` allows (SKILL.md, Procedure step 4).
 - **End.** The run ends when the queue is done and nothing is running, or when
-  the user comes back and says so. If the user named an end time, check `date`
-  on every wake; at that time dispatch nothing new, cancel what cannot finish
+  the user comes back and says so. If the user named an end time, ork refuses
+  `attempt-new` after it and `ORK watchdog` reports PAST END; then dispatch nothing new, cancel what cannot finish
   within 15 minutes (`ORK attempt-set <attempt> --state kept --note 'cancelled
   at end time'`). Then close the jobs that can close (`ORK close`), write the
   brief, `ORK run-end --brief '<brief>'`, and do the end action.
@@ -107,7 +119,7 @@ meaning, not the exact words. They mean the same in every mode:
 
 - `status`: the status card.
 - `brief`: the brief since the last brief, or since the run's start.
-- `continue`: `ORK reconcile`, `ORK status`, then carry on. After a compacted or
+- `continue`: `ORK reconcile`, `ORK handoff`, then carry on. After a compacted or
   new session, rebuild state from ork, not from memory.
 - `stop <job>`: cancel that job's running workers and
   `ORK attempt-set <attempt> --state kept --note 'stopped by the user'` for each;
