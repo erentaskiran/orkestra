@@ -248,6 +248,18 @@ def task_merged(c, job, n):
                      " AND role='implement' AND head IS NOT NULL", (job, n)).fetchone() is not None
 
 
+def merge_count(c, job):
+    """(merged, total) for progress lines. A cancelled task that never merged is out of
+    scope, so it counts in neither number (close treats it the same way)."""
+    merged = total = 0
+    for t in c.execute("SELECT n, state FROM tasks WHERE job=?", (job,)).fetchall():
+        done = task_merged(c, job, t["n"])
+        if done or t["state"] != "cancelled":
+            total += 1
+            merged += done
+    return merged, total
+
+
 def gh(*args, repo=None, check=True):
     return sh([GH, *args], cwd=repo, check=check)
 
@@ -530,11 +542,10 @@ def cmd_plans(a):
     states = [a.state] if a.state else ["draft", "next", "open"]
     for j in c.execute(f"SELECT * FROM jobs WHERE state IN ({','.join('?' * len(states))}) ORDER BY state, created",
                        states):
-        tasks = c.execute("SELECT n FROM tasks WHERE job=?", (j["id"],)).fetchall()
-        merged = sum(1 for t in tasks if task_merged(c, j["id"], t["n"]))
+        merged, total = merge_count(c, j["id"])
         qs = c.execute("SELECT COUNT(*) FROM notes WHERE job=? AND kind='question' AND state='open'",
                        (j["id"],)).fetchone()[0]
-        print(f"{j['state']:6} {j['id']} | {j['title']} | {merged}/{len(tasks)} merged"
+        print(f"{j['state']:6} {j['id']} | {j['title']} | {merged}/{total} merged"
               + (f" | {qs} open questions" if qs else ""))
 
 
@@ -1363,9 +1374,8 @@ def cmd_status(a):
             groups["Waiting on you"].append(f"{job['id']} N{q['id']} {q['text']}")
         for t in ready_tasks(c, job["id"]):
             groups["Next"].append(f"{job['id']} T{t['n']} {t['title']}")
-        tasks = c.execute("SELECT * FROM tasks WHERE job=?", (job["id"],)).fetchall()
-        done = sum(1 for t in tasks if task_merged(c, job["id"], t["n"]))
-        groups["Done"].append(f"{job['id']} | {done}/{len(tasks)} tasks merged | landing {job['landing']}")
+        done, total = merge_count(c, job["id"])
+        groups["Done"].append(f"{job['id']} | {done}/{total} tasks merged | landing {job['landing']}")
     for g, lines in groups.items():
         for l in lines:
             print(f"{g}: {l}")
@@ -1534,7 +1544,8 @@ def main(argv=None):
     x.add_argument("job"); x.add_argument("--yes", action="store_true"); x.add_argument("--reason")
     x.set_defaults(f=cmd_discard)
 
-    x = s.add_parser("cleanup", help="show what can go, what is kept, what is not mine")
+    x = s.add_parser("cleanup", help="list what can go, what is kept, what is not mine, then remove"
+                                           " what can go (--dry-run only lists)")
     x.add_argument("--dry-run", action="store_true"); x.set_defaults(f=cmd_cleanup)
 
     x = s.add_parser("close", help="final proof on the base, sweep, close the job")

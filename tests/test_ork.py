@@ -746,7 +746,10 @@ class Fixes(Base):
         at = self.through_review(1)
         self.ork("land", at["attempt"])
         self.ork("close", "j", code=3)
+        self.assertIn("1/2 merged", self.ork("plans"))
         self.ork("task-set", "j", "2", "cancelled", "--note", "user dropped it")
+        self.assertIn("1/1 merged", self.ork("plans"))  # a dropped task is out of the count
+        self.assertIn("j | 1/1 tasks merged", self.ork("status"))
         self.assertIn("Closed: j", self.ork("close", "j"))
 
     def test_brief_survives_missing_file(self):
