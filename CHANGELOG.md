@@ -7,6 +7,14 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `ork plans` and `ork status` no longer count cancelled tasks in a job's
+  `merged/total`, so a job with a dropped task can reach `n/n` (as `ork close`
+  already treated it).
+- `ork cleanup --help` says that it removes what can go unless `--dry-run` is
+  given; it used to read as a listing only.
+
 ## [0.1.0] - 2026-12-01
 
 First public release.
