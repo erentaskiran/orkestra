@@ -251,7 +251,7 @@ orkestra/
 ├── orkestra-setup/       setup skill: models and providers per role
 ├── install.sh            requirement check and symlink installer
 ├── tests/                ork tests with scratch repos, a fake gh and a fake Gitea
-└── .github/              CI, release workflow, issue and PR templates
+└── .github/              CI, version bump per PR, release per merge, issue and PR templates
 ```
 
 ## Limitations
