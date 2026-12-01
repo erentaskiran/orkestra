@@ -7,6 +7,8 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
 Gaps found in the first real full-send run (six jobs, 33 PRs, about 24 hours) are now
 enforced by `ork` instead of left to prose that faded after context compaction.
 Protocol version `orkestra-v4`.
@@ -113,6 +115,7 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/erentaskiran/orkestra/releases/tag/v0.1.0
