@@ -38,17 +38,19 @@ class Base(unittest.TestCase):
         self.env = dict(os.environ, ORK_STATE=os.path.join(self.d, "state"),
                         ORK_WORKTREES=os.path.join(self.d, "wts"), ORK_GH=fake,
                         FAKE_GH_STATE=os.path.join(self.d, "gh.json"), FAKE_ORIGIN=self.origin,
-                        ORK_GITEA_ENV=os.path.join(self.d, "gitea.env"),
+                        ORK_GITEA_ENV=os.path.join(self.d, "gitea.env"), ORK_BRIEFS=os.path.join(self.d, "briefs"),
                         GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
                         GIT_COMMITTER_EMAIL="w@w")
         self.env.pop("FAKE_GH_REQUIRE_CHECKS", None)
         self.brief = os.path.join(self.d, "brief.md")
         with open(self.brief, "w") as f:
-            f.write("ROLE: implement\nEDIT: src/*\nCREATE: none\n")
+            f.write("ROLE: implement\nTASK: add a file\nEDIT: src/*\nCREATE: none\nACCEPT: see task\n")
         self.ork("plan-new", "Test job", "--id", "j")
         self.ork("plan-set", "j", "--repo", self.repo, "--landing", self.landing, "--suite", "test -f a.txt",
                  "--done", "test -f a.txt", "--done-cond", "a.txt exists")
         self.ork("plan-move", "j", "next")
+        if self.landing != "gitea":  # GiteaBase runs it once its fake server is up
+            self.ork("preflight", "j")
 
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
@@ -62,8 +64,18 @@ class Base(unittest.TestCase):
         self.ork("task-add", "j", str(n), "--title", f"task {n}", "--accept", f"test -f src/t{n}.txt",
                  "--after", after, "--brief", self.brief)
 
-    def start(self, n):
-        return json.loads(self.ork("attempt-new", "j", str(n)))
+    def start(self, n, dispatch=True):
+        if dispatch:
+            self.ork("brief-check", "j", str(n))
+        at = json.loads(self.ork("attempt-new", "j", str(n)))
+        if dispatch:
+            self.ork("dispatch", at["attempt"])
+        return at
+
+    def review(self, attempt, *args, code=0):
+        self.ork("dispatch", attempt, "--role", "review", *(
+            ["--previous-blockers", self.brief] if "2" in args[:2] else []))
+        return self.ork("review", attempt, *args, code=code)
 
     def work(self, wt, name, text="x\n"):
         with open(os.path.join(wt, *name.split("/")), "w") as f:
@@ -76,7 +88,7 @@ class Base(unittest.TestCase):
         at = self.start(n)
         self.work(at["wt"], f"src/t{n}.txt")
         self.ork("verify", at["attempt"])
-        self.ork("review", at["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(at["attempt"], "--round", "1", "--verdict", "pass")
         return at
 
     def branches(self):
@@ -105,12 +117,12 @@ class PRFlow(Base):
         at = self.start(1)
         self.work(at["wt"], "src/t1.txt")
         self.ork("verify", at["attempt"])
-        self.assertIn("BLOCKED r1", self.ork("review", at["attempt"], "--round", "1", "--verdict", "block",
+        self.assertIn("BLOCKED r1", self.review(at["attempt"], "--round", "1", "--verdict", "block",
                                               "--blockers", "1"))
         self.ork("review", at["attempt"], "--round", "2", "--verdict", "pass", code=3)  # verify first
         self.work(at["wt"], "src/t1.txt", "fixed\n")
         self.ork("verify", at["attempt"])
-        self.assertIn("Parked", self.ork("review", at["attempt"], "--round", "2", "--verdict", "block"))
+        self.assertIn("Parked", self.review(at["attempt"], "--round", "2", "--verdict", "block"))
         self.assertIn("round limit", self.ork("review", at["attempt"], "--round", "3", "--verdict", "pass",
                                                code=3))
 
@@ -157,7 +169,7 @@ class PRFlow(Base):
         self.assertIn("superseded, but its task is not merged", self.ork("clean", "--dry-run", "--job", "j"))
         self.work(second["wt"], "src/t1.txt", "second\n")
         self.ork("verify", second["attempt"])
-        self.ork("review", second["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(second["attempt"], "--round", "1", "--verdict", "pass")
         self.ork("land", second["attempt"])
         self.ork("reconcile", "j")
         self.assertFalse(os.path.exists(first["wt"]))
@@ -198,7 +210,7 @@ class PRFlow(Base):
         subprocess.run(["git", "-C", other, "commit", "-qam", "main edit"], env=self.env, check=True)
         run("git", "-C", other, "push", "-q", "origin", "main")
         self.ork("verify", a2["attempt"])
-        self.ork("review", a2["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(a2["attempt"], "--round", "1", "--verdict", "pass")
         self.assertIn("conflict", self.ork("land", a2["attempt"], code=1))
 
     def test_discard_needs_yes(self):
@@ -229,8 +241,8 @@ class PRFlow(Base):
         import importlib, ork
         importlib.reload(ork)
         c = ork.db()
-        c.execute("INSERT INTO attempts VALUES('j/T1.9','j',1,9,'implement',NULL,'/nonexistent','b',NULL,NULL,"
-                  "NULL,NULL,'planned',NULL,'x','x')")
+        c.execute("INSERT INTO attempts(id, job, n, a, role, wt, branch, state, created, updated)"
+                  " VALUES('j/T1.9','j',1,9,'implement','/nonexistent','b','planned','x','x')")
         c.commit()
         self.assertIn("planned -> failed", self.ork("reconcile", "j"))
 
@@ -247,6 +259,8 @@ class GiteaBase(Base):
         self.gitea = fake_gitea.FakeGitea(self.origin)
         self.set_origin(self.gitea.url + "/o/r.git")
         self.write_env()
+        self.ork("preflight", "j")
+        self.gitea.requests.clear()
 
     def tearDown(self):
         self.gitea.stop()
@@ -352,7 +366,7 @@ class GiteaFlow(GiteaBase):
         subprocess.run(["git", "-C", other, "commit", "-qam", "main edit"], env=self.env, check=True)
         run("git", "-C", other, "push", "-q", "origin", "main")
         self.ork("verify", a2["attempt"])
-        self.ork("review", a2["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(a2["attempt"], "--round", "1", "--verdict", "pass")
         self.assertIn("conflict", self.ork("land", a2["attempt"], code=1))
         self.assertEqual(self.state(a2["attempt"]), "failed")
         self.assertEqual(len(self.gitea.prs), 1)
@@ -491,7 +505,7 @@ class GiteaGate(GiteaBase):
         self.work(a1["wt"], "src/m.txt", "from t1\n")
         self.work(a1["wt"], "src/t1.txt")
         self.ork("verify", a1["attempt"])
-        self.ork("review", a1["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(a1["attempt"], "--round", "1", "--verdict", "pass")
         self.assertIn("none posted yet", self.ork("land", a1["attempt"], code=1))
         head = json.loads(self.ork("attempt-show", a1["attempt"]))["head"]
         other = os.path.join(self.d, "other")
@@ -726,7 +740,7 @@ class Fixes(Base):
         self.work(at["wt"], "src/t1.txt")
         subprocess.run("touch $(git rev-parse --git-dir)/built", shell=True, cwd=at["wt"], check=True)  # the worker's SETUP
         self.ork("verify", at["attempt"])
-        self.ork("review", at["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(at["attempt"], "--round", "1", "--verdict", "pass")
         self.ork("land", at["attempt"])
         self.assertIn("Closed: j", self.ork("close", "j"))
 
@@ -811,7 +825,7 @@ class Decisions(Base):
     def test_uses_lists_running_attempts(self):
         self.ork("task-add", "j", "1", "--title", "a", "--accept", "true", "--uses", "D1,D3")
         self.ork("task-add", "j", "2", "--title", "b", "--accept", "true", "--uses", "D2")
-        at = self.start(1)
+        at = self.start(1, dispatch=False)
         out = self.ork("uses", "j", "D3")
         self.assertIn(at["attempt"], out)
         self.assertNotIn("T2", out)
@@ -825,7 +839,7 @@ class LocalFlow(Base):
         a1 = self.start(1); a2 = self.start(2)
         self.work(a1["wt"], "src/t1.txt"); self.work(a2["wt"], "src/t2.txt")
         self.ork("verify", a1["attempt"])
-        self.ork("review", a1["attempt"], "--round", "1", "--verdict", "pass")
+        self.review(a1["attempt"], "--round", "1", "--verdict", "pass")
         self.ork("land", a1["attempt"])
         self.ork("verify", a2["attempt"])  # parent moved by a merge: not a worker write
 
@@ -837,6 +851,374 @@ class LocalFlow(Base):
         self.ork("clean", "--job", "j")
         self.assertEqual(self.branches(), "")
         self.assertFalse(os.path.exists(at["wt"]))
+
+
+class ReviewGate(Base):
+    def test_attempt_set_cannot_approve(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        out = self.ork("attempt-set", at["attempt"], "--state", "approved", code=3)
+        self.assertIn("only by ork review", out)
+        self.assertIn("dangerously-skip-review", out)
+
+    def test_review_needs_a_review_dispatch(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.assertIn("no review worker was dispatched",
+                      self.ork("review", at["attempt"], "--verdict", "pass", code=3))
+        self.ork("dispatch", at["attempt"], "--role", "review")
+        self.assertIn("APPROVED", self.ork("review", at["attempt"], "--verdict", "pass"))
+
+    def test_skip_review_is_logged_and_shown_at_close(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.ork("review", at["attempt"], "--dangerously-skip-review", code=2)  # needs a reason
+        self.assertIn("WITHOUT REVIEW", self.ork("review", at["attempt"], "--dangerously-skip-review",
+                                                 "--reason", "docs only, user agreed"))
+        self.assertIn("review skipped: docs only", self.ork("status"))
+        self.ork("land", at["attempt"])
+        self.assertIn("Review skipped: j/T1.1 | docs only, user agreed", self.ork("close", "j"))
+
+    def test_commit_after_approval_needs_a_new_review(self):
+        self.task(1)
+        at = self.through_review(1)
+        self.work(at["wt"], "src/t1.txt", "orkestra added docs after the review\n")
+        self.assertIn("head moved", self.ork("land", at["attempt"], code=3))
+        self.ork("verify", at["attempt"])
+        self.assertIn("no review worker was dispatched for j/T1.1 round 1",
+                      self.ork("review", at["attempt"], "--verdict", "pass", code=3))
+        self.review(at["attempt"], "--verdict", "pass")
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+
+    def test_round_two_dispatch_carries_the_fix_diff_and_blockers(self):
+        self.task(1)
+        at = self.start(1)
+        old = self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        new = self.work(at["wt"], "src/t1.txt", "fixed\n")
+        self.ork("verify", at["attempt"])
+        self.ork("dispatch", at["attempt"], "--role", "review", code=2)  # round 2 needs the blockers
+        blockers = os.path.join(self.d, "blockers.txt")
+        with open(blockers, "w") as f:
+            f.write("- critical | blocks: yes | t1 is wrong\n")
+        out = self.ork("dispatch", at["attempt"], "--role", "review", "--previous-blockers", blockers)
+        self.assertIn(f"DIFF: git diff {old} {new}", out)
+        self.assertIn("ROUND: 2", out)
+        self.assertIn("t1 is wrong", out)
+
+    def test_large_fix_after_block_is_a_new_attempt(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        self.work(at["wt"], "src/t1.txt", "".join(f"line {i}\n" for i in range(30)))
+        self.assertIn("limit.fix_lines", self.ork("verify", at["attempt"], code=1))
+
+
+class Dispatch(Base):
+    def test_attempts_from_before_the_upgrade_are_not_blocked(self):
+        self.task(1)
+        at = self.start(1, dispatch=False)
+        sys.path.insert(0, os.path.dirname(ORK))
+        os.environ.update({k: v for k, v in self.env.items() if k.startswith("ORK_")})
+        import importlib, ork
+        importlib.reload(ork)
+        c = ork.db()
+        c.execute("UPDATE attempts SET collapsed=NULL WHERE id=?", (at["attempt"],))
+        c.commit()
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.ork("review", at["attempt"], "--verdict", "pass")
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+
+    def test_dispatch_needs_a_checked_brief(self):
+        self.task(1)
+        at = json.loads(self.ork("attempt-new", "j", "1"))
+        self.assertIn("brief-check", self.ork("dispatch", at["attempt"], code=3))
+        self.ork("brief-check", "j", "1")
+        out = self.ork("dispatch", at["attempt"])
+        self.assertIn("worker-rules.md completely before anything else", out)
+        self.assertIn("No Co-Authored-By line", out)
+        path = os.path.join(self.d, "briefs", "j", "T1.md")
+        self.assertIn(f"Then read {path} completely", out)
+        self.assertTrue(os.path.exists(path))
+        self.assertIn(f"REPO: {at['wt']}", out)
+        # the brief changes: the old check no longer counts
+        with open(self.brief, "a") as f:
+            f.write("PITFALLS:\n- new\n")
+        self.task(1)
+        self.assertIn("brief-check", self.ork("dispatch", at["attempt"], code=3))
+
+    def test_brief_survives_lost_tmp(self):
+        self.task(1)
+        os.remove(self.brief)
+        at = self.start(1)
+        with open(os.path.join(self.d, "briefs", "j", "T1.md")) as f:
+            self.assertIn("TASK: add a file", f.read())
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+
+    def test_land_needs_a_worker_dispatch(self):
+        self.task(1)
+        at = self.start(1, dispatch=False)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "pass")
+        self.assertIn("no worker was dispatched", self.ork("land", at["attempt"], code=3))
+
+    def test_collapsed_attempt_lands_but_is_capped(self):
+        self.task(1)
+        self.task(2)
+        at = json.loads(self.ork("attempt-new", "j", "1", "--collapse"))
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "pass")
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+        big = json.loads(self.ork("attempt-new", "j", "2", "--collapse"))
+        self.work(big["wt"], "src/t2.txt", "".join(f"line {i}\n" for i in range(60)))
+        self.assertIn("this is worker work", self.ork("verify", big["attempt"], code=1))
+
+
+class BriefCheck(Base):
+    def add(self, brief, accept="test -f src/t1.txt", uses=""):
+        path = os.path.join(self.d, "b.md")
+        with open(path, "w") as f:
+            f.write(brief)
+        self.ork("task-add", "j", "1", "--title", "t", "--accept", accept, "--brief", path, "--uses", uses)
+
+    def test_accept_that_passes_on_base_proves_nothing(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: none\nACCEPT: x\n", accept="test -f a.txt")
+        self.assertIn("ACCEPT passes on the base", self.ork("brief-check", "j", "1", code=1))
+
+    def test_fields_paths_decisions_and_attribution(self):
+        self.ork("decide", "j", "keep it small")
+        self.add("ROLE: implement\nEDIT: src/gone.txt\nCREATE: a.txt\nACCEPT: x\nEnd commits with Co-Authored-By: x\n",
+                 uses="D1,D7")
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("no TASK: line", out)
+        self.assertIn("EDIT src/gone.txt does not exist", out)
+        self.assertIn("--uses D7: no such decision", out)
+        self.assertIn("attribution line", out)
+        self.assertIn("CREATE a.txt already exists", out)
+        self.assertIn("does not carry it", out)
+
+    def test_test_file_beside_edit_is_a_warning(self):
+        with open(os.path.join(self.repo, "src", "m_test.txt"), "w") as f:
+            f.write("t\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "test file")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: src/m_test.txt sits beside EDIT src/m.txt", out)
+        self.assertIn("BRIEF OK", out)
+
+
+class Preflight(Base):
+    def test_first_attempt_needs_preflight(self):
+        self.ork("plan-new", "Other", "--id", "k")
+        self.ork("plan-set", "k", "--repo", self.repo, "--landing", "pr", "--suite", "true", "--done-cond", "x")
+        self.ork("plan-move", "k", "next")
+        self.ork("task-add", "k", "1", "--title", "t", "--accept", "false")
+        self.assertIn("ork preflight k", self.ork("attempt-new", "k", "1", code=3))
+        self.ork("preflight", "k")
+        self.ork("attempt-new", "k", "1")
+
+    def test_stale_local_base_and_moved_paths(self):
+        self.task(1)
+        other = os.path.join(self.d, "other")
+        run("git", "clone", "-q", self.origin, other)
+        run("git", "-C", other, "config", "user.name", "o"); run("git", "-C", other, "config", "user.email", "o@o")
+        with open(os.path.join(other, "src", "m.txt"), "w") as f:
+            f.write("someone else\n")
+        run("git", "-C", other, "commit", "-qam", "teammate changed m"); run("git", "-C", other, "push", "-q")
+        out = self.ork("preflight", "j")
+        self.assertIn("local main is 1 commits behind origin/main", out)
+        self.assertIn("touch task paths", out)
+        self.assertIn("teammate changed m", out)
+
+    def test_red_suite_on_base_fails_and_none_setup_is_no_setup(self):
+        self.ork("plan-set", "j", "--suite", "test -f nope.txt", "--setup", "none")
+        out = self.ork("preflight", "j", code=1)
+        self.assertIn("the suite fails on the base", out)
+        self.assertNotIn("SETUP failed", out)
+
+
+class Programs(Base):
+    def test_program_decisions_bind_jobs_and_order_them(self):
+        self.ork("program-new", "tm", "--title", "translator milestones")
+        self.assertIn("P1", self.ork("decide", "tm", "100% coverage", "--by", "user"))
+        self.assertIn("already recorded", self.ork("decide", "tm", "100% coverage"))
+        self.ork("note", "tm", "pitfall", "Cargo.lock is stale")
+        self.ork("plan-new", "Second", "--id", "k")
+        self.ork("plan-set", "j", "--program", "tm")
+        self.ork("plan-set", "k", "--program", "tm", "--after-jobs", "j", "--repo", self.repo, "--landing", "pr",
+                 "--suite", "true", "--done-cond", "x")
+        self.ork("plan-move", "k", "next")
+        self.ork("preflight", "k")
+        self.ork("task-add", "k", "1", "--title", "k1", "--accept", "false", "--uses", "P1")
+        show = self.ork("plan-show", "k")
+        self.assertIn("P1 100% coverage", show)
+        self.assertIn("pitfall: Cargo.lock is stale", show)
+        self.assertNotIn("k T1", self.ork("ready"))
+        self.assertIn("comes after j", self.ork("attempt-new", "k", "1", code=3))
+        self.assertIn("k waits for j", self.ork("status"))
+        self.assertIn("k T1", self.ork("uses", "tm", "P1"))
+        self.assertIn("- k | next", self.ork("program-show", "tm"))
+        self.task(1)
+        self.ork("land", self.through_review(1)["attempt"])
+        self.ork("close", "j")
+        self.assertIn("k T1", self.ork("ready"))
+
+
+class Followups(Base):
+    def test_close_needs_triaged_followups(self):
+        self.task(1)
+        self.ork("land", self.through_review(1)["attempt"])
+        self.ork("note", "j", "followup", "extract the helper", "--source", "src/m.txt:1")
+        self.ork("note", "j", "followup", "rename x")
+        out = self.ork("close", "j", code=3)
+        self.assertIn("2 open follow-ups", out)
+        self.assertIn("extract the helper", out)
+        self.assertIn("2 follow-ups moved to draft j-next", self.ork("followups", "j", "--promote", "j-next"))
+        self.assertIn("extract the helper", self.ork("plan-show", "j-next"))
+        self.assertIn("Closed: j", self.ork("close", "j"))
+        self.assertIn("T1 task 1 | sonnet | after: none | merged", self.ork("plan-show", "j"))
+
+
+class Watch(Base):
+    @staticmethod
+    def read(path):
+        with open(path) as f:
+            return f.read()
+
+    def later(self, minutes, *a, code=0):
+        import time as _t
+        stamp = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(_t.time() + minutes * 60))
+        p = subprocess.run([sys.executable, ORK, *a], env=dict(self.env, ORK_NOW=stamp), capture_output=True, text=True)
+        self.assertEqual(p.returncode, code, f"{p.stdout}\n{p.stderr}")
+        return p.stdout + p.stderr
+
+    def test_no_run_is_quiet(self):
+        self.assertIn("no active run", self.ork("watchdog"))
+
+    def test_stall_wakes_once(self):
+        self.ork("run-start", "--mode", "night")
+        self.task(1)
+        mark = os.path.join(self.d, "woke")
+        self.ork("config-set", "watchdog.wake", f"echo \"$ORK_WATCHDOG_REASON\" >> {mark}")
+        self.assertIn("STALLED", self.later(30, "watchdog", code=1))
+        self.assertIn("STALLED", self.read(mark))
+        self.later(31, "watchdog", code=1)  # within the stale period: no second wake
+        self.assertEqual(self.read(mark).count("STALLED"), 1)
+        self.ork("watchdog")  # now: fresh events, not stalled
+
+    def test_end_time_stops_new_attempts(self):
+        import time as _t
+        until = _t.strftime("%H:%M", _t.localtime(_t.time() + 60))
+        self.ork("run-start", "--mode", "night", "--until", until)
+        self.task(1)
+        self.assertIn("PAST END", self.later(120, "watchdog", code=1))
+        self.assertIn("run ended at", self.later(120, "attempt-new", "j", "1", code=3))
+
+    def test_units(self):
+        out = self.ork("watchdog", "--units")
+        self.assertIn("OnUnitActiveSec=5min", out)
+        self.assertIn("watchdog", out)
+
+    def test_handoff(self):
+        self.ork("run-start", "--mode", "full send", "--authorized", "commit,push")
+        self.ork("run-note", "user", "ignore the review bot, look at CI")
+        self.ork("decide", "j", "corpus without SIMD", "--by", "orkestra (full send)")
+        self.task(1)
+        out = self.ork("handoff")
+        self.assertIn("full send", out)
+        self.assertIn("ignore the review bot, look at CI", out)
+        self.assertIn("decided for the user: D1 corpus without SIMD", out)
+        self.assertIn("ready: T1 task 1", out)
+        self.assertIn("ork dispatch", out)
+
+
+class ReviewFixes(Base):
+    def test_fix_cap_survives_a_second_verify(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        self.work(at["wt"], "src/t1.txt", "fixed\n")
+        self.ork("verify", at["attempt"])
+        self.work(at["wt"], "src/t1.txt", "".join(f"line {i}\n" for i in range(200)))
+        self.assertIn("limit.fix_lines", self.ork("verify", at["attempt"], code=1))
+
+    def test_newest_brief_check_counts(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        with open(os.path.join(self.repo, "src", "t1.txt"), "w") as f:
+            f.write("already there\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "t1 lands elsewhere")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+        self.ork("brief-check", "j", "1", code=1)
+        at = json.loads(self.ork("attempt-new", "j", "1"))
+        self.assertIn("brief-check", self.ork("dispatch", at["attempt"], code=3))
+
+    def test_preflight_no_run_does_not_unlock(self):
+        self.ork("plan-new", "Other", "--id", "k")
+        self.ork("plan-set", "k", "--repo", self.repo, "--landing", "pr", "--suite", "true", "--done-cond", "x")
+        self.ork("plan-move", "k", "next")
+        self.ork("task-add", "k", "1", "--title", "t", "--accept", "false")
+        self.assertIn("does not unlock", self.ork("preflight", "k", "--no-run"))
+        self.ork("attempt-new", "k", "1", code=3)
+
+    def test_replace_with_the_wrong_prefix(self):
+        self.ork("decide", "j", "one")
+        self.ork("decide", "j", "two", "--replace", "P1", code=2)
+        self.assertIn("D1", self.ork("decide", "j", "two", "--replace", "D1"))
+
+    def test_skip_resets_the_round_count(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
+        self.work(at["wt"], "src/t1.txt", "fix\n")
+        self.ork("verify", at["attempt"])
+        self.ork("review", at["attempt"], "--dangerously-skip-review", "--reason", "user said so")
+        self.work(at["wt"], "src/t1.txt", "fix 2\n")
+        self.ork("verify", at["attempt"])
+        self.assertIn("ROUND: 1", self.ork("dispatch", at["attempt"], "--role", "review"))
+
+
+class WatchFixes(Base):
+    def later(self, minutes, *a, code=0, timeout=20):
+        import time as _t
+        stamp = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(_t.time() + minutes * 60))
+        p = subprocess.run([sys.executable, ORK, *a], env=dict(self.env, ORK_NOW=stamp), capture_output=True,
+                           text=True, timeout=timeout)
+        self.assertEqual(p.returncode, code, f"{p.stdout}\n{p.stderr}")
+        return p.stdout + p.stderr
+
+    def test_wake_command_may_call_ork(self):
+        self.ork("run-start", "--mode", "night")
+        self.ork("config-set", "watchdog.wake", f"{sys.executable} {ORK} run-note log woke")
+        self.later(30, "watchdog", code=1)
+        self.assertIn("log: woke", self.ork("run-show"))
+
+    def test_past_end_alone_is_flagged(self):
+        import time as _t
+        until = _t.strftime("%H:%M", _t.localtime(_t.time() + 60))
+        self.ork("run-start", "--mode", "night", "--until", until)
+        self.ork("note", "j", "context", "fresh event")
+        out = self.later(3, "watchdog", code=1)
+        self.assertIn("PAST END", out)
+        self.assertNotIn("no ork event", out)
 
 
 if __name__ == "__main__":

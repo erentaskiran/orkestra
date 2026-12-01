@@ -88,6 +88,8 @@ class FakeGitea:
             return 200, {"version": "1.27.0"}
         if auth != f"token {TOKEN}":
             return 401, {"message": "token is required"}
+        if method == "GET" and path == self.prefix:
+            return 200, {"full_name": self.prefix.split("/repos/", 1)[-1], "permissions": {"push": True}}
         if method == "POST" and path == self.prefix + "/pulls":
             n = len(self.prs) + 1
             self.prs[n] = {"base": body["base"], "head": body["head"], "title": body["title"],

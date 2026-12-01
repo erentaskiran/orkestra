@@ -1,4 +1,4 @@
-# WORKER RULES (orkestra-v3)
+# WORKER RULES (orkestra-v4)
 
 These rules are binding. Read all of them before you do anything else.
 
@@ -42,7 +42,7 @@ Your final message is the report. Nothing before its first line. Nothing after i
 Every report starts with these three lines:
 
 ```
-RULES: orkestra-v3
+RULES: orkestra-v4
 ROLE: <lookup | scout | plan | implement | design | review>
 STATUS: <DONE | PARTIAL | BLOCKED>
 ```

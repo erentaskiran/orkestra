@@ -25,7 +25,7 @@ CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and `python3 -I 
 |---|---|---|
 | Enforced state, git, PR, or cleanup rules | `ork.py`, `tests/test_ork.py` | Add a test covering both pass and refusal or failure paths |
 | Orchestrator workflow, modes, or templates | `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `ork.py` |
-| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v3` together in `protocol.md`, `worker-rules.md`, and `SKILL.md` |
+| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `scripts/ork.py` |
 | Agent harness support | `harnesses.md` | State explicitly whether the harness was tested end to end |
 | Installer or shell helpers | `install.sh`, `snap.sh`, `overlap.sh` | Check syntax with `bash -n` |
 

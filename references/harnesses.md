@@ -60,6 +60,21 @@ If a harness cannot choose a model, tell the user and use what the harness provi
 
 If you test orkestra on another harness, pull requests updating this file are welcome (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
+## Waking a stalled run
+
+`ork watchdog` (run by the systemd user timer that `ork watchdog --units` prints)
+exits 1 when a run has had no ork event for `watchdog.stale_minutes` (default 15)
+or is past its end time. On a stall it runs the profile's `watchdog.wake` command
+once per stale period, with the reason in `ORK_WATCHDOG_REASON`. What that command
+can do depends on the harness:
+
+- Any desktop: `notify-send orkestra "$ORK_WATCHDOG_REASON"` tells the user.
+- A phone: a `curl` to a push service you already use (ntfy and similar).
+- Claude Code CLI sessions: `claude --resume <session id> -p 'continue'` runs one
+  more turn of that session headless. Not tested here.
+- T3 Code: not tested; a scheduled task in the orchestrator's thread is the closest
+  equivalent. Tell the user which one you set up.
+
 ## Fallback: no background workers
 
 If your harness has no background-worker support, orkestra still works sequentially: run each task yourself inside its `ork attempt-new` worktree, one at a time, and keep `ork verify`, review, `ork land`, and `ork clean` unchanged.

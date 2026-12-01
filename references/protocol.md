@@ -1,15 +1,16 @@
-# orkestra protocol (orkestra-v3)
+# orkestra protocol (orkestra-v4)
 
 The fixed contract between orkestra, its workers and the plans. Orkestra
 fills these templates; it never invents a new format in a session. A change to
-this file is a new protocol version: bump `orkestra-v3` here, in
+this file is a new protocol version: bump `orkestra-v4` here, in
 `worker-rules.md` and in `SKILL.md` together.
 
 Three layers, each with one owner:
 
 - **Plan** (the job the user talks about): in ork. Written by orkestra through `ORK`
   commands; read by the user (`ORK plan-show`) and orkestra.
-- **Brief** (one task's contract): `<brief dir>/task-<n>.md`, or inline for
+- **Brief** (one task's contract): stored by `ORK task-add --brief` in ork and
+  written to `~/.local/share/orkestra/briefs/<job>/T<n>.md`, or inline for
   read-only roles. Written by orkestra; read by one worker, its reviewer, its retry.
 - **Report** (one worker's answer): the worker's final message.
 
@@ -35,6 +36,12 @@ that write them:
   '<text>' --source '<path:line | command | URL | user>'`. A question stays open
   until `ORK note-close <job> N<id> --reason '<answer>'`; its answer usually becomes
   a decision.
+- Programs: decisions and notes that bind several jobs live once in a program
+  (`ORK program-new <id> --title '...'`; `ORK decide <id> '...'` numbers them P1,
+  P2, ...; `ORK note <id> pitfall '...'`). `ORK plan-set <job> --program <id>` puts a
+  job in it, `--after-jobs <job,...>` makes its tasks wait until those jobs are
+  closed. `ORK plan-show <job>` prints the program's decisions above the job's, and
+  `--uses P1,D3` works across both. Never copy a decision into several jobs.
 - Tasks: `ORK task-add` with `--after` (tasks whose merge it needs) and `--uses`
   (decisions its brief carries). Workers, reviews and every state change are
   recorded by ork itself.
@@ -88,6 +95,14 @@ another provider or harness they have set up. Once they say yes, use that for th
 session.
 
 ## 3. Briefs
+
+`ORK dispatch <attempt>` (implement) and `ORK dispatch <attempt> --role review`
+print every implement and review dispatch from the database, and record it with the
+brief's hash. Start the worker with exactly what they print: ork refuses a review
+verdict without a recorded review dispatch at that head, refuses to land an attempt
+with no implement dispatch (unless it is a collapsed one), and refuses to dispatch a
+brief that has not passed `ORK brief-check`. The templates below are what ork prints
+and what you write the brief file from; lookup, scout and plan dispatches stay inline.
 
 Every dispatch starts with the RULES LINE:
 
@@ -196,8 +211,8 @@ STOP IF: <conditions that mean BLOCKED>
 ```
 
 Every path is relative to REPO. EDIT and CREATE each stay on one line, comma
-separated; `overlap.sh` and `ORK verify` read them. Write the brief once to
-`<brief dir>/task-<n>.md` and pass it to `ORK task-add --brief`; implementer,
+separated; `overlap.sh` and `ORK verify` read them. Write the brief once to any
+file and pass it to `ORK task-add --brief`; ork keeps the text, and implementer,
 reviewer and retry read the same file. The brief names no checkout and no commit
 mode, and holds no absolute path of the repository.
 
@@ -213,7 +228,8 @@ ROUND: 1
 ```
 
 Round 2 (the only re-review; SKILL.md, Review gate) sets `ROUND: 2`, sets DIFF
-to the fix only (`git diff <old head> <new head>`), and adds:
+to the fix only (`git diff <old head> <new head>`), and adds (ork prints it from
+`--previous-blockers <file>`):
 
 ```
 PREVIOUS BLOCKERS (check each: fixed | not fixed, with proof):
@@ -226,6 +242,8 @@ whether the cause is proven, the change is the smallest, and the proof would fai
 today.
 
 ### retry
+
+`ORK dispatch <new attempt> --previous-failure <file>` prints it:
 
 ```
 <the dispatch of the first attempt, every line>
@@ -361,6 +379,7 @@ Proof: <base branch> at <sha> | suite and done check passed
 PRs merged: #<n>, #<n>
 Cleaned: <n> attempts
 Kept for you: <attempt> | <why> | answer "discard <job>" or "continue"
+Review skipped: <attempt> | <the reason the user gave>
 Follow-ups: <n>, offered as draft <job id> | none
 ```
 
@@ -379,8 +398,9 @@ means:
   `Kept for you` until the user decides. Before anything unmerged goes, its head is
   written to the log; GitHub keeps a PR's commits under `refs/pull/<n>/head`.
 - **After each merge:** `ORK clean <attempt>`.
-- **Closing:** `ORK close <job>` refuses until every task is merged (or cancelled)
-  and nothing is live, then runs the suite and the done check on the newest base,
+- **Closing:** `ORK close <job>` refuses until every task is merged (or cancelled),
+  nothing is live and every follow-up is triaged (`ORK followups <job> --promote
+  <draft>` or `ORK note-close`), then runs the suite and the done check on the newest base,
   sweeps, and marks the job done. A task that failed twice is not final: ask the user
   (a) you take it over, b) drop the task, c) drop the job).
 - **Discarding:** `ORK discard <job>` lists and refuses; with `--yes --reason`

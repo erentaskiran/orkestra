@@ -95,7 +95,7 @@ The other keys take fixed shapes:
 Start one worker with the `model.lookup` value and this task:
 `Read <orkestra skill dir>/references/worker-rules.md, then answer as ROLE: lookup: which
 Python version is installed? QUESTIONS: 1. python3 --version`. Accept it only if
-the report starts with `RULES: orkestra-v3`. If it fails, show the error, fix
+the report starts with `RULES: orkestra-v4`. If it fails, show the error, fix
 the value with the user, and try once more.
 
 ## 6. Finish
