@@ -91,14 +91,17 @@ def step_launch(c, loop, cfg, kind, retry):
 
 def step_due(c, loop):
     """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
-    failed step; the next step the last round waits for (units.round_step); start while the loop is in phase
-    start; verify while it is in phase verify with an attempt."""
+    failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
+    after it (a step that parked the loop is not re-run by a resume); start while the loop is in phase start;
+    verify while it is in phase verify with an attempt."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
         return last["role"], last
     rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()
-    kind = rnd and units.round_step(c, loop, rnd)
+    held = rnd and (last["id"] == rnd["id"]
+                    or (units.loop_json(units.loop_read(last["dir"], "out.json") or "") or {}).get("event") == "pass")
+    kind = held and units.round_step(c, loop, rnd)
     if kind:
         return kind, None
     if loop["phase"] == "start":

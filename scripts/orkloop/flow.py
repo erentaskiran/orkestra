@@ -353,7 +353,8 @@ def last_verify(c, lid):
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
     the last verify report's visible results, its diff and changed files, the last proofs step's contract
-    command output, and the disputes of the last green round with the findings they name."""
+    command output, and for the judge the disputes of the last green round with the findings they name, or,
+    when the last round was a review (the judge-due path of design §3), every open blocker."""
     lid = loop["id"]
     rows = c.execute("SELECT section, text FROM dossier WHERE loop=? ORDER BY id", (lid,)).fetchall()
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
@@ -368,10 +369,14 @@ def prompt_inputs(c, loop):
                            "files": v["files"]}
             out["changed_files"] = {"files": v["files"],
                                     "output": proofs and units.loop_read(proofs["dir"], OUTPUT_FILE) or ""}
-    g = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='green' AND outcome='ok' ORDER BY seq DESC"
-                  " LIMIT 1", (lid,)).fetchone()
+    last = c.execute("SELECT role, dir FROM loop_units WHERE loop=? AND role IN ('green', 'review') AND outcome='ok'"
+                     " ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
     blockers = {f.get("id"): f for f in loop["open_blockers"] or ()}
-    out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
-                       "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
-                      for d in (_structured(g).get("disputes") or () if g else ()) if d["finding_id"] in blockers]
+    if last and last["role"] == "green":
+        out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
+                           "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
+                          for d in _structured(last).get("disputes") or () if d["finding_id"] in blockers]
+    else:
+        out["dispute"] = [{"finding": render_findings([f]), "dispute": "none: blocked rounds reached loop.max_rounds",
+                           "evidence": "(none)"} for f in blockers.values()]
     return out

@@ -247,6 +247,7 @@ class Review(Flow):
         models = [c["argv"][c["argv"].index("--model") + 1] for c in self.calls("claude") if c["role"] == "green"]
         self.assertEqual(models, ["sonnet", "sonnet", "opus"])
         self.assertEqual(self.roles()[-2:], ["judge", "collect"])
+        self.assertIn('FINDING: - {"id": "F1"', self.prompts("judge")[0])
         self.assertEqual(self.loop_row()[:3], ("judge", "parked", "max-rounds"))
         self.assertEqual(self.sql("SELECT blocked_rounds, judged_at_max FROM loops"), [(3, 1)])
         [n] = self.notifies()
@@ -313,6 +314,17 @@ class Limits(Flow):
         self.assertEqual(self.loop_row()[:3], ("green", "parked", "failed-twice"))
         self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice",)])
         self.assertEqual(self.notifies()[0]["reason"], "failed-twice")
+
+
+class Resume(Flow):
+    def test_resume_after_a_step_park_starts_a_round(self):  # a parking step is not re-run
+        self.started()
+        self.scenario("green", [dict(green(1), write={"src/x.py": "TOKEN = 'tok-123'\n"}), {"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "secret-in-diff"))
+        self.ork("loop", "resume", "L1")
+        self.tick()
+        self.assertEqual(self.units()[-2:], [(5, "step", "commit", "ok"), (6, "round", "green", None)])
 
 
 class Questions(Flow):
