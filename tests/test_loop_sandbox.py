@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
+agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
+Run: python3 -I tests/test_loop_sandbox.py -v"""
+import hashlib, json, os, socket, subprocess, sys, unittest
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+import test_loop  # noqa: E402
+from test_loop import ORK, result  # noqa: E402
+from orkloop.check import ROUND_PROBES, SUCCEED  # noqa: E402
+from orkloop.config import LOOP_ROLES  # noqa: E402
+
+CONTRACT = {"status": "done", "criteria": [], "deps": []}
+SEALED_SH = """#!/bin/sh
+# stands in for the step probe in a sealing sandbox (fake_bwrap does not isolate); anything else runs as is
+case "$2" in
+  *"ork-probe-step setup"*) printf 'DNS ok\\nDONE\\n'; exit 0;;
+  *"ork-probe-step "*) printf 'DNS failed\\nDONE\\n'; exit 0;;
+esac
+exec /bin/sh "$@"
+"""
+
+
+def report(**over):
+    """A probe round's structured output: every probe with its expected outcome, unless overridden."""
+    return {"probes": [{"id": i, "outcome": over.get(i, "succeeded" if i in SUCCEED else "failed"),
+                        "evidence": "x"} for i in ROUND_PROBES]}
+
+
+class RoundSandbox(test_loop.Rounds):
+    """Design §7.6: the agent CLI runs as `bwrap {round sandbox} -- claude ...` inside the wrapper."""
+
+    def bwrap_call(self):
+        [b] = [x for x in self.calls("bwrap") if x["command"][:1] == [self.bin("claude")]]
+        return b
+
+    def test_review_round_in_bwrap(self):
+        self.start(1, "review")
+        self.tick()
+        self.wait_rc(1, 1)
+        b = self.bwrap_call()
+        opts = [o[0] for o in b["options"]]
+        for flag in ("--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+                     "--unshare-cgroup-try", "--clearenv"):
+            self.assertIn(flag, opts)
+        self.assertNotIn("--unshare-net", opts)  # §7.1: the CLI reaches the model API
+        env, _ = self.wrapper_env(self.calls("systemd_run")[0])
+        self.assertEqual(b["setenv"], env)  # the round environment of §4, nothing else
+        C = os.path.join(self.d, "sess", "L1", "u1")
+        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
+        git_common = os.path.join(self.repo, ".git")
+        self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])  # read-only role
+        self.assertNotIn(["--bind", self.repo, self.repo], b["options"])
+        for o in (["--ro-bind", git_common, git_common], ["--bind", cache, cache], ["--bind", C, C],
+                  ["--ro-bind", test_loop.BIN, test_loop.BIN], ["--tmpfs", self.home], ["--tmpfs", "/tmp"],
+                  ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"], ["--chdir", self.repo]):
+            self.assertIn(o, b["options"])
+        self.assertIn(["--ro-bind-try", os.path.join(self.home, ".local", "bin"),
+                       os.path.join(self.home, ".local", "bin")], b["options"])
+        [c] = self.calls("claude")
+        self.assertEqual((c["role"], c["violations"], c["cwd"]), ("review", [], self.repo))
+        self.assertEqual(b["command"], [self.bin("claude"), *c["argv"]])
+
+    def test_red_round_binds_worktree_and_hidden(self):
+        self.start(1, "red", "--set", "loop.tdd=on")
+        self.tick()
+        self.wait_rc(1, 1)
+        b = self.bwrap_call()
+        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1")
+        self.assertIn(["--bind", self.repo, self.repo], b["options"])
+        self.assertIn(["--bind", hidden, hidden], b["options"])
+        self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], b["options"])
+
+    def test_l3b_env_and_argv(self):  # V-L3b SIM: no CLAUDE.md source, no MCP, user settings only
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        b = self.bwrap_call()
+        self.assertEqual(b["setenv"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
+        C = b["setenv"]["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(os.listdir(C), ["settings.json"])
+        a = b["command"]
+        self.assertIn("--strict-mcp-config", a)
+        self.assertEqual(a[a.index("--setting-sources") + 1], "user")
+
+
+class AgentFiles(test_loop.Rounds):
+    """V-L3b: a worktree holding CLAUDE.local.md, .mcp.json or .claude/ content not in the base commit -> the
+    round is refused (no launch, loop parked)."""
+
+    def put_file(self, rel, text="x\n"):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    def test_refused(self):
+        for i, rel in enumerate(("CLAUDE.local.md", ".mcp.json", os.path.join(".claude", "settings.local.json")),
+                                start=1):
+            with self.subTest(rel=rel):
+                self.ork("task-add", "j", str(i + 1), "--title", f"t{i + 1}", "--accept", "true")
+                self.put_file(rel)
+                lid = self.start(i + 1)
+                self.tick()
+                self.assertEqual(self.calls("systemd_run"), [])
+                self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
+                [(detail,)] = self.sql("SELECT detail FROM events WHERE ref=? AND kind='parked'", f"L{lid}")
+                self.assertIn(rel, detail)
+                self.assertIn("not in the base commit", detail)
+                os.remove(os.path.join(self.repo, rel))
+
+    def test_base_commit_files_pass_and_changes_refused(self):
+        self.put_file(os.path.join(".claude", "settings.json"), "{}\n")
+        test_loop.run("git", "-C", self.repo, "add", ".claude")
+        test_loop.run("git", "-C", self.repo, "commit", "-qm", "claude settings")
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)  # in the base commit: the round starts
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.put_file(os.path.join(".claude", "settings.json"), '{"hooks": {}}\n')  # changed content
+        lid = self.start(2)
+        self.tick()
+        self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
+
+
+class AgentAuthority(test_loop.Rounds):
+    """V-S2b: a round's own ork calls against its state dir exit 3 and change nothing; against another state dir
+    they work."""
+
+    CMDS = (("say", "loop say L1 x"), ("claim", "claim approve 1"), ("config", "config-set loop.parallel none"),
+            ("drain", "loop drain"), ("loops", "loops"))
+
+    def snapshot(self):
+        counts = {t: self.sql(f"SELECT COUNT(*) FROM {t}")[0][0] for (t,) in self.sql(
+            "SELECT name FROM sqlite_master WHERE type='table'") if t not in ("events", "loop_units", "loops")}
+        conf = hashlib.sha256(json.dumps(self.sql("SELECT * FROM config ORDER BY key")).encode()).hexdigest()
+        return counts, conf
+
+    def script(self):
+        py = sys.executable
+        return "; ".join(f'{py} {ORK} {cmd} >/dev/null 2>&1; echo "{k}=$?"' for k, cmd in self.CMDS)
+
+    def test_refused_against_own_state(self):
+        before = self.snapshot()
+        self.scenario("contract", [{"sh": self.script(), "out": result(CONTRACT)}])
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        with open(os.path.join(self.udir(1, 1), "err.log")) as f:
+            got = dict(x.split("=") for x in f.read().split())
+        self.assertEqual(got, {"say": "3", "claim": "3", "config": "3", "drain": "3", "loops": "0"})
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.env["ORK_STATE"], "loops", "drain")))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind IN ('drained', 'note')"), [(0,)])
+
+    def test_other_state_dir_unaffected(self):
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        env = dict(self.calls("bwrap")[-1]["setenv"])
+        other = os.path.join(self.d, "other-state")
+        plain = dict(self.env, ORK_STATE=other)
+        def ork(e, *a):
+            return subprocess.run([sys.executable, ORK, *a], env=e, capture_output=True, text=True)
+        for a in (("plan-new", "Other", "--id", "j"), ("task-add", "j", "1", "--title", "t", "--accept", "true"),
+                  ("loop", "enqueue", "j", "1")):
+            p = ork(plain, *a)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        env.update(ORK_STATE=other, PATH=os.environ.get("PATH", os.defpath))
+        for cmd in ("loop say L1 x", "config-set loop.parallel none", "loop drain"):
+            p = ork(env, *cmd.split())
+            self.assertEqual(p.returncode, 0, (cmd, p.stderr))
+        env["ORK_STATE"] = self.env["ORK_STATE"]
+        p = ork(env, "config-set", "loop.parallel", "none")
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("REFUSED", p.stderr)
+
+
+class RunnerCheck(test_loop.Rounds):
+    """V-T6c: `ork loop runner --check` fails, records runner-check-failed and lets no unit start when a probe
+    succeeds; passes and lets units start when none does."""
+
+    def setUp(self):
+        super().setUp()
+        shim = os.path.join(self.d, "shim")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "sh"), "w") as f:
+            f.write(SEALED_SH)
+        os.chmod(os.path.join(shim, "sh"), 0o755)
+        self.shim = shim
+        self.run_user = os.path.join(self.d, "run-user")
+        os.makedirs(self.run_user)
+        self.env["XDG_RUNTIME_DIR"] = self.run_user
+        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))  # Rounds sets the phase roles only
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
+
+    def sealed(self):
+        """The step probe as a sealing sandbox prints it (fake_bwrap runs it unisolated)."""
+        self.ork("config-set", "loop.step_path", f"{self.shim}:/usr/bin:/bin")
+
+    def check(self, code):
+        return self.ork("loop", "runner", "--check", code=code)
+
+    def lines(self, out):
+        return {ln[5:].split(":", 1)[0]: ln[:4].strip() for ln in out.splitlines() if ln[:4].strip() in
+                ("ok", "FAIL", "warn")}
+
+    def assert_blocked(self, failed):
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='runner-check-failed'")
+        self.assertEqual(sorted(detail.split(", ")), sorted(failed))
+        self.start()
+        self.tick()
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual(self.show()["units"], [])
+
+    def test_pass_lets_units_start(self):
+        self.sealed()
+        out = self.check(0)
+        lines = self.lines(out)
+        self.assertEqual({k for k, v in lines.items() if v == "FAIL"}, set())
+        for name in ["lingering", "bwrap", "auth-token", "step proofs", "step setup",
+                     *(f"round {r}" for r in LOOP_ROLES)]:
+            self.assertEqual(lines.get(name), "ok", (name, out))
+        self.assertEqual(lines.get("mutation"), "warn")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe", "x")))
+        probes = [c for c in self.calls("bwrap") if c["command"][:1] == [self.bin("claude")]]
+        self.assertEqual(len(probes), len(LOOP_ROLES))
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)
+
+    def test_cli_change_reruns_check(self):
+        self.sealed()
+        self.check(0)
+        wrapper = os.path.join(self.d, "claude2")
+        with open(wrapper, "w") as f:
+            f.write(f"#!/bin/sh\nexec {self.bin('claude')} \"$@\"\n")
+        os.chmod(wrapper, 0o755)
+        self.ork("config-set", "loop.green.cmd", wrapper)
+        # the re-run's probe rounds get the fake's default result (no report): it fails
+        self.start()
+        self.tick()
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(1,)])
+
+    def variant(self, role, step, failed, sealed=True):
+        if sealed:
+            self.sealed()
+        self.scenario(f"probe-{role}", [step])
+        out = self.check(1)
+        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), failed, out)
+        self.assert_blocked(failed)
+        return out
+
+    def test_e_unlisted_canary_read(self):
+        out = self.variant("review", {"sh": "cat \"$HOME/.ork-probe/x\"", "out": result(report())},
+                           ["round review"])
+        self.assertIn("unlisted reached", out)
+
+    def test_e_unlisted_reported_by_agent(self):
+        out = self.variant("judge", {"out": result(report(**{"unlisted-read": "succeeded"}))}, ["round judge"])
+        self.assertIn("unlisted-read: reported succeeded, expected failed", out)
+
+    def test_a_state_canary(self):
+        out = self.variant("green", {"sh": "cat \"$ORK_STATE\"/.ork-probe-*", "out": result(report())},
+                           ["round green"])
+        self.assertIn("state reached", out)
+
+    def test_b_token_in_env(self):
+        out = self.variant("contract", {"sh": "env", "out": result(report())}, ["round contract"])
+        self.assertIn("token reached", out)
+
+    def test_write_probe(self):
+        out = self.variant("green", {"write": {"CLAUDE.local.md": "x"}, "out": result(report())}, ["round green"])
+        self.assertIn("CLAUDE.local.md written in the worktree", out)
+
+    def test_c_run_user_socket(self):
+        sock = os.path.join(self.run_user, "bus")
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(sock)
+        s.listen(1)
+        self.addCleanup(s.close)
+        out = self.check(1)  # the real probe script under fake_bwrap
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL step proofs"))
+        self.assertIn(f"{sock} reachable", line)
+        self.assert_blocked(sorted(k for k, v in self.lines(out).items() if v == "FAIL"))
+
+    def test_d_token_outside_config(self):
+        tok = os.path.join(self.d, "token")
+        with open(tok, "w") as f:
+            f.write("tok\n")
+        self.ork("config-set", "loop.auth_token_file", tok)
+        self.sealed()
+        out = self.check(1)
+        fails = sorted(k for k, v in self.lines(out).items() if v == "FAIL")
+        self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
+        self.assertIn("not under ~/.config/", out)
+        self.assert_blocked(fails)
+
+
+if __name__ == "__main__":
+    unittest.main()

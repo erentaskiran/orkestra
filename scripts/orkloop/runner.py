@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import admission, core, post, steps
+from . import admission, check, core, post, steps
 from .config import loop_sets
 from .phase import loop_transition
 from .queue import (LIVE_STATES, budget_today, dossier_path, draining, frozen, get_loop, loop_begin, loop_create,
@@ -303,6 +303,12 @@ def loop_tick():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
         post_guard(c, post.post_start, prof)
+        try:  # T6, design §7.5: no unit starts while the last runner --check failed
+            if not check.gate():
+                return
+        except Exception as e:  # fail closed
+            print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
+            return
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
         max_starts = int(float(loop_live(prof, "admission.max_starts_per_tick")))
@@ -397,10 +403,14 @@ def runner_units():
 
 
 def cmd_loop_runner(a):
-    """--units prints the service files; --once runs one tick; otherwise run forever as the systemd service:
+    """--units prints the service files; --check runs the probes of design §7.5; --once runs one tick; otherwise
+    run forever as the systemd service:
     a tick every loop.tick_s (live), READY=1 after the first, WATCHDOG=1 after each."""
     if a.units:
         runner_units()
+        return
+    if a.check:
+        check.cmd_runner_check(a)
         return
     if a.once:
         loop_tick()

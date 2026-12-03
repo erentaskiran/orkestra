@@ -1355,7 +1355,8 @@ class UnitLaunch(Rounds):
         self.assertEqual(rest[:2], ["sh", "-c"])
         self.assertIn("ulimit -c 0", rest[2])
         self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(45 * 60)])
-        self.assertEqual(rest[8], self.bin("claude"))
+        self.assertEqual(rest[8], self.bin("fake_bwrap.py"))  # design §7.6: the CLI runs in the round sandbox
+        self.assertEqual(rest[rest.index("--") + 1], self.bin("claude"))
         [c] = self.calls("claude")
         self.assertEqual((c["role"], c["violations"], c["cwd"]), ("contract", [], self.repo))
         self.assertEqual({k: v for k, v in c["env"].items() if k not in SHELL_ADDS}, env)
