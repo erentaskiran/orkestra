@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -19,6 +20,7 @@ from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg,
                     loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
+MERGE_BACKOFF_MAX = 15 * 60  # S1, design §14: the land step re-run backoff doubles from loop.tick_s to this
 NOTIFY_UNIT = "ork-notify@.service"
 
 def loop_guard(c, lid, fn, *args):
@@ -163,12 +165,43 @@ def provider_streak(c, lid):
     return out[::-1]
 
 
+def merge_wait(c, loop, prof):
+    """S1, Q7: waiting:merge. The wait starts at the end of the land step that first reported merge-pending
+    (wait_kind merge, backoff loop.tick_s; the land step clears both when it reports anything else); past
+    loop.merge_wait_max_h it parks; otherwise the loop runs again, so its land step is due (steps.step_due), once
+    the backoff after the last land step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX."""
+    lid, now = loop["id"], loop_clock()
+    last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND ended IS NOT NULL"
+                     " ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    ended = loop_epoch(last["ended"]) if last else now
+    if loop["wait_kind"] != "merge":
+        tick = int(float(loop_live(prof, "loop.tick_s")))
+        c.execute("UPDATE loops SET wait_since=?, wait_kind='merge', backoff_s=? WHERE id=?",
+                  (loop_ts(ended), tick, lid))
+        core.event(c, loop["job"], f"L{lid}", "merge-wait", f"land step re-run after {tick} s")
+        loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    cfg = loop_cfg(c, loop)
+    since = loop_epoch(loop["wait_since"])
+    if now - since > float(cfg["loop.merge_wait_max_h"]) * 3600:
+        c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=?", (lid,))
+        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+        return
+    wait_long(c, loop, "merge", since, prof)
+    if now >= ended + loop["backoff_s"]:
+        c.execute("UPDATE loops SET state='running', backoff_s=?, updated=? WHERE id=?",
+                  (min(loop["backoff_s"] * 2, MERGE_BACKOFF_MAX), core.now(), lid))
+
+
 def loop_wait(c, lid, prof):
     """Design §15 waits for one loop. waiting:provider: parked past loop.provider_wait_max_h, else back to
     running (its next round starts through admission) once the backoff of 1, 2, 4 ... 60 min after its last
-    provider-limit round has passed (B1, Q7). waiting:admission: the wait-long notification."""
+    provider-limit round has passed (B1, Q7). waiting:admission: the wait-long notification. waiting:merge:
+    merge_wait."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     now = loop_clock()
+    if loop["state"] == "waiting:merge":
+        merge_wait(c, loop, prof)
+        return
     if loop["state"] == "waiting:admission":
         try:
             since = loop_epoch(loop["wait_since"])
@@ -298,8 +331,8 @@ def loop_tick():
                 loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
         post_guard(c, post.post_collect, prof)
         tick_guard(c, "slice", slice_ensure, prof)
-        for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission')"
-                                " ORDER BY id").fetchall():
+        for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission',"
+                                " 'waiting:merge') ORDER BY id").fetchall():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
         post_guard(c, post.post_start, prof)
@@ -339,6 +372,30 @@ def loop_tick():
             starts += seq(lid) != before
     finally:
         c.close()
+
+
+def trial_leftovers(c):
+    """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id> while loop L<id>
+    has an open unit (units outlive the runner) nor p<pid>-* while process pid lives. A removed worktree's git
+    registration is pruned by the next trial in that repo. Returns the names removed."""
+    root = os.path.join(os.path.abspath(core.STATE), "trial")
+    gone = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+        m = re.fullmatch(r"L([0-9]+)", name)
+        if m and c.execute("SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (int(m.group(1)),)).fetchone():
+            continue
+        m = re.match(r"p([0-9]+)-", name)
+        if m:
+            try:
+                os.kill(int(m.group(1)), 0)
+                continue
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                continue
+        shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+        gone.append(name)
+    return gone
 
 
 def cmd_loop_start(a):
@@ -407,7 +464,9 @@ def cmd_loop_runner(a):
         return
     with core.locked():
         c = core.db()
-        core.event(c, None, "runner", "runner-start", f"pid {os.getpid()}")
+        gone = trial_leftovers(c)
+        core.event(c, None, "runner", "runner-start", f"pid {os.getpid()}"
+                   + (f"; trial leftovers removed: {', '.join(gone)}" if gone else ""))
         c.commit()
         c.close()
     ready = False

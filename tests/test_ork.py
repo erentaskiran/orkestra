@@ -183,6 +183,36 @@ class PRFlow(Base):
         self.ork("reconcile", "j")
         self.assertEqual(self.branches(), "")
 
+    def test_pr_number_kept_when_the_move_is_refused(self):  # the next land reuses the PR, no second create
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.env["FAKE_GH_ON_CREATE"] = f"{sys.executable} {ORK} attempt-set {aid} --state kept"
+        self.assertIn("kept -> pr_open is not allowed", self.ork("land", aid, code=3))
+        del self.env["FAKE_GH_ON_CREATE"]
+        self.assertEqual(json.loads(self.ork("attempt-show", aid))["pr"], 1)
+        self.ork("verify", aid)
+        self.review(aid, "--round", "1", "--verdict", "pass")
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("land", aid))
+        with open(self.env["FAKE_GH_STATE"]) as f:
+            self.assertEqual(list(json.load(f)["prs"]), ["1"])
+
+    def test_trial_worktree_under_state_dir(self):  # V-B4: never under $TMPDIR
+        log = os.path.join(self.d, "pwd.log")
+        self.ork("plan-set", "j", "--suite", f"pwd >> {log} && test -f a.txt")
+        self.ork("preflight", "j")
+        self.task(1)
+        at = self.through_review(1)
+        with open(log) as f:
+            before = len(f.read().splitlines())
+        self.env["TMPDIR"] = "/nonexistent"
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+        with open(log) as f:
+            ran = f.read().splitlines()[before:]
+        trial = os.path.join(self.env["ORK_STATE"], "trial")
+        self.assertEqual(len(ran), 1)
+        self.assertTrue(ran[0].startswith(os.path.join(trial, "p")), ran)
+        self.assertEqual(os.listdir(trial), [])
+
     def test_crash_between_auto_merge_and_clean(self):
         self.env["FAKE_GH_REQUIRE_CHECKS"] = "1"
         self.task(1)
@@ -370,6 +400,23 @@ class GiteaFlow(GiteaBase):
         self.assertIn("conflict", self.ork("land", a2["attempt"], code=1))
         self.assertEqual(self.state(a2["attempt"]), "failed")
         self.assertEqual(len(self.gitea.prs), 1)
+
+    def test_pr_number_kept_when_the_move_is_refused(self):  # the next land reuses the PR, no second POST
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+
+        def kept(method, path):
+            if method == "POST" and path.endswith("/pulls"):
+                subprocess.run([sys.executable, ORK, "attempt-set", aid, "--state", "kept"], env=self.env, check=True,
+                               capture_output=True)
+        self.gitea.hook = kept
+        self.assertIn("kept -> pr_open is not allowed", self.ork("land", aid, code=3))
+        self.gitea.hook = None
+        self.assertEqual(json.loads(self.ork("attempt-show", aid))["pr"], 1)
+        self.ork("verify", aid)
+        self.review(aid, "--round", "1", "--verdict", "pass")
+        self.assertIn("MERGED", self.ork("land", aid))
+        self.assertEqual(list(self.gitea.prs), [1])
 
     def test_merge_refused_leaves_pr_open(self):
         self.gitea.refuse_merge = True
