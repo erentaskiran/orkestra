@@ -2202,7 +2202,31 @@ def cmd_handoff(a):
 
 # ---------- CLI ----------
 
+# S2: what an agent round may run against the state dir it was started from: read-only views, and its hook's
+# `loop event <unit> compacted` (cmd_loop_event checks the round's token). Everything else is refused, exit 3.
+ROUND_READ_ONLY = {"plans", "plan-show", "program-show", "run-show", "attempt-show", "uses", "ready", "status",
+                   "log", "config-show", "handoff", "loops", "loop show", "loop config", "loop event",
+                   "memory list"}
+
+
+def round_guard(argv):
+    """S2: with ORK_ROUND set and ORK_ROUND_STATE equal to the state dir this ork resolves, refuse every command
+    not in ROUND_READ_ONLY (unknown ones too), before argparse sees it. Another state dir is not affected."""
+    rs = os.environ.get("ORK_ROUND_STATE")
+    if not os.environ.get("ORK_ROUND") or not rs or os.path.realpath(STATE) != os.path.realpath(
+            os.path.expanduser(rs)):
+        return
+    words = [w for w in argv if not w.startswith("-")]
+    name = " ".join(words[:2]) if words[:1] in (["loop"], ["memory"]) else " ".join(words[:1])
+    if name not in ROUND_READ_ONLY:
+        raise Refused(f"`ork {name}` from an agent round (ORK_ROUND) against its own state dir {STATE} (S2)")
+
+
 def main(argv=None):
+    try:
+        round_guard(sys.argv[1:] if argv is None else argv)
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr); return 3
     p = argparse.ArgumentParser(prog="ork", description=__doc__.split("\n\n")[0])
     s = p.add_subparsers(dest="cmd", required=True)
 
@@ -2300,6 +2324,8 @@ def main(argv=None):
                       " rounds, start the next and queued loops; runs until stopped")
     y.add_argument("--once", action="store_true", help="run one tick and exit")
     y.add_argument("--units", action="store_true", help="print the systemd user units (runner and ork-notify@)")
+    y.add_argument("--check", action="store_true", help="run the sandbox probes of design §7.5, one line each;"
+                   " exit 1 (and no unit starts) when one fails")
     y.set_defaults(f=cmd_loop_runner)
     y = ls.add_parser("show", help="a loop and its units (sessions, config dirs, outcomes)")
     y.add_argument("loop", help="L<id>"); y.add_argument("--json", action="store_true")

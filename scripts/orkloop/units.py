@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -14,7 +15,7 @@ from . import core, flow, steps
 from .admission import loop_budget_hit
 from .config import LOOP_KEYS
 from .core import Refused, Usage
-from .isolation import git_config_hash
+from .isolation import git_config_hash, git_safe_args, round_bwrap_argv
 from .phase import loop_transition
 from .prompt import build_prompt, load_schema, validate_result
 
@@ -357,9 +358,75 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     return text
 
 
-def loop_round_command(argv):
-    """The agent command inside the wrapper: the place design §7.6 wraps in the round sandbox (bwrap)."""
-    return argv
+ROUND_AGENT_FILES = (".claude", "CLAUDE.local.md", ".mcp.json")  # design §4: refused unless in the base commit
+
+
+def round_claude_paths(cmd, path):
+    """The agent CLI's install paths bound read-only into the round sandbox (design §7.6): the directory of the
+    command resolved on the round PATH (symlinks followed), the command's own path when it is a link, and
+    ~/.local/share/claude when it exists."""
+    exe = cmd if os.sep in cmd else shutil.which(cmd, path=path)
+    if not exe or not os.path.exists(exe):
+        raise Refused(f"agent CLI {cmd} not found on the round PATH {path}")
+    exe = os.path.abspath(exe)
+    real = os.path.realpath(exe)
+    out = [os.path.dirname(real)] + ([exe] if exe != real else [])
+    share = os.path.expanduser("~/.local/share/claude")
+    if os.path.isdir(share):
+        out.append(share)
+    return list(dict.fromkeys(out))
+
+
+def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
+    """The agent command inside the wrapper, in the round sandbox of design §7.6: `bwrap {args} -- {argv}`."""
+    bw = round_bwrap_argv(role, wt, home=os.path.expanduser("~"), git_common=steps.loop_common(c, loop),
+                          ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
+                          claude_paths=round_claude_paths(argv[0], env["PATH"]), cache=tmp, config_dir=C,
+                          hidden_dir=loop_hidden(loop["id"]) if role == "red" else None, env=env,
+                          bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+    return bw + ["--", *argv]
+
+
+def round_agent_files(c, loop, wt):
+    """Design §4, S4: refuse the round when the worktree holds .claude/, CLAUDE.local.md or .mcp.json content
+    that is not in the base commit (the attempt's base, else the repo's HEAD). Compared by git blob id against
+    `git ls-tree` of the base, read from the job's repo."""
+    found = []
+    for name in ROUND_AGENT_FILES:
+        top = os.path.join(wt, name)
+        if not os.path.lexists(top):
+            continue
+        if os.path.isdir(top) and not os.path.islink(top):
+            for root, dirs, files in os.walk(top):
+                found += [os.path.join(root, n) for n in files]
+                found += [os.path.join(root, n) for n in dirs if os.path.islink(os.path.join(root, n))]
+        else:
+            found.append(top)
+    if not found:
+        return
+    repo = core.get_job(c, loop["job"])["repo"]
+    base = core.get_attempt(c, loop["attempt"])["base_sha"] if loop["attempt"] else \
+        steps.step_git(repo, "rev-parse", "HEAD").strip()
+    tree = {}
+    for line in steps.step_git(repo, "ls-tree", "-r", "-z", base, "--", *ROUND_AGENT_FILES).split("\0"):
+        if line:
+            meta, path = line.split("\t", 1)
+            tree[path] = meta.split()[2]
+    bad = []
+    for p in sorted(found):
+        rel = os.path.relpath(p, wt)
+        if os.path.islink(p):
+            data = os.fsencode(os.readlink(p))
+        else:
+            with open(p, "rb") as f:
+                data = f.read()
+        blob = subprocess.run(["git", *git_safe_args(), "-C", repo, "hash-object", "--stdin"], input=data,
+                              capture_output=True, check=True).stdout.decode().strip()
+        if tree.get(rel) != blob:
+            bad.append(rel)
+    if bad:
+        raise Refused(f"worktree {wt} has {', '.join(bad)} not in the base commit {base[:12]} (design §4); "
+                      "remove it, then `ork loop resume`")
 
 
 def loop_wrapper(env, d, cwd, timeout_bin, timeout_s, argv):
@@ -376,6 +443,7 @@ def loop_launch(c, loop, cfg, role, retry):
     D, C, cache = loop_unit_paths(lid, seq)
     tmp = os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
     wt = loop_cwd(c, loop)
+    round_agent_files(c, loop, wt)
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-u{seq}"
     model = cfg[f"loop.{role}.model"]
     if role == "green" and (loop["blocked_rounds"] or 0) >= int(cfg["loop.escalate_after"]):
@@ -408,7 +476,9 @@ def loop_launch(c, loop, cfg, role, retry):
             f.write(h or git_config_hash(steps.loop_common(c, loop)) + "\n")
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
-            *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t, loop_round_command(argv))]
+            *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t,
+                         loop_round_command(argv, c=c, loop=loop, cfg=cfg, role=role, wt=wt, tmp=tmp, C=C,
+                                            env=env))]
     c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, model, session, unit, dir, token, started,"
               " retry_of) VALUES(?,?,'round',?,?,?,?,?,?,?,?,?)",
               (lid, seq, role, loop["phase"], model, session, unit, D, token, loop_ts(loop_clock()),
