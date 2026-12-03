@@ -189,12 +189,13 @@ def _assemble(lines, found, entries):
     return out
 
 
-def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock_path):
+def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock_path) -> list[str]:
     """Rewrite only the ## Proposed and ## Accepted sections of a memory file under flock; cap and archive overflow (§9, M7, V-M7).
 
     proposed and accepted are the full section contents, oldest first, one entry per list item. Lines outside the
     two sections are kept byte-for-byte. Over max_lines, the oldest Accepted then Proposed entries go to
-    archive_dir/<file name>, which never receives a line twice; human lines are never moved."""
+    archive_dir/<file name>, which never receives a line twice; human lines are never moved.
+    Returns the entry texts moved to the archive (empty when none)."""
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
     with open(lock_path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -210,6 +211,7 @@ def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock
         if moved:
             _archive(os.path.join(archive_dir, os.path.basename(path)), [_entry_line(t) for t in moved])
         _write_atomic(path, "".join(new_lines).encode("utf-8", errors="surrogateescape"))
+        return moved
 
 
 def _archive(path, new_lines):

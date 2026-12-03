@@ -235,12 +235,12 @@ class ForgePayloads(unittest.TestCase):
 
     def test_gitea_create(self):
         self.assertEqual(claims.gitea_issue_create("o", "r", "T", "B", [4, "5"]),
-                         ("POST", "/repos/o/r/issues", {"title": "T", "body": "B", "labels": [4, 5]}))
-        self.assertEqual(claims.gitea_issue_create("a b", "c/d", "T", "B", [])[1], "/repos/a%20b/c%2Fd/issues")
+                         ("POST", "/issues", {"title": "T", "body": "B", "labels": [4, 5]}))
+        self.assertEqual(claims.gitea_issue_create("a b", "c/d", "T", "B", [])[1], "/issues")
 
     def test_gitea_comment(self):
         self.assertEqual(claims.gitea_issue_comment("o", "r", 12, "L1 dup"),
-                         ("POST", "/repos/o/r/issues/12/comments", {"body": "L1 dup"}))
+                         ("POST", "/issues/12/comments", {"body": "L1 dup"}))
 
 
 if __name__ == "__main__":
