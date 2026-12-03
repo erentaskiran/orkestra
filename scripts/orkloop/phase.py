@@ -63,7 +63,7 @@ LOOP_PARK_ANYWHERE = {
     "invalid-twice": "invalid twice", "lost-twice": "lost twice", "timeout-twice": "timeout twice",
     "budget-hit-twice": "budget-hit twice", "policy": "policy", "no-sandbox": "no-sandbox",
     "git-tamper": "git-tamper", "secret-in-diff": "secret-in-diff", "readonly-violation": "readonly-violation",
-    "provider-wait-max": "provider wait > provider_wait_max_h",
+    "provider-wait-max": "provider wait > provider_wait_max_h", "failed-twice": "failed twice",
 }
 
 

@@ -51,7 +51,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I doe
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The loop code lives in scripts/orkloop/; it reaches ork's helpers through orkloop.core (bound below).
 # Loop names are re-exported here, so ork.<name> keeps working for them.
-from orkloop import core, runner  # noqa: E402
+from orkloop import core, flow, runner  # noqa: E402
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets  # noqa: E402
 from orkloop.core import Failed, Refused, Usage  # noqa: E402
 from orkloop.steps import STEP_KINDS, cmd_loop_step  # noqa: E402
@@ -1061,17 +1061,8 @@ def cmd_verify(a):
     if at["state"] not in ("live", "review_block", "verified", "kept", "approved"):
         raise Refused(f"{a.id} is {at['state']}; verify needs live, review_block, verified, kept or approved")
     wt = at["wt"]
-    problems = []
-    dirty = git(wt, "status", "--porcelain")
-    if dirty:
-        problems.append("uncommitted files in the worktree:\n" + dirty)
     head = git(wt, "rev-parse", "HEAD")
-    if git(wt, "branch", "--show-current") != at["branch"]:
-        problems.append(f"worktree is not on {at['branch']}")
-    if sh(["git", "-C", wt, "merge-base", "--is-ancestor", at["base_sha"], head], check=False)[0]:
-        problems.append("head does not descend from base")
-    if head == at["base_sha"]:
-        problems.append("no commit on top of base")
+    problems = tree_problems(lambda *args: sh(["git", "-C", wt, *args], check=False), at, head)
     changed = git(wt, "diff", "--name-only", at["base_sha"], head).splitlines()
     if a.brief:
         text = open(a.brief).read()
@@ -1091,9 +1082,7 @@ def cmd_verify(a):
             problems.append(f"the fix after the round-{last_rv['round']} block changed {n_lines} lines "
                             f"(limit.fix_lines {cap}): a larger fix is a new attempt (ork attempt-new)")
     if text:
-        out = [p for p in changed if not in_scope(p, brief_paths(text))]
-        if out:
-            problems.append("files outside EDIT/CREATE: " + ", ".join(out))
+        problems += scope_problems(changed, text)
     if not a.allow_parent_change:
         then = json.loads(at["parent_tree"] or "{}")
         new = sorted(p for p, b in parent_dirty(job["repo"]).items() if then.get(p) != b)
@@ -1125,6 +1114,32 @@ def cmd_verify(a):
         c.commit()
     print("\n".join(results))
     print(f"VERIFIED {a.id} head {head} | {len(changed)} files")
+
+
+def tree_problems(run, at, head):
+    """ork verify's clean-tree checks, shared with the loop verify step (design §14). run(*git args) runs git in
+    the attempt's worktree and returns (exit code, output)."""
+    problems = []
+    dirty = run("status", "--porcelain")[1].strip()
+    if dirty:
+        problems.append("uncommitted files in the worktree:\n" + dirty)
+    if run("branch", "--show-current")[1].strip() != at["branch"]:
+        problems.append(f"worktree is not on {at['branch']}")
+    if run("merge-base", "--is-ancestor", at["base_sha"], head)[0]:
+        problems.append("head does not descend from base")
+    if head == at["base_sha"]:
+        problems.append("no commit on top of base")
+    return problems
+
+
+def scope_problems(changed, text):
+    """ork verify's scope check, shared with the loop verify step (design §14): changed paths outside the
+    brief's EDIT/CREATE lines."""
+    out = [p for p in changed if not in_scope(p, brief_paths(text))]
+    return ["files outside EDIT/CREATE: " + ", ".join(out)] if out else []
+
+
+flow.bind(tree_problems=tree_problems, scope_problems=scope_problems, move=move)
 
 
 def review_round(c, at):

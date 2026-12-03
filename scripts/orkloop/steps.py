@@ -91,14 +91,19 @@ def step_launch(c, loop, cfg, kind, retry):
 
 def step_due(c, loop):
     """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
-    failed step; the step a held round waits for (units.round_step); start while the loop is in phase start."""
+    failed step; the next step the last round waits for (units.round_step); start while the loop is in phase
+    start; verify while it is in phase verify with an attempt."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
         return last["role"], last
-    if last is not None and last["kind"] == "round":
-        kind = units.round_step(loop, last)
-        return (kind, None) if kind else None
-    return ("start", None) if loop["phase"] == "start" else None
+    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
+                    (loop["id"],)).fetchone()
+    kind = rnd and units.round_step(c, loop, rnd)
+    if kind:
+        return kind, None
+    if loop["phase"] == "start":
+        return "start", None
+    return ("verify", None) if loop["phase"] == "verify" and loop["attempt"] else None
 
 
 def step_command(ctx, k, kind, trial, command, junit_dir=None):
@@ -269,7 +274,8 @@ def step_collect(c, ctx):
     return {"event": "pass", "detail": "worktree unchanged"}
 
 
-# kind -> step function(c, ctx) -> {event, detail}; verify, proofs, land, post, setup and redcheck come later
+# kind -> step function(c, ctx) -> {event, detail}; flow.py registers verify and proofs and extends collect;
+# land, post, setup and redcheck come later
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": step_collect}
 
 
@@ -307,16 +313,13 @@ def step_after(c, lid, u, outcome, result):
             uid = r["retry_of"]
         if chain.count(outcome) < 2:
             return  # step_due retries it
-        if outcome == "failed":
-            units.loop_park(c, lid, "failed-twice", f"u{u['seq']} step {u['role']}: {u['error'] or ''}")
-            return
         ev = f"{outcome}-twice"
     else:
         ev = result["event"]
         if ev == "pass":
             rnd = held_round(c, u)
             out = units.loop_json(units.loop_read(rnd["dir"], "out.json") or "") or {}
-            units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"), step_done=True)
+            units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"))
             return
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
