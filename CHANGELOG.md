@@ -7,6 +7,10 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+### Added
+
+- Test doubles and SIM harness for ork loop (tests/bin, tests/test_loop.py).
+
 ## [0.3.0] - 2026-12-01
 
 Gaps found in the first real full-send run (six jobs, 33 PRs, about 24 hours) are now
