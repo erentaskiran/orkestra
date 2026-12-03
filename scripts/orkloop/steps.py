@@ -1,0 +1,362 @@
+"""ork loop: steps (design §3, §4, §7.2, §7.3, §14). A step is `ORK loop step L<id> <kind> --unit <seq>`, run
+by the runner as a scope in orksteps.slice; every command it runs is its own scope in ork.slice, bound to the
+step's scope, around the step sandbox. A step prints its verdict as one JSON object {event, detail} (D/out.json);
+the runner collects it: `pass` releases the round the step follows, any other event goes to the phase table."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+from . import core, units
+from .admission import step_peak
+from .core import Refused, Usage
+from .guards import parse_junit, secret_hits
+from .isolation import git_config_hash, git_safe_args, step_bwrap_argv, worktree_pointer_ok
+from .phase import loop_transition
+
+STEP_SLICE = "orksteps.slice"  # supervisors: a sibling of ork.slice (B3)
+STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")  # step verdicts that park (design §3, §11)
+
+
+def step_git(cwd, *args, check=True):
+    """git with hooks and fsmonitor off (design §7.2). The caller checks the worktree pointer first. Output is
+    decoded with errors="replace": a binary diff is scanned, never a crash, and ASCII bytes survive as they are."""
+    p = subprocess.run(["git", *git_safe_args(), "-C", cwd, *args], capture_output=True, encoding="utf-8",
+                       errors="replace")
+    if check and p.returncode:
+        raise core.Failed(f"git {' '.join(args)} failed ({p.returncode}) in {cwd}\n{core.tail(p.stdout + p.stderr)}")
+    return p.stdout
+
+
+def loop_common(c, loop):
+    """The git common dir of the loop's repo, read from the job's repo (never through the loop worktree)."""
+    repo = core.get_job(c, loop["job"])["repo"]
+    return step_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+
+
+def step_env(cfg, lid):
+    """The step supervisor environment of design §4: the round list minus CLAUDE_* and ORK_ROUND*, TMPDIR and
+    caches under STATE/tmp/L<id>, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for nested systemd-run, and the
+    runner's own ORK_* overrides."""
+    state = os.path.abspath(core.STATE)
+    tmp = os.path.join(state, "tmp", f"L{lid}")
+    env = {k: v for k, v in os.environ.items() if k.startswith("ORK_") and not k.startswith("ORK_ROUND")}
+    env.update({"HOME": os.path.expanduser("~"),
+                "PATH": ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":")),
+                "LANG": "C.UTF-8", "ORK_STATE": state, "TMPDIR": os.path.join(tmp, "tmp"),
+                "PIP_CACHE_DIR": os.path.join(tmp, "pip"), "UV_CACHE_DIR": os.path.join(tmp, "uv"),
+                "npm_config_cache": os.path.join(tmp, "npm")})
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    return env
+
+
+def step_timeout(cfg):
+    return int(float(cfg["loop.step_timeout_min"]) * 60)
+
+
+def step_launch(c, loop, cfg, kind, retry):
+    """Start step u<seq+1> (design §4): record the loop_units row (kind step, role = the step kind) and commit,
+    then launch the supervisor detached in orksteps.slice."""
+    lid, seq = loop["id"], (loop["seq"] or 0) + 1
+    D = units.loop_unit_paths(lid, seq)[0]
+    unit, t = f"ork-L{lid}-u{seq}", step_timeout(cfg)
+    env = step_env(cfg, lid)
+    for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
+        os.makedirs(p, exist_ok=True)
+    with open(os.path.join(D, "prompt.txt"), "w"):
+        pass  # steps: empty (design §4)
+    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
+    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
+            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            *units.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
+    c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of)"
+              " VALUES(?,?,'step',?,?,?,?,?,?)",
+              (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"]))
+    c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
+    if retry is not None:
+        core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
+    core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}")
+    c.commit()
+    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def step_due(c, loop):
+    """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
+    failed step; the step a held round waits for (units.round_step); start while the loop is in phase start."""
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+        return last["role"], last
+    if last is not None and last["kind"] == "round":
+        kind = units.round_step(loop, last)
+        return (kind, None) if kind else None
+    return ("start", None) if loop["phase"] == "start" else None
+
+
+def step_command(ctx, k, kind, trial, command, junit_dir=None):
+    """Run one step command (design §4, §7.3) and return its exit code (None without rc): a scope in ork.slice
+    bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox."""
+    cfg, u = ctx["cfg"], ctx["unit"]
+    Dk = os.path.join(u["dir"], f"c{k}")
+    shutil.rmtree(Dk, ignore_errors=True)  # a re-run after a kill starts this command over
+    os.makedirs(Dk)
+    with open(os.path.join(Dk, "prompt.txt"), "w"):
+        pass
+    if junit_dir:
+        os.makedirs(junit_dir, exist_ok=True)
+    t = step_timeout(cfg)
+    bw = step_bwrap_argv(kind, trial, home=os.path.expanduser("~"), git_common=ctx["common"],
+                         ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
+                         path=cfg["loop.step_path"], pkg=ctx["pkg"], junit_dir=junit_dir,
+                         bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
+            f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
+            "-p", f"RuntimeMaxSec={t + 60}",
+            *units.loop_wrapper(step_env(cfg, ctx["loop"]["id"]), Dk, trial, cfg["loop.timeout_bin"], t,
+                                bw + [command])]
+    subprocess.run(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rc = (units.loop_read(Dk, "rc") or "").strip()
+    return int(rc) if rc.lstrip("-").isdigit() else None
+
+
+def held_round(c, u):
+    """The round a commit or collect step follows: the last round before it."""
+    r = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND seq<? ORDER BY seq DESC LIMIT 1",
+                  (u["loop"], u["seq"])).fetchone()
+    if r is None:
+        raise Usage(f"L{u['loop']} u{u['seq']}: no round before this step")
+    return r
+
+
+def git_tamper(ctx, rnd):
+    """Design §7.2, S4: the loop worktree's .git must point into the repo's common dir (checked before any git
+    call on it), and the hooks and code-executing config must hash as they did when round rnd started."""
+    wt, common = ctx["wt"], ctx["common"]
+    if not worktree_pointer_ok(wt, common):
+        return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {common}/worktrees/<name>"}
+    want = (units.loop_read(rnd["dir"], "githash") or "").strip()
+    if not want:
+        return {"event": "git-tamper", "detail": f"no git hash was taken when u{rnd['seq']} started"}
+    if git_config_hash(common) != want:
+        return {"event": "git-tamper", "detail": f"git hooks or core/include/filter/diff/merge config changed "
+                                                 f"during u{rnd['seq']}"}
+    return None
+
+
+def step_start(c, ctx):
+    """Design §14: attempt-new (marker collapsed='loop'; a live loop attempt left by a killed run is reused),
+    then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the attempt's base."""
+    loop, u = ctx["loop"], ctx["unit"]
+    lid, aid = loop["id"], loop["attempt"]
+    if not aid:
+        r = c.execute("SELECT id FROM attempts WHERE job=? AND n=? AND collapsed='loop' AND state='live'"
+                      " ORDER BY a DESC LIMIT 1", (loop["job"], loop["n"])).fetchone()
+        if r:
+            aid = r["id"]
+        else:
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    core.attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop"))
+            except Refused as e:
+                return {"event": "start-refused", "detail": str(e)}
+            aid = json.loads(out.getvalue())["attempt"]
+        with core.locked():
+            c.execute("UPDATE loops SET attempt=?, updated=? WHERE id=?", (aid, core.now(), lid))
+            c.commit()
+    at = core.get_attempt(c, aid)
+    cmd = ctx["cfg"]["loop.suite_junit_cmd"]
+    if cmd in ("", "unset"):
+        return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd unset: no baseline, TDD auto off"}
+    have = c.execute("SELECT count FROM baseline WHERE loop=?", (lid,)).fetchone()
+    if have:
+        return {"event": "started", "detail": f"attempt {aid}; baseline already recorded ({have['count']} tests)"}
+    repo = core.get_job(c, loop["job"])["repo"]
+    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}-u{u['seq']}")
+    junit_dir = os.path.join(u["dir"], "junit")
+    junit = os.path.join(junit_dir, "baseline.xml")
+
+    def drop_trial():
+        if os.path.exists(trial):
+            with core.locked(repo):
+                step_git(repo, "worktree", "remove", "--force", trial, check=False)
+            shutil.rmtree(trial, ignore_errors=True)
+        step_git(repo, "worktree", "prune", check=False)
+
+    drop_trial()  # left over from a killed run
+    with core.locked(repo):
+        step_git(repo, "worktree", "add", "-q", "--detach", trial, at["base_sha"])
+    try:
+        for p in (".ork-tmp", ".pytest_cache"):
+            os.makedirs(os.path.join(trial, p), exist_ok=True)
+        if os.path.exists(junit):
+            os.remove(junit)
+        rc = step_command(ctx, 1, "suite", trial, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)
+    finally:
+        drop_trial()
+    try:
+        with open(junit) as f:
+            ids = parse_junit(f.read())
+    except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+        return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
+                                              f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
+    failing = sorted(t for t, o in ids.items() if o in ("failed", "error"))
+    with core.locked():
+        c.execute("INSERT OR REPLACE INTO baseline(loop, base, test_ids, failing, count) VALUES(?,?,?,?,?)",
+                  (lid, at["base_sha"], json.dumps(sorted(ids)), json.dumps(failing), len(ids)))
+        c.commit()
+    return {"event": "started", "detail": f"attempt {aid}; baseline {len(ids)} tests, {len(failing)} failing"}
+
+
+def step_commit(c, ctx):
+    """L8, design §7.2: after green, commit the loop worktree as ork (hooks off) with the repo's author and the
+    message `L<id> u<seq> <role>`, record the sha in loop_commits and a dispatches row (role implement). The
+    staged diff is scanned first for the agent token's value and secret patterns: a hit commits nothing."""
+    loop, u = ctx["loop"], ctx["unit"]
+    rnd = held_round(c, u)
+    bad = git_tamper(ctx, rnd)
+    if bad:
+        return bad
+    wt, lid = ctx["wt"], loop["id"]
+    msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
+    mark = os.path.join(rnd["dir"], "commit.json")  # the round's dir: a retried step is a new unit
+    repo = core.get_job(c, loop["job"])["repo"]
+    with core.locked(repo):
+        head = step_git(wt, "rev-parse", "HEAD").strip()
+        parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
+        if (parent and head != parent and step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
+                and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
+            sha = head  # this step committed, then was killed before recording it
+        else:
+            step_git(wt, "add", "-A")
+            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")  # binary files too
+            hits = secret_hits(diff, [units.loop_auth_token(ctx["cfg"])])
+            if hits:
+                step_git(wt, "reset", "-q")
+                return {"event": "secret-in-diff", "detail": "; ".join(hits)}
+            if not diff.strip():
+                return {"event": "pass", "detail": "nothing to commit"}
+            with open(mark, "w") as f:
+                json.dump({"parent": head}, f)
+            step_git(wt, "commit", "-q", "--no-verify", "-m", msg)
+            sha = step_git(wt, "rev-parse", "HEAD").strip()
+    with core.locked():
+        c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
+                  (lid, rnd["id"], sha, rnd["role"]))
+        if rnd["role"] == "green" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'"
+                                                    " AND head=?", (loop["attempt"], sha)).fetchone():
+            c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
+                      (loop["attempt"], "implement", None, sha, None, rnd["dir"], core.now()))
+        core.event(c, loop["job"], f"L{lid}", "committed", f"u{rnd['seq']} {rnd['role']} {sha}")
+        c.commit()
+    return {"event": "pass", "detail": f"committed {sha}"}
+
+
+def step_collect(c, ctx):
+    """After a read-only round: S4 git checks, then R7 (`git status --porcelain` must be empty)."""
+    rnd = held_round(c, ctx["unit"])
+    bad = git_tamper(ctx, rnd)
+    if bad:
+        return bad
+    dirty = step_git(ctx["wt"], "status", "--porcelain")
+    if dirty.strip():
+        return {"event": "readonly-violation", "detail": f"u{rnd['seq']} {rnd['role']} changed the worktree:\n"
+                                                         + core.tail(dirty, 10)}
+    return {"event": "pass", "detail": "worktree unchanged"}
+
+
+# kind -> step function(c, ctx) -> {event, detail}; verify, proofs, land, post, setup and redcheck come later
+STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": step_collect}
+
+
+def cmd_loop_step(a):
+    m = re.fullmatch(r"L?([0-9]+)", a.loop)
+    if not m:
+        raise Usage(f"expected a loop id like L3, got {a.loop!r}")
+    lid = int(m.group(1))
+    c = core.db()
+    u = c.execute("SELECT * FROM loop_units WHERE loop=? AND seq=? AND kind='step'", (lid, a.unit)).fetchone()
+    if u is None or u["role"] != a.kind:
+        raise Usage(f"L{lid} has no {a.kind} step u{a.unit}")
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    ctx = {"loop": loop, "unit": u, "cfg": units.loop_cfg(c, loop), "common": loop_common(c, loop),
+           "pkg": os.path.join(os.path.abspath(core.STATE), "pkgcache",
+                               os.path.basename(core.get_job(c, loop["job"])["repo"]))}
+    if a.kind != "start":
+        if not loop["attempt"]:
+            raise Usage(f"L{lid} has no attempt: the {a.kind} step needs the loop worktree")
+        ctx["wt"] = core.get_attempt(c, loop["attempt"])["wt"]
+    print(json.dumps(STEP_KINDS[a.kind](c, ctx)))
+
+
+def step_after(c, lid, u, outcome, result):
+    """Advance the loop with a collected step: `pass` releases the round it follows (units.loop_after);
+    start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop["state"] != "running":
+        return
+    if outcome != "ok":
+        chain, uid = [], u["id"]
+        while uid:
+            r = c.execute("SELECT outcome, retry_of FROM loop_units WHERE id=?", (uid,)).fetchone()
+            chain.append(r["outcome"])
+            uid = r["retry_of"]
+        if chain.count(outcome) < 2:
+            return  # step_due retries it
+        if outcome == "failed":
+            units.loop_park(c, lid, "failed-twice", f"u{u['seq']} step {u['role']}: {u['error'] or ''}")
+            return
+        ev = f"{outcome}-twice"
+    else:
+        ev = result["event"]
+        if ev == "pass":
+            rnd = held_round(c, u)
+            out = units.loop_json(units.loop_read(rnd["dir"], "out.json") or "") or {}
+            units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"), step_done=True)
+            return
+        if ev in STEP_PARKS:
+            core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
+    cfg = units.loop_cfg(c, loop)
+    units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg))
+
+
+def step_collect_unit(c, lid, u, prof):
+    """Collect one step unit (design §15): no rc -> units.loop_unit_gone; rc 0 and a verdict in out.json -> ok;
+    124/137 -> timeout; anything else -> failed. The recorded peak is max(D/peak, D/c<k>/peak) (design §7.4)."""
+    D, rc, result = u["dir"], (units.loop_read(u["dir"], "rc") or "").strip(), None
+    if not rc:
+        gone = units.loop_unit_gone(u, prof)
+        if gone is None:
+            return
+        outcome, err = gone
+        for k in range(1, 100):  # its command scopes die with it through BindsTo; stop any the double kept
+            if not os.path.isdir(os.path.join(D, f"c{k}")):
+                break
+            units.loop_systemctl("stop", f"{u['unit']}-c{k}.scope")
+    else:
+        code = int(rc) if rc.lstrip("-").isdigit() else None
+        result = units.loop_json(units.loop_read(D, "out.json") or "")
+        if code in (124, 137):
+            outcome, err = "timeout", f"timeout(1) exit {code}"
+        elif code == 0 and result and isinstance(result.get("event"), str):
+            outcome, err = "ok", result.get("detail") if result["event"] != "pass" else None
+        else:
+            outcome, err = "failed", f"exit {rc}; {core.tail(units.loop_read(D, 'err.log') or '', 3)}"
+    peak = step_peak(D)
+    c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
+              (outcome, units.loop_ts(units.loop_clock()), peak or None, err or None, u["id"]))
+    job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+    kind = {"lost": "unit-lost", "timeout": "timeout"}.get(outcome, "unit-end")
+    verdict = f" {result['event']}" if outcome == "ok" else ""
+    detail = (result or {}).get("detail") if outcome == "ok" else err
+    core.event(c, job, f"L{lid}", kind, f"u{u['seq']} step {u['role']} {outcome}{verdict}"
+               + (f": {core.tail(detail, 3)}" if detail else ""))
+    step_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
