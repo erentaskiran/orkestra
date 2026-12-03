@@ -288,7 +288,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token):
     lid, state, sess = loop["id"], os.path.abspath(core.STATE), loop_sess()
     own_hidden = loop_hidden(lid)
     hidden_root = os.path.dirname(own_hidden)
-    common = core.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = steps.loop_common(c, loop)
     ro = [os.path.expanduser(p.strip()) for p in cfg["loop.step_ro_paths"].split(",") if p.strip()]
     others = [r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
                                          " AND l.state NOT IN ('done','cancelled') AND a.wt IS NOT NULL", (lid,))]
@@ -395,9 +395,13 @@ def loop_launch(c, loop, cfg, role, retry):
         f.write(prompt)
     with open(os.path.join(C, "settings.json"), "w") as f:
         json.dump(settings, f, indent=1)
-    if loop["attempt"]:  # S4: the hash the commit and collect steps compare against
+    if loop["attempt"]:  # S4: the hash the commit and collect steps compare against; a round that no step
+        # checked (a retried or red round) passes its own on, so a change it made is not taken as the baseline
+        last = c.execute("SELECT kind, dir FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1",
+                         (lid,)).fetchone()
+        h = (last["kind"] == "round" and loop_read(last["dir"], "githash")) if last else None
         with open(os.path.join(D, "githash"), "w") as f:
-            f.write(git_config_hash(steps.loop_common(c, loop)) + "\n")
+            f.write(h or git_config_hash(steps.loop_common(c, loop)) + "\n")
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
             *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t, loop_round_command(argv))]

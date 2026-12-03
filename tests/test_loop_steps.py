@@ -154,6 +154,7 @@ class StartStep(Steps):
         self.until(lambda: self.state("units.json").get("ork-L1-u1", {}).get("ActiveState") != "active",
                    "step scope ended")
         os.remove(marker)
+        self.sql("UPDATE loops SET attempt=NULL")  # killed before the attempt was recorded: the re-run adopts it
         self.advance(20)
         self.collect()
         self.assertEqual(self.units(), [(1, "step", "start", "lost")])
@@ -208,6 +209,35 @@ class CommitStep(Steps):
         self.assertEqual(self.loop_row()[:3], ("green", "parked", "git-tamper"))
         self.assertFalse(os.path.exists(marker))
         self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), base)
+
+    def test_retried_round_keeps_the_first_hash(self):  # S4: an unchecked round cannot reset the baseline
+        wt, base = self.started()[1:3]
+        common = os.path.join(self.repo, ".git")
+        self.sql("UPDATE loops SET phase='green' WHERE id=1")
+        self.scenario("green", [{"sh": f"git --git-dir {common} config filter.x.clean cat", "out": "not json"},
+                                {"write": {"src/x.py": "x = 1\n"}, "out": result(GREEN)}])
+        self.tick()
+        self.round(1, 2)  # failed: retried at once as u3, with no step between
+        self.round(1, 3)
+        self.step(1, 4)
+        self.assertEqual(self.units()[1:4], [(2, "round", "green", "failed"), (3, "round", "green", "ok"),
+                                             (4, "step", "commit", "ok")])
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "git-tamper"))
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), base)
+
+    def test_commit_runs_no_hook(self):  # L8: hooks off for ork's own commit
+        wt = self.started()[1]
+        hooks, marker = os.path.join(self.repo, ".git", "hooks"), os.path.join(self.d, "hook-ran")
+        os.makedirs(hooks, exist_ok=True)
+        for name in ("pre-commit", "post-commit"):
+            with open(os.path.join(hooks, name), "w") as f:
+                f.write(f"#!/bin/sh\ntouch {marker}\n")
+            os.chmod(os.path.join(hooks, name), 0o755)
+        self.green_round({"write": {"src/x.py": "x = 1\n"}})
+        self.step(1, 3)
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u2 green")
+        self.assertFalse(os.path.exists(marker))
 
     def test_rewritten_pointer_parks(self):  # V-S4b
         wt = self.started()[1]
