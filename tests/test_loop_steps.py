@@ -2,7 +2,7 @@
 """Tests for ork loop steps (design §3, §4, §7.2, §7.3, §14): the start, commit and collect steps, their launch in
 orksteps.slice and their sandboxed command scopes (V-T1, V-L8, V-S4, V-S4b, V-B3 step parts, V-Q3c step re-run).
 Run: python3 -I tests/test_loop_steps.py -v"""
-import json, os, subprocess, sys, unittest
+import json, os, shutil, subprocess, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -197,6 +197,56 @@ class CommitStep(Steps):
         self.assertEqual(run("git", "-C", wt, "diff", "--cached", "--name-only"), "")
         ev = self.sql("SELECT detail FROM events WHERE kind='secret-in-diff'")[0][0]
         self.assertNotIn("tok-123", ev)
+
+    def test_commit_killed_after_git_commit_is_recorded_by_the_retry(self):  # V-Q3c, L8
+        aid, wt, base = self.started()[:3]
+        marker, bindir = os.path.join(self.d, "hang"), os.path.join(self.home, ".local", "bin")
+        open(marker, "w").close()
+        os.makedirs(bindir, exist_ok=True)
+        with open(os.path.join(bindir, "git"), "w") as f:  # first on loop.step_path: hangs after `git commit`
+            f.write(f"#!/bin/sh\n{shutil.which('git')} \"$@\"\nrc=$?\n"
+                    f"for a; do [ \"$a\" = commit ] && [ -e {marker} ] && sleep 600; done\nexit $rc\n")
+        os.chmod(os.path.join(bindir, "git"), 0o755)
+        self.green_round({"write": {"src/x.py": "x = 1\n"}})
+        self.until(lambda: run("git", "-C", wt, "log", "-1", "--format=%s") == "L1 u2 green", "commit made")
+        self.active("ork-L1-u3")
+        fakelib.kill_tree(self.state("units.json")["ork-L1-u3"]["pgid"])
+        self.until(lambda: self.state("units.json").get("ork-L1-u3", {}).get("ActiveState") != "active",
+                   "step scope ended")
+        os.remove(marker)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_commits"), [(0,)])
+        self.advance(20)
+        self.collect()
+        self.tick()
+        self.step(1, 4)
+        self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "lost"),
+                                            (4, "step", "commit", "ok")])
+        self.assertEqual(self.sql("SELECT retry_of FROM loop_units WHERE seq=4"), [(self.sql(
+            "SELECT id FROM loop_units WHERE seq=3")[0][0],)])
+        sha = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD^"), base)
+        self.assertEqual(self.sql("SELECT sha, role FROM loop_commits"), [(sha, "green")])
+        self.assertEqual(self.sql("SELECT attempt, role, head FROM dispatches"), [(aid, "implement", sha)])
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+
+    def test_binary_with_the_token_parks(self):  # V-L8: binary diffs are scanned
+        wt, base = self.started()[1:3]
+        self.green_round({"sh": "printf '\\000\\377\\376tok-123\\000' > src/blob.bin"})
+        self.step(1, 3)
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "secret-in-diff"))
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), base)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_commits"), [(0,)])
+        self.assertEqual(run("git", "-C", wt, "diff", "--cached", "--name-only"), "")
+
+    def test_non_utf8_binary_commits(self):
+        wt, base = self.started()[1:3]
+        self.green_round({"sh": "printf '\\000\\377\\376\\200x' > src/blob.bin"})
+        self.step(1, 3)
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+        [(sha,)] = self.sql("SELECT sha FROM loop_commits")
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), sha)
+        blob = subprocess.run(["git", "-C", wt, "show", f"{sha}:src/blob.bin"], capture_output=True).stdout
+        self.assertEqual(blob, b"\x00\xff\xfe\x80x")
 
     def test_git_tamper_parks_before_any_git_call(self):  # V-S4b
         wt, base = self.started()[1:3]

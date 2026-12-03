@@ -98,11 +98,13 @@ def loop_cfg(c, loop):
     return cfg
 
 
-def loop_tdd(cfg, baseline):
+def loop_tdd(cfg, baseline=None):
     """loop.tdd as a bool. auto: on when the start step recorded a baseline, i.e. loop.suite_junit_cmd is set
-    and gave a JUnit report on the base (T1)."""
+    and gave a JUnit report on the base (T1); a caller that passes no baseline gets whether the suite is set."""
     v = cfg["loop.tdd"]
-    return baseline if v == "auto" else v == "on"
+    if v != "auto":
+        return v == "on"
+    return cfg["loop.suite_junit_cmd"] not in ("", "unset") if baseline is None else baseline
 
 
 def loop_state(c, loop, cfg):

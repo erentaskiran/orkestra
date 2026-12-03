@@ -25,8 +25,10 @@ STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")  # step verd
 
 
 def step_git(cwd, *args, check=True):
-    """git with hooks and fsmonitor off (design §7.2). The caller checks the worktree pointer first."""
-    p = subprocess.run(["git", *git_safe_args(), "-C", cwd, *args], capture_output=True, text=True)
+    """git with hooks and fsmonitor off (design §7.2). The caller checks the worktree pointer first. Output is
+    decoded with errors="replace": a binary diff is scanned, never a crash, and ASCII bytes survive as they are."""
+    p = subprocess.run(["git", *git_safe_args(), "-C", cwd, *args], capture_output=True, encoding="utf-8",
+                       errors="replace")
     if check and p.returncode:
         raise core.Failed(f"git {' '.join(args)} failed ({p.returncode}) in {cwd}\n{core.tail(p.stdout + p.stderr)}")
     return p.stdout
