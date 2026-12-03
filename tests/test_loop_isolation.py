@@ -7,7 +7,9 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+sys.path.insert(0, HERE)
 from orkloop import isolation  # noqa: E402
+from test_loop import Sim  # noqa: E402
 
 H = "/home/u"
 RO = ["~/.local/bin", "/opt/tools"]
@@ -68,7 +70,8 @@ class StepArgv(unittest.TestCase):
         tries = triples(a, "--ro-bind-try")
         self.assertIn((H + "/.local/bin", H + "/.local/bin"), tries)
         self.assertIn(("/opt/tools", "/opt/tools"), tries)
-        self.assertLess(a.index("--tmpfs", a.index("/proc")), a.index(H + "/.local/bin"))
+        home_tmpfs = next(i for i in range(len(a) - 1) if a[i] == "--tmpfs" and a[i + 1] == H)
+        self.assertLess(home_tmpfs, a.index(H + "/.local/bin"))
 
     def test_env(self):
         a = step("suite")
@@ -159,26 +162,18 @@ class RoundArgv(unittest.TestCase):
             rnd("red", hidden_dir=None)
 
 
-def git(*a, cwd=None):
-    env = {"HOME": os.environ["GIT_TEST_HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, env=env,
-                          check=True, capture_output=True, text=True).stdout.strip()
+class GitHardening(Sim):
+    """Sim gives the temp HOME and a committed repo; the loop worktree is added here."""
 
-
-class GitHardening(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(prefix="ork-iso-git-")
-        os.environ["GIT_TEST_HOME"] = self.d
-        self.repo = os.path.join(self.d, "repo")
-        git("init", "-q", "-b", "main", self.repo)
-        git("commit", "-q", "--allow-empty", "-m", "base", cwd=self.repo)
+        super().setUp()
         self.common = os.path.join(self.repo, ".git")
         self.wt = os.path.join(self.d, "wt")
-        git("worktree", "add", "-q", "-b", "loop", self.wt, cwd=self.repo)
+        self.git("worktree", "add", "-q", "-b", "loop", self.wt)
 
-    def tearDown(self):
-        shutil.rmtree(self.d, ignore_errors=True)
+    def git(self, *a, cwd=None):
+        env = dict(self.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", *a], cwd=cwd or self.repo, env=env, check=True, capture_output=True)
 
     def h(self):
         return isolation.git_config_hash(self.common)
@@ -190,9 +185,9 @@ class GitHardening(unittest.TestCase):
     def test_hash_stable_and_branch_keys_ignored(self):  # V-S4b: branch.* only -> no park
         before = self.h()
         self.assertEqual(before, self.h())
-        git("config", "branch.loop.remote", "origin", cwd=self.repo)
-        git("config", "branch.other.merge", "refs/heads/x", cwd=self.repo)
-        git("worktree", "add", "-q", "-b", "other", os.path.join(self.d, "wt2"), cwd=self.repo)
+        self.git("config", "branch.loop.remote", "origin")
+        self.git("config", "branch.other.merge", "refs/heads/x")
+        self.git("worktree", "add", "-q", "-b", "other", os.path.join(self.d, "wt2"))
         self.assertEqual(before, self.h())
 
     def test_hash_changes_on_each_key_family(self):
@@ -201,13 +196,13 @@ class GitHardening(unittest.TestCase):
                          ("filter.f.clean", "touch /tmp/p"), ("diff.d.textconv", "cat"),
                          ("merge.m.driver", "true")):
             before = self.h()
-            git("config", key, val, cwd=self.repo)
+            self.git("config", key, val)
             self.assertNotEqual(before, self.h(), key)
 
     def test_hash_ignores_tool_sections(self):
         before = self.h()
-        git("config", "difftool.x.cmd", "true", cwd=self.repo)
-        git("config", "mergetool.x.cmd", "true", cwd=self.repo)
+        self.git("config", "difftool.x.cmd", "true")
+        self.git("config", "mergetool.x.cmd", "true")
         self.assertEqual(before, self.h())
 
     def test_hash_changes_on_hooks(self):
@@ -227,12 +222,12 @@ class GitHardening(unittest.TestCase):
 
     def test_pointer_rewritten(self):  # V-S4b pointer rewrite
         other = os.path.join(self.d, "other")
-        git("init", "-q", other)
+        self.git("init", "-q", other)
         dotgit = os.path.join(self.wt, ".git")
         cases = [f"gitdir: {other}/.git\n", f"gitdir: {self.common}\n",
                  f"gitdir: {self.common}/worktrees/missing\n", "garbage\n"]
         wt2 = os.path.join(self.d, "wt2")
-        git("worktree", "add", "-q", "-b", "other", wt2, cwd=self.repo)
+        self.git("worktree", "add", "-q", "-b", "other", wt2)
         with open(os.path.join(wt2, ".git")) as f:
             cases.append(f.read())
         for content in cases:
@@ -271,12 +266,10 @@ def bwrap_works():
 def tree_root():
     """A temp dir outside /tmp and /run (both are tmpfs inside the sandbox, which would hide canaries
     whatever the HOME tmpfs does)."""
-    for base in ("/var/tmp", os.path.expanduser("~")):
-        try:
-            return tempfile.mkdtemp(prefix="ork-iso-real-", dir=base)
-        except OSError:
-            pass
-    return None
+    try:
+        return tempfile.mkdtemp(prefix="ork-iso-real-", dir="/var/tmp")
+    except OSError:
+        return None
 
 
 @unittest.skipUnless(bwrap_works(), "bwrap does not work on this host")
@@ -284,14 +277,15 @@ class RealBwrap(unittest.TestCase):
     def setUp(self):
         self.d = tree_root()
         if self.d is None:
-            self.skipTest("no writable dir outside /tmp")
+            self.skipTest("/var/tmp is not writable")
         self.home = os.path.join(self.d, "home")
         self.state = os.path.join(self.home, "state")
         self.trial = os.path.join(self.state, "trial")
         self.trial2 = os.path.join(self.state, "trial2")
         self.pkg = os.path.join(self.state, "pkgcache", "r")
         self.junit = os.path.join(self.state, "junit")
-        self.common = os.path.join(self.d, "repo", ".git")
+        self.common = os.path.join(self.home, "repo", ".git")
+        self.tool = os.path.join(self.home, ".local", "bin", "tool")
         for p in (self.trial, self.trial2, self.pkg, self.junit, self.common,
                   os.path.join(self.trial, ".ork-tmp"), os.path.join(self.trial, ".pytest_cache"),
                   os.path.join(self.trial2, ".ork-tmp")):
@@ -303,13 +297,16 @@ class RealBwrap(unittest.TestCase):
             f.write("x = 1\n")
         with open(os.path.join(self.common, "HEAD"), "w") as f:
             f.write("ref: refs/heads/main\n")
+        os.makedirs(os.path.dirname(self.tool))
+        with open(self.tool, "w") as f:
+            f.write("tool\n")
 
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def step(self, kind, cmd):
         argv = isolation.step_bwrap_argv(kind, self.trial, home=self.home, git_common=self.common,
-                                         ro_paths=["~/.nope", "/nonexistent/x"], path="/usr/bin:/bin",
+                                         ro_paths=["~/.nope", "/nonexistent/x", "~/.local/bin"], path="/usr/bin:/bin",
                                          pkg=self.pkg, junit_dir=self.junit, trial2=self.trial2)
         return subprocess.run(argv + [cmd], capture_output=True, text=True, timeout=60)
 
@@ -320,10 +317,20 @@ class RealBwrap(unittest.TestCase):
     def test_home_and_run_hidden(self):
         for kind in isolation.STEP_KINDS:
             out = self.ok(self.step(kind, f'cat {self.canary} 2>/dev/null && echo LEAK; ls -A /run; '
-                                          f'ls -A {self.home} | grep -v ^state$ || true'))
+                                          f'ls -A {self.home} | grep -v -x -e state -e repo -e .local || true'))
             self.assertNotIn("LEAK", out, kind)
             self.assertNotIn("user", out.split(), kind)
             self.assertNotIn("canary.txt", out, kind)
+
+    def test_binds_under_home_read_only(self):
+        for kind in isolation.STEP_KINDS:
+            out = self.ok(self.step(kind, f"cat {self.tool} {self.common}/HEAD; echo x > {self.tool} 2>/dev/null "
+                                          f"&& echo WROTE; echo x > {self.common}/HEAD 2>/dev/null && echo WROTE; true"))
+            self.assertEqual(out, "tool\nref: refs/heads/main\n", kind)
+        for role in ("green", "review"):
+            out = self.ok(self.rnd(role, f"cat {self.tool} {self.common}/HEAD; echo x > {self.tool} 2>/dev/null "
+                                         f"&& echo WROTE; echo x > {self.common}/HEAD 2>/dev/null && echo WROTE; true"))
+            self.assertEqual(out, "tool\nref: refs/heads/main\n", role)
 
     def test_env_cleared(self):
         out = self.ok(self.step("suite", "env"))
@@ -374,7 +381,7 @@ class RealBwrap(unittest.TestCase):
         cache, conf = os.path.join(self.home, "cache"), os.path.join(self.home, "sess")
         for p in (wt, cache, conf):
             os.makedirs(p, exist_ok=True)
-        argv = isolation.round_bwrap_argv(role, wt, home=self.home, git_common=self.common, ro_paths=["~/.nope"],
+        argv = isolation.round_bwrap_argv(role, wt, home=self.home, git_common=self.common, ro_paths=["~/.nope", "~/.local/bin"],
                                           claude_paths=["/usr/bin"], cache=cache, config_dir=conf,
                                           hidden_dir=hidden, env={"HOME": self.home, "PATH": "/usr/bin:/bin"})
         return subprocess.run(argv + ["--", "sh", "-c", cmd], capture_output=True, text=True, timeout=60)

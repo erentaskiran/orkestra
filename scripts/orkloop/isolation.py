@@ -8,7 +8,7 @@ GIT_HASH_PREFIXES = ("core.", "include", "filter.", "diff.", "merge.")
 
 
 def _expand(p, home):
-    """Expand a leading `~` against the sandbox HOME (config values such as loop.step_ro_paths use it)."""
+    """Expand a leading `~` against the sandbox HOME (design §13 loop.step_ro_paths values use it)."""
     if p == "~" or p.startswith("~/"):
         return home + p[1:]
     return p
@@ -28,9 +28,9 @@ def _base_mounts(home):
 
 def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit_dir=None, trial2=None,
                     bwrap='bwrap') -> list[str]:
-    """Step sandbox argv of design §7.3, ending in `--chdir <dir> -- sh -c`; the caller appends the command.
-    The caller creates <dir>/.ork-tmp, <trial>/.pytest_cache and the junit dir first (they are bound with
-    --bind, which fails on a missing source)."""
+    """Step sandbox argv (design §7.3), ending in `--chdir <dir> -- sh -c`; the caller appends the command."""
+    # The caller creates <dir>/.ork-tmp, <trial>/.pytest_cache and the junit dir first: --bind fails on a
+    # missing source.
     if kind not in STEP_KINDS:
         raise ValueError(f"unknown step kind {kind!r}")
     if kind == "mutation" and not trial2:
@@ -70,8 +70,8 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
 
 def round_bwrap_argv(role, worktree, *, home, git_common, ro_paths, claude_paths, cache, config_dir,
                      hidden_dir=None, env: dict, bwrap='bwrap') -> list[str]:
-    """Round sandbox argv of design §7.6, ending in `--chdir <worktree>`; the caller appends `--` and the
-    agent CLI argv. Only red and green get the worktree read-write; only red gets its hidden dir."""
+    """Round sandbox argv (design §7.6), ending in `--chdir <worktree>`; the caller appends `--` and the CLI argv."""
+    # Only red and green get the worktree read-write; only red gets its hidden dir.
     if role == "red" and not hidden_dir:
         raise ValueError("red round needs hidden_dir")
     argv = _common_head(bwrap) + ["--clearenv"]
@@ -99,12 +99,11 @@ def git_safe_args() -> list[str]:
 
 
 def git_config_hash(common_dir, git='git') -> str:
-    """sha256 of <common dir>/hooks/ and the repo-local core.*, include*, filter.*, diff.*, merge.* values
-    (design §7.2); other keys such as branch.* do not change it."""
+    """Design §7.2: sha256 of <common dir>/hooks/ and the local core.*, include*, filter.*, diff.*, merge.* values."""
     h = hashlib.sha256()
     hooks = os.path.join(common_dir, "hooks")
     h.update(b"hooks\0")
-    if os.path.isdir(hooks) and not os.path.islink(hooks):
+    if os.path.isdir(hooks):
         entries = []
         for root, dirs, files in os.walk(hooks):
             for name in dirs + files:
@@ -134,8 +133,7 @@ def git_config_hash(common_dir, git='git') -> str:
 
 
 def worktree_pointer_ok(worktree, common_dir) -> bool:
-    """True when <worktree>/.git is a regular file pointing to <common dir>/worktrees/<name>, and that dir
-    points back to this worktree (design §7.2)."""
+    """Design §7.2: True when <worktree>/.git is a file pointing to <common>/worktrees/<name>, which points back."""
     dotgit = os.path.join(worktree, ".git")
     try:
         if not stat.S_ISREG(os.lstat(dotgit).st_mode):
