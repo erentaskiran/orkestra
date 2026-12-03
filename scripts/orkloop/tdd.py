@@ -23,6 +23,10 @@ ENV_DIRS = (".venv", "node_modules", "target")  # the trial's environment dirs (
 LEAK_INVALID = ("review", "acceptance", "judge")  # T11: a marker makes their result invalid (L4)
 SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones a whitespace-squashed prefilter
 TAMPERED = "tampered (T7): "
+GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
+_SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
+_KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
+           re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
 
 
 def _setup_cmd(job):
@@ -89,6 +93,20 @@ def hidden_files(lid):
 
 def markers_path(lid):
     return os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", MARKERS_FILE)
+
+
+def loop_marker_set(files, test_ids, lines=(), names=()):
+    """guards.marker_set without what is not specific to the hidden tests (§6, V-T2b): a hidden file's basename
+    when it is in GENERIC_NAMES or names (the basenames of the visible and base files), and the whole path of a
+    hidden file with a GENERIC_NAMES basename (installed packages' RECORD files list `tests/__init__.py`)."""
+    markers = marker_set(files, test_ids, lines)
+    for path in files:
+        name = posixpath.basename(path)
+        if name in GENERIC_NAMES or name in names:
+            markers.discard(name)
+        if name in GENERIC_NAMES:
+            markers.discard(path)
+    return markers
 
 
 def loop_markers(lid):
@@ -161,7 +179,8 @@ def red_stage(c, ctx, rnd):
         text = _read(os.path.join(wt, p), limit=2 * 1024 * 1024)
         if text:
             lines += text.splitlines()
-    markers = marker_set(files, [i for v in ids.values() for i in v], lines)
+    markers = loop_marker_set(files, [i for v in ids.values() for i in v], lines,
+                              {posixpath.basename(p) for p in tracked + stage})
     os.makedirs(os.path.dirname(markers_path(lid)), exist_ok=True)
     with open(markers_path(lid), "w") as f:
         json.dump(sorted(markers), f)
@@ -370,10 +389,25 @@ def env_hash(trial):
     return h.hexdigest()
 
 
+def canary_dir(cfg, lid, tests):
+    """Where verify's runs write their canary pair, so a suite restricted to the test dir collects it (T7): the
+    directory of the first red test that has one (visible tests first, then hidden ones at their place in the
+    trial), else the directory of the first `<dir>/**` glob of loop.test_globs, else the trial root."""
+    for t in sorted(tests, key=lambda t: bool(t["hidden"])):
+        d = posixpath.dirname((hidden_rel(lid, t["path"]) if t["hidden"] else t["path"]) or "")
+        if d:
+            return d
+    for g in flow._globs(cfg["loop.test_globs"]):
+        m = re.fullmatch(r"([^*?\[\]]+)/\*\*", g)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def canaries(cfg, trial, rel_dir):
     """Two canary tests with random names from loop.canary_template (T7), one that must pass and one that must
-    fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: where the run's first test lives): {path, pass, fail}, or None for an unknown
-    template."""
+    fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: canary_dir): {path, pass, fail}, or None
+    for an unknown template."""
     if cfg["loop.canary_template"] != "pytest":
         return None
     can = {"path": posixpath.join(rel_dir, f"test_{secrets.token_hex(6)}.py"),
@@ -434,7 +468,7 @@ def hidden_run(c, ctx, repo, head, red):
         if err:
             return [err]
         _copy_hidden(lid, [r["path"] for r in rows], t)
-        can = canaries(ctx["cfg"], t, posixpath.dirname(paths[0]) if paths else "")
+        can = canaries(ctx["cfg"], t, canary_dir(ctx["cfg"], lid, red.get("tests") or ()))
         cmd = red["run_cmd"].replace("{paths}", shlex.join(paths + ([can["path"]] if can else [])))
         rc = step_cmd(ctx, "hidden", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
     try:
@@ -453,10 +487,25 @@ def hidden_run(c, ctx, repo, head, red):
                                      for k, n in sorted(failed.items())]
 
 
+def mutation_score(text):
+    """The score loop.mutation.cmd printed, as a fraction, or None: the last line `mutation score: <x>` (x a
+    fraction up to 1, or `<x>%`) if there is one, else the last killed/total pair (`killed 45 of 50`,
+    `45/50 mutants killed`) with a total above 0. No other number counts, so test output cannot set it."""
+    lines = _SCORE.findall(text)
+    if lines:
+        v, pct = float(lines[-1][0]), lines[-1][1]
+        v = v / 100 if pct else v
+        return v if v <= 1 else None
+    pairs = sorted((m.start(), int(m.group(1)), int(m.group(2))) for rx in _KILLED for m in rx.finditer(text))
+    if pairs and 0 < pairs[-1][2] and pairs[-1][1] <= pairs[-1][2]:
+        return pairs[-1][1] / pairs[-1][2]
+    return None
+
+
 def mutation_run(c, ctx, repo, head):
     """T8: loop.mutation.cmd last, in its own fresh trial at head (visible tests only, SETUP first, step sandbox);
-    the score is the last number the command prints (a value above 1, or with %, is a percentage) and must reach
-    loop.mutation.min_score. Unset: one mutation-off event per loop and no run."""
+    its score (mutation_score) must reach loop.mutation.min_score; no readable score fails verify. Unset: one
+    mutation-off event per loop and no run."""
     loop, cfg = ctx["loop"], ctx["cfg"]
     lid, cmd = loop["id"], cfg["loop.mutation.cmd"]
     if cmd in ("", "unset"):
@@ -470,11 +519,10 @@ def mutation_run(c, ctx, repo, head):
         if err:
             return [err]
         k, rc = step_cmd(ctx, "mutation", t, cmd)
-    nums = re.findall(r"[0-9]+(?:\.[0-9]+)?%?", flow._command_output(ctx["unit"], k))
-    if not nums:
-        return [f"loop.mutation.cmd printed no score (exit {rc}) (T8)"]
-    v = float(nums[-1].rstrip("%"))
-    score = v / 100 if nums[-1].endswith("%") or v > 1 else v
+    score = mutation_score(flow._command_output(ctx["unit"], k))
+    if score is None:
+        return [f"loop.mutation.cmd printed no mutation score (exit {rc}): it must print a line `mutation score: "
+                "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"]
     want = float(cfg["loop.mutation.min_score"])
     return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
 
@@ -487,11 +535,12 @@ def leak_filter(c, loop, u, out):
     filtered result is written back to D/out.json (what the post step and the flow read) and returned.
     Review, acceptance and judge results naming a marker elsewhere were already invalid (prompt.validate_result).
     A red result is collected before its commit step builds the loop's marker set, so it is filtered with the
-    marker set of the hidden store and its own hidden test ids, without the shared-line exclusion."""
+    marker set of the hidden store and its own hidden test ids, without the shared-line and shared-basename
+    exclusions."""
     res = out["structured_output"]
     if u["role"] == "red" and isinstance(res, dict):
-        markers = marker_set(hidden_files(loop["id"]), [t.get("id") for t in res.get("tests") or ()
-                                                        if isinstance(t, dict) and t.get("hidden")])
+        markers = loop_marker_set(hidden_files(loop["id"]), [t.get("id") for t in res.get("tests") or ()
+                                                             if isinstance(t, dict) and t.get("hidden")])
     else:
         markers = loop_markers(loop["id"])
     if not markers or not isinstance(res, dict):

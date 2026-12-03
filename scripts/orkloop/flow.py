@@ -5,7 +5,6 @@ later rounds read from the steps' files (design §5.1)."""
 import contextlib
 import json
 import os
-import posixpath
 import re
 import shlex
 import shutil
@@ -166,7 +165,7 @@ def step_verify(c, ctx):
             err = tdd.setup_trial(c, ctx, t)
             if not err:
                 before = tdd.env_hash(t)
-                can = tdd.canaries(cfg, t, posixpath.dirname(shown[0]["path"]) if shown else "") if red else None
+                can = tdd.canaries(cfg, t, tdd.canary_dir(cfg, lid, red.get("tests") or ())) if red else None
                 rc = tdd.step_cmd(ctx, "suite", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
                 if tdd.env_hash(t) != before:
                     problems.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during "

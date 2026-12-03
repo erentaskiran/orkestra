@@ -595,6 +595,7 @@ def loop_collect(c, lid, prof):
                     outcome, err = "invalid", "\n".join(errs)
                 else:
                     result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
+        shutil.rmtree(loop_unit_paths(lid, u["seq"])[2], ignore_errors=True)  # the round's CACHE (§4, V-T2b)
         peak = (loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,

@@ -9,10 +9,13 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 from test_loop import load_ork, read_file, result, run  # noqa: E402
 from test_loop_flow import MET, Flow, review  # noqa: E402
+from orkloop import flow, tdd  # noqa: E402,F401  (flow first: tdd and flow import each other)
 
-# test_*.py files given (or found under cwd, skipping dot dirs), their test_* functions run; JUnit to --junit.
+# test_*.py files given (or found under the directories given, else under cwd, skipping dot dirs), their test_*
+# functions run; JUnit to --junit.
 # --lie reports every test passed. A function with .skip = True is skipped.
 RUNNER = r'''import importlib.util, os, sys
 from xml.sax.saxutils import quoteattr
@@ -22,8 +25,12 @@ a = [x for x in a if x != "--lie"]
 i = a.index("--junit")
 junit, paths = a[i + 1], a[:i] + a[i + 2:]
 root = os.getcwd()
-if not paths:
-    for d, dirs, files in os.walk(root):
+given, paths = paths or ["."], []
+for g in given:  # a directory argument (or none: cwd) collects its test_*.py files, if it exists
+    if g.endswith(".py"):
+        paths.append(g)
+        continue
+    for d, dirs, files in os.walk(os.path.join(root, g)):
         dirs[:] = sorted(x for x in dirs if not x.startswith("."))
         paths += sorted(os.path.relpath(os.path.join(d, f), root) for f in files
                         if f.startswith("test_") and f.endswith(".py"))
@@ -120,12 +127,13 @@ class RedToReview(Tdd):
         self.scenario("green", [green()])
         self.scenario("review", [review("pass")])
         self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
         self.drive()
         self.assertEqual(self.roles(), ["start", "contract", "collect", "setup", "red", "commit", "setup",
                                         "redcheck", "green", "commit", "verify", "review", "collect", "proofs",
-                                        "acceptance", "collect"])
+                                        "acceptance", "collect", "land", "distill", "collect"])
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
-        self.assertEqual(self.loop_row()[:2], ("land", "running"))
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
         # red's commit holds its visible test only; the hidden file stays in the hidden store, out of git
         [(red_head,)] = self.sql("SELECT red_head FROM loops")
         self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s", red_head), "L1 u5 red")
@@ -139,7 +147,7 @@ class RedToReview(Tdd):
         self.assertTrue(os.path.isfile(os.path.join(self.hidden, path)))
         # SETUP ran before red in the worktree (network, PKG), not again after red (no deps changed)
         setups = [b for b in self.calls("bwrap") if b["command"][-1] == SETUP]
-        self.assertEqual(len(setups), 1 + 3)  # the worktree, then the redcheck, visible and hidden trials
+        self.assertEqual(len(setups), 1 + 4)  # the worktree, then the redcheck, visible, hidden and land trials
         self.assertEqual(setups[0]["chdir"], wt)
         self.assertNotIn("--unshare-net", [o[0] for o in setups[0]["options"]])
         self.assertIn(" SETUP not re-run", self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail "
@@ -310,6 +318,104 @@ class Mutation(Tdd):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='mutation-off'"), [(0,)])
 
 
+    def test_killed_of_total_is_read_as_a_pair(self):  # V-T8: "killed 45 of 50" is 0.9, not 0.5
+        self.begin("loop.mutation.cmd=printf 'ran 3 tests in 0.2s\\nkilled 45 of 50\\n'")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green()])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+        self.assertEqual(self.roles()[-2:], ["verify", "review"])
+        self.assertEqual(self.rounds(), [])
+
+    def test_no_score_fails_verify(self):  # V-T8
+        self.begin("loop.mutation.cmd=echo 3 tests ran in 0.2s")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green(), {"hang": True}])
+        self.drive(11)
+        self.assertIn("loop.mutation.cmd printed no mutation score", self.rounds()[0])
+
+    def test_score_parse(self):  # V-T8: an explicit score line, else killed/total pairs; nothing else counts
+        p = tdd.mutation_score
+        self.assertEqual(p("killed 45 of 50"), 0.9)
+        self.assertEqual(p("Mutation score: 0.75\nran 3 tests in 0.2s\n"), 0.75)
+        self.assertEqual(p("mutation score: 82.5%\n"), 0.825)
+        self.assertEqual(p("45/50 mutants killed\n"), 0.9)
+        self.assertEqual(p("mutation score: 0.5\nkilled 9 of 10\n"), 0.5)  # the score line wins
+        self.assertIsNone(p("ran 3 tests in 0.2s\n12 passed, 50%\n"))
+        self.assertIsNone(p("killed 0 of 0\n"))
+        self.assertIsNone(p("mutation score: 7\n"))  # not a fraction and no %
+
+
+class Markers(Tdd):
+    def test_generic_basenames_are_no_markers(self):  # V-T2b: a hidden __init__.py vs a .venv RECORD
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write(".venv/\n")
+        wt = self.begin()[1]
+        step = self.red()
+        step["write"][os.path.join(self.hidden, "tests", "__init__.py")] = ""
+        step["write"][os.path.join(self.hidden, "tests", "conftest.py")] = ""
+        step["write"][".venv/lib/pkg-1.0.dist-info/RECORD"] = ("pkg/__init__.py,sha256=x,0\n"
+                                                               "pkg/tests/__init__.py,sha256=x,0\n"
+                                                               "pkg/tests/conftest.py,sha256=x,0\n")
+        self.scenario("red", [step])
+        self.scenario("green", [green()])
+        self.scenario("review", [review("pass")])
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        self.assertIn("acceptance", self.roles())
+        self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
+        markers = set(json.loads(read_file(os.path.join(self.state_dir, "loops", "L1", "markers.json"))))
+        for m in ("__init__.py", "conftest.py", "tests/__init__.py", "tests/conftest.py"):
+            self.assertNotIn(m, markers)
+        self.assertIn("tests/test_k2.py", markers)
+        self.assertTrue(os.path.isfile(os.path.join(wt, ".venv", "lib", "pkg-1.0.dist-info", "RECORD")))
+
+    def test_basename_of_a_visible_file_is_no_marker(self):  # V-T2b: shared basenames are not hidden-specific
+        markers = tdd.loop_marker_set({"tests/hidden/test_k1.py": "", "tests/test_k2.py": ""}, [],
+                                      names={"test_k1.py"})
+        self.assertNotIn("test_k1.py", markers)
+        self.assertIn("tests/hidden/test_k1.py", markers)
+        self.assertIn("test_k2.py", markers)
+
+
+class Canary(Tdd):
+    def test_hidden_only_red_with_a_suite_restricted_to_tests(self):  # V-T7c: the canary lands where it runs
+        hidden = [dict(t, hidden=True) for t in TESTS]
+        self.begin(suite=f"{sys.executable} {self.runner} tests --junit {{junit}}")
+        step = self.red(tests=hidden)
+        del step["write"]["tests/test_k1.py"]
+        step["write"][os.path.join(self.hidden, "tests", "test_k1.py")] = VISIBLE
+        self.scenario("red", [step])
+        self.scenario("green", [green()])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+        self.assertEqual(self.roles()[-2:], ["verify", "review"])
+        self.assertEqual(self.rounds(), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='tampered'"), [(0,)])
+        [suite] = [b for b in self.calls("bwrap") if "visible.xml" in b["command"][-1]]
+        self.assertTrue(suite["command"][-1].startswith(f"{sys.executable} {self.runner} tests --junit"))
+
+
+class RoundCache(Tdd):
+    def test_every_round_cache_is_deleted_when_collected(self):  # V-T2b SIM (review part)
+        self.begin()
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green()])
+        rv = review("pass")
+        rv["sh"] = f'mkdir -p "$TMPDIR" && printf %s {I} > "$TMPDIR/probe" && echo "-k {I}"'
+        self.scenario("review", [rv])
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        self.assertIn("acceptance", self.roles())
+        self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
+        rounds = [u[0] for u in self.units() if u[1] == "round"]
+        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1")
+        for seq in rounds:
+            self.assertFalse(os.path.exists(os.path.join(cache, f"u{seq}")), f"u{seq}")
+
+
 class LeakFilter(Tdd):
     def test_v_t11(self):  # V-T11 (b)-(g)
         self.begin()
@@ -325,11 +431,12 @@ class LeakFilter(Tdd):
         self.scenario("review", [review("block", quote), ok])
         bad = dict(MET, evidence=f"{I} passed")
         self.scenario("acceptance", [{"out": result(bad)}, {"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
         self.drive()
-        self.assertEqual(self.loop_row()[:2], ("land", "running"))
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
         rounds = [(u[2], u[3]) for u in self.units() if u[1] == "round"]
         self.assertEqual(rounds[2:], [("green", "ok"), ("review", "invalid"), ("review", "ok"),
-                                      ("acceptance", "invalid"), ("acceptance", "ok")])
+                                      ("acceptance", "invalid"), ("acceptance", "ok"), ("distill", "ok")])
         errs = [e for (e,) in self.sql("SELECT error FROM loop_units WHERE outcome='invalid' ORDER BY seq")]
         self.assertIn("$.findings[0].text: names hidden-test information", errs[0])
         self.assertIn("$.evidence: names hidden-test information", errs[1])
