@@ -481,7 +481,7 @@ def load_ork():
     return m
 
 
-# design §3, transcribed by hand: (phase, event) pairs that are drawn; event names as in ork.py
+# design §3 (plus §14's start refusal), transcribed by hand: drawn (phase, event) pairs; event names as in ork.py
 PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "distill",
           "done"]
 DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
@@ -720,17 +720,21 @@ class ConfigLevels(LoopJob):
                     with self.subTest(key=k, level=lv):
                         self.assertIn("cannot be set at level", self.ork(*SETTERS[lv](k, "x"), code=3))
         self.assertEqual(self.cfg(), {k: {"value": d, "level": "default"} for k, d, _, _ in keys})
-        for k, _, _, _ in keys:
-            self.ork("config-set", k, f"P:{k}")
-        self.ork("plan-set", "j", *[a for k, _, lv, _ in keys if "J" in lv for a in ("--loop", f"{k}=J:{k}")])
-        self.ork("task-set", "j", "1", *[a for k, _, lv, _ in keys if "T" in lv for a in ("--loop", f"{k}=T:{k}")])
-        start = [f"{k}=S:{k}" for k, _, lv, _ in keys if "S" in lv]
-        for stage, got in (("T", self.cfg()), ("S", self.cfg(*start))):
-            want = {}
+        def want(stage):
+            out = {}
             for k, _, levels, _ in keys:
                 top = [lv for lv in "PJTS"[:"PJTS".index(stage) + 1] if lv in levels][-1]
-                want[k] = {"value": f"{top}:{k}", "level": top}
-            self.assertEqual(got, want, stage)
+                out[k] = {"value": f"{top}:{k}", "level": top}
+            return out
+        for k, _, _, _ in keys:
+            self.ork("config-set", k, f"P:{k}")
+        self.assertEqual(self.cfg(), want("P"))
+        self.ork("plan-set", "j", *[a for k, _, lv, _ in keys if "J" in lv for a in ("--loop", f"{k}=J:{k}")])
+        self.assertEqual(self.cfg(), want("J"))
+        self.ork("task-set", "j", "1", *[a for k, _, lv, _ in keys if "T" in lv for a in ("--loop", f"{k}=T:{k}")])
+        self.assertEqual(self.cfg(), want("T"))
+        start = [f"{k}=S:{k}" for k, _, lv, _ in keys if "S" in lv]
+        self.assertEqual(self.cfg(*start), want("S"))
         out = self.ork("loop", "config", "j", "1", "--set", "loop.tdd=off")
         self.assertIn("loop.tdd = off  (S)\n", out)
         self.assertIn("loop.parallel = P:loop.parallel  (P)\n", out)
