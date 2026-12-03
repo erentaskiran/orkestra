@@ -164,6 +164,19 @@ class Issues(Claims):
         [text] = self.ghs()["issues"]["1"]["comments"]
         self.assertIn("ork loop L1", text)
 
+    def test_confirmed_claim_with_same_title_words_gets_a_comment(self):  # V-I3: ork's own search decides
+        self.gh(n=1, issues={"1": {"title": "parser: DROPS the last line", "body": "", "labels": [],
+                                   "state": "OPEN", "comments": []}})
+        self.start()
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim())
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["duplicate"])
+        self.assertEqual(self.created(), [])
+        self.assertEqual(len(self.ghs()["issues"]["1"]["comments"]), 1)
+
     def test_verify_failing_twice_rejects(self):
         self.start()
         self.scenario("claim-verify", [{"out": "not json"}, {"out": result({"status": "done"})}])
