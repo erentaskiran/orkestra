@@ -665,6 +665,7 @@ TABLE = [
                            "~/.nvm/versions, ~/.pyenv/versions", "P", False),  # design §7.3 (D6)
     ("loop.step_path", "~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False),
     ("loop.mutation.cmd", "unset", "PJT", False), ("loop.mutation.min_score", "0.6", "PJT", False),
+    ("loop.mutation.score_regex", "unset", "PJT", False),
     ("loop.acceptance", "on", "PJTS", False), ("loop.context_budget", "60000", "PJTS", False),
     ("loop.claim_budget", "5", "PJ", False), ("loop.claim_depth", "2", "PJ", False),
     ("loop.auto_approve", "none", "P", True), ("loop.max_auto_tasks_per_day", "5", "P", True),

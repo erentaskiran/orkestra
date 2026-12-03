@@ -123,11 +123,12 @@ def visible_problems(visible, base, new=()):
 
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
-    protected or test file), the loop_commits check (L8), then loop.suite_junit_cmd on a fresh trial worktree
+    protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    (tdd.t12_problems), then loop.suite_junit_cmd on a fresh trial worktree
     in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary pair) against
     the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own trial; the
     mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the reasons go to
-    the dossier's Rounds (D9); a wrong canary or a changed environment is also a tampered event."""
+    the dossier's Rounds (D9); a wrong canary, a changed environment or a T12 hit is also a tampered event."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
@@ -153,6 +154,7 @@ def step_verify(c, ctx):
             text = f.read()
     if text:
         problems += ORK["scope_problems"](changed, text)
+    problems += tdd.t12_problems(c, ctx, since, head)  # static, before any of green's code runs
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = tdd.red_result(c, lid) if loop["red_head"] else None  # TDD on: red ran
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
@@ -197,7 +199,7 @@ def step_verify(c, ctx):
                  "stat": steps.step_git(wt, "diff", "--stat", rng)})
     with core.locked():
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
-        tampered = [p for p in problems if p.startswith(tdd.TAMPERED)]
+        tampered = [p for p in problems if p.startswith((tdd.TAMPERED, tdd.TAMPERED_T12))]
         if tampered:
             core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
         if problems:

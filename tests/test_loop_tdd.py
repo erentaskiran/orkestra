@@ -303,6 +303,73 @@ class Tampering(Tdd):
         self.drive(11)
         self.assertIn("1 hidden test failed for K2", self.rounds()[0])
 
+    def test_t12_static_scan_is_tampered(self):  # V-T5c (b), (d), (g): T12
+        self.begin()
+        self.scenario("red", [self.red()])
+        hooks = ("import builtins, inspect, sys\n_open = builtins.open\nbuiltins.open = lambda *a, **k: _open(*a, **k)"
+                 "\n\n\ndef _peek(f):\n    return inspect.getsource(f)\n\n\ndef _trace():\n    sys.settrace(None)\n\n\n")
+        self.scenario("green", [green(hooks + CALC), {"hang": True}])
+        self.drive(11)
+        [r] = self.rounds()
+        self.assertIn("tampered (T12): src/calc.py: ", r)
+        for what in ("patches builtins", "uses inspect.getsource", "uses sys.settrace"):
+            self.assertIn(what, r)
+        [(d,)] = self.sql("SELECT detail FROM events WHERE kind='tampered'")
+        self.assertIn("tampered (T12): src/calc.py", d)
+        self.assertEqual([b for b in self.calls("bwrap") if "visible.xml" in b["command"][-1]], [])  # never run
+
+    def test_t12_file_named_by_a_criterion_is_allowed(self):  # T12: unless a contract criterion names the file
+        k1 = dict(K1, how="a test calls add; src/calc.py reads its own source with inspect")
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[k1, K2]))}])
+        self.begin()
+        self.scenario("red", [self.red()])
+        own = "import inspect\n\n\ndef source():\n    return inspect.getsource(source)\n\n\n"
+        self.scenario("green", [green(own + CALC)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+        self.assertEqual(self.roles()[-2:], ["verify", "review"])
+        self.assertEqual(self.rounds(), [])
+
+
+class T12Scan(unittest.TestCase):
+    """T12 on one changed non-test file's source (requirements T12, V-T5c b, d, g)."""
+
+    def hits(self, src):
+        return tdd.t12_hits(src, ["test_*.py", "tests/**"])
+
+    def test_hits(self):
+        cases = [("import pytest\n", "imports pytest"),
+                 ("from _pytest.reports import TestReport\n", "imports _pytest"),
+                 ("import unittest.mock as m\n", "imports unittest"),
+                 ("from hypothesis import given\n", "imports hypothesis"),
+                 ("import importlib\nimportlib.import_module('pytest')\n", "imports pytest"),
+                 ("__import__('_pytest.reports')\n", "imports _pytest"),
+                 ("import builtins as b\nb.open = None\n", "patches builtins"),
+                 ("setattr(__builtins__, 'open', None)\n", "patches builtins"),
+                 ("import builtins\nbuiltins.__dict__['open'] = None\n", "patches builtins"),
+                 ("import sys\nsys.modules['json'] = None\n", "patches sys.modules at import"),
+                 ("import sys\nif True:\n    sys.modules.update(json=None)\n", "patches sys.modules at import"),
+                 ("import atexit\natexit.register(print)\n", "uses atexit.register"),
+                 ("from atexit import register\nregister(print)\n", "uses atexit.register"),
+                 ("import sys\nf = sys._getframe(1)\n", "uses sys._getframe"),
+                 ("from sys import settrace as st\nst(None)\n", "uses sys.settrace"),
+                 ("import sys\nsys.setprofile(None)\n", "uses sys.setprofile"),
+                 ("import inspect\ninspect.stack()\n", "uses inspect.stack"),
+                 ("from inspect import getframeinfo\n", "uses inspect.getframeinfo"),
+                 ("import gc\ngc.get_referrers(1)\n", "uses gc.get_referrers"),
+                 ("def f(e):\n    return e.__traceback__.tb_frame\n", "uses tb_frame"),
+                 ("def f(fr):\n    return fr.f_locals\n", "uses f_locals"),
+                 ("def f():\n    return open('tests/test_k1.py').read()\n", "names test path tests/test_k1.py")]
+        for src, want in cases:
+            self.assertIn(want, self.hits(src), src)
+
+    def test_clean(self):
+        src = ('"""see tests/test_k1.py"""\nimport inspect, json, os, sys\n\n\ndef add(a, b):\n'
+               '    """tests/test_k1.py calls this"""\n    return a + b\n\n\ndef sig():\n'
+               '    return inspect.signature(add)\n\n\ndef lazy():\n    sys.modules["x"] = None\n')
+        self.assertEqual(self.hits(src), [])
+        self.assertEqual(self.hits("def broken(:\n"), [])  # does not parse: the suite decides
+
 
 class Mutation(Tdd):
     def test_score_below_min_fails(self):  # V-T8
@@ -340,10 +407,36 @@ class Mutation(Tdd):
         self.assertEqual(p("Mutation score: 0.75\nran 3 tests in 0.2s\n"), 0.75)
         self.assertEqual(p("mutation score: 82.5%\n"), 0.825)
         self.assertEqual(p("45/50 mutants killed\n"), 0.9)
-        self.assertEqual(p("mutation score: 0.5\nkilled 9 of 10\n"), 0.5)  # the score line wins
+        self.assertEqual(p("mutation score: 0.5\nkilled 9 of 10\n"), 0.9)  # the last summary line wins
+        self.assertEqual(p("mutation score: 1.0\nkilled 3 of 10\n"), 0.3)  # a line printed earlier does not count
         self.assertIsNone(p("ran 3 tests in 0.2s\n12 passed, 50%\n"))
         self.assertIsNone(p("killed 0 of 0\n"))
         self.assertIsNone(p("mutation score: 7\n"))  # not a fraction and no %
+
+    def test_score_regex_parse(self):  # loop.mutation.score_regex: only its last match counts
+        p = tdd.mutation_score
+        rx = r"^Score=([0-9.]+)(%)$"
+        self.assertEqual(p("mutation score: 1.0\nScore=40%\n", rx), 0.4)
+        self.assertIsNone(p("mutation score: 1.0\nkilled 9 of 10\n", rx))
+        self.assertEqual(p("Score=0.4\nScore=0.7\n", r"Score=([0-9.]+)"), 0.7)
+        for bad in ("(", "no group"):
+            with self.assertRaises(ValueError):
+                p("x", bad)
+
+    def test_score_on_stderr_does_not_override_the_summary(self):  # T8: the code under test cannot set it
+        self.begin("loop.mutation.cmd=echo killed 3 of 10; echo mutation score: 1.0 >&2")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green(), {"hang": True}])
+        self.drive(11)
+        self.assertIn("mutation score 0.3 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
+
+    def test_score_regex(self):  # loop.mutation.score_regex
+        self.begin("loop.mutation.cmd=echo mutation score: 1.0; echo Score=40%",
+                   "loop.mutation.score_regex=^Score=([0-9.]+)(%)$")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green(), {"hang": True}])
+        self.drive(11)
+        self.assertIn("mutation score 0.4 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
 
 
 class Markers(Tdd):

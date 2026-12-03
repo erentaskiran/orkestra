@@ -22,6 +22,18 @@ case "$2" in
 esac
 exec /bin/sh "$@"
 """
+# the round's PreCompact hook as it runs inside the round sandbox, where STATE does not exist (design §7.6)
+SANDBOXED_HOOK = """import json, os, subprocess
+s = json.load(open(os.environ["CLAUDE_CONFIG_DIR"] + "/settings.json"))
+cmd = s["hooks"]["PreCompact"][0]["hooks"][0]["command"]
+state = os.environ["ORK_STATE"]
+subprocess.run(cmd.replace(state, os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
+"""
+NO_NESTED_BWRAP = """#!/bin/sh
+# bwrap that cannot create a user namespace when it runs inside another bwrap
+if [ -n "$ORK_TEST_IN_BWRAP" ]; then echo 'bwrap: No permissions to create a new namespace' >&2; exit 1; fi
+ORK_TEST_IN_BWRAP=1 exec {python} {fake} "$@"
+"""
 
 
 def report(**over):
@@ -85,6 +97,42 @@ class RoundSandbox(test_loop.Rounds):
         a = b["command"]
         self.assertIn("--strict-mcp-config", a)
         self.assertEqual(a[a.index("--setting-sources") + 1], "user")
+
+
+class Compaction(test_loop.Rounds):
+    """D13: inside the round sandbox the PreCompact hook cannot reach STATE; it leaves a marker in the round's
+    cache dir, and the collect records the compaction from it before the cache is deleted."""
+
+    def setUp(self):
+        super().setUp()
+        self.hook = os.path.join(self.d, "hook.py")
+        with open(self.hook, "w") as f:
+            f.write(SANDBOXED_HOOK)
+
+    def compacted(self):
+        return [d for (d,) in self.sql("SELECT detail FROM events WHERE kind='compacted' ORDER BY rowid")]
+
+    def test_marker_in_cache_is_recorded(self):
+        self.start()
+        self.scenario("contract", [{"sh": f"python3 {self.hook}", "out": result(CONTRACT)}])
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])  # STATE unreachable
+        self.tick()
+        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(1,)])
+        self.assertEqual(self.compacted(), ["u1 contract"])
+
+    def test_red_marker_in_hidden_tmp(self):
+        self.start(1, "red", "--set", "loop.tdd=on")
+        self.scenario("red", [{"sh": f"python3 {self.hook}", "out": result({"status": "done"})}, {"hang": True}])
+        self.tick()
+        self.wait_rc(1, 1)
+        tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
+        self.assertTrue(os.path.exists(os.path.join(tmp, ".ork-compacted")))
+        self.tick()  # collects u1 (invalid) and starts its retry u2 with the same tmp
+        self.assertEqual(self.sql("SELECT seq, compacted FROM loop_units WHERE loop=1 ORDER BY seq"), [(1, 1), (2, 0)])
+        self.assertEqual(self.compacted(), ["u1 red"])
+        self.assertFalse(os.path.exists(os.path.join(tmp, ".ork-compacted")))
 
 
 class AgentFiles(test_loop.Rounds):
@@ -227,6 +275,9 @@ class RunnerCheck(test_loop.Rounds):
                      *(f"round {r}" for r in LOOP_ROLES)]:
             self.assertEqual(lines.get(name), "ok", (name, out))
         self.assertEqual(lines.get("mutation"), "warn")
+        self.assertEqual(lines.get("nested-userns"), "ok", out)
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
+            self.assertIs(json.load(f)["enableWeakerNestedSandbox"], False)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
         self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe", "x")))
@@ -237,6 +288,27 @@ class RunnerCheck(test_loop.Rounds):
         self.tick()
         self.wait_rc(1, 1)
         self.assertEqual(len(self.calls("systemd_run")), 1)
+        with open(os.path.join(self.d, "sess", "L1", "u1", "settings.json")) as f:
+            self.assertNotIn("enableWeakerNestedSandbox", json.load(f)["sandbox"])
+
+    def test_nested_userns_unavailable_sets_weaker_sandbox(self):  # design §7.6
+        bw = os.path.join(self.d, "bwrap-no-nested")
+        with open(bw, "w") as f:
+            f.write(NO_NESTED_BWRAP.format(python=sys.executable, fake=self.bin("fake_bwrap.py")))
+        os.chmod(bw, 0o755)
+        self.env["ORK_BWRAP"] = bw
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("nested-userns"), "warn", out)
+        self.assertIn("sandbox.enableWeakerNestedSandbox", out)
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
+            self.assertIs(json.load(f)["enableWeakerNestedSandbox"], True)
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        with open(os.path.join(self.d, "sess", "L1", "u1", "settings.json")) as f:
+            self.assertIs(json.load(f)["sandbox"]["enableWeakerNestedSandbox"], True)
 
     def test_cli_change_reruns_check(self):
         self.sealed()
@@ -249,7 +321,10 @@ class RunnerCheck(test_loop.Rounds):
         # the re-run's probe rounds get the fake's default result (no report): it fails
         self.start()
         self.tick()
-        self.assertEqual(self.calls("systemd_run"), [])
+        [srun] = self.until(lambda: self.calls("systemd_run"), "the detached re-check's scope")
+        self.assertRegex(srun["unit"], r"^ork-check-[0-9]+$")  # its own scope: a runner restart leaves it alone
+        self.assertEqual(srun["command"][-3:], ["loop", "runner", "--check"])
+        self.assertEqual(self.show()["units"], [])  # no loop unit started
         self.until(lambda: self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'") == [(1,)],
                    "the detached re-check records its failure")  # never inline: it would outlast WatchdogSec
 

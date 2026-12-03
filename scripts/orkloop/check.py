@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 from . import core, units
@@ -148,6 +149,7 @@ class Probe:
         self.repo, self.own, self.other = (os.path.join(self.root, n) for n in ("repo", "own", "other"))
         self.hook = os.path.join(self.root, "hook-canary")
         self.made, self.secrets, self.labels = [], {}, {}
+        self.weaker = False  # sandbox.enableWeakerNestedSandbox for the rounds (design §7.6): nested_userns()
 
     def line(self, status, name, detail=""):
         self.lines.append((status, name, detail))
@@ -240,6 +242,24 @@ class Probe:
             ok, detail = False, f"{bw}: {e}"
         self.line("ok" if ok else "FAIL", "bwrap", detail)
 
+    def nested_userns(self):
+        """Design §7.6: Claude Code's own Bash sandbox runs nested inside the round sandbox. When a bwrap inside
+        the round sandbox's namespaces and dropped capabilities cannot create a user namespace, the rounds get
+        sandbox.enableWeakerNestedSandbox (a warning, recorded in the check state)."""
+        bw = os.environ.get("ORK_BWRAP", "bwrap")
+        try:
+            p = subprocess.run([bw, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
+                                "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL", "--ro-bind", "/", "/",
+                                "--dev", "/dev", "--proc", "/proc", "--",
+                                bw, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-pid", "--",
+                                "true"], capture_output=True, text=True, timeout=30)
+            ok, detail = p.returncode == 0, f"exit {p.returncode} {p.stderr.strip()}".strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            ok, detail = False, str(e)
+        self.weaker = not ok
+        self.line("ok" if ok else "warn", "nested-userns", "" if ok else
+                  f"nested user namespaces unavailable ({detail}): sandbox.enableWeakerNestedSandbox set")
+
     def token(self):
         try:
             tok = units.loop_auth_token(self.cfg)
@@ -301,7 +321,8 @@ class Probe:
                 self.made += [os.path.join(core.STATE, "probe", tag), C]
                 unit = f"ork-probe-{role}"
                 env = units.loop_round_env(self.cfg, C, tmp, secrets.token_hex(16))
-                settings = units.loop_settings(c, loop, self.cfg, role, self.own, tmp, C, unit, env["ORK_ROUND"])
+                settings = units.loop_settings(c, loop, self.cfg, role, self.own, tmp, C, unit, env["ORK_ROUND"],
+                                               weaker=self.weaker)
                 with open(os.path.join(C, "settings.json"), "w") as f:
                     json.dump(settings, f, indent=1)
                 with open(os.path.join(D, "prompt.txt"), "w") as f:
@@ -396,13 +417,15 @@ class Probe:
 
 
 def run_check(c):
-    """Every probe of design §7.5 with its line; returns (ok, failed names, cli identity)."""
+    """Every probe of design §7.5 with its line; returns (ok, failed names, cli identity, weaker nested
+    sandbox)."""
     cfg = profile_cfg(c)
     pr = Probe(c, cfg)
     run_user = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     try:
         pr.lingering()
         pr.bwrap_runs()
+        pr.nested_userns()
         pr.setup()
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
@@ -414,17 +437,19 @@ def run_check(c):
     if cfg["loop.mutation.cmd"] in ("", "unset"):
         pr.line("warn", "mutation", "loop.mutation.cmd is unset: no mutation testing")
     failed = [n for s, n, _ in pr.lines if s == "FAIL"]
-    return not failed, failed, cli_identity(cfg)
+    return not failed, failed, cli_identity(cfg), pr.weaker
 
 
-def write_state(ok, failed, cli):
+def write_state(ok, failed, cli, weaker):
+    """STATE/runner-check.json; enableWeakerNestedSandbox is what units.loop_settings sets (design §7.6)."""
     tmp = state_file() + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"ok": ok, "failed": failed, "ts": core.now(), "cli": cli}, f, indent=1)
+        json.dump({"ok": ok, "failed": failed, "ts": core.now(), "cli": cli, "enableWeakerNestedSandbox": weaker},
+                  f, indent=1)
     os.replace(tmp, state_file())
 
 
-def record(ok, failed, cli):
+def record(ok, failed, cli, weaker):
     """Store the result (gate() reads it) and, on failure, a runner-check-failed event."""
     with core.locked():
         c = core.db()
@@ -432,7 +457,7 @@ def record(ok, failed, cli):
             if not ok:
                 core.event(c, None, "runner", "runner-check-failed", ", ".join(failed))
                 c.commit()
-            write_state(ok, failed, cli)
+            write_state(ok, failed, cli, weaker)
         finally:
             c.close()
 
@@ -440,16 +465,17 @@ def record(ok, failed, cli):
 def check():
     c = core.db()
     try:
-        ok, failed, cli = run_check(c)
+        ok, failed, cli, weaker = run_check(c)
     finally:
         c.close()
-    record(ok, failed, cli)
+    record(ok, failed, cli, weaker)
     return ok, failed
 
 
 def gate():
     """True when the tick may start units: no check recorded, or the last one passed and the agent CLI is the
-    one it checked. A changed CLI re-runs the check first."""
+    one it checked. A changed CLI re-runs the check first, detached in its own scope ork-check-<ts>
+    (ORK_SYSTEMD_RUN), so a runner restart does not kill it."""
     st = load()
     if st is None:
         return True
@@ -459,9 +485,12 @@ def gate():
     finally:
         c.close()
     if st.get("cli") != cli:
-        write_state(False, ["re-check after an agent CLI change did not finish"], cli)  # a killed re-run stays closed
+        write_state(False, ["re-check after an agent CLI change did not finish"], cli,  # a killed re-run stays closed
+                    bool(st.get("enableWeakerNestedSandbox")))
         print("runner: the agent CLI changed; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
-        subprocess.Popen([sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
+        subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
+                          f"--unit=ork-check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}",
+                          sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False  # never inside the tick: 8 probe rounds would outlast WatchdogSec
     return bool(st.get("ok"))

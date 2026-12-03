@@ -63,6 +63,10 @@ def _loop_keys():
         "loop.step_path": ("~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False, "PATH of rounds and steps"),
         "loop.mutation.cmd": ("unset", "PJT", False, "mutation testing command"),
         "loop.mutation.min_score": ("0.6", "PJT", False, "minimum mutation score"),
+        "loop.mutation.score_regex": ("unset", "PJT", False,
+                                      "regex for the tool's score line (multiline; group 1 the score, a non-empty "
+                                      "group 2 marks a percentage); its last match on stdout, else stderr, is the "
+                                      "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
         "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
         "loop.claim_budget": ("5", "PJ", False, "claims per loop"),

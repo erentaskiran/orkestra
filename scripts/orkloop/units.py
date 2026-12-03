@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-from . import core, flow, steps, tdd
+from . import check, core, flow, steps, tdd
 from .admission import loop_budget_hit
 from .config import LOOP_KEYS
 from .core import Refused, Usage
@@ -25,6 +25,7 @@ LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "revi
 LOOP_WRITE_ROLES = ("red", "green")  # --permission-mode acceptEdits; every other role is read-only (dontAsk)
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")  # retried once (L4, B1, §4, Q3, Q7)
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
+COMPACTED = ".ork-compacted"  # D13: the PreCompact hook's marker in the round's cache dir
 # design §4; {cgroup} is ORK_CGROUP_ROOT (tests) or /sys/fs/cgroup, baked in because env -i drops ORK_*
 LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
                 '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
@@ -289,9 +290,11 @@ def loop_round_env(cfg, C, tmp, token):
             "UV_CACHE_DIR": os.path.join(tmp, "uv"), "npm_config_cache": os.path.join(tmp, "npm")}
 
 
-def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token):
+def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
-    Permission rules mark an absolute path with `//`."""
+    Permission rules mark an absolute path with `//`. The PreCompact hook touches tmp/COMPACTED first (D13: inside
+    the round sandbox STATE does not exist, so `loop event` fails there; loop_collect reads the marker). weaker:
+    set sandbox.enableWeakerNestedSandbox (design §7.6); None takes it from the last `runner --check`."""
     lid, state, sess = loop["id"], os.path.abspath(core.STATE), loop_sess()
     own_hidden = loop_hidden(lid)
     hidden_root = os.path.dirname(own_hidden)
@@ -334,15 +337,20 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token):
         if prefix:
             allow.insert(0, f"Bash({' '.join(prefix)}:*)")
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
-    hook = f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}"
-    return {"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-                        "autoAllowBashIfSandboxed": True,
-                        "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
-                        "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state],
-                                       "allowRead": allow_read, "allowWrite": allow_write,
-                                       "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
-                                                     f"{wt}/.mcp.json"]}},
-            "permissions": {"deny": deny, "allow": allow},
+    hook = (f"touch {shlex.quote(os.path.join(tmp, COMPACTED))}; "
+            f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
+    sandbox = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+               "autoAllowBashIfSandboxed": True,
+               "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
+               "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state],
+                              "allowRead": allow_read, "allowWrite": allow_write,
+                              "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
+                                            f"{wt}/.mcp.json"]}}
+    if weaker is None:
+        weaker = bool((check.load() or {}).get("enableWeakerNestedSandbox"))
+    if weaker:
+        sandbox["enableWeakerNestedSandbox"] = True
+    return {"sandbox": sandbox, "permissions": {"deny": deny, "allow": allow},
             "hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": hook}]}]}}
 
 
@@ -572,7 +580,8 @@ def loop_unit_gone(u, prof):
 
 def loop_collect(c, lid, prof):
     """Reconcile and collect loop L<id>'s open units (design §15): steps go to steps.step_collect_unit; a round
-    with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone."""
+    with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone. Before the round's
+    CACHE is deleted, its compaction marker (D13) sets compacted and writes a compacted event."""
     for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NULL ORDER BY seq", (lid,)).fetchall():
         if u["kind"] == "step":
             steps.step_collect_unit(c, lid, u, prof)
@@ -595,7 +604,15 @@ def loop_collect(c, lid, prof):
                     outcome, err = "invalid", "\n".join(errs)
                 else:
                     result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
-        shutil.rmtree(loop_unit_paths(lid, u["seq"])[2], ignore_errors=True)  # the round's CACHE (§4, V-T2b)
+        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+        cache = loop_unit_paths(lid, u["seq"])[2]
+        marker = os.path.join(os.path.join(loop_hidden(lid), ".tmp") if u["role"] == "red" else cache, COMPACTED)
+        if os.path.lexists(marker):  # D13: the hook ran inside the sandbox; recorded once, a retry starts clean
+            os.remove(marker)
+            if not u["compacted"]:
+                c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
+                core.event(c, job, f"L{lid}", "compacted", f"u{u['seq']} {u['role']}")
+        shutil.rmtree(cache, ignore_errors=True)  # the round's CACHE (§4, V-T2b)
         peak = (loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
@@ -603,7 +620,6 @@ def loop_collect(c, lid, prof):
         c.execute("UPDATE loops SET usd=COALESCE(usd, 0)+?, tokens=COALESCE(tokens, 0)+?,"
                   " total_rounds=COALESCE(total_rounds, 0)+?, updated=? WHERE id=?",
                   (usd, tokens, 0 if outcome == "provider-limit" else 1, core.now(), lid))
-        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
                 "budget-hit": "budget-hit"}.get(outcome, "unit-end")
         core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
