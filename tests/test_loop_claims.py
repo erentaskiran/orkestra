@@ -66,10 +66,12 @@ class ClaimMachine(unittest.TestCase):
         with self.assertRaises(ValueError):
             claims.claim_next("proposed", "approve", task)
         self.assertEqual(claims.claim_next("proposed", "approve", dict(task, brief_ok=True)), "approved")
-        self.assertEqual(claims.claim_next("proposed", "approve", dict(task, auto=True, auto_today=4, max_auto=5)),
-                         "approved")
+        auto = dict(task, auto=True, template="t.md", max_auto=5)
+        self.assertEqual(claims.claim_next("proposed", "approve", dict(auto, auto_today=4)), "approved")
+        self.assertEqual(claims.claim_next("proposed", "approve", dict(auto, auto_today=5)), "proposed")
+        self.assertEqual(claims.claim_next("proposed", "approve", dict(task, auto=True, template="t.md")), "proposed")
         with self.assertRaises(ValueError):
-            claims.claim_next("proposed", "approve", dict(task, auto=True, auto_today=5, max_auto=5))
+            claims.claim_next("proposed", "approve", dict(task, auto=True, auto_today=0, max_auto=5))
         self.assertEqual(claims.claim_next("proposed", "refuse", task), "refused")
         for event in ("verified-confirmed", "verified-rejected", "verified-duplicate"):
             with self.assertRaises(ValueError):
@@ -186,6 +188,9 @@ class Redaction(unittest.TestCase):
         out = claims.redact("a /home/bob/x and /home/xy/z and /Users/me/q", home="/Users/me", memory_root=None,
                             secrets=[], user_note_lines=[])
         self.assertEqual(out, "a <path> and <path> and <path>")
+        out = claims.redact("file:///home/bob/x -I/home/bob/inc", home="/home/x", memory_root=None, secrets=[],
+                            user_note_lines=[])
+        self.assertNotIn("/home/bob", out)
 
     def test_private_key_block(self):
         out = claims.redact("k\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nz",

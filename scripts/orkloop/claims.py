@@ -16,7 +16,7 @@ EDGES = {
     ("proposed", "over-budget"): ("over-budget",),
     ("proposed", "refused-self"): ("refused",),
     ("proposed", "refuse"): ("refused",),
-    ("proposed", "approve"): ("approved",),                      # task claims only
+    ("proposed", "approve"): ("approved", "proposed"),           # task claims only; proposed: auto cap reached
     ("proposed", "verified-rejected"): ("rejected",),
     ("proposed", "verified-confirmed"): ("held", "confirmed-pending", "confirmed"),
     ("proposed", "verified-duplicate"): ("held", "confirmed-pending", "duplicate"),
@@ -50,7 +50,8 @@ def claim_next(state, event, ctx):
       needs_approval  needs_approval() of the target (default True)
       verdict         the claim-verify verdict, "confirmed" | "duplicate" (for loop-ended and filed)
       brief_ok        the task has a brief with EDIT/CREATE lines and an ACCEPT (approve of a task)
-      auto, auto_today, max_auto   approval by a loop.auto_approve rule and its daily cap"""
+      auto, template  approval by a loop.auto_approve rule, and the brief template it names
+      auto_today, max_auto   auto approvals today and loop.max_auto_tasks_per_day"""
     if state not in STATES or event not in EVENTS or (state, event) not in EDGES:
         raise ValueError(f"claim: no edge from {state!r} on {event!r}")
     kind = ctx.get("kind", "issue")
@@ -70,8 +71,11 @@ def claim_next(state, event, ctx):
         if kind != "task":
             raise ValueError(f"claim: no edge from {state!r} on {event!r} for a {kind} claim")
         if ctx.get("auto"):
-            if ctx.get("auto_today", 0) >= ctx.get("max_auto", 5):
-                raise ValueError(f"claim: {state!r} on {event!r}: loop.max_auto_tasks_per_day reached")
+            if not ctx.get("template"):
+                raise ValueError(f"claim: {state!r} on {event!r} by loop.auto_approve needs a rule naming a brief template")
+            today, cap = ctx.get("auto_today"), ctx.get("max_auto")
+            if today is None or cap is None or today >= cap:
+                return "proposed"  # V-I5: past loop.max_auto_tasks_per_day (or cap unknown) it stays proposed
         elif not ctx.get("brief_ok"):
             raise ValueError(f"claim: {state!r} on {event!r} needs a brief with EDIT/CREATE lines and an ACCEPT")
         return "approved"
@@ -118,8 +122,7 @@ KEYED_SECRET_RES = [
     re.compile(r"(\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)[A-Z0-9_]*=)\S+"),
 ]
 PATH_TAIL = r"""[^\s'"`<>()\[\]{},;]*"""
-HOME_PATH_RE = re.compile(r"(?<![\w.~/-])(?:/home/[^/\s'\"`<>()\[\]{},;]+(?:/" + PATH_TAIL + r")?|~/" +
-                          PATH_TAIL + ")")
+HOME_PATH_RE = re.compile(r"/home/[^/\s'\"`<>()\[\]{},;]+(?:/" + PATH_TAIL + r")?|(?<![\w.~/-])~/" + PATH_TAIL)
 MIN_NOTE = 12
 
 
