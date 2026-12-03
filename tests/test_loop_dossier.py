@@ -237,6 +237,17 @@ class MemoryFileTests(Tmp):
         self.assertEqual(self.read(path), b"# Lessons\r\nhuman line one\r\n\r\n## Notes\nkept \xe9 bytes\n\n"
                                           b"## Proposed\n\n## Accepted\n\n## Tail\ntail line no newline")
 
+    def test_returns_the_archived_entries(self):
+        path = self.p("ork", "lessons.md")
+        self.put(path, b"human 1\nhuman 2\n")
+
+        def run(accepted, max_lines):
+            return dossier.update_memory_file(path, ["p0", "p1"], accepted, max_lines=max_lines,
+                                              archive_dir=self.p("ork", "archive"),
+                                              lock_path=self.p("ork", ".lock"))
+        self.assertEqual(run(["a0", "a1"], 50), [])
+        self.assertEqual(run([f"a{i}" for i in range(6)], 14), ["a0", "a1"])
+
     def test_missing_file_and_missing_sections_are_created(self):
         path = self.call(["p1"], [])
         self.assertEqual(self.read(path), b"## Proposed\n\n- p1\n\n## Accepted\n")

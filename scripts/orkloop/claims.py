@@ -3,7 +3,6 @@ budget and depth, redaction before any forge write, duplicate matching, and the 
 sends to GitHub (gh arguments) and Gitea (method, path, body). Pure functions, standard library only:
 no network, no ork.db."""
 import re
-import urllib.parse
 
 STATES = ("proposed", "verifying", "confirmed", "held", "confirmed-pending", "rejected", "duplicate",
           "filed", "over-budget", "refused", "approved")
@@ -181,16 +180,13 @@ def gh_issue_comment_argv(repo, number, body):
     return ["issue", "comment", str(int(number)), "--repo", repo, "--body", body]
 
 
-def _gitea_repo(owner, repo):
-    return "/repos/" + "/".join(urllib.parse.quote(x, safe="") for x in (owner, repo))
-
-
 def gitea_issue_create(owner, repo, title, body, label_ids):
-    """(method, path under /api/v1, JSON body) that files an issue on Gitea; labels are label ids."""
-    return ("POST", _gitea_repo(owner, repo) + "/issues",
+    """(method, repo-relative path, JSON body) for ork's Gitea.call, which already prefixes the owner and repo;
+    files an issue on Gitea; labels are label ids."""
+    return ("POST", "/issues",
             {"title": title, "body": body, "labels": [int(x) for x in label_ids]})
 
 
 def gitea_issue_comment(owner, repo, number, body):
-    """(method, path under /api/v1, JSON body) that comments on Gitea issue `number`."""
-    return ("POST", f"{_gitea_repo(owner, repo)}/issues/{int(number)}/comments", {"body": body})
+    """(method, repo-relative path, JSON body) for ork's Gitea.call that comments on Gitea issue `number`."""
+    return ("POST", f"/issues/{int(number)}/comments", {"body": body})

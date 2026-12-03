@@ -221,6 +221,13 @@ class Budget(unittest.TestCase):
         self.assertFalse(ad.loop_budget_hit(19.99, {}))
         self.assertTrue(ad.loop_budget_hit(20.0, {}))
 
+    def test_loop_budget_none_is_the_default(self):
+        self.assertTrue(ad.loop_budget_hit(20.0, {"budget.loop_usd": None}))
+        self.assertFalse(ad.loop_budget_hit(19.99, {"budget.loop_usd": None}))
+        self.assertTrue(ad.loop_budget_hit(20.0, {"budget.loop_usd": ""}))
+        self.assertFalse(ad.loop_budget_hit(1e6, {"budget.loop_usd": "none"}))
+        self.assertFalse(ad.loop_budget_hit(1e6, {"budget.loop_usd": " None "}))
+
 
 if __name__ == "__main__":
     unittest.main()

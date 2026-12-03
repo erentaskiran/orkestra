@@ -101,6 +101,21 @@ class Markers(unittest.TestCase):
         self.assertIn("test_secret_edge", guards.find_markers("acceptance: test_secret_edge passed", self.m))
         self.assertIn("test_k1_hidden.py", guards.find_markers("judge: see test_k1_hidden.py", self.m))
 
+    def test_visible_name_with_hidden_id_as_prefix_is_not_a_hit(self):
+        m = guards.marker_set({}, ["h.py::test_parse"])
+        self.assertEqual(guards.find_markers("test_parse_commas fails", m), [])
+        self.assertEqual(guards.find_markers("xtest_parse and test_parse2", m), [])
+        self.assertEqual(guards.find_markers("see test_parse, then", m), ["test_parse"])
+        self.assertEqual(guards.find_markers("see\ntest_parse", m), ["test_parse"])
+        self.assertEqual(guards.find_markers("in h.py::test_parse", m), ["h.py::test_parse", "test_parse"])
+
+    def test_exclude_lines_drop_shared_boilerplate(self):
+        files = {"h.py": "import pytest\ndef test_x(): assert parse('a')\n"}
+        self.assertIn("import pytest", guards.marker_set(files, []))
+        m = guards.marker_set(files, [], exclude_lines=["import   pytest"])
+        self.assertNotIn("import pytest", m)
+        self.assertIn("def test_x(): assert parse('a')", m)
+
     def test_clean_text(self):
         self.assertEqual(guards.find_markers("the visible tests pass; parse() handles commas", self.m), [])
 

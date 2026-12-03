@@ -149,10 +149,15 @@ def budget_state(spend_rows, today, cfg):
 
 
 def loop_budget_hit(loop_usd, cfg):
-    """True when a loop's spend reached budget.loop_usd; unset disables it (design §3, requirement B1)."""
-    lim = cfg.get("budget.loop_usd", 20)
-    if lim is None or (isinstance(lim, str) and lim.strip().lower() in ("", "unset")):
-        return False
+    """True when a loop's spend reached budget.loop_usd; absent means 20, only "unset"/"none" disable it (design §3, B1)."""
+    lim = cfg.get("budget.loop_usd")
+    if isinstance(lim, str):
+        if lim.strip().lower() in ("unset", "none"):
+            return False
+        if not lim.strip():
+            lim = None
+    if lim is None:
+        lim = 20
     return float(loop_usd) >= float(lim)
 
 

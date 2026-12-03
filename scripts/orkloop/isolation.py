@@ -40,6 +40,7 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
     if kind != "setup":
         argv.append("--unshare-net")
     argv.append("--clearenv")
+    path = ":".join(_expand(p, home) for p in path.split(":"))
     for k, v in (("PATH", path), ("HOME", home), ("LANG", "C.UTF-8"),
                  ("TMPDIR", os.path.join(work, ".ork-tmp")),
                  ("PIP_CACHE_DIR", os.path.join(pkg, "pip")), ("UV_CACHE_DIR", os.path.join(pkg, "uv")),

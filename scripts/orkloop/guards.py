@@ -57,8 +57,35 @@ def _func_names(tid):
     return {func, func + bracket + param} if func else set()
 
 
-def marker_set(hidden_files, test_ids):
-    """Build the per-loop T11 marker set: source lines >= 12 chars, test ids, function names, paths (§6)."""
+def _squash_map(s):
+    """(s without whitespace, index in s of each kept character)."""
+    idx = [i for i, c in enumerate(s) if not c.isspace()]
+    return "".join(s[i] for i in idx), idx
+
+
+def _found(needle, text, hay):
+    """True when needle occurs in the squashed text at a token boundary: a word character at either end of the
+    needle must not touch a word character of the original text, so `test_parse` is not in `test_parse_commas`."""
+    squashed, idx = hay
+    start = squashed.find(needle)
+    while start >= 0:
+        end = start + len(needle) - 1
+        before = text[idx[start] - 1] if idx[start] > 0 else ""
+        after = text[idx[end] + 1] if idx[end] + 1 < len(text) else ""
+        head_ok = not (needle[0].isalnum() or needle[0] == "_") or not (before.isalnum() or before == "_")
+        tail_ok = not (needle[-1].isalnum() or needle[-1] == "_") or not (after.isalnum() or after == "_")
+        if head_ok and tail_ok:
+            return True
+        start = squashed.find(needle, start + 1)
+    return False
+
+
+def marker_set(hidden_files, test_ids, exclude_lines=()):
+    """Build the per-loop T11 marker set: source lines >= 12 chars, test ids, function names, paths (§6).
+
+    exclude_lines are lines of the visible and base files; a hidden line equal to one of them (after whitespace
+    collapse) is shared boilerplate, not a marker."""
+    skip = {_collapse(x) for x in exclude_lines}
     markers = set()
     for path, text in hidden_files.items():
         for p in (path, posixpath.basename(path)):
@@ -66,7 +93,7 @@ def marker_set(hidden_files, test_ids):
                 markers.add(p)
         for line in text.splitlines():
             line = _collapse(line)
-            if len(line) >= MIN_LINE:
+            if len(line) >= MIN_LINE and line not in skip:
                 markers.add(line)
     for tid in test_ids:
         if tid:
@@ -83,11 +110,11 @@ def find_markers(text, markers):
         if nxt == variants[-1]:
             break
         variants.append(nxt)
-    hay = [_squash(v) for v in variants]
+    hay = [_squash_map(v) for v in variants]
     hits = []
     for m in markers:
         needle = _squash(m)
-        if needle and any(needle in h for h in hay):
+        if needle and any(_found(needle, v, h) for v, h in zip(variants, hay)):
             hits.append(m)
     return sorted(hits)
 

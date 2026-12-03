@@ -82,6 +82,11 @@ class StepArgv(unittest.TestCase):
                                "UV_LINK_MODE": "copy"})
         self.assertLess(a.index("--clearenv"), a.index("--setenv"))
 
+    def test_path_expands_home(self):
+        a = step("suite", path="~/.local/bin:/usr/bin:/bin")
+        env = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
+        self.assertEqual(env["PATH"], H + "/.local/bin:/usr/bin:/bin")
+
     def test_setup_binds(self):
         a = step("setup")
         self.assertEqual(triples(a, "--bind"), [("/s/trial", "/s/trial"), ("/s/pkgcache/r", "/s/pkgcache/r")])
