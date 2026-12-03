@@ -22,6 +22,6 @@ jobs:
       - name: ork tests
         run: python3 -I tests/test_ork.py -v
       - name: loop tests
-        run: python3 -I tests/test_loop.py -v
+        run: for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
       - name: version script tests
         run: python3 -I tests/test_version.py -v
