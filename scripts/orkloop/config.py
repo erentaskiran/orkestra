@@ -57,8 +57,9 @@ def _loop_keys():
         "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False,
                             "paths that are tests"),
         "loop.protected_globs": (PROTECTED_GLOBS, "PJT", False, "paths green may not change"),
-        "loop.step_ro_paths": ("~/.local/bin, ~/.local/share/uv, ~/.cargo, ~/.rustup, ~/.nvm, ~/.pyenv", "P",
-                               False, "read-only paths in the step sandbox"),
+        "loop.step_ro_paths": ("~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "
+                               "~/.nvm/versions, ~/.pyenv/versions", "P", False,
+                               "read-only paths in the step sandbox"),
         "loop.step_path": ("~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False, "PATH of rounds and steps"),
         "loop.mutation.cmd": ("unset", "PJT", False, "mutation testing command"),
         "loop.mutation.min_score": ("0.6", "PJT", False, "minimum mutation score"),

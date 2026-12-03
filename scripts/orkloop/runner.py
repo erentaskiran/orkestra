@@ -11,8 +11,8 @@ import time
 
 from . import core
 from .config import loop_sets
-from .queue import (dossier_path, draining, frozen, get_loop, loop_begin, loop_create, loop_promote, loop_summary,
-                    queued_loops)
+from .queue import (LIVE_STATES, dossier_path, draining, frozen, get_loop, loop_begin, loop_create, loop_promote,
+                    loop_summary, queued_loops)
 from .units import (LOOP_TRANSIENT_TICKS, loop_collect, loop_live, loop_park, loop_profile, loop_read, loop_sess,
                     loop_start_next)
 
@@ -46,9 +46,15 @@ def loop_guard(c, lid, fn, *args):
     except Exception as e:  # Q8: one loop's error parks that loop, never the runner
         c.rollback()
         err = e
-    with core.locked():
-        loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
-        c.commit()
+    try:
+        with core.locked():
+            loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
+            c.commit()
+    except Exception as e:  # the park itself failed (the database still locked): next tick tries again
+        c.rollback()
+        print(f"L{lid}: {type(err).__name__}: {err}; parking it failed too ({type(e).__name__}: {e}), "
+              f"retried next tick", file=sys.stderr)
+        return
     print(f"L{lid}: parked loop-error: {type(err).__name__}: {err}", file=sys.stderr)
 
 
@@ -56,21 +62,23 @@ def loop_collect_paused(c, lid, prof):
     """Collect a paused loop's finished unit so its result still advances the loop (Q6: the running unit
     finishes). units.loop_after advances only a running loop, so the loop runs for this one transaction; the
     phase machine keeps a paused loop paused (phase.loop_transition), and it is paused again unless the
-    unit parked it, finished it or made it wait."""
+    unit parked it or finished it. A wait the unit started (provider-limit) keeps its wait_since and
+    wait_kind; the pause holds until `ork loop resume`."""
     c.execute("UPDATE loops SET state='running' WHERE id=?", (lid,))
     loop_collect(c, lid, prof)
-    c.execute("UPDATE loops SET state='paused' WHERE id=? AND state='running'", (lid,))
+    marks = ",".join("?" * len(LIVE_STATES))
+    c.execute(f"UPDATE loops SET state='paused' WHERE id=? AND state IN ({marks})", (lid, *LIVE_STATES))
 
 
 def loop_tick():
-    """One runner tick of design §15, rounds only: reconcile and collect every open round, then, while
-    loop.parallel allows, start the next round of each running loop, then start queued loops by queue priority
-    unless a drain is on (admission, budget and steps come later)."""
+    """One runner tick of design §15: reconcile and collect every open unit (rounds and steps), then, while
+    loop.parallel allows, start the next unit of each running loop, then start queued loops by queue priority
+    unless a drain is on; a started loop's first unit is its start step (admission and budget come later)."""
     c = core.db()
     try:
         prof = loop_profile(c)
         for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
-                           " WHERE u.kind='round' AND u.outcome IS NULL ORDER BY u.loop").fetchall():
+                           " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():
             loop_guard(c, r[0], loop_collect_paused if r[1] == "paused" else loop_collect, prof)
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
@@ -92,7 +100,7 @@ def loop_tick():
 
 
 def cmd_loop_start(a):
-    """Q1: start a loop now, ahead of every queued loop (its first unit comes before any queued loop's)."""
+    """Q1: start a loop now, ahead of every queued loop (its start step comes before any queued loop's)."""
     start = loop_sets(a.set, "S")
     with core.locked():
         c = core.db()
