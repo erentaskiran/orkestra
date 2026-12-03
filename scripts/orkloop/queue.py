@@ -1,0 +1,265 @@
+"""ork loop: the loop queue and lifecycle (Q1, Q6, Q9, O1): enqueue, pause, resume, cancel, drain, `ork loops`,
+and the loop summary that `ork loops --json` and `ork loop show --json` share (design §12)."""
+import json
+import os
+import re
+import time
+
+from . import core
+from .config import loop_config, loop_sets
+from .core import Refused, Usage
+from .dossier import memory_paths
+from .phase import loop_transition
+from .units import LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_state, loop_systemctl, loop_tdd
+
+LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
+MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"  # M1: no memory.root
+
+
+def loop_id(text):
+    m = re.fullmatch(r"L?([0-9]+)", text)
+    if not m:
+        raise Usage(f"expected a loop id like L3, got {text!r}")
+    return int(m.group(1))
+
+
+def get_loop(c, text):
+    lid = loop_id(text)
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if not loop:
+        raise Usage(f"no loop L{lid}")
+    return loop
+
+
+def frozen(loop, levels=False):
+    """The loop's frozen config as key -> value (levels: key -> {value, level}); None when the column is corrupt
+    (a loop the runner parked with loop-error must still list)."""
+    try:
+        cfg = json.loads(loop["config"])
+        return cfg if levels else {k: v["value"] for k, v in cfg.items()}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def drain_flag():
+    return os.path.join(core.STATE, "loops", "drain")
+
+
+def draining():
+    return os.path.exists(drain_flag())
+
+
+def loop_create(c, job, n, start, state):
+    """Q1: a loops row for task <job> T<n> with its configuration frozen now (C3; start holds the S values);
+    exit 3 while the task has a live loop (Q9: parked counts as live). Returns (id, config)."""
+    core.get_job(c, job)
+    if not c.execute("SELECT 1 FROM tasks WHERE job=? AND n=?", (job, n)).fetchone():
+        raise Usage(f"no task T{n} in {job}")
+    live = c.execute("SELECT id FROM loops WHERE job=? AND n=? AND state NOT IN ('done', 'cancelled')",
+                     (job, n)).fetchone()
+    if live:
+        raise Refused(f"{job} T{n} already has a live loop L{live['id']}")
+    cfg = loop_config(c, job, n, start)
+    lid = c.execute("INSERT INTO loops(job, n, phase, state, seq, blocked_rounds, total_rounds, usd, tokens, depth,"
+                    " config, open_blockers, judged_at_max, created, updated) VALUES(?,?,'start',?,0,0,0,0,0,0,?,'[]',0,"
+                    "?,?)", (job, n, state, json.dumps({k: {"value": v, "level": lv} for k, (v, lv) in cfg.items()}),
+                             core.now(), core.now())).lastrowid
+    return lid, cfg
+
+
+def loop_begin(c, lid):
+    """Start a loop that is still in phase start (from the queue, or `ork loop start`): no start step yet
+    (attempt-new + baseline), so it goes from start to contract at once."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    cfg = {k: v["value"] for k, v in json.loads(loop["config"]).items()}
+    st = loop_transition({"phase": "start", "state": loop["state"], "reached": ["start"]}, "started", cfg)
+    c.execute("UPDATE loops SET phase=?, state=?, updated=? WHERE id=?", (st["phase"], st["state"], core.now(), lid))
+    c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
+    core.event(c, loop["job"], f"L{lid}", "loop-started", f"T{loop['n']}")
+    core.event(c, loop["job"], f"L{lid}", "phase", f"start -> {st['phase']}")
+
+
+def loop_promote(c, lid):
+    """The tick's start of a queued loop (design §15: new loops by queue priority)."""
+    loop = c.execute("SELECT state FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop and loop["state"] == "queued":
+        loop_begin(c, lid)
+
+
+def queued_loops(c):
+    """Queued loops in start order: higher prio first, then the order they were enqueued."""
+    return [r["id"] for r in c.execute("SELECT l.id FROM loops l JOIN loop_queue q ON q.job=l.job AND q.n=l.n"
+                                       " WHERE l.state='queued' ORDER BY q.prio DESC, l.id")]
+
+
+def cmd_loop_enqueue(a):
+    start = loop_sets(a.set, "S")
+    with core.locked():
+        c = core.db()
+        lid, _ = loop_create(c, a.job, a.n, start, "queued")
+        c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,?,?)", (a.job, a.n, a.prio, core.now()))
+        core.event(c, a.job, f"L{lid}", "loop-enqueued", f"T{a.n} prio {a.prio}")
+        c.commit()
+    print(f"L{lid}")
+
+
+def cmd_loop_pause(a):
+    """Q6: no new unit of the loop starts; its running unit finishes and is collected (runner.loop_tick)."""
+    with core.locked():
+        c = core.db()
+        loop = get_loop(c, a.loop)
+        if loop["state"] not in LIVE_STATES:
+            raise Refused(f"L{loop['id']} is {loop['state']}; only a running or waiting loop can be paused")
+        c.execute("UPDATE loops SET state='paused', updated=? WHERE id=?", (core.now(), loop["id"]))
+        core.event(c, loop["job"], f"L{loop['id']}", "paused", f"was {loop['state']}")
+        c.commit()
+    print(f"L{loop['id']} paused")
+
+
+def cmd_loop_resume(a):
+    """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
+    --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
+    for one more round)."""
+    if a.add_rounds is not None and a.add_rounds < 1:
+        raise Usage("--add-rounds must be 1 or more")
+    with core.locked():
+        c = core.db()
+        loop = get_loop(c, a.loop)
+        lid, ref = loop["id"], f"L{loop['id']}"
+        if loop["state"] not in ("paused", "parked"):
+            raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
+        if loop["state"] == "paused" and a.phase:
+            raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
+        config, raised = json.loads(loop["config"]), []
+        if loop["state"] == "parked" or a.add_rounds is not None:
+            for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
+                old = int(config[key]["value"])
+                new = old + a.add_rounds if a.add_rounds is not None else max(old, (loop[used] or 0) + 1)
+                if new != old:
+                    config[key] = {"value": str(new), "level": "resume"}
+                    raised.append(f"{key} {old} -> {new}")
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        if loop["state"] == "paused":
+            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+        else:
+            cfg = loop_cfg(c, loop)
+            loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase
+                                                else "resume", cfg))
+        core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
+        c.commit()
+    print(f"{ref} resumed")
+
+
+def cmd_loop_cancel(a):
+    """Q6: the loop is cancelled and its attempt kept (design §14) in one commit, so no tick retries the unit
+    that is stopped next; the worktree and dossier stay. a.move is ork.py's attempt move (FLOW rules)."""
+    with core.locked():
+        c = core.db()
+        loop = get_loop(c, a.loop)
+        lid, ref = loop["id"], f"L{loop['id']}"
+        if loop["state"] in ("done", "cancelled"):
+            raise Refused(f"{ref} is {loop['state']}")
+        c.execute("UPDATE loops SET state='cancelled', updated=? WHERE id=?", (core.now(), lid))
+        c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
+        detail = f"was {loop['phase']}/{loop['state']}"
+        if loop["attempt"]:
+            at = core.get_attempt(c, loop["attempt"])
+            try:
+                a.move(c, at, "kept", f"loop {ref} cancelled")
+                detail += f"; attempt {at['id']} kept"
+            except Refused as e:
+                detail += f"; attempt {at['id']} stays {at['state']} ({e})"
+        units = [u["unit"] for u in c.execute("SELECT unit FROM loop_units WHERE loop=? AND outcome IS NULL"
+                                              " AND unit IS NOT NULL", (lid,))]
+        core.event(c, loop["job"], ref, "cancelled", detail)
+        c.commit()
+    for unit in units:  # systemd-run --scope names it U.scope; the bare name reads as U.service (units.loop_scope)
+        loop_systemctl("stop", f"{unit}.scope", unit)
+    print(f"{ref} cancelled" + (f"; stopped {', '.join(units)}" if units else ""))
+
+
+def cmd_loop_drain(a):
+    """Q6: no queued loop starts; running loops go on to done or parked."""
+    with core.locked():
+        c = core.db()
+        os.makedirs(os.path.dirname(drain_flag()), exist_ok=True)
+        with open(drain_flag(), "w") as f:
+            f.write(core.now())
+        q = len(queued_loops(c))
+        marks = ",".join("?" * len(LIVE_STATES))
+        r = c.execute(f"SELECT COUNT(*) FROM loops WHERE state IN ({marks})", LIVE_STATES).fetchone()[0]
+        core.event(c, None, "loops", "drained", f"{q} queued stay queued; {r} running go on")
+        c.commit()
+    print(f"draining: {q} queued stay queued, {r} running go on")
+
+
+def unmanaged_claude(c):
+    """O1: `claude` processes outside the admission slice (ORK_PROC_ROOT stands in for /proc in tests)."""
+    proc = os.environ.get("ORK_PROC_ROOT", "/proc")
+    row = c.execute("SELECT value FROM config WHERE key='admission.slice'").fetchone()
+    slice_ = row["value"] if row else "ork.slice"
+    n = 0
+    for pid in os.listdir(proc) if os.path.isdir(proc) else ():
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, pid, "comm")) as f:
+                comm = f.read().strip()
+            with open(os.path.join(proc, pid, "cgroup")) as f:
+                cgroup = f.read()
+        except OSError:
+            continue
+        if comm == "claude" and f"/{slice_}/" not in cgroup:
+            n += 1
+    return n
+
+
+def loop_summary(c, loop):
+    """One loop of `ork loops --json` (design §12); `ork loop show --json` adds to it."""
+    lid = loop["id"]
+    cfg = frozen(loop)
+    ev = c.execute("SELECT ts, kind FROM events WHERE ref=? ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
+    end = time.mktime(time.strptime(loop["updated"], "%Y-%m-%d %H:%M")) if loop["state"] in ("done", "cancelled") \
+        else time.time()
+    flags = [] if cfg is None else (["mutation:off"] if cfg["loop.mutation.cmd"] in ("", "unset") else []) + \
+        ([] if loop_tdd(cfg) else ["tdd:off"])
+    return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
+            "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
+            "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},
+            "started": loop["created"],
+            "elapsed_s": max(0.0, end - time.mktime(time.strptime(loop["created"], "%Y-%m-%d %H:%M"))),
+            "usd": loop["usd"] or 0.0, "tokens": loop["tokens"] or 0, "flags": flags,
+            "last_event": {"ts": ev["ts"], "kind": ev["kind"]}}
+
+
+def dossier_path(c, loop):
+    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md (the path only; rendering comes later)."""
+    cfg = frozen(loop) or {}
+    repo = core.get_job(c, loop["job"])["repo"]
+    name = os.path.basename(os.path.normpath(repo)) if repo else loop["job"]
+    mapping = {name: v for k, v in cfg.items() if k.startswith("memory.project.") and v not in ("", "unset")
+               and k[len("memory.project."):] in (name, repo)}
+    root = cfg.get("memory.root", "unset")
+    paths = memory_paths(name, memory_root=None if root in ("", "unset") else root, mapping=mapping,
+                         default_root=MEMORY_DEFAULT_ROOT)
+    title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
+    return os.path.join(paths["tasks_dir"], f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-"))
+
+
+def cmd_loops(a):
+    c = core.db()
+    loops = [loop_summary(c, r) for r in c.execute("SELECT * FROM loops ORDER BY id")]
+    out = {"unmanaged_claude": unmanaged_claude(c), "loops": loops}
+    if a.json:
+        print(json.dumps(out, indent=1))
+        return
+    for x in loops:
+        flags = f"  [{' '.join(x['flags'])}]" if x["flags"] else ""
+        print(f"L{x['id']} {x['job']} T{x['n']}  {x['phase']}/{x['state']}  rounds {x['total_rounds']} "
+              f"(blocked {x['blocked_rounds']})  {x['models'].get('green')}/{x['models'].get('review')}  "
+              f"{int(x['elapsed_s'] // 60)} min  ${x['usd']:.2f}  {x['tokens']} tokens  last "
+              f"{x['last_event']['kind']} {x['last_event']['ts']}{flags}")
+    if not loops:
+        print("no loops")
+    print(f"unmanaged claude processes: {out['unmanaged_claude']}")

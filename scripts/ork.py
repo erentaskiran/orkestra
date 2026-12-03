@@ -59,6 +59,8 @@ from orkloop.prompt import (LOOP_NOTE_SECTIONS, build_prompt, load_schema, loop_
                             schema_errors, validate_result)
 from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_tick  # noqa: E402
 from orkloop.units import classify_round, loop_start_next  # noqa: E402
+from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,  # noqa: E402
+                           cmd_loop_resume, cmd_loops)
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
@@ -2266,12 +2268,34 @@ def main(argv=None):
     y.add_argument("job"); y.add_argument("n", type=int)
     y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
     y.set_defaults(f=cmd_loop_start)
-    y = ls.add_parser("runner", help="the loop runner: collect, classify and advance rounds, start the next")
-    y.add_argument("--once", action="store_true", required=True, help="run one tick and exit")
+    y = ls.add_parser("runner", help="the loop runner (a systemd user service): collect, classify and advance"
+                      " rounds, start the next and queued loops; runs until stopped")
+    y.add_argument("--once", action="store_true", help="run one tick and exit")
+    y.add_argument("--units", action="store_true", help="print the systemd user units (runner and ork-notify@)")
     y.set_defaults(f=cmd_loop_runner)
     y = ls.add_parser("show", help="a loop and its units (sessions, config dirs, outcomes)")
     y.add_argument("loop", help="L<id>"); y.add_argument("--json", action="store_true")
     y.set_defaults(f=cmd_loop_show)
+    y = ls.add_parser("enqueue", help="queue a loop on a task (started by the runner by --prio, then queue order);"
+                      " prints L<id> (exit 3 if the task has a live loop)")
+    y.add_argument("job"); y.add_argument("n", type=int)
+    y.add_argument("--prio", type=int, default=0, help="higher starts first (default 0)")
+    y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
+    y.set_defaults(f=cmd_loop_enqueue)
+    y = ls.add_parser("pause", help="start no new unit of a loop; its running unit finishes")
+    y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_pause)
+    y = ls.add_parser("resume", help="continue a paused or parked loop on the next tick")
+    y.add_argument("loop", help="L<id>")
+    y.add_argument("--phase", help="parked loop: re-enter this phase (one it has reached)")
+    y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
+                   " enough for one more round)")
+    y.set_defaults(f=cmd_loop_resume)
+    y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
+    y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=move)
+    y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked")
+    y.set_defaults(f=cmd_loop_drain)
+    x = s.add_parser("loops", help="every loop: phase, state, rounds, models, elapsed, spend, last event")
+    x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_loops)
 
     x = s.add_parser("attempt-show", help="every field of an attempt (base, head, wt, pr ...)")
     x.add_argument("id"); x.add_argument("--brief", action="store_true", help="print the stored brief")
