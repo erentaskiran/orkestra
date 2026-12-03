@@ -36,7 +36,7 @@ class Steps(Rounds):
         self.ork("preflight", "j")
 
     def collect(self, lid=1):
-        """The runner's collect pass for one loop (runner.py's tick only lists loops with open rounds)."""
+        """The runner's collect pass for one loop alone, without the tick's start pass."""
         p = subprocess.run([sys.executable, "-I", "-c", COLLECT, SCRIPTS, str(lid)], env=self.env,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

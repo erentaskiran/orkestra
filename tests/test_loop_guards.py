@@ -119,7 +119,9 @@ class Markers(unittest.TestCase):
     def test_ansi_colour_codes_do_not_hide_a_marker(self):  # coloured test runner output
         m = {"test_parse", "tests/test_hidden.py"}
         for text in ("\x1b[1mtest_parse\x1b[0m PASSED", "FAILED \x1b[31mtests/test_hidden.py\x1b[0m::x",
-                     json.dumps("\x1b[32mtest_parse\x1b[0m ok")):
+                     json.dumps("\x1b[32mtest_parse\x1b[0m ok"),
+                     "\x1b]8;;http://x/a\x07test_parse\x1b]8;;\x07",  # OSC 8 links, BEL or ESC \\ ended
+                     "\x1b]8;;file:///t\x1b\\tests/test_hidden.py\x1b]8;;\x1b\\"):
             with self.subTest(text=text):
                 self.assertTrue(guards.find_markers(text, m))
         self.assertEqual(guards.find_markers("\x1b[1mtest_parse_commas\x1b[0m", {"test_parse"}), [])

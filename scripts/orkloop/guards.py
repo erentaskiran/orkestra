@@ -35,7 +35,8 @@ def parse_junit(xml_text):
 _WS = re.compile(r"\s+")
 _JSON_ESC = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
 _JSON_CHR = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")  # CSI sequences (colours) and two-byte escapes
+# OSC sequences with their payload (hyperlinks; ended by BEL or ESC \), CSI sequences (colours), two-byte escapes
+_ANSI = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
 MIN_LINE = 12
 
 
