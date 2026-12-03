@@ -21,7 +21,6 @@ DEFAULTS = {
     "admission.min_disk_gb": 20.0,
     "admission.slice": "ork.slice",
     "budget.round_usd": 5.0,
-    "budget.loop_usd": 20.0,
 }
 
 
@@ -30,12 +29,10 @@ def _val(cfg, key):
     v = cfg.get(key)
     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "unset")):
         return DEFAULTS.get(key)
-    return v
-
-
-def _num(cfg, key):
-    """_val as a float: ork.py stores config values as strings."""
-    return float(_val(cfg, key))
+    try:
+        return float(v)  # ork.py stores config values as strings
+    except (TypeError, ValueError):
+        return v
 
 
 def read_meminfo(proc_root):
@@ -74,20 +71,20 @@ def admit(*, mem_available_gb, psi, disk_gb, recent, cfg, starts_this_tick, post
     """
     if post:
         return True, "post step: exempt from admission"
-    max_starts = _num(cfg, "admission.max_starts_per_tick")
+    max_starts = _val(cfg, "admission.max_starts_per_tick")
     if starts_this_tick >= max_starts:
         return False, f"starts: {starts_this_tick} already started this tick (max {max_starts})"
-    settle = _num(cfg, "admission.settle_s")
+    settle = _val(cfg, "admission.settle_s")
     reserved = sum(float(u["reserve_gb"]) for u in recent if float(u["started_s_ago"]) < settle)
     free = mem_available_gb - reserved
-    min_mem = _num(cfg, "admission.min_mem_gb")
+    min_mem = _val(cfg, "admission.min_mem_gb")
     if free < min_mem:
         return False, (f"memory: {mem_available_gb:.2f} GB available - {reserved:.2f} GB reserved"
                        f" = {free:.2f} GB < min {min_mem:g} GB")
-    max_psi = _num(cfg, "admission.max_psi")
+    max_psi = _val(cfg, "admission.max_psi")
     if psi > max_psi:
         return False, f"psi: memory some avg10 {psi:g} > max {max_psi:g}"
-    min_disk = _num(cfg, "admission.min_disk_gb")
+    min_disk = _val(cfg, "admission.min_disk_gb")
     if disk_gb < min_disk:
         return False, f"disk: {disk_gb:.2f} GB free < min {min_disk:g} GB"
     return True, "ok"
@@ -153,10 +150,10 @@ def budget_state(spend_rows, today, cfg):
 
 def loop_budget_hit(loop_usd, cfg):
     """True when a loop's spend reached budget.loop_usd; unset disables it (design §3, requirement B1)."""
-    lim = cfg.get("budget.loop_usd")
-    if isinstance(lim, str) and lim.strip().lower() in ("unset", "none"):
-        return False  # explicitly switched off; absent or None means the default 20
-    return float(loop_usd) >= _num(cfg, "budget.loop_usd")
+    lim = cfg.get("budget.loop_usd", 20)
+    if lim is None or (isinstance(lim, str) and lim.strip().lower() in ("", "unset")):
+        return False
+    return float(loop_usd) >= float(lim)
 
 
 def charge(usage, cfg):

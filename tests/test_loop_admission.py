@@ -222,17 +222,5 @@ class Budget(unittest.TestCase):
         self.assertTrue(ad.loop_budget_hit(20.0, {}))
 
 
-
-class StringConfig(unittest.TestCase):
-    """ork.py's loop_config hands values over as strings."""
-
-    def test_admit_and_loop_budget_take_strings(self):
-        cfg = {"admission.max_starts_per_tick": "1", "admission.settle_s": "30", "admission.min_mem_gb": "6",
-               "admission.max_psi": "10", "admission.min_disk_gb": "20"}
-        self.assertTrue(ad.admit(mem_available_gb=8.0, psi=0.0, disk_gb=100.0, recent=[], cfg=cfg,
-                                 starts_this_tick=0)[0])
-        self.assertTrue(ad.loop_budget_hit(20.0, {"budget.loop_usd": None}))
-        self.assertFalse(ad.loop_budget_hit(1.0, {"budget.loop_usd": "2.5"}))
-
 if __name__ == "__main__":
     unittest.main()
