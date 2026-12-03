@@ -41,6 +41,14 @@ class Queue(test_loop.Rounds):
     def loops(self):
         return json.loads(self.ork("loops", "--json"))
 
+    def hold_start_steps(self):
+        """A preflight, so a started loop's start step makes its attempt, and a baseline that never ends: every
+        start step stays open (a started loop's first unit is its start step)."""
+        self.ork("plan-set", "j", "--suite", "true", "--done", "true", "--done-cond", "done", "--landing", "local")
+        self.ork("plan-move", "j", "next")
+        self.ork("preflight", "j")
+        self.ork("plan-set", "j", "--loop", "loop.suite_junit_cmd=sleep 600")
+
 
 class Enqueue(Queue):
     def test_live_task_refused_one_queue_row(self):  # V-Q1 (a)
@@ -54,8 +62,8 @@ class Enqueue(Queue):
 
     def test_start_comes_before_the_queue(self):  # V-Q1 (b), V-Q6 cancel
         self.ork("config-set", "loop.parallel", "1")
+        self.hold_start_steps()
         self.scenario("distill", [{"out": result(DISTILL)}, {"out": result(DISTILL)}])
-        self.scenario("contract", [{"hang": True}, {"hang": True}])
         self.start(1, "distill")                     # L1: T0 of V-Q1, running
         self.assertEqual(self.enqueue(3), 2)         # enqueued in an order other than n order
         self.assertEqual(self.enqueue(2), 3)
@@ -68,7 +76,7 @@ class Enqueue(Queue):
         self.assertEqual(self.loop_row(2)[:2], ("start", "queued"))
         self.round(4, 1)                             # L4 done, the queue's head (T3) starts
         self.assertEqual(self.unit_loops(), [1, 4, 2])
-        self.assertEqual(self.loop_row(2)[:2], ("contract", "running"))
+        self.assertEqual(self.loop_row(2)[:2], ("start", "running"))
         self.assertEqual(self.loop_row(3)[:2], ("start", "queued"))
         self.assertEqual(self.sql("SELECT n FROM loop_queue"), [(2,)])
         self.active("ork-L2-u1")
@@ -81,7 +89,7 @@ class Enqueue(Queue):
         self.advance(16)
         self.tick()                                  # L2's stopped unit is collected; T2 starts, L2 does not
         self.assertEqual(self.unit_loops(), [1, 4, 2, 3])
-        self.assertEqual(self.loop_row(2)[:2], ("contract", "cancelled"))
+        self.assertEqual(self.loop_row(2)[:2], ("start", "cancelled"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=2"), [(1,)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_queue"), [(0,)])
 
@@ -104,7 +112,7 @@ class Enqueue(Queue):
 
     def test_parallel_two_of_four(self):  # V-Q4
         self.ork("config-set", "loop.parallel", "2")
-        self.scenario("contract", [{"hang": True}] * 4)
+        self.hold_start_steps()
         for n in (1, 2, 3, 4):
             self.enqueue(n)
         for _ in range(3):
@@ -144,6 +152,22 @@ class Lifecycle(Queue):
                                                                                      ("green", None)])
         self.assertEqual([r[0] for r in self.events("paused") + self.events("resumed")], ["L1", "L1"])
 
+    def test_pause_holds_through_a_provider_limit(self):  # V-Q6: the unit's result counts, the pause holds
+        self.start(1, None, "--set", "loop.tdd=off")
+        self.scenario("contract", [{"sleep": 30, "out": {"type": "result", "is_error": True,
+                                                         "api_error_status": 429}}])
+        self.tick()
+        self.active("ork-L1-u1")
+        self.ork("loop", "pause", "L1")
+        self.advance(30)
+        self.round(1, 1)
+        self.assertEqual(self.show()["units"][0]["outcome"], "provider-limit")
+        self.assertEqual(self.loop_row()[:2], ("contract", "paused"))
+        self.assertEqual(self.sql("SELECT wait_kind FROM loops"), [("provider",)])
+        self.assertEqual(self.events("provider-wait"), [("L1", "u1")])
+        self.tick()
+        self.assertEqual(self.unit_loops(), [1])
+
     def test_pause_and_resume_refusals(self):
         self.enqueue(1)
         self.ork("loop", "pause", "L1", code=3)      # queued: nothing runs yet
@@ -168,6 +192,23 @@ class Lifecycle(Queue):
         self.assertEqual([r[0] for r in self.sql("SELECT state FROM loops WHERE id>1")], ["queued", "queued"])
         self.assertEqual(self.unit_loops(), [1])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_queue"), [(2,)])
+
+    def test_drain_off(self):  # D7: drain holds until `ork loop drain --off`
+        self.scenario("contract", [{"hang": True}])
+        self.enqueue(1)
+        self.ork("loop", "drain")
+        for _ in range(2):
+            self.tick()
+        self.assertEqual(self.unit_loops(), [])
+        self.assertEqual(self.loop_row()[:2], ("start", "queued"))
+        self.assertEqual(self.ork("loop", "drain", "--off").strip(), "drain off: 1 queued start again")
+        self.assertEqual(self.events("drained"), [("loops", "1 queued stay queued; 0 running go on"),
+                                                  ("loops", "off: 1 queued start again")])
+        self.tick()
+        self.assertEqual(self.unit_loops(), [1])
+        self.assertEqual(self.sql("SELECT state FROM loops"), [("running",)])
+        self.ork("loop", "drain", "--off")  # already off: nothing to lift, no error
+        self.assertEqual(len(self.events("drained")), 2)
 
     def test_cancel_keeps_attempt_worktree_and_dossier(self):  # V-Q6 cancel
         self.start(1, "green", "--set", "loop.tdd=off")
@@ -272,6 +313,13 @@ class Listing(Queue):
         self.assertIn("L1 j T1  contract/running", self.ork("loops"))
         self.assertIn("unmanaged claude processes: 1", self.ork("loops"))
 
+    def test_tdd_flag_follows_the_baseline(self):  # loop.tdd=auto is on only with a recorded baseline (T1)
+        self.ork("plan-set", "j", "--loop", "loop.suite_junit_cmd=pytest --junitxml={junit}")
+        self.start(1)
+        self.assertEqual(self.loops()["loops"][0]["flags"], ["mutation:off", "tdd:off"])
+        self.sql("INSERT INTO baseline(loop, base, test_ids, failing, count) VALUES(1, 'b', '[]', '[]', 0)")
+        self.assertEqual(self.loops()["loops"][0]["flags"], ["mutation:off"])
+
     def test_corrupt_config_still_lists(self):
         self.start(1)
         self.sql("UPDATE loops SET config='{not json' WHERE id=1")
@@ -314,14 +362,14 @@ class Service(Queue):
     def test_forever_runner_notifies(self):  # V-Q2 (sd_notify, watchdog)
         s = self.notify_socket()
         self.ork("config-set", "loop.tick_s", "0.05")
-        self.scenario("contract", [{"hang": True}])
+        self.hold_start_steps()
         self.enqueue(1)
         p = self.spawn(sys.executable, test_loop.ORK, "loop", "runner")
         self.assertEqual(s.recv(256), b"READY=1")
         self.assertEqual(s.recv(256), b"WATCHDOG=1")
         self.assertEqual(s.recv(256), b"WATCHDOG=1")
         self.assertIsNone(p.poll())
-        self.assertEqual(self.loop_row()[:2], ("contract", "running"))
+        self.assertEqual(self.loop_row()[:2], ("start", "running"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-start'"), [(1,)])
 
 

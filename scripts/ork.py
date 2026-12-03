@@ -66,7 +66,7 @@ from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cm
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
 BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS", "~/.local/share/orkestra/briefs"))
-SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKILL_DIR = core.SKILL_DIR
 PROTOCOL = "orkestra-v4"
 TIME = "%Y-%m-%d %H:%M"
 GH = os.environ.get("ORK_GH", "gh")
@@ -1018,6 +1018,8 @@ def cmd_attempt_new(a):
                   " VALUES(?,?,?,?,?,?,?,'planned',?,?,?)",
                   (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now(),
                    "loop" if a.collapse == "loop" else "1" if a.collapse else "0"))
+        if getattr(a, "loop", None):  # a loop's start step: the attempt is that loop's from the first commit
+            c.execute("UPDATE loops SET attempt=? WHERE id=?", (aid, a.loop))
         c.commit()
         base = fresh_base(job)
         parent_tree = json.dumps(parent_dirty(job["repo"]))
@@ -2301,7 +2303,8 @@ def main(argv=None):
     y.set_defaults(f=cmd_loop_resume)
     y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
     y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=move)
-    y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked")
+    y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked (until --off)")
+    y.add_argument("--off", action="store_true", help="lift the drain: queued loops start again")
     y.set_defaults(f=cmd_loop_drain)
     x = s.add_parser("loops", help="every loop: phase, state, rounds, models, elapsed, spend, last event")
     x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_loops)

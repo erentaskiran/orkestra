@@ -99,7 +99,7 @@ class StartStep(Steps):
         self.assertNotIn(LEAK, json.dumps([c["command"] for c in self.calls("systemd_run")]))
         self.assertNotIn(LEAK, json.dumps([c["child_env"] for c in self.calls("bwrap")]))
         [b] = self.calls("bwrap")
-        trial = os.path.join(self.state_dir, "trial", "L1-u1")
+        trial = os.path.join(self.state_dir, "trial", "L1")
         flags = [o[0] for o in b["options"]]
         self.assertIn("--unshare-net", flags)
         self.assertIn(["--ro-bind", trial, trial], b["options"])
@@ -154,7 +154,7 @@ class StartStep(Steps):
         self.until(lambda: self.state("units.json").get("ork-L1-u1", {}).get("ActiveState") != "active",
                    "step scope ended")
         os.remove(marker)
-        self.sql("UPDATE loops SET attempt=NULL")  # killed before the attempt was recorded: the re-run adopts it
+        self.assertTrue(os.listdir(os.path.join(self.state_dir, "trial")))  # left by the killed step
         self.advance(20)
         self.collect()
         self.assertEqual(self.units(), [(1, "step", "start", "lost")])
@@ -165,6 +165,56 @@ class StartStep(Steps):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM attempts"), [(1,)])
         self.assertEqual(self.sql("SELECT count FROM baseline"), [(3,)])
         self.assertEqual(self.loop_row()[:2], ("contract", "running"))
+        self.assertEqual(os.listdir(os.path.join(self.state_dir, "trial")), [])
+        self.assertNotIn(os.path.join(self.state_dir, "trial"), run("git", "-C", self.repo, "worktree", "list"))
+
+    def test_started_loop_runs_its_start_step(self):  # the tick launches and collects the start step
+        self.preflight()
+        self.assertEqual(self.ork("loop", "start", "j", "1").strip(), "L1")
+        self.assertEqual(self.loop_row()[:2], ("start", "running"))
+        self.scenario("contract", [{"hang": True}])
+        self.tick()
+        self.assertEqual(self.units(), [(1, "step", "start", None)])
+        self.wait_rc(1, 1)
+        self.tick()  # collects the start step, then launches the contract round
+        [(aid,)] = self.sql("SELECT id FROM attempts")
+        self.assertEqual(self.sql("SELECT attempt, phase, state FROM loops"), [(aid, "contract", "running")])
+        self.assertEqual(self.units(), [(1, "step", "start", "ok"), (2, "round", "contract", None)])
+        self.assertEqual(self.sql("SELECT kind, detail FROM events WHERE ref='L1' AND kind IN ('loop-started', "
+                                  "'phase') ORDER BY rowid"), [("loop-started", "T1"), ("phase", "start -> contract")])
+
+    def test_enqueued_loop_runs_its_start_step(self):
+        self.preflight()
+        self.ork("loop", "enqueue", "j", "1")
+        self.tick()
+        self.assertEqual(self.loop_row()[:2], ("start", "running"))
+        self.assertEqual(self.units(), [(1, "step", "start", None)])
+        self.wait_rc(1, 1)
+        self.tick()
+        self.assertEqual(self.units()[0], (1, "step", "start", "ok"))
+        self.assertEqual(self.loop_row()[:2], ("contract", "running"))
+
+    def test_attempt_of_another_loop_is_not_adopted(self):  # design §14: the start step's attempt is its loop's
+        aid = self.started()[0]
+        self.sql("UPDATE loops SET attempt=NULL WHERE id=1")  # L1's attempt, unrecorded (killed in between)
+        self.ork("loop", "cancel", "L1")
+        self.start(1, "start")
+        self.tick()
+        self.step(2, 1)
+        [(new,)] = self.sql("SELECT attempt FROM loops WHERE id=2")
+        self.assertNotEqual(new, aid)
+        self.assertEqual(self.sql("SELECT state FROM attempts WHERE id=?", new), [("live",)])
+
+    def test_cancel_keeps_the_attempt_the_start_step_made(self):  # design §14
+        marker = os.path.join(self.d, "hang")
+        open(marker, "w").close()
+        self.preflight()
+        self.ork("plan-set", "j", "--loop", f"loop.suite_junit_cmd=[ -e {marker} ] && sleep 600; {JUNIT}")
+        self.start(1, "start")
+        self.tick()
+        self.active("ork-L1-u1-c1")  # the baseline runs: attempt-new is done
+        self.ork("loop", "cancel", "L1")
+        self.assertEqual(self.sql("SELECT a.state FROM loops l JOIN attempts a ON a.id=l.attempt"), [("kept",)])
 
 
 class CommitStep(Steps):
@@ -314,6 +364,26 @@ class CollectStep(Steps):
         self.step(1, 3)
         self.assertEqual(self.loop_row()[:3], ("contract", "parked", "readonly-violation"))
         self.assertTrue(self.sql("SELECT 1 FROM events WHERE kind='readonly-violation' AND detail LIKE '%notes.txt%'"))
+
+    def test_policy_round_is_collected_before_it_parks(self):  # design §3: collect after every read-only round
+        self.started()
+        self.scenario("contract", [{"write": {"notes.txt": "x\n"},
+                                    "out": {"type": "result", "is_error": True, "safety_stops": ["cyber"]}}])
+        self.tick()
+        self.round(1, 2)
+        self.step(1, 3)
+        self.assertEqual(self.units()[1:], [(2, "round", "contract", "policy"), (3, "step", "collect", "ok")])
+        self.assertEqual(self.loop_row()[:3], ("contract", "parked", "readonly-violation"))
+
+    def test_provider_limit_round_is_collected_before_it_waits(self):
+        self.started()
+        self.scenario("contract", [{"out": {"type": "result", "is_error": True, "api_error_status": 429}}])
+        self.tick()
+        self.round(1, 2)
+        self.step(1, 3)
+        self.assertEqual(self.units()[1:], [(2, "round", "contract", "provider-limit"),
+                                            (3, "step", "collect", "ok")])
+        self.assertEqual(self.loop_row()[:2], ("contract", "waiting:provider"))
 
     def test_held_invalid_round_is_retried_after_collect(self):
         self.started()

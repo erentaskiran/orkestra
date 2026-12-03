@@ -152,26 +152,22 @@ def git_tamper(ctx, rnd):
 
 
 def step_start(c, ctx):
-    """Design §14: attempt-new (marker collapsed='loop'; a live loop attempt left by a killed run is reused),
-    then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the attempt's base."""
+    """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
+    commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
+    ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
+    attempt's base."""
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
+    if aid and core.get_attempt(c, aid)["state"] == "planned":
+        aid = None  # killed while attempt-new made it (no base yet): make another, as attempt-new does
     if not aid:
-        r = c.execute("SELECT id FROM attempts WHERE job=? AND n=? AND collapsed='loop' AND state='live'"
-                      " ORDER BY a DESC LIMIT 1", (loop["job"], loop["n"])).fetchone()
-        if r:
-            aid = r["id"]
-        else:
-            out = io.StringIO()
-            try:
-                with contextlib.redirect_stdout(out):
-                    core.attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop"))
-            except Refused as e:
-                return {"event": "start-refused", "detail": str(e)}
-            aid = json.loads(out.getvalue())["attempt"]
-        with core.locked():
-            c.execute("UPDATE loops SET attempt=?, updated=? WHERE id=?", (aid, core.now(), lid))
-            c.commit()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                core.attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop", loop=lid))
+        except Refused as e:
+            return {"event": "start-refused", "detail": str(e)}
+        aid = json.loads(out.getvalue())["attempt"]
     at = core.get_attempt(c, aid)
     cmd = ctx["cfg"]["loop.suite_junit_cmd"]
     if cmd in ("", "unset"):
@@ -180,7 +176,7 @@ def step_start(c, ctx):
     if have:
         return {"event": "started", "detail": f"attempt {aid}; baseline already recorded ({have['count']} tests)"}
     repo = core.get_job(c, loop["job"])["repo"]
-    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}-u{u['seq']}")
+    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}")  # one per loop: a re-run drops the last
     junit_dir = os.path.join(u["dir"], "junit")
     junit = os.path.join(junit_dir, "baseline.xml")
 

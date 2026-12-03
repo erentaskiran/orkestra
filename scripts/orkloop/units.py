@@ -250,8 +250,8 @@ def loop_result_event(role, r, loop):
 
 
 def loop_cwd(c, loop):
-    """The round's working directory: the loop attempt's worktree, else the job's repo (the start step, which
-    makes the attempt, is not built yet)."""
+    """The round's working directory: the loop attempt's worktree, else the job's repo (a loop put past its
+    start step without an attempt)."""
     if loop["attempt"]:
         return core.get_attempt(c, loop["attempt"])["wt"]
     repo = core.get_job(c, loop["job"])["repo"]
@@ -422,12 +422,12 @@ def loop_launch(c, loop, cfg, role, retry):
 
 def round_step(loop, u):
     """The step a finished round of a loop with an attempt waits for before the loop moves on: commit after an
-    accepted green result (L8), collect after a read-only round that ends in ok or a retryable outcome (R7, S4)."""
+    accepted green result (L8), collect after every read-only round, whatever its outcome (design §3; R7, S4)."""
     if not loop["attempt"]:
         return None
     if u["role"] == "green" and u["outcome"] == "ok":
         return "commit"
-    if u["role"] not in LOOP_WRITE_ROLES and u["outcome"] in ("ok", *LOOP_RETRY):
+    if u["role"] not in LOOP_WRITE_ROLES:
         return "collect"
     return None
 

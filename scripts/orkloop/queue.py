@@ -68,15 +68,12 @@ def loop_create(c, job, n, start, state):
 
 
 def loop_begin(c, lid):
-    """Start a loop that is still in phase start (from the queue, or `ork loop start`): no start step yet
-    (attempt-new + baseline), so it goes from start to contract at once."""
+    """Start a loop in phase start (from the queue, or `ork loop start`): it runs, and the runner's next start
+    pass launches its start step (attempt-new + baseline, steps.step_due), whose verdict moves it on."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    cfg = {k: v["value"] for k, v in json.loads(loop["config"]).items()}
-    st = loop_transition({"phase": "start", "state": loop["state"], "reached": ["start"]}, "started", cfg)
-    c.execute("UPDATE loops SET phase=?, state=?, updated=? WHERE id=?", (st["phase"], st["state"], core.now(), lid))
+    c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
     c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
     core.event(c, loop["job"], f"L{lid}", "loop-started", f"T{loop['n']}")
-    core.event(c, loop["job"], f"L{lid}", "phase", f"start -> {st['phase']}")
 
 
 def loop_promote(c, lid):
@@ -180,7 +177,20 @@ def cmd_loop_cancel(a):
 
 
 def cmd_loop_drain(a):
-    """Q6: no queued loop starts; running loops go on to done or parked."""
+    """Q6: no queued loop starts; running loops go on to done or parked. The drain holds until
+    `ork loop drain --off` (D7): the runner never lifts it."""
+    if a.off:
+        with core.locked():
+            c = core.db()
+            if not draining():
+                print("not draining")
+                return
+            os.remove(drain_flag())
+            q = len(queued_loops(c))
+            core.event(c, None, "loops", "drained", f"off: {q} queued start again")
+            c.commit()
+        print(f"drain off: {q} queued start again")
+        return
     with core.locked():
         c = core.db()
         os.makedirs(os.path.dirname(drain_flag()), exist_ok=True)
@@ -222,8 +232,9 @@ def loop_summary(c, loop):
     ev = c.execute("SELECT ts, kind FROM events WHERE ref=? ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
     end = time.mktime(time.strptime(loop["updated"], "%Y-%m-%d %H:%M")) if loop["state"] in ("done", "cancelled") \
         else time.time()
+    baseline = c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None
     flags = [] if cfg is None else (["mutation:off"] if cfg["loop.mutation.cmd"] in ("", "unset") else []) + \
-        ([] if loop_tdd(cfg) else ["tdd:off"])
+        ([] if loop_tdd(cfg, baseline) else ["tdd:off"])
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
             "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},

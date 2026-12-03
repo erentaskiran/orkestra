@@ -660,7 +660,8 @@ TABLE = [
     ("loop.property_tests", "auto", "PJTS", False), ("loop.property_lib", "hypothesis", "PJTS", False),
     ("loop.test_globs", "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False),
     ("loop.protected_globs", PROTECTED, "PJT", False),
-    ("loop.step_ro_paths", "~/.local/bin, ~/.local/share/uv, ~/.cargo, ~/.rustup, ~/.nvm, ~/.pyenv", "P", False),
+    ("loop.step_ro_paths", "~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "
+                           "~/.nvm/versions, ~/.pyenv/versions", "P", False),  # design §7.3 (D6)
     ("loop.step_path", "~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False),
     ("loop.mutation.cmd", "unset", "PJT", False), ("loop.mutation.min_score", "0.6", "PJT", False),
     ("loop.acceptance", "on", "PJTS", False), ("loop.context_budget", "60000", "PJTS", False),
@@ -1274,9 +1275,10 @@ class Rounds(LoopJob):
             self.ork("config-set", f"loop.{role}.cmd", self.bin("claude"))
 
     def start(self, n=1, phase=None, *sets):
+        """`ork loop start`, then the loop put in phase (default contract: past its start step, which needs a
+        preflight; tests of the start step pass phase "start")."""
         lid = int(self.ork("loop", "start", "j", str(n), *sets).strip()[1:])
-        if phase:
-            self.sql("UPDATE loops SET phase=? WHERE id=?", phase, lid)
+        self.sql("UPDATE loops SET phase=? WHERE id=?", phase or "contract", lid)
         return lid
 
     def tick(self):
@@ -1676,6 +1678,34 @@ class RunnerRecovery(Rounds):
             self.assertEqual(self.loop_row()[:2], ("contract", "running"))
         ork.loop_tick()
         self.assertEqual(self.loop_row()[:3], ("contract", "parked", "loop-error"))
+
+    def test_park_failing_too_does_not_stop_the_runner(self):  # V-Q8: the database stays locked
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.scenario("contract", [{"hang": True}])
+        self.start(1)
+        self.start(2)
+        ork = self.in_process()
+        real = ork.loop_start_next
+        from unittest import mock
+
+        def locked_db(*a):
+            raise ork.sqlite3.OperationalError("database is locked")
+
+        def start_next(c, lid, prof):
+            if lid == 1:
+                locked_db()
+            return real(c, lid, prof)
+        self.patch_start_next(ork, start_next)
+        patch = mock.patch.object(ork.runner, "loop_park", locked_db)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for _ in range(4):
+            ork.loop_tick()  # the fourth tick parks L1, and that park fails as well
+        self.assertEqual(self.loop_row(1)[:2], ("contract", "running"))
+        self.assertEqual(self.sql("SELECT loop, seq FROM loop_units"), [(2, 1)])
+        patch.stop()
+        ork.loop_tick()
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "loop-error"))
 
 
 if __name__ == "__main__":

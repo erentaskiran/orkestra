@@ -116,6 +116,14 @@ class Markers(unittest.TestCase):
         self.assertNotIn("import pytest", m)
         self.assertIn("def test_x(): assert parse('a')", m)
 
+    def test_ansi_colour_codes_do_not_hide_a_marker(self):  # coloured test runner output
+        m = {"test_parse", "tests/test_hidden.py"}
+        for text in ("\x1b[1mtest_parse\x1b[0m PASSED", "FAILED \x1b[31mtests/test_hidden.py\x1b[0m::x",
+                     json.dumps("\x1b[32mtest_parse\x1b[0m ok")):
+            with self.subTest(text=text):
+                self.assertTrue(guards.find_markers(text, m))
+        self.assertEqual(guards.find_markers("\x1b[1mtest_parse_commas\x1b[0m", {"test_parse"}), [])
+
     def test_clean_text(self):
         self.assertEqual(guards.find_markers("the visible tests pass; parse() handles commas", self.m), [])
 
@@ -209,6 +217,14 @@ class Secrets(unittest.TestCase):
 
     def test_empty_extra_secret_ignored(self):
         self.assertEqual(guards.secret_hits(self.diff("x = 1"), ["", "  ", None]), [])
+
+    def test_line_breaks_other_than_newline_hide_nothing(self):  # a diff line ends at \n only
+        for sep in ("\r", "\x1c", "\x0b", "\x0c", "\x85", "\u2028"):
+            with self.subTest(sep=repr(sep)):
+                d = f"@@ -0,0 +1 @@\n+x = 1{sep}{self.TOKEN}{sep}ghp_" + "D" * 36 + "\n"
+                self.assertEqual(guards.secret_hits(d, [self.TOKEN]),
+                                 ["known secret 1 at diff line 2", "github-token at diff line 2"])
+        self.assertTrue(guards.secret_hits("+x\rtok-123", ["tok-123"]))
 
 
 if __name__ == "__main__":

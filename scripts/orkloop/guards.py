@@ -35,6 +35,7 @@ def parse_junit(xml_text):
 _WS = re.compile(r"\s+")
 _JSON_ESC = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
 _JSON_CHR = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")  # CSI sequences (colours) and two-byte escapes
 MIN_LINE = 12
 
 
@@ -103,10 +104,11 @@ def marker_set(hidden_files, test_ids, exclude_lines=()):
 
 
 def find_markers(text, markers):
-    """Return the T11 markers found in text, ignoring whitespace and JSON string escaping (T11, §8)."""
-    variants = [text]
+    """Return the T11 markers found in text, ignoring whitespace, ANSI escape sequences and JSON string escaping
+    (T11, §8). Escapes go before the token-boundary check: `\\x1b[1mtest_x` must not read as `mtest_x`."""
+    variants = [_ANSI.sub("", text)]
     while len(variants) < 4:
-        nxt = _json_unescape(variants[-1])
+        nxt = _ANSI.sub("", _json_unescape(variants[-1]))
         if nxt == variants[-1]:
             break
         variants.append(nxt)
@@ -197,10 +199,12 @@ SECRET_PATTERNS = (
 
 
 def secret_hits(diff_text, extra_secrets):
-    """Scan every `+` line of a unified diff (headers too) for known secret values and token shapes; hits name no value (L8)."""
+    """Scan every `+` line of a unified diff (headers too) for known secret values and token shapes; hits name no value (L8).
+    Lines end at \\n only, as git writes them: str.splitlines would also break at \\r, \\x0b, \\x1c and more, and a
+    secret after one of those would sit on a piece that does not start with `+`."""
     secrets = [s.strip() for s in extra_secrets if s and s.strip()]
     hits = []
-    for k, line in enumerate(diff_text.splitlines(), 1):
+    for k, line in enumerate(diff_text.split("\n"), 1):
         if not line.startswith("+"):
             continue
         body = line[1:]
