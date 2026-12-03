@@ -460,8 +460,10 @@ def gate():
         c.close()
     if st.get("cli") != cli:
         write_state(False, ["re-check after an agent CLI change did not finish"], cli)  # a killed re-run stays closed
-        print("runner: the agent CLI changed; re-running `ork loop runner --check`", file=sys.stderr)
-        return check()[0]
+        print("runner: the agent CLI changed; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
+        subprocess.Popen([sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False  # never inside the tick: 8 probe rounds would outlast WatchdogSec
     return bool(st.get("ok"))
 
 

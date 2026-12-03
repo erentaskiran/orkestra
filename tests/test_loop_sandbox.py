@@ -250,7 +250,8 @@ class RunnerCheck(test_loop.Rounds):
         self.start()
         self.tick()
         self.assertEqual(self.calls("systemd_run"), [])
-        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(1,)])
+        self.until(lambda: self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'") == [(1,)],
+                   "the detached re-check records its failure")  # never inline: it would outlast WatchdogSec
 
     def variant(self, role, step, failed, sealed=True):
         if sealed:
