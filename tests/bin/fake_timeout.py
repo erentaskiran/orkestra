@@ -61,7 +61,7 @@ def main(a):
         print("timeout: missing command", file=sys.stderr)
         return 125
     try:
-        p = subprocess.Popen(cmd, start_new_session=True)
+        p = subprocess.Popen(cmd, env=fakelib.exec_env(), start_new_session=True)
     except FileNotFoundError:
         return 127
     except PermissionError:

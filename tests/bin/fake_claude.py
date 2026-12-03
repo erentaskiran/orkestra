@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for the agent CLI (`claude -p ...`) in ork loop SIM tests.
 
-Reads the prompt from stdin, takes the role from its "ROLE: <role>" line, logs
+Reads the prompt from stdin, takes the role from its "ROLE: <role>" line or from ork's header
+"RULES: orkestra-loop-v1 · ROLE <role> · ...", logs
 {argv, env, cwd, ts, session, role, prompt, violations, call} to $HOME/.fake/log/claude.jsonl,
 then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool}.
 A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n}."""
@@ -53,7 +54,7 @@ def violations(a):
 def main(a):
     start = fakelib.now()  # before anything a test can observe, so an advance is never missed
     prompt = sys.stdin.read() if sys.stdin else ""
-    m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt)
+    m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt) or re.search(r"· ROLE ([\w-]+) ·", prompt)
     role = m.group(1) if m else None
     session = opt(a, "--session-id")
     cfg = fakelib.load("claude.json")

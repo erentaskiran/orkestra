@@ -35,7 +35,7 @@ def parse(a):
 
 def main(a):
     opts, cmd = parse(a)
-    env, cwd, setenv = dict(os.environ), None, {}
+    env, cwd, setenv = fakelib.exec_env(), None, {}
     missing = None
     for o in opts:
         if o[0] == "--clearenv":
