@@ -10,6 +10,7 @@ section for the tagged version as the GitHub release notes.
 ### Added
 
 - Test doubles and SIM harness for ork loop (tests/bin, tests/test_loop.py).
+- ork loop schema in ork.db (WAL), loop config keys at profile, job, task and start level (`config-set`, `plan-set --loop`, `task-set --loop`, `ork loop config`), the `proposed` task state, and the table-driven loop phase machine.
 
 ## [0.3.0] - 2026-12-01
 
