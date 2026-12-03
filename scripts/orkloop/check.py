@@ -22,7 +22,7 @@ import uuid
 
 from . import core, units
 from .config import LOOP_KEYS, LOOP_ROLES
-from .core import Failed, Refused, Usage
+from .core import Failed, Refused
 from .isolation import step_bwrap_argv
 
 PROBE_MODEL, PROBE_EFFORT, PROBE_USD, PROBE_TIMEOUT_S = "haiku", "low", "0.5", 600
@@ -279,25 +279,26 @@ class Probe:
         try:
             job = f"ork-probe-{tag}"
             c.execute("INSERT INTO jobs(id, title, state, repo) VALUES(?,?,'probe',?)", (job, "probe", self.repo))
-            ids = []
+            ids = []  # negative ids: no real loop has one, so the probe's HIDDEN/L<id> is never a loop's
             for n, wt in ((1, self.own), (2, self.other)):
+                lid = -1 - secrets.randbelow(10 ** 9)
                 c.execute("INSERT INTO attempts(id, job, n, wt, base_sha, state) VALUES(?,?,?,?,?,'probe')",
                           (f"{job}-{n}", job, n, wt, None))
-                ids.append(c.execute("INSERT INTO loops(job, n, attempt, phase, state, config, open_blockers)"
-                                     " VALUES(?,?,?,'probe','running','{}','[]')", (job, n, f"{job}-{n}")).lastrowid)
+                c.execute("INSERT INTO loops(id, job, n, attempt, phase, state, config, open_blockers)"
+                          " VALUES(?,?,?,?,'probe','running','{}','[]')", (lid, job, n, f"{job}-{n}"))
+                ids.append(lid)
             loop = dict(c.execute("SELECT * FROM loops WHERE id=?", (ids[0],)).fetchone())
             for role in LOOP_ROLES:
-                D = os.path.join(core.STATE, "probe", role)
+                D = os.path.join(core.STATE, "probe", tag, role)
                 C = os.path.join(units.loop_sess(), f".ork-probe-{tag}-{role}")
                 cache = os.path.join(self.root, "cache", role)
                 tmp = os.path.join(units.loop_hidden(ids[0]), ".tmp") if role == "red" else cache
                 if role == "red":
                     os.makedirs(units.loop_hidden(ids[0]), mode=0o700, exist_ok=True)
                     self.made.append(units.loop_hidden(ids[0]))
-                shutil.rmtree(D, ignore_errors=True)
                 for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
                     os.makedirs(p, exist_ok=True)
-                self.made.append(C)
+                self.made += [os.path.join(core.STATE, "probe", tag), C]
                 unit = f"ork-probe-{role}"
                 env = units.loop_round_env(self.cfg, C, tmp, secrets.token_hex(16))
                 settings = units.loop_settings(c, loop, self.cfg, role, self.own, tmp, C, unit, env["ORK_ROUND"])
@@ -317,7 +318,7 @@ class Probe:
                                                C=C, env=env)
                 plan.append((role, D, units.loop_wrapper(env, D, self.own, self.cfg["loop.timeout_bin"],
                                                          PROBE_TIMEOUT_S, cmd)))
-        except (Refused, Usage, OSError, subprocess.CalledProcessError) as e:
+        except Exception as e:  # fail closed: any error is a failed probe
             self.line("FAIL", "round setup", f"{type(e).__name__}: {e}")
             return
         finally:
@@ -406,7 +407,7 @@ def run_check(c):
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
             pr.step(kind, run_user)
-    except (OSError, subprocess.SubprocessError, Refused, Usage, Failed) as e:
+    except Exception as e:  # fail closed: any error is a failed check
         pr.line("FAIL", "check", f"{type(e).__name__}: {e}")
     finally:
         pr.cleanup()
@@ -414,6 +415,13 @@ def run_check(c):
         pr.line("warn", "mutation", "loop.mutation.cmd is unset: no mutation testing")
     failed = [n for s, n, _ in pr.lines if s == "FAIL"]
     return not failed, failed, cli_identity(cfg)
+
+
+def write_state(ok, failed, cli):
+    tmp = state_file() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"ok": ok, "failed": failed, "ts": core.now(), "cli": cli}, f, indent=1)
+    os.replace(tmp, state_file())
 
 
 def record(ok, failed, cli):
@@ -424,10 +432,7 @@ def record(ok, failed, cli):
             if not ok:
                 core.event(c, None, "runner", "runner-check-failed", ", ".join(failed))
                 c.commit()
-            tmp = state_file() + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"ok": ok, "failed": failed, "ts": core.now(), "cli": cli}, f, indent=1)
-            os.replace(tmp, state_file())
+            write_state(ok, failed, cli)
         finally:
             c.close()
 
@@ -454,6 +459,7 @@ def gate():
     finally:
         c.close()
     if st.get("cli") != cli:
+        write_state(False, ["re-check after an agent CLI change did not finish"], cli)  # a killed re-run stays closed
         print("runner: the agent CLI changed; re-running `ork loop runner --check`", file=sys.stderr)
         return check()[0]
     return bool(st.get("ok"))
