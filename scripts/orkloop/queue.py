@@ -5,12 +5,13 @@ import os
 import re
 import time
 
-from . import core
+from . import admission, core
 from .config import loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
-from .units import LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_state, loop_systemctl, loop_tdd
+from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state, loop_systemctl,
+                    loop_tdd)
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"  # M1: no memory.root
@@ -225,6 +226,18 @@ def unmanaged_claude(c):
     return n
 
 
+def spend_day(t):
+    """The spend table's day (design §2): the local date of epoch t."""
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def budget_today(c):
+    """admission.budget_state of today's spend row against the live budget.daily_* keys (B1)."""
+    today = spend_day(loop_clock())
+    rows = [dict(r) for r in c.execute("SELECT day, usd, tokens FROM spend WHERE day=?", (today,))]
+    return dict(admission.budget_state(rows, today, loop_profile(c)), day=today)
+
+
 def loop_summary(c, loop):
     """One loop of `ork loops --json` (design §12); `ork loop show --json` adds to it."""
     lid = loop["id"]
@@ -235,6 +248,10 @@ def loop_summary(c, loop):
     baseline = c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None
     flags = [] if cfg is None else (["mutation:off"] if cfg["loop.mutation.cmd"] in ("", "unset") else []) + \
         ([] if loop_tdd(cfg, baseline) else ["tdd:off"])
+    if loop["state"] == "waiting:admission":
+        flags.append("waiting:admission")
+    if loop["state"] == "queued" and budget_today(c)["hit"]:  # B1: no new loop starts today
+        flags.append("budget-stop")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
             "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},
