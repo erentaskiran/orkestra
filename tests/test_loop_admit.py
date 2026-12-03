@@ -19,6 +19,7 @@ PROVIDER = {"type": "result", "is_error": True, "api_error_status": 429}
 class Admit(test_loop.Rounds):
     def setUp(self):
         super().setUp()
+        self.sql("DELETE FROM config WHERE key='admission.reserve_gb'")  # admission tests use the real default
         for n in range(2, 11):
             self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
 
