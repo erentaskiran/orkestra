@@ -841,5 +841,403 @@ class Schema(LoopJob):
         self.assertIn("T1 is proposed", self.ork("dispatch", "j/T1.1", code=3))
 
 
+STEMS = ["contract", "red", "green", "review", "acceptance", "judge", "claim-verify", "distill"]
+# a minimal valid result per role (design §5.2)
+VALID = {
+    "contract": {"status": "done", "criteria": [{"id": "K1", "text": "t", "proof": "test", "how": "h",
+                                                 "generatable": False}], "deps": []},
+    "red": {"status": "done", "tests": [{"id": "t1", "path": "tests/t.py", "criterion": "K1", "hidden": False,
+                                         "kind": "example"}], "run_cmd": "pytest {paths} --junitxml={junit}"},
+    "green": {"status": "done", "summary": "s", "disputes": []},
+    "review": {"status": "done", "verdict": "pass", "findings": [], "gaming_check": [{"item": 1, "ok": True,
+                                                                                    "proof": "none"}]},
+    "acceptance": {"status": "done", "per_criterion": [{"id": "K1", "result": "met", "evidence": "e"}],
+                   "request_met": "met", "evidence": "e"},
+    "judge": {"status": "done", "rulings": []},
+    "claim-verify": {"status": "done", "verdict": "rejected", "ref": "", "proof": "p"},
+    "distill": {"status": "done", "lessons": [], "reviewer_patterns": []},
+}
+CTX = {"criteria": ["K1", "K2"], "open_blockers": ["F1"], "tdd": True, "test_ids": ["t1", "t2"]}
+
+
+class SchemaValidator(unittest.TestCase):
+    """L4, S2: the stdlib validator and the eight role schemas."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def errs(self, schema, value):
+        return self.ork.schema_errors(schema, value)
+
+    def test_every_role_schema_accepts_its_minimal_result(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                self.assertEqual(self.errs(self.ork.load_schema(role), VALID[role]), [])
+
+    def test_claim_verify_underscore_spelling(self):
+        self.assertEqual(self.ork.load_schema("claim_verify"), self.ork.load_schema("claim-verify"))
+        self.assertEqual(self.ork.role_text("claim_verify"), self.ork.role_text("claim-verify"))
+        with self.assertRaises(self.ork.Usage):
+            self.ork.load_schema("planner")
+
+    def test_authority_fields_are_invalid(self):  # V-S2
+        for role in STEMS:
+            for field in ("approve", "merge", "state"):
+                with self.subTest(role=role, field=field):
+                    errs = self.errs(self.ork.load_schema(role), dict(VALID[role], **{field: True}))
+                    self.assertEqual(len(errs), 1, errs)
+                    self.assertIn(f"$: unknown field '{field}'", errs[0])
+
+    def test_types_bool_is_not_integer(self):
+        self.assertEqual(self.errs({"type": "integer"}, True), ["$: expected integer, got boolean"])
+        self.assertEqual(self.errs({"type": "integer"}, 3), [])
+        self.assertEqual(self.errs({"type": "boolean"}, 1), ["$: expected boolean, got integer"])
+        self.assertEqual(self.errs({"type": "number"}, 1.5), [])
+        self.assertEqual(self.errs({"type": "string"}, 1.5), ["$: expected string, got number"])
+        self.assertEqual(self.errs({"type": "object"}, []), ["$: expected object, got array"])
+
+    def test_enum_true_does_not_match_1(self):
+        s = {"type": "integer", "enum": [1, 2]}
+        self.assertEqual(self.errs({"enum": [1, 2]}, True), ["$: true is not allowed; allowed: 1, 2"])
+        self.assertEqual(self.errs(s, 2), [])
+        self.assertEqual(self.errs({"enum": []}, "x"), ['$: "x" is not allowed; allowed: nothing (no value is '
+                                                        'allowed here)'])
+
+    def test_strings_arrays_and_paths(self):
+        s = {"type": "object", "properties": {"a": {"type": "array", "minItems": 2, "items": {
+            "type": "string", "minLength": 2, "pattern": "^K"}}}, "required": ["a"], "additionalProperties": False}
+        self.assertEqual(self.errs(s, {"a": ["Kx", "Ky"]}), [])
+        self.assertEqual(self.errs(s, {"a": ["x"]}), ["$.a: needs at least 2 item(s), has 1",
+                                                      "$.a[0]: shorter than 2 character(s)",
+                                                      '$.a[0]: "x" does not match pattern ^K'])
+        self.assertEqual(self.errs(s, {}), ["$: missing required field 'a'"])
+
+    def test_pattern_is_a_search(self):  # red's run_cmd pattern relies on unanchored search
+        red = self.ork.load_schema("red")["properties"]["run_cmd"]
+        self.assertEqual(self.errs(red, "pytest -q {paths} --junitxml={junit}"), [])
+        self.assertEqual(len(self.errs(red, "pytest -q {paths}")), 1)
+
+    def test_additional_properties_schema(self):
+        s = {"type": "object", "additionalProperties": {"type": "integer"}}
+        self.assertEqual(self.errs(s, {"x": 1}), [])
+        self.assertEqual(self.errs(s, {"x": "1"}), ["$.x: expected integer, got string"])
+
+    def test_one_of(self):
+        proof = self.ork.load_schema("review")["properties"]["findings"]["items"]["properties"]["proof"]
+        self.assertEqual(self.errs(proof, {"path": "a", "line": 1, "quote": "q"}), [])
+        self.assertEqual(self.errs(proof, {"cmd": "c", "expect": "e"}), [])
+        errs = self.errs(proof, {"path": "a", "cmd": "c"})
+        self.assertEqual(len(errs), 1)
+        self.assertTrue(errs[0].startswith("$: matches none of the 2 allowed shapes (shape 1: "), errs)
+        both = {"oneOf": [{"type": "string"}, {"minLength": 1}]}
+        self.assertEqual(self.errs(both, "x"), ["$: matches 2 of the allowed shapes; exactly one is required"])
+
+    def test_unsupported_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            self.errs({"type": "string", "maxLength": 3}, "x")
+
+    def test_malformed_results_give_errors_not_tracebacks(self):
+        review = self.ork.load_schema("review")
+        self.assertEqual(self.errs(review, []), ["$: expected object, got array"])
+        errs = self.errs(review, dict(VALID["review"], notes="x", findings=[1]))
+        self.assertIn("$.notes: expected array, got string", errs)
+        self.assertIn("$.findings[0]: expected object, got integer", errs)
+
+    def test_notes_empty_enum_roles(self):  # N198: §9 allows no notes for these roles
+        for role in ("acceptance", "judge", "claim-verify", "distill"):
+            with self.subTest(role=role):
+                schema = self.ork.load_schema(role)
+                self.assertEqual(self.errs(schema, dict(VALID[role], notes=[])), [])
+                for section in ("Ruled out", "Open questions", "Decisions"):
+                    errs = self.errs(schema, dict(VALID[role], notes=[{"section": section, "text": "t"}]))
+                    self.assertEqual(len(errs), 1, errs)
+                    self.assertTrue(errs[0].startswith("$.notes[0].section:"), errs)
+
+    def test_note_sections_table_equals_schema_enums(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                enum = self.ork.load_schema(role)["properties"]["notes"]["items"]["properties"]["section"]["enum"]
+                self.assertEqual(list(self.ork.LOOP_NOTE_SECTIONS.get(role, ())), enum)
+
+
+class ResultChecks(unittest.TestCase):
+    """design §5.2's ork checks beyond the schema, through validate_result."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def check(self, role, result, **ctx):
+        return self.ork.validate_result(role, result, dict(CTX, **ctx))
+
+    def test_valid_results_pass(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                self.assertEqual(self.check(role, VALID[role]), [])
+
+    def test_schema_errors_are_included_as_text(self):
+        errs = self.check("green", dict(VALID["green"], merge=True))
+        self.assertEqual(errs, ["$: unknown field 'merge'; allowed: status, questions, claims, notes, summary, "
+                                "disputes"])
+
+    def test_criterion_ids_must_exist(self):
+        red = dict(VALID["red"], tests=[dict(VALID["red"]["tests"][0], criterion="K9")])
+        self.assertEqual(self.check("red", red),
+                         ["$.tests[0].criterion: K9 is not a contract criterion; known: K1, K2"])
+        acc = dict(VALID["acceptance"], per_criterion=[dict(VALID["acceptance"]["per_criterion"][0], id="K3")])
+        self.assertEqual(self.check("acceptance", acc),
+                         ["$.per_criterion[0].id: K3 is not a contract criterion; known: K1, K2"])
+        finding = {"id": "F1", "blocks": False, "proof": {"cmd": "c", "expect": "e"}, "text": "t"}
+        review = dict(VALID["review"], findings=[dict(finding, criterion="K7"), dict(finding, criterion="rule 4")])
+        self.assertEqual(self.check("review", review),
+                         ["$.findings[0].criterion: K7 is not a contract criterion; known: K1, K2"])
+
+    def test_disputes_name_open_blockers(self):
+        green = dict(VALID["green"], disputes=[{"finding_id": "F1", "evidence": "e"},
+                                               {"finding_id": "F2", "evidence": "e"}])
+        self.assertEqual(self.check("green", green),
+                         ['$.disputes[1].finding_id: "F2" is not an open blocker; open: F1'])
+        self.assertEqual(self.check("green", green, open_blockers=["F1", "F2"]), [])
+
+    def test_notes_section_check_runs_beside_the_schema(self):
+        note = {"section": "Ruled out", "text": "t"}
+        errs = self.check("contract", dict(VALID["contract"], notes=[note]))
+        self.assertEqual(len(errs), 2, errs)
+        self.assertEqual(errs[1], '$.notes[0].section: contract may not write to "Ruled out"; allowed: '
+                                  'Open questions (design §9)')
+        errs = self.check("judge", dict(VALID["judge"], notes=[note]))
+        self.assertIn('$.notes[0].section: judge may not write to "Ruled out"; allowed: none (design §9)', errs)
+        self.assertEqual(self.check("green", dict(VALID["green"], notes=[note])), [])
+
+    def test_coverage_required_when_tdd_off(self):  # T9
+        self.assertEqual(self.check("review", VALID["review"], tdd=False),
+                         ["$.coverage: required when TDD is off, one entry per criterion (T9)"])
+        cov = [{"criterion": "K1", "test_id": "t9"}]
+        self.assertEqual(self.check("review", dict(VALID["review"], coverage=cov), tdd=False),
+                         ["$.coverage: criterion K2 has no entry (T9)",
+                          '$.coverage[0].test_id: "t9" is not in the verify report (T9)'])
+        cov = [{"criterion": "K1", "test_id": "t2"}, {"criterion": "K2", "manual": "look"}]
+        self.assertEqual(self.check("review", dict(VALID["review"], coverage=cov), tdd=False), [])
+        self.assertEqual(self.check("review", VALID["review"], tdd=True), [])
+
+    def test_missing_ctx_is_ork_bug(self):
+        with self.assertRaises(self.ork.Usage):
+            self.ork.validate_result("green", VALID["green"], {})
+        with self.assertRaises(self.ork.Usage):
+            self.ork.validate_result("review", VALID["review"], {"criteria": ["K1"], "tdd": False})
+
+    def test_malformed_result_does_not_raise(self):
+        self.assertEqual(self.check("green", "x"), ["$: expected object, got string"])
+        errs = self.check("green", {"status": "done", "summary": "s", "disputes": "F1", "notes": [3]})
+        self.assertIn("$.disputes: expected array, got string", errs)
+
+
+# design §5.1 transcribed by hand: role -> the sections (marker names below) the role's prompt has
+SECTIONS_BY_ROLE = {
+    "contract": {"user_note", "request", "brief", "dossier", "lessons", "reviewer"},
+    "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer"},
+    "green": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "visible",
+              "hidden_crit", "findings"},
+    "review": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "reviewer", "visible",
+               "hidden_test", "diff", "checklist"},
+    "acceptance": {"user_note", "request", "contract", "visible", "hidden_crit", "changed", "output"},
+    "judge": {"contract", "dispute"},
+    "claim-verify": {"claim", "forge"},
+    "distill": {"request", "contract", "dossier", "rounds", "lessons", "reviewer"},
+}
+NEVER = {"external_note", "proposed_lesson", "proposed_reviewer", "hidden_source", "dossier_claims",
+         "dossier_followups"}
+
+
+def mk(name):
+    return f"MARK-{name.upper()}-Q7"
+
+
+def all_inputs(**over):
+    d = {
+        "loop": 4, "unit": 9, "tdd": True,
+        "user_notes": [{"text": mk("user_note"), "external": 0}, {"text": mk("external_note"), "external": 1},
+                       {"text": mk("external_note") + "-unflagged"}],
+        "request": mk("request"), "brief": mk("brief"), "contract": mk("contract"),
+        "dossier": {"Decisions": [mk("dossier") + "-d"], "Ruled out": [mk("dossier") + "-r"],
+                    "Open questions": [mk("dossier") + "-q"], "Claims": [mk("dossier_claims")],
+                    "Follow-ups": [mk("dossier_followups")]},
+        "rounds": [mk("rounds")],
+        "lessons": [{"text": mk("lessons"), "state": "accepted"}, {"text": mk("proposed_lesson"), "state": "proposed"}],
+        "reviewer": [{"text": mk("reviewer"), "state": "accepted"},
+                     {"text": mk("proposed_reviewer"), "state": "proposed"}],
+        "visible_results": [{"id": mk("visible"), "outcome": "passed"}],
+        "hidden_per_test": [{"id": mk("hidden_test"), "criterion": "K1", "outcome": "failed",
+                             "source": mk("hidden_source")}],
+        "hidden_per_criterion": [{"criterion": mk("hidden_crit"), "failed": 2, "source": mk("hidden_source")}],
+        "diff": {"base": "abc", "text": mk("diff"), "stat": "", "files": []},
+        "changed_files": {"files": [mk("changed")], "output": mk("output")},
+        "findings": [{"id": "F1", "blocks": True, "criterion": "K1", "text": mk("findings"),
+                      "hidden": mk("hidden_source")}],
+        "dispute": [{"finding": "F1", "dispute": mk("dispute"), "evidence": "e"}],
+        "claim": {"claim": mk("claim"), "evidence": "e", "forge": mk("forge")},
+        "hidden_source": mk("hidden_source"),
+    }
+    d.update(over)
+    return d
+
+
+MARKERS = set().union(*SECTIONS_BY_ROLE.values()) - {"checklist"}
+# design §5.1 row order, transcribed by hand: heading -> the markers that show the row
+HEADINGS = ["USER NOTES", "REQUEST", "BRIEF", "CONTRACT", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS",
+            "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)", "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS",
+            "HIDDEN RESULTS PER TEST", "HIDDEN RESULTS PER CRITERION", "DIFF",
+            "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
+            "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT"]
+HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"request"}, {"brief"}, {"contract"}, {"dossier"}, {"rounds"},
+                                      {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"}, {"hidden_crit"},
+                                      {"diff"}, {"changed", "output"}, {"findings"}, {"checklist"}, {"dispute"},
+                                      {"claim", "forge"}]))
+CHECKLIST_LINE = "9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`)."
+
+
+class PromptSections(unittest.TestCase):
+    """V-L3 (unit part): each role's prompt has exactly its design §5.1 sections, in table order."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def prompt(self, role, **over):
+        return self.ork.build_prompt(role, all_inputs(**over), 60000)
+
+    def test_markers_equal_the_table(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                p = self.prompt(role)
+                present = {m for m in MARKERS | NEVER if mk(m) in p}
+                if CHECKLIST_LINE in p:
+                    present.add("checklist")
+                self.assertEqual(present, SECTIONS_BY_ROLE[role])
+
+    def test_header_and_role_text(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                p = self.prompt(role)
+                self.assertEqual(p.splitlines()[0], f"RULES: orkestra-loop-v1 · ROLE {role} · LOOP L4 · UNIT u9")
+                self.assertIn(self.ork.role_text(role), p)
+                self.assertEqual(p.count("\n## common\n"), 1)
+                self.assertIn(f"\n## {role}\n", p)
+
+    def test_headings_in_table_order(self):
+        for role in STEMS:
+            with self.subTest(role=role):
+                p = self.prompt(role, user_notes=[], rounds=[], dossier={})
+                got = [ln[3:] for ln in p.splitlines() if ln.startswith("## ") and ln[3:].isupper()]
+                self.assertEqual(got, [h for h in HEADINGS if HEADING_MARKERS[h] & SECTIONS_BY_ROLE[role]])
+                self.assertLess(p.index(self.ork.role_text(role)), p.index("## " + got[0]))
+
+    def test_empty_inputs_render_none(self):
+        p = self.ork.build_prompt("judge", {"loop": 1, "unit": 1}, 60000)
+        self.assertIn("## CONTRACT\n(none)\n\n## FINDING, DISPUTE AND EVIDENCE\n(none)", p)
+
+    def test_coverage_rule_only_when_tdd_off(self):
+        self.assertNotIn("Coverage rule (TDD is off, T9)", self.prompt("review"))
+        self.assertIn("Coverage rule (TDD is off, T9)", self.prompt("review", tdd=False))
+        self.assertNotIn("Coverage rule (TDD is off, T9)", self.prompt("green", tdd=False))
+
+
+def rounds(n, size=1000):
+    return [f"round {i} first line\n" + f"body of round {i} " * (size // 16) for i in range(n)]
+
+
+def tokens(text):  # M5: chars / 3.5, computed here independently of ork
+    return len(text) / 3.5
+
+
+class ContextBudget(unittest.TestCase):
+    """V-M5, V-M5b: prompts stay within loop.context_budget by M5's trimming order; no agent call."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def test_forty_rounds_budget_10k(self):  # V-M5
+        rs = rounds(40)
+        inputs = {"loop": 1, "unit": 1, "rounds": rs}
+        self.assertGreater(tokens("".join(rs)), 10000)
+        p = self.ork.build_prompt("green", inputs, 10000)
+        self.assertLessEqual(tokens(p), 10000)
+        full = [i for i in range(40) if rs[i] in p]
+        self.assertTrue(full, "no round kept in full")
+        self.assertEqual(full, list(range(full[0], 40)), "the kept rounds are not the newest")
+        self.assertGreater(full[0], 0)
+        for i in range(full[0]):
+            self.assertIn(f"- round {i} first line\n", p)
+            self.assertNotIn(f"body of round {i} ", p)
+        # one more full round would not fit
+        self.assertGreater(tokens(p) + tokens(rs[full[0] - 1]), 10000)
+
+    def test_rounds_untouched_when_they_fit(self):
+        rs = rounds(3)
+        p = self.ork.build_prompt("review", {"loop": 1, "unit": 1, "rounds": rs}, 60000)
+        self.assertTrue(all(r in p for r in rs))
+        self.assertNotIn("shortened", p)
+
+    def test_big_diff_becomes_stat(self):  # V-M5b
+        files = [f"src/f{i}.py" for i in range(50)]
+        diff = "".join(f"diff --git a/{f} b/{f}\n" + "+x = 1\n" * 1700 for f in files)
+        self.assertGreater(len(diff), 500_000)
+        stat = "".join(f" {f} | 1700 +\n" for f in files) + " 50 files changed, 85000 insertions(+)\n"
+        inputs = {"loop": 1, "unit": 1, "diff": {"base": "b4se", "text": diff, "stat": stat, "files": files}}
+        p = self.ork.build_prompt("review", inputs, 20000)
+        self.assertLessEqual(tokens(p), 20000)
+        self.assertNotIn("+x = 1", p)
+        self.assertIn(stat, p)
+        self.assertIn("\n".join(f"- {f}" for f in files), p)
+        self.assertIn("Read it in the worktree: git diff b4se..HEAD", p)
+
+    def test_small_diff_kept(self):
+        d = {"base": "b", "text": "diff --git a/x b/x\n+y\n", "stat": "x | 1 +", "files": ["x"]}
+        p = self.ork.build_prompt("review", {"loop": 1, "unit": 1, "diff": d}, 20000)
+        self.assertIn("## DIFF\ndiff --git a/x b/x\n+y\n", p)
+
+    def test_huge_output_keeps_head_and_tail(self):  # V-M5b
+        out = "HEAD-OF-OUTPUT\n" + "line of output\n" * 140_000 + "TAIL-OF-OUTPUT\n"
+        self.assertGreater(len(out), 2_000_000)
+        inputs = {"loop": 1, "unit": 1, "changed_files": {"files": ["a.py"], "output": out}}
+        p = self.ork.build_prompt("acceptance", inputs, 20000)
+        self.assertLessEqual(tokens(p), 20000)
+        self.assertGreater(tokens(p), 19000)
+        self.assertIn("HEAD-OF-OUTPUT", p)
+        self.assertIn("TAIL-OF-OUTPUT", p)
+        self.assertRegex(p, r"\n\[\.\.\. \d+ characters cut by ork \(M5\) \.\.\.\]\n")
+
+    def test_rounds_trimmed_before_diff(self):
+        rs = rounds(10)
+        d = {"base": "b", "text": "+z\n" * 20000, "stat": "z | 20000 +", "files": ["z"]}
+        inputs = {"loop": 1, "unit": 1, "rounds": rs, "diff": d}
+        self.assertGreater(tokens(self.ork.build_prompt("review", inputs, 60000)), 20000)
+        p = self.ork.build_prompt("review", inputs, 20000)
+        self.assertLessEqual(tokens(p), 20000)
+        self.assertIn(d["text"], p)
+        self.assertNotIn(rs[0], p)
+        self.assertIn("- round 0 first line\n", p)
+
+    def test_diff_stat_restores_newest_rounds(self):
+        rs = rounds(10)
+        d = {"base": "b", "text": "+z\n" * 30000, "stat": "z | 30000 +", "files": ["z"]}
+        p = self.ork.build_prompt("review", {"loop": 1, "unit": 1, "rounds": rs, "diff": d}, 20000)
+        self.assertLessEqual(tokens(p), 20000)
+        self.assertIn("z | 30000 +", p)
+        self.assertNotIn("+z\n+z", p)
+        self.assertTrue(all(r in p for r in rs))
+
+    def test_still_over_budget_is_refused(self):
+        with self.assertRaises(self.ork.Refused):
+            self.ork.build_prompt("contract", {"loop": 1, "unit": 1, "request": "r" * 100_000}, 20000)
+
+    def test_brief_over_half_budget_refused(self):  # V-M5b, the enqueue check
+        self.ork.loop_brief_check("b" * 35_000, 20000)  # 10000 tokens: exactly half
+        with self.assertRaises(self.ork.Refused):
+            self.ork.loop_brief_check("b" * 35_004, 20000)
+
+
 if __name__ == "__main__":
     unittest.main()

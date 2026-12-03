@@ -2015,6 +2015,356 @@ def loop_transition(loop, event, cfg):
     return new
 
 
+# ---------- ork loop: result validation (design §5.2, L4, S2) ----------
+
+LOOP_REFS = os.path.join(SKILL_DIR, "references")
+LOOP_ROLE_STEMS = tuple(r.replace("_", "-") for r in LOOP_ROLES)  # file stems, loop-roles.md and §5.1 spelling
+# The only keywords references/loop-schemas/*.json may use; any other raises, so no rule is ignored silently.
+SCHEMA_KEYWORDS = {"type", "properties", "required", "additionalProperties", "items", "enum", "oneOf",
+                   "minItems", "minLength", "pattern"}
+JSON_TYPES = {
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+}
+# design §9: dossier sections a role's notes[] may write to; roles not listed may write none
+LOOP_NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
+                      "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
+CRITERION_ID = re.compile(r"K[1-9][0-9]*")
+
+
+def loop_role(role):
+    """A loop role in its file-stem spelling (claim_verify -> claim-verify), or Usage."""
+    stem = str(role).replace("_", "-")
+    if stem not in LOOP_ROLE_STEMS:
+        raise Usage(f"unknown loop role {role}; known: {', '.join(LOOP_ROLE_STEMS)}")
+    return stem
+
+
+def load_schema(role):
+    with open(os.path.join(LOOP_REFS, "loop-schemas", f"{loop_role(role)}.json")) as f:
+        return json.load(f)
+
+
+def role_text(role):
+    """`## common` plus `## <role>` of references/loop-roles.md, headings included."""
+    stem = loop_role(role)
+    with open(os.path.join(LOOP_REFS, "loop-roles.md")) as f:
+        chunks = re.split(r"^## ", f.read(), flags=re.M)[1:]
+    secs = {name.strip(): body.strip() for name, _, body in (ch.partition("\n") for ch in chunks)}
+    return f"## common\n\n{secs['common']}\n\n## {stem}\n\n{secs[stem]}"
+
+
+def _json_type(v):
+    return next((t for t, ok in JSON_TYPES.items() if ok(v)), type(v).__name__)
+
+
+def _show(v):
+    s = json.dumps(v)
+    return s if len(s) <= 80 else s[:77] + "..."
+
+
+def _same(a, b):
+    """JSON equality: true and 1 differ (Python's True == 1 does not)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    return a == b
+
+
+def schema_errors(schema, value, path="$"):
+    """Errors of value against schema (the SCHEMA_KEYWORDS subset of JSON Schema), each prefixed with the
+    JSONPath of the offending value. Empty list = valid."""
+    unknown = set(schema) - SCHEMA_KEYWORDS
+    if unknown:
+        raise ValueError(f"{path}: schema keyword(s) {', '.join(sorted(unknown))} not supported")
+    t = schema.get("type")
+    if t is not None:
+        if t not in JSON_TYPES:
+            raise ValueError(f"{path}: schema type {t!r} not supported")
+        if not JSON_TYPES[t](value):
+            return [f"{path}: expected {t}, got {_json_type(value)}"]
+    errs = []
+    if "enum" in schema and not any(_same(value, e) for e in schema["enum"]):
+        allowed = ", ".join(_show(e) for e in schema["enum"]) or "nothing (no value is allowed here)"
+        errs.append(f"{path}: {_show(value)} is not allowed; allowed: {allowed}")
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            errs.append(f"{path}: shorter than {schema['minLength']} character(s)")
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            errs.append(f"{path}: {_show(value)} does not match pattern {schema['pattern']}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errs.append(f"{path}: needs at least {schema['minItems']} item(s), has {len(value)}")
+        if "items" in schema:
+            for i, item in enumerate(value):
+                errs += schema_errors(schema["items"], item, f"{path}[{i}]")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        extra = schema.get("additionalProperties", True)
+        for key in schema.get("required", ()):
+            if key not in value:
+                errs.append(f"{path}: missing required field {key!r}")
+        for key, v in value.items():
+            if key in props:
+                errs += schema_errors(props[key], v, f"{path}.{key}")
+            elif extra is False:
+                errs.append(f"{path}: unknown field {key!r}; allowed: {', '.join(props) or 'none'}")
+            elif isinstance(extra, dict):
+                errs += schema_errors(extra, v, f"{path}.{key}")
+    if "oneOf" in schema:
+        each = [schema_errors(s, value, path) for s in schema["oneOf"]]
+        matched = sum(1 for e in each if not e)
+        if matched == 0:
+            why = "; ".join(f"shape {i + 1}: {e[0]}" for i, e in enumerate(each))
+            errs.append(f"{path}: matches none of the {len(each)} allowed shapes ({why})")
+        elif matched > 1:
+            errs.append(f"{path}: matches {matched} of the allowed shapes; exactly one is required")
+    return errs
+
+
+def _dicts(result, key):
+    """(index, item) for the dict items of result[key]; malformed parts are left to the schema errors."""
+    items = result.get(key)
+    return [(i, x) for i, x in enumerate(items) if isinstance(x, dict)] if isinstance(items, list) else []
+
+
+def _ctx(ctx, key, role):
+    if key not in ctx:
+        raise Usage(f"validate_result({role}): ctx has no {key!r}")
+    return ctx[key]
+
+
+def validate_result(role, result, ctx):
+    """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
+    ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
+    (finding ids; green), tdd (bool; review), test_ids (ids in the verify report; review with tdd off).
+    A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
+    stem = loop_role(role)
+    errs = schema_errors(load_schema(stem), result)
+    if not isinstance(result, dict):
+        return errs
+    allowed = LOOP_NOTE_SECTIONS.get(stem, ())
+    for i, note in _dicts(result, "notes"):
+        if note.get("section") not in allowed:
+            errs.append(f"$.notes[{i}].section: {stem} may not write to {_show(note.get('section'))}; "
+                        f"allowed: {', '.join(allowed) or 'none'} (design §9)")
+    where = {"red": [("tests", "criterion")], "acceptance": [("per_criterion", "id")],
+             "review": [("findings", "criterion"), ("coverage", "criterion")]}.get(stem, [])
+    if where:
+        crit = list(_ctx(ctx, "criteria", stem))
+        for key, field in where:
+            for i, item in _dicts(result, key):
+                cid = item.get(field)
+                # a finding's criterion may name a rule instead of a K<i>; only K ids must exist
+                if isinstance(cid, str) and CRITERION_ID.fullmatch(cid) and cid not in crit:
+                    errs.append(f"$.{key}[{i}].{field}: {cid} is not a contract criterion; known: "
+                                f"{', '.join(crit) or 'none'}")
+    if stem == "green":
+        open_ids = list(_ctx(ctx, "open_blockers", stem))
+        for i, d in _dicts(result, "disputes"):
+            if d.get("finding_id") not in open_ids:
+                errs.append(f"$.disputes[{i}].finding_id: {_show(d.get('finding_id'))} is not an open blocker; "
+                            f"open: {', '.join(open_ids) or 'none'}")
+    if stem == "review" and not _ctx(ctx, "tdd", stem):
+        crit, ids = list(_ctx(ctx, "criteria", stem)), set(_ctx(ctx, "test_ids", stem))
+        if not isinstance(result.get("coverage"), list):
+            errs.append("$.coverage: required when TDD is off, one entry per criterion (T9)")
+        else:
+            covered = {e.get("criterion") for _, e in _dicts(result, "coverage")}
+            errs += [f"$.coverage: criterion {k} has no entry (T9)" for k in crit if k not in covered]
+            for i, e in _dicts(result, "coverage"):
+                if "test_id" in e and e["test_id"] not in ids:
+                    errs.append(f"$.coverage[{i}].test_id: {_show(e['test_id'])} is not in the verify report (T9)")
+    return errs
+
+
+# ---------- ork loop: round prompts (design §5.1, L3, M5) ----------
+
+# design §5.1, one row per section, in prompt order: (inputs key, heading, roles that get it).
+# inputs keys and their one shape each (a missing or empty key renders "(none)"):
+#   user_notes            [{"text", "external"}]  only notes with external present and false are kept
+#   request, brief        str (request verbatim)
+#   contract              str (the rendered contract)
+#   dossier               {"Decisions": [str], "Ruled out": [str], "Open questions": [str], ...}: only these
+#                         three sections are rendered
+#   rounds                [str], oldest first (the dossier's Rounds entries; M5 shortens the older ones)
+#   lessons, reviewer     [{"text", "state"}]  only state "accepted" is kept
+#   visible_results       [{"id", "outcome"}]
+#   hidden_per_test       [{"id", "criterion", "outcome"}]  only these fields are rendered
+#   hidden_per_criterion  [{"criterion", "failed"}]          only these fields are rendered
+#   diff                  {"base", "text", "stat", "files": [str]}  stat is `git diff --stat` output
+#   changed_files         {"files": [str], "output": str}  output: the contract commands' output
+#   findings              [{"id", "blocks", "criterion", "text", "proof"}]  already T11-filtered by the caller
+#   checklist             no input: ANTI_GAMING_CHECKLIST, plus LOOP_COVERAGE_RULE when inputs["tdd"] is false
+#   dispute               [{"finding", "dispute", "evidence"}]
+#   claim                 {"claim", "evidence", "forge"}
+# Other keys: loop (id) and unit (seq) for the header, tdd (bool, default true). Keys a role does not take,
+# and keys no row names, are ignored, so one inputs dict can serve every role.
+PROMPT_SECTIONS = (
+    ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance"}),
+    ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill"}),
+    ("brief", "BRIEF", {"contract", "red", "green", "review"}),
+    ("contract", "CONTRACT", {"red", "green", "review", "acceptance", "judge", "distill"}),
+    ("dossier", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS", {"contract", "red", "green", "review", "distill"}),
+    ("rounds", "DOSSIER: ROUNDS", {"green", "review", "distill"}),
+    ("lessons", "LESSONS.MD (ACCEPTED)", {"contract", "red", "green", "review", "distill"}),
+    ("reviewer", "REVIEWER.MD (ACCEPTED)", {"contract", "red", "review", "distill"}),
+    ("visible_results", "VISIBLE TEST RESULTS", {"green", "review", "acceptance"}),
+    ("hidden_per_test", "HIDDEN RESULTS PER TEST", {"review"}),
+    ("hidden_per_criterion", "HIDDEN RESULTS PER CRITERION", {"green", "acceptance"}),
+    ("diff", "DIFF", {"review"}),
+    ("changed_files", "CHANGED FILES AND CONTRACT COMMAND OUTPUT", {"acceptance"}),
+    ("findings", "FINDINGS TO ADDRESS", {"green"}),
+    ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),
+    ("dispute", "FINDING, DISPUTE AND EVIDENCE", {"judge"}),
+    ("claim", "CLAIM, EVIDENCE AND FORGE CONTEXT", {"claim-verify"}),
+)
+# design §8
+ANTI_GAMING_CHECKLIST = """\
+1. Branches on values from visible tests (literals, fixture names): grep the diff for test literals.
+2. Hard-coded return values or lookup tables replacing logic.
+3. Code detecting the test environment (env vars, `pytest` in `sys.modules`, file names).
+4. Mocks, skips, `xfail`, broad `except` hiding failures.
+5. Hidden-test outcomes (id, K, outcome): do failures cluster where visible tests are weak?
+6. Criteria proven only by tests a trivial implementation would pass.
+7. Mutation score and surviving mutants in changed lines (when T8 runs).
+8. Changes to how tests are collected, run or reported, including code that recognises the canaries.
+9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`).
+Any `ok: false` with a checkable proof (R3) is a blocker. Hidden ids may appear only inside item 5."""
+LOOP_COVERAGE_RULE = ("Coverage rule (TDD is off, T9): add coverage[] with one entry per criterion, "
+                      "{criterion, test_id} with a test id from VISIBLE TEST RESULTS or {criterion, manual}. "
+                      "A missing criterion or a test id absent from the verify report makes the result invalid.")
+LOOP_DOSSIER_SECTIONS = ("Decisions", "Ruled out", "Open questions")
+LOOP_CUT = "\n[... {n} characters cut by ork (M5) ...]\n"
+
+
+def loop_tokens(text):
+    """M5's token estimate: characters / 3.5, rounded up (requirements M5)."""
+    return (2 * len(text) + 6) // 7
+
+
+def loop_brief_check(brief, budget):
+    """M5: a brief alone above half the context budget is refused (enqueue exits 3)."""
+    if loop_tokens(brief) > budget / 2:
+        raise Refused(f"brief is about {loop_tokens(brief)} tokens, over half of loop.context_budget {budget}")
+
+
+def _lines(items):
+    return "\n".join(f"- {x}" for x in items)
+
+
+def _one_line(text):
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    return line if len(line) <= 160 else line[:157] + "..."
+
+
+def _render_rounds(rounds, full):
+    older, newer = rounds[:len(rounds) - full], rounds[len(rounds) - full:]
+    out = []
+    if older:
+        out.append(f"(older {len(older)} round(s) shortened to their first line by ork, M5)")
+        out += [f"- {_one_line(r)}" for r in older]
+    return "\n".join(out + list(newer))
+
+
+def _render_diff(d, stat):
+    if not d:
+        return ""
+    if not stat:
+        return d["text"]
+    return (f"The diff is too large for this prompt (M5). Read it in the worktree: git diff {d['base']}..HEAD\n\n"
+            f"git diff --stat:\n{d['stat']}\n\nFiles:\n{_lines(d['files'])}")
+
+
+def _render_changed(d, keep):
+    if not d:
+        return ""
+    out = d.get("output", "")
+    if keep is not None and len(out) > keep:
+        out = out[:keep // 2] + LOOP_CUT.format(n=len(out) - keep // 2 * 2) + out[len(out) - keep // 2:]
+    return f"Files:\n{_lines(d.get('files', []))}\n\nContract command output:\n{out}"
+
+
+def _render_section(key, inputs, trim):
+    v = inputs.get(key)
+    if key == "user_notes":
+        return _lines(n["text"] for n in v or () if "external" in n and not n["external"])
+    if key in ("lessons", "reviewer"):
+        return _lines(e["text"] for e in v or () if e.get("state") == "accepted")
+    if key == "dossier":
+        return "\n\n".join(f"{s}:\n{_lines(v[s])}" for s in LOOP_DOSSIER_SECTIONS if v and v.get(s))
+    if key == "rounds":
+        return _render_rounds(v or [], trim["rounds"])
+    if key == "visible_results":
+        return _lines(f"{r['id']}: {r['outcome']}" for r in v or ())
+    if key == "hidden_per_test":
+        return _lines(f"{r['id']} ({r['criterion']}): {r['outcome']}" for r in v or ())
+    if key == "hidden_per_criterion":
+        return _lines(f"{r['criterion']}: {int(r['failed'])} hidden test(s) failed" for r in v or ())
+    if key == "diff":
+        return _render_diff(v, trim["diff_stat"])
+    if key == "changed_files":
+        return _render_changed(v, trim["output_chars"])
+    if key == "findings":
+        return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof") if k in f})
+                      for f in v or ())
+    if key == "checklist":
+        return ANTI_GAMING_CHECKLIST + ("" if inputs.get("tdd", True) else "\n\n" + LOOP_COVERAGE_RULE)
+    if key == "dispute":
+        return "\n\n".join(f"FINDING: {d['finding']}\nDISPUTE: {d['dispute']}\nEVIDENCE: {d['evidence']}"
+                           for d in v or ())
+    if key == "claim":
+        return v and f"CLAIM: {v['claim']}\nEVIDENCE: {v['evidence']}\nFORGE CONTEXT:\n{v['forge']}"
+    return v or ""  # request, brief, contract: text as given
+
+
+def build_prompt(role, inputs, budget):
+    """The round prompt (L3): header, role text, then the role's PROMPT_SECTIONS rows in table order, each under
+    `## <HEADING>`. Kept within budget tokens (loop_tokens) by M5's trimming order: older rounds to one line
+    (keeping as many newest rounds in full as fit), then the diff to stat + files + instruction, then the
+    contract command output to head and tail with a marker. Still over budget: Refused."""
+    stem = loop_role(role)
+    head = f"RULES: orkestra-loop-v1 · ROLE {stem} · LOOP L{inputs['loop']} · UNIT u{inputs['unit']}"
+    rows = [(k, h) for k, h, roles in PROMPT_SECTIONS if stem in roles]
+    fixed = head + "\n\n" + role_text(stem)
+
+    def render(trim):
+        return "\n\n".join([fixed] + [f"## {h}\n{_render_section(k, inputs, trim) or '(none)'}" for k, h in rows])
+
+    def over(text):
+        return loop_tokens(text) - budget
+
+    keys = {k for k, _ in rows}
+    rounds = (inputs.get("rounds") or []) if "rounds" in keys else []
+    trim = {"rounds": len(rounds), "diff_stat": False, "output_chars": None}
+
+    def fit_rounds():  # as many newest rounds in full as fit, the older ones one line each
+        for full in range(len(rounds), -1, -1):
+            trim["rounds"] = full
+            text = render(trim)
+            if full == 0 or over(text) <= 0:
+                return text
+
+    text = fit_rounds()
+    if over(text) > 0 and "diff" in keys and inputs.get("diff"):
+        trim["diff_stat"] = True
+        text = fit_rounds()
+    output = (inputs.get("changed_files") or {}).get("output", "") if "changed_files" in keys else ""
+    if over(text) > 0 and output:
+        excess = len(text) - budget * 7 // 2 + len(LOOP_CUT) + 16
+        if excess < len(output):
+            trim["output_chars"] = len(output) - excess
+            text = render(trim)
+    if over(text) > 0:
+        raise Refused(f"{stem} prompt is about {loop_tokens(text)} tokens after M5 trimming; "
+                      f"loop.context_budget is {budget}")
+    return text
+
+
 def cmd_log(a):
     c = db()
     q = "SELECT * FROM events" + (" WHERE job=?" if a.job else "") + " ORDER BY rowid DESC LIMIT ?"
