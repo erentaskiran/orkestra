@@ -2882,13 +2882,9 @@ def loop_guard(c, lid, fn, *args):
     except Exception as e:  # Q8: one loop's error parks that loop, never the runner
         c.rollback()
         err = e
-    try:
-        with locked():
-            loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
-            c.commit()
-    except Exception as e2:  # Q8: even a failed park must not stop the runner
-        print(f"L{lid}: park failed ({e2}); retried next tick", file=sys.stderr)
-        return
+    with locked():
+        loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
+        c.commit()
     print(f"L{lid}: parked loop-error: {type(err).__name__}: {err}", file=sys.stderr)
 
 
