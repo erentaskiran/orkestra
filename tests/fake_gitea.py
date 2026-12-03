@@ -5,7 +5,9 @@ Knobs: version_mode "gitea" (200 with a token, 401 JSON without) or "html" (not
 Gitea); refuse_merge answers 405; hook(method, path) runs before each request is handled.
 CI: statuses {sha: [{context, status}]} and reviews {pr number: [review]}; with auto_green
 (the default) opening a PR posts a green CI status, a review-bot error and a review-bot
-review for its head, like the real instance; GiteaGate turns it off and sets them itself."""
+review for its head, like the real instance; GiteaGate turns it off and sets them itself.
+Issues (ork's claims, design §10): issues {n: {title, body, labels, state, comments}}, labels {id: name},
+private (the repo's visibility, False by default), refuse_issue_create answers 500 to every issue create."""
 import json, re, subprocess, tempfile, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -18,6 +20,7 @@ class FakeGitea:
         self.prs, self.requests = {}, []
         self.version_mode, self.refuse_merge, self.hook = "gitea", False, None
         self.statuses, self.reviews, self.auto_green = {}, {}, True
+        self.issues, self.labels, self.private, self.refuse_issue_create = {}, {}, False, False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -79,6 +82,34 @@ class FakeGitea:
         return {"user": {"login": login}, "state": "COMMENT", "body": body, "commit_id": sha,
                 "stale": False, "official": False, "dismissed": False}
 
+    def handle_issue(self, method, path, body):
+        """Issues, their comments and labels; None for any other path."""
+        if path == self.prefix + "/labels":
+            if method == "GET":
+                return 200, [{"id": i, "name": n} for i, n in self.labels.items()]
+            if body.get("name") in self.labels.values():
+                return 409, {"message": "label already exists"}
+            i = len(self.labels) + 1
+            self.labels[i] = body["name"]
+            return 201, {"id": i, "name": body["name"]}
+        if path == self.prefix + "/issues":
+            if method == "GET":
+                return 200, [{"number": n, "title": i["title"], "html_url": f"{self.url}/o/r/issues/{n}"}
+                             for n, i in self.issues.items() if i["state"] == "open"]
+            if self.refuse_issue_create:
+                return 500, {"message": "internal error"}
+            if any(x not in self.labels for x in body.get("labels") or ()):
+                return 422, {"message": "label does not exist"}
+            n = len(self.issues) + 1
+            self.issues[n] = {"title": body["title"], "body": body["body"], "state": "open", "comments": [],
+                              "labels": [self.labels[x] for x in body.get("labels") or ()]}
+            return 201, {"number": n, "html_url": f"{self.url}/o/r/issues/{n}"}
+        m = re.fullmatch(re.escape(self.prefix) + r"/issues/(\d+)/comments", path)
+        if m and method == "POST" and int(m.group(1)) in self.issues:
+            self.issues[int(m.group(1))]["comments"].append(body["body"])
+            return 201, {"id": 1, "body": body["body"]}
+        return None
+
     def handle(self, method, path, auth, body):
         if path == "/api/v1/version":
             if self.version_mode == "html":
@@ -89,7 +120,11 @@ class FakeGitea:
         if auth != f"token {TOKEN}":
             return 401, {"message": "token is required"}
         if method == "GET" and path == self.prefix:
-            return 200, {"full_name": self.prefix.split("/repos/", 1)[-1], "permissions": {"push": True}}
+            return 200, {"full_name": self.prefix.split("/repos/", 1)[-1], "permissions": {"push": True},
+                         "private": self.private}
+        issue = self.handle_issue(method, path.split("?", 1)[0], body)
+        if issue is not None:
+            return issue
         if method == "POST" and path == self.prefix + "/pulls":
             n = len(self.prs) + 1
             self.prs[n] = {"base": body["base"], "head": body["head"], "title": body["title"],

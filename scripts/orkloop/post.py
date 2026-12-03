@@ -30,6 +30,11 @@ from .core import Refused, Usage
 from .dossier import SECTIONS, note_allowed, render_dossier, update_memory_file, write_render
 
 MAX_ATTEMPTS = 5  # design §2
+# fn(c, lid, unit, structured_output) run for each round collected as ok (claimflow records its claims[] here)
+RESULT_HOOKS = []
+# outbox kind -> fn(c, row) -> (detail, after(c) or None), run by the post step outside the lock; after(c) runs in
+# the transaction that marks the row done (claimflow registers forge)
+OUTBOX_KINDS = {}
 MEMORY_FILES = ("lessons", "reviewer")
 USER_SECTION = "Decisions"  # where `ork loop say` notes and imported hand edits go (author user)
 _FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")  # an entry's footer line in a render (dossier._quote)
@@ -66,14 +71,17 @@ def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, exte
 
 def record_results(c, lid, rounds):
     """Write what the rounds just collected as ok carry (design §9, M3, M7): their notes[] to the dossier (only
-    the sections note_allowed gives the role, as `<role>@<model>` entries of the unit), and a distill round's
-    lessons[] and reviewer_patterns[] as memory entries, proposed (memory.auto_accept=on: lessons accepted)."""
+    the sections note_allowed gives the role, as `<role>@<model>` entries of the unit), what RESULT_HOOKS take
+    (claims[], design §10), and a distill round's lessons[] and reviewer_patterns[] as memory entries, proposed
+    (memory.auto_accept=on: lessons accepted)."""
     for u in rounds:
         r = units.loop_json(units.loop_read(u["dir"], "out.json") or "") or {}
         out = r.get("structured_output") if isinstance(r.get("structured_output"), dict) else {}
         for n in out.get("notes") or ():
             if isinstance(n, dict) and note_allowed(u["role"], n.get("section")) and str(n.get("text") or "").strip():
                 dossier_add(c, lid, n["section"], f"{u['role']}@{u['model']}", n["text"], unit=u["id"])
+        for hook in RESULT_HOOKS:
+            hook(c, lid, u, out)
         if u["role"] != "distill":
             continue
         loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
@@ -311,8 +319,9 @@ def run_shell(cmd, env=None):
 
 
 def step_post(c, ctx):
-    """The post step: render the rows it was handed (one render per dossier or project), send notifications,
-    then run memory.sync_cmd once under flock on STATE/sync.lock. Each row is done, or failed per row_failed."""
+    """The post step: render the rows it was handed (one render per dossier or project), run the OUTBOX_KINDS
+    rows (forge calls), send notifications, then run memory.sync_cmd once under flock on STATE/sync.lock. Each row
+    is done, or failed per row_failed."""
     u, cfg = ctx["unit"], ctx["cfg"]
     sync_cmd = cfg["memory.sync_cmd"].strip()
     sync_cmd = "" if sync_cmd == "unset" else sync_cmd
@@ -334,6 +343,15 @@ def step_post(c, ctx):
             _finish(c, u, rs, err=f"{type(e).__name__}: {e}")
             continue
         _finish(c, u, rs, after=(lambda c: sync_request(c, handed)) if sync_cmd else None)
+    for r in (r for r in rows if r["kind"] in OUTBOX_KINDS):
+        try:
+            detail, after = OUTBOX_KINDS[r["kind"]](c, r)
+        except Exception as e:  # a forge failure is this row's attempt (backoff, then failed with one notice)
+            _finish(c, u, [r], err=f"{type(e).__name__}: {e}")
+            done.append(f"{r['kind']} {r['id']} failed")
+            continue
+        _finish(c, u, [r], after=after)
+        done.append(detail)
     notify_cmd = cfg["notify.cmd"].strip()
     for r in (r for r in rows if r["kind"] == "notify"):
         if notify_cmd in ("", "unset"):

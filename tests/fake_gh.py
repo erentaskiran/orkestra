@@ -6,7 +6,10 @@ FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
 `pr merge` fails with that text; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
 FAKE_GH_ON_CREATE: a shell command run by `pr create` before it answers. Like gh, `pr create` refuses a
-second open PR for the same head branch."""
+second open PR for the same head branch.
+Issues (ork's claims, design §10) live in the same state file: "issues" {n: {title, body, labels, state, comments}},
+"labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text.
+Every issue and label call is logged to "issue_log" as its argv."""
 import json, os, subprocess, sys, tempfile, time
 
 STATE = os.environ["FAKE_GH_STATE"]
@@ -99,6 +102,46 @@ def main(a):
     if a[:2] == ["pr", "close"]:
         s["prs"][a[2]]["state"] = "CLOSED"
         save(s)
+        return 0
+    if a[0] in ("issue", "label", "repo"):
+        s.setdefault("issue_log", []).append(a)
+        save(s)
+    if a[:2] == ["repo", "view"]:
+        print(json.dumps({"visibility": s.get("visibility", "PUBLIC")}))
+        return 0
+    if a[:2] == ["label", "list"]:
+        print(json.dumps([{"name": n} for n in s.get("labels", [])]))
+        return 0
+    if a[:2] == ["label", "create"]:
+        if a[2] in s.get("labels", []):
+            print(f"label with name \"{a[2]}\" already exists", file=sys.stderr)
+            return 1
+        s.setdefault("labels", []).append(a[2])
+        save(s)
+        return 0
+    if a[:2] == ["issue", "list"]:
+        print(json.dumps([{"number": int(n), "title": i["title"], "url": f"https://github.com/o/r/issues/{n}"}
+                          for n, i in s.get("issues", {}).items() if i["state"] == "OPEN"]))
+        return 0
+    if a[:2] == ["issue", "create"]:
+        if s.get("refuse_issue_create"):
+            print(s["refuse_issue_create"], file=sys.stderr)
+            return 1
+        label = opt(a, "--label")
+        if label and label not in s.get("labels", []):
+            print(f"could not add label: '{label}' not found", file=sys.stderr)
+            return 1
+        s["n"] += 1
+        s.setdefault("issues", {})[str(s["n"])] = {"title": opt(a, "--title"), "body": opt(a, "--body"),
+                                                   "labels": [label] if label else [], "state": "OPEN",
+                                                   "comments": [], "repo": opt(a, "--repo")}
+        save(s)
+        print(f"https://github.com/o/r/issues/{s['n']}")
+        return 0
+    if a[:2] == ["issue", "comment"]:
+        s["issues"][a[2]]["comments"].append(opt(a, "--body"))
+        save(s)
+        print(f"https://github.com/o/r/issues/{a[2]}#issuecomment-1")
         return 0
     print("fake gh: unknown " + " ".join(a), file=sys.stderr)
     return 2

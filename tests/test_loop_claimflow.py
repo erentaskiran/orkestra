@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""SIM tests for the claim flow (design §10, §15; requirements I1-I7): claims recorded from a result, the forge
+fetch and the claim-verify side round, held claims filed or commented on after the loop ends, approval of public
+targets with redacted text, task claims and `ork claim approve|refuse`, Gitea labels and forge retries
+(V-I1, V-I2, V-I3, V-I4, V-I4b, V-I5 without auto_approve, V-I6, V-I7, V-I7b).
+Run: python3 -I tests/test_loop_claimflow.py -v"""
+import json, os, shlex, sys, unittest
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_loop import Rounds, read_file, result, run  # noqa: E402
+
+CONTRACT = {"status": "done", "criteria": [], "deps": []}
+TITLE = "Parser drops the last line"
+
+
+def claim(kind="issue", target="project", title=TITLE, body="m.txt loses its last line.",
+          evidence="src/m.txt:1 shows `m`"):
+    return {"kind": kind, "target": target, "title": title, "body": body, "evidence": evidence}
+
+
+def verdict(v="confirmed", ref="", usd=0.5):
+    return {"out": result({"status": "done", "verdict": v, "ref": ref, "proof": "src/m.txt:1 m"}, usd=usd)}
+
+
+class Claims(Rounds):
+    def setUp(self):
+        super().setUp()
+        self.gh_state = os.path.join(self.d, "gh.json")
+        gh = os.path.join(self.d, "gh")
+        with open(gh, "w") as f:  # post steps run under env -i: the fake's own variables are baked in
+            f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
+                    f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
+        os.chmod(gh, 0o755)
+        self.env["ORK_GH"] = gh
+        run("git", "-C", self.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))
+        self.gh(visibility="PRIVATE")
+
+    def gh(self, **knobs):
+        s = json.loads(read_file(self.gh_state) or '{"n": 0, "prs": {}}')
+        s.update(knobs)
+        with open(self.gh_state, "w") as f:
+            json.dump(s, f)
+
+    def ghs(self):
+        return json.loads(read_file(self.gh_state) or "{}")
+
+    def proposed(self, *claims_, lid=1):
+        """L<lid> in contract; its contract round returns claims_, then the loop is paused (no further round)."""
+        self.scenario("contract", [{"out": result(dict(CONTRACT, claims=list(claims_)))}])
+        self.tick()
+        self.ork("loop", "pause", f"L{lid}")
+        self.round(lid, 1)  # collected: the claims are recorded
+
+    def drive(self, limit=30):
+        """Tick, wait for every open unit's rc, until none is open."""
+        for _ in range(limit):
+            self.tick()
+            dirs = [r[0] for r in self.sql("SELECT dir FROM loop_units WHERE outcome IS NULL")]
+            if not dirs:
+                return
+            for d in dirs:
+                self.until(lambda: read_file(os.path.join(d, "rc")).endswith("\n"), f"rc in {d}")
+        self.fail("units still open")
+
+    def claims(self):
+        return self.sql("SELECT id, kind, target, state, verdict, ref, task_n FROM claims ORDER BY id")
+
+    def states(self):
+        return [r[3] for r in self.claims()]
+
+    def events(self, kind):
+        return [r[0] for r in self.sql("SELECT detail FROM events WHERE kind=? ORDER BY rowid", kind)]
+
+    def verify_calls(self):
+        return [x for x in self.calls("claude") if x["role"] == "claim-verify"]
+
+    def created(self):
+        return [a for a in self.ghs().get("issue_log", []) if a[:2] == ["issue", "create"]]
+
+
+class Issues(Claims):
+    def test_confirmed_private_held_then_filed(self):  # V-I2, V-I4 (GitHub, held)
+        self.start()
+        self.scenario("claim-verify", [verdict("confirmed", usd=0.5)])
+        self.proposed(claim())
+        self.drive()
+        self.assertEqual(self.states(), ["held"])
+        self.assertEqual(self.created(), [])
+        [v] = self.verify_calls()
+        self.assertIn("visibility: private", v["prompt"])
+        self.assertIn("forge: github o/r", v["prompt"])
+        self.assertIn("--- src/m.txt:1-1\n1: m", v["prompt"])
+        self.assertIn("open issues matching the title:\n(none)", v["prompt"])
+        settings = json.loads(read_file(os.path.join(self.d, "sess", "L1", "claim1-1", "settings.json")))
+        self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], [])
+        self.assertEqual(v["argv"][v["argv"].index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(self.sql("SELECT loop, seq, kind, role, outcome FROM loop_units WHERE role='claim_verify'"),
+                         [(None, 1, "round", "claim_verify", "ok")])
+        [(usd,)] = self.sql("SELECT usd FROM spend")
+        self.assertAlmostEqual(usd, 0.75)  # the contract round's 0.25 and the claim-verify round's 0.5
+        self.assertAlmostEqual(self.loop_row()[4], 0.75)
+        self.assertEqual(self.loop_row()[3], 1)  # a side round is no round of the loop
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["filed"])
+        [create] = self.created()
+        opt = lambda k: create[create.index(k) + 1]  # noqa: E731
+        self.assertEqual((opt("--repo"), opt("--title"), opt("--label")), ("o/r", TITLE, "ork-found"))
+        self.assertIn("Found by ork loop L1 (claim 1).", opt("--body"))
+        self.assertEqual(self.ghs()["labels"], ["ork-found"])
+        self.assertEqual(self.claims()[0][5], "https://github.com/o/r/issues/1")
+        self.assertEqual(len(self.events("claim-filed")), 1)
+        self.assertEqual(self.ork("claim", "list"), "1 L1 issue project filed https://github.com/o/r/issues/1"
+                                                    " [confirmed]: Parser drops the last line\n")
+
+    def test_orkestra_target_files_on_self_repo(self):  # V-I4 (orkestra target)
+        own = os.path.join(self.d, "orkestra")
+        run("git", "init", "-q", "-b", "main", own)
+        run("git", "-C", own, "remote", "add", "origin", "https://github.com/ork/orkestra.git")
+        os.makedirs(os.path.join(own, "scripts"))
+        with open(os.path.join(own, "scripts", "ork.py"), "w") as f:
+            f.write("print('ork')\n")
+        self.ork("config-set", "loop.self_repo", own)
+        self.start()
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim(target="orkestra", evidence="scripts/ork.py:1"))
+        self.drive()
+        self.assertIn("forge: github ork/orkestra", self.verify_calls()[0]["prompt"])
+        self.assertIn("--- scripts/ork.py:1-1\n1: print('ork')", self.verify_calls()[0]["prompt"])
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        [create] = self.created()
+        self.assertEqual(create[create.index("--repo") + 1], "ork/orkestra")
+        self.assertEqual(self.states(), ["filed"])
+
+    def test_rejected_is_never_filed(self):  # V-I2
+        self.start()
+        self.scenario("claim-verify", [verdict("rejected")])
+        self.proposed(claim())
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["rejected"])
+        self.assertEqual(self.created(), [])
+        self.assertFalse([a for a in self.ghs().get("issue_log", []) if a[:2] == ["issue", "comment"]])
+
+    def test_open_issue_with_same_title_words_gets_a_comment(self):  # V-I3
+        self.gh(n=1, issues={"1": {"title": "parser: DROPS the last line", "body": "", "labels": [],
+                                   "state": "OPEN", "comments": []}})
+        self.start()
+        self.scenario("claim-verify", [verdict("duplicate", ref="#1")])
+        self.proposed(claim())
+        self.drive()
+        v = self.verify_calls()[0]["prompt"]
+        self.assertIn("- #1 parser: DROPS the last line https://github.com/o/r/issues/1", v)
+        self.assertEqual(self.states(), ["held"])
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["duplicate"])
+        self.assertEqual(self.created(), [])
+        [text] = self.ghs()["issues"]["1"]["comments"]
+        self.assertIn("ork loop L1", text)
+
+    def test_verify_failing_twice_rejects(self):
+        self.start()
+        self.scenario("claim-verify", [{"out": "not json"}, {"out": result({"status": "done"})}])
+        self.proposed(claim())
+        self.drive()
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='claim_verify' ORDER BY id"),
+                         [("failed",), ("invalid",)])
+        self.assertEqual(self.claims()[0][3:5], ("rejected", "unverified: invalid"))
+
+
+class Redaction(Claims):
+    def setUp(self):
+        super().setUp()
+        self.memroot = os.path.join(self.d, "memstore")
+        self.ork("config-set", "memory.root", self.memroot)
+        self.note = "keep the customer name Zed Corp out of this"
+        self.body = (f"Crash in /home/x/proj/a.py and {self.memroot}/p/lessons.md and "
+                     f"{self.env['ORK_STATE']}/ork.db\ntoken tok-123 and ghp_{'a' * 30}\n{self.note}\nend")
+
+    def leaks(self, text):
+        return [s for s in ("/home/x", self.memroot, self.env["ORK_STATE"], "tok-123", "ghp_", "Zed Corp")
+                if s in text]
+
+    def test_private_target_filed_without_approval_redacted(self):  # V-I7
+        self.start()
+        self.ork("loop", "say", "L1", self.note)
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim(body=self.body))
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        [create] = self.created()
+        body = create[create.index("--body") + 1]
+        self.assertEqual(self.leaks(body), [])
+        self.assertIn("Found by ork loop L1", body)
+
+    def test_public_target_waits_for_approval(self):  # V-I7b
+        self.gh(visibility="PUBLIC", n=5, issues={"5": {"title": "other words here", "body": "", "labels": [],
+                                                        "state": "OPEN", "comments": []}})
+        self.ork("config-set", "notify.cmd", "true")
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.scenario("contract", [{"out": result(dict(CONTRACT, claims=[claim(body=self.body)]))},
+                                   {"out": result(dict(CONTRACT, claims=[claim(title="other words here",
+                                                                                body=self.body)]))}])
+        self.scenario("claim-verify", [verdict("confirmed"), verdict("duplicate", ref="#5")])
+        for lid in (1, 2):  # one loop after the other: each takes the next scenario steps
+            self.start(lid)
+            self.ork("loop", "say", f"L{lid}", self.note)
+            self.tick()
+            self.ork("loop", "pause", f"L{lid}")
+            self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.ork("loop", "cancel", "L2")
+        self.drive()
+        self.assertEqual(self.states(), ["confirmed-pending", "confirmed-pending"])
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.ghs()["issues"]["5"]["comments"], [])
+        self.assertEqual(len(self.events("claim-pending")), 2)
+        reasons = [json.loads(r[0])["reason"] for r in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
+        self.assertEqual(reasons.count("claim-pending"), 2)  # one per loop (O3)
+        shown = self.ork("claim", "approve", "1")
+        self.assertEqual(self.leaks(shown), [])
+        self.assertIn("a new issue", shown)
+        self.assertIn("comment on #5", self.ork("claim", "approve", "2"))
+        self.ork("claim", "approve", "1", code=3)
+        self.drive()
+        self.assertEqual(self.states(), ["filed", "duplicate"])
+        [create] = self.created()
+        body = create[create.index("--body") + 1]
+        self.assertIn(body, shown)
+        self.assertEqual(self.leaks(body), [])
+        [comment] = self.ghs()["issues"]["5"]["comments"]
+        self.assertEqual(self.leaks(comment), [])
+
+
+class Proposals(Claims):
+    def test_budget_depth_and_self_repo(self):  # V-I1, V-I6
+        self.start()
+        self.proposed(*[claim(title=f"issue {i}") for i in range(6)], claim(target="orkestra"))
+        self.assertEqual(self.states(), ["proposed"] * 5 + ["over-budget", "refused"])
+        self.assertEqual(self.claims()[6][4], "not admitted: target orkestra and loop.self_repo is unset")
+        self.assertEqual(len(self.events("claim-proposed")), 6)
+        self.assertEqual(len(self.events("claim-refused")), 1)
+        rows = self.sql("SELECT text FROM dossier WHERE section='Claims' ORDER BY id")
+        self.assertEqual(len(rows), 7)
+        self.assertIn("claim 6 (issue for project, over-budget: over loop.claim_budget 5): issue 5", rows[5][0])
+
+    def test_claims_of_a_loop_at_max_depth_are_refused(self):  # V-I6
+        self.start()
+        self.sql("UPDATE loops SET depth=2 WHERE id=1")
+        self.proposed(claim(), claim(kind="task"))
+        self.drive()
+        self.assertEqual([r[3:5] for r in self.claims()],
+                         [("refused", "not admitted: depth 3 is above loop.claim_depth 2")] * 2)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM tasks"), [(1,)])
+
+    def test_task_claim_proposed_then_approved(self):  # V-I5 (manual approval)
+        self.start()
+        self.proposed(claim(kind="task", title="Split the parser"))
+        self.assertEqual(self.claims(), [(1, "task", "project", "proposed", None, None, 2)])
+        self.assertEqual(self.sql("SELECT title, state FROM tasks WHERE job='j' AND n=2"),
+                         [("Split the parser", "proposed")])
+        self.assertNotIn("T2", self.ork("ready", "j"))
+        self.ork("claim", "approve", "1", code=3)
+        brief = os.path.join(self.d, "brief.md")
+        with open(brief, "w") as f:
+            f.write("ROLE: implement\nTASK: split it\nEDIT: src/m.txt\nCREATE: none\n")
+        self.ork("claim", "approve", "1", "--brief", brief, code=3)  # no ACCEPT
+        out = self.ork("claim", "approve", "1", "--brief", brief, "--accept", "true")
+        self.assertIn("j T2 queued as L2", out)
+        self.assertEqual(self.sql("SELECT state, accept, brief_text FROM tasks WHERE n=2"),
+                         [("queued", "true", "ROLE: implement\nTASK: split it\nEDIT: src/m.txt\nCREATE: none\n")])
+        self.assertEqual(self.sql("SELECT id, state, depth FROM loops WHERE id=2"), [(2, "queued", 1)])
+        self.assertEqual(self.sql("SELECT job, n FROM loop_queue"), [("j", 2)])
+        self.assertEqual(self.states(), ["approved"])
+        self.ork("claim", "approve", "1", code=3)
+
+    def test_refuse_cancels_the_task(self):
+        self.start()
+        self.proposed(claim(kind="task", title="Split the parser"))
+        self.assertEqual(self.ork("claim", "list", "--loop", "L2"), "no claims\n")
+        self.assertEqual(self.ork("claim", "list", "--loop", "L1"), "1 L1 task project proposed T2: Split the parser\n")
+        self.ork("claim", "refuse", "1", "--reason", "not now")
+        self.assertEqual(self.states(), ["refused"])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE n=2"), [("cancelled",)])
+        self.assertEqual(self.events("claim-refused"), ["claim 1: not now"])
+        self.ork("claim", "refuse", "1", code=3)
+
+    def test_claim_verify_counts_in_parallel_and_stops_after_budget(self):  # V-I2, V-B1
+        self.ork("config-set", "loop.parallel", "1")
+        self.start()
+        self.scenario("claim-verify", [{"hang": True}])
+        self.proposed(claim())  # its collect tick started the fetch (drive would wait on the hanging round)
+        posts = [r[0] for r in self.sql("SELECT dir FROM loop_units WHERE role='post' AND outcome IS NULL")]
+        self.until(lambda: read_file(os.path.join(posts[0], "rc")).endswith("\n"), "the fetch")
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.ork("loop", "enqueue", "j", "2")
+        self.tick()  # the claim-verify round starts and fills loop.parallel 1: L2 stays queued
+        self.assertEqual(self.sql("SELECT role, outcome FROM loop_units WHERE role='claim_verify'"),
+                         [("claim_verify", None)])
+        self.assertEqual(self.sql("SELECT state FROM loops WHERE id=2"), [("queued",)])
+
+    def test_no_claim_verify_after_a_budget_stop(self):  # V-I2, V-B1
+        self.ork("config-set", "budget.daily_usd", "0.2")
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        self.assertEqual(self.states(), ["verifying"])
+        self.assertEqual(self.verify_calls(), [])
+        self.assertEqual(len(self.events("budget-stop")), 1)
+
+
+class GiteaTarget(Claims):
+    def setUp(self):
+        super().setUp()
+        import fake_gitea
+        self.gitea = fake_gitea.FakeGitea(self.origin)
+        self.addCleanup(self.gitea.stop)
+        self.gitea.private = True
+        run("git", "-C", self.repo, "remote", "set-url", "origin", self.gitea.url + "/o/r.git")
+        env = os.path.join(self.d, "gitea.env")
+        with open(env, "w") as f:
+            f.write(f"GITEA_URL={self.gitea.url}\nGITEA_USER=ork\nGITEA_TOKEN={fake_gitea.TOKEN}\n")
+        os.chmod(env, 0o600)
+        self.env["ORK_GITEA_ENV"] = env
+
+    def test_filed_with_label(self):  # V-I4 (Gitea)
+        self.start()
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim())
+        self.drive()
+        self.assertIn("forge: gitea o/r\nvisibility: private", self.verify_calls()[0]["prompt"])
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["filed"])
+        [(n, issue)] = self.gitea.issues.items()
+        self.assertEqual((issue["title"], issue["labels"]), (TITLE, ["ork-found"]))
+        self.assertIn("Found by ork loop L1", issue["body"])
+        self.assertEqual(self.claims()[0][5], f"{self.gitea.url}/o/r/issues/{n}")
+
+    def test_refused_creates_retry_then_fail_once(self):  # V-I4b
+        self.ork("config-set", "notify.cmd", "true")
+        self.gitea.refuse_issue_create = True
+        self.start()
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim())
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        [(rid, attempts)] = self.sql("SELECT id, attempts FROM outbox WHERE kind='forge' AND payload LIKE"
+                                     " '%\"post\"%'")
+        self.assertEqual(attempts, 1)
+        for minutes in (1, 2, 4, 8):
+            self.advance(minutes * 60 - 1)
+            self.drive()
+            self.assertEqual(self.sql("SELECT attempts FROM outbox WHERE id=?", rid), [(attempts,)])
+            self.advance(1)
+            self.drive()
+            attempts += 1
+            self.assertEqual(self.sql("SELECT attempts FROM outbox WHERE id=?", rid), [(attempts,)])
+        self.assertEqual(self.sql("SELECT state FROM outbox WHERE id=?", rid), [("failed",)])
+        fails = [json.loads(r[0]) for r in self.sql("SELECT payload FROM outbox WHERE kind='notify'")
+                 if json.loads(r[0]).get("outbox_failed") == rid]
+        self.assertEqual(len(fails), 1)
+        posts = [r for r in self.gitea.requests if r[0] == "POST" and r[1].endswith("/labels")]
+        self.assertEqual(len(posts), 1)  # the label is created once, before the first create
+        self.assertEqual(self.states(), ["confirmed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
