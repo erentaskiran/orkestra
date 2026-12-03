@@ -2382,7 +2382,7 @@ LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" 
                 'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
                 'echo $r >"$D/rc"')
 LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
-LOOP_RATE = re.compile(r"usage|rate.?limit", re.I)
+LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
 LOOP_NO_SANDBOX = re.compile(r"sandbox\b[^\n]*\b(unavailable|not available|could not|cannot|can't|failed|unable)"
                              r"|\b(unable|failed|could not|cannot|can't)\b[^\n]*\bsandbox", re.I)
@@ -2882,9 +2882,13 @@ def loop_guard(c, lid, fn, *args):
     except Exception as e:  # Q8: one loop's error parks that loop, never the runner
         c.rollback()
         err = e
-    with locked():
-        loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
-        c.commit()
+    try:
+        with locked():
+            loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
+            c.commit()
+    except Exception as e2:  # Q8: even a failed park must not stop the runner
+        print(f"L{lid}: park failed ({e2}); retried next tick", file=sys.stderr)
+        return
     print(f"L{lid}: parked loop-error: {type(err).__name__}: {err}", file=sys.stderr)
 
 
