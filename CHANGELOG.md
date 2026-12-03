@@ -12,6 +12,7 @@ section for the tagged version as the GitHub release notes.
 - Test doubles and SIM harness for ork loop (tests/bin, tests/test_loop.py).
 - ork loop schema in ork.db (WAL), loop config keys at profile, job, task and start level (`config-set`, `plan-set --loop`, `task-set --loop`, `ork loop config`), the `proposed` task state, and the table-driven loop phase machine.
 - ork loop role instructions and result schemas (references/loop-roles.md, references/loop-schemas/), a stdlib result validator with ork's own checks (criterion ids, disputed blockers, notes sections, TDD-off coverage), and the per-role prompt builder that keeps each prompt within `loop.context_budget`.
+- ork loop rounds: `ork loop start`, `ork loop runner --once` (launches each round as a detached systemd user scope through the `env -i` wrapper, collects it even after the runner or the unit died, classifies the agent's output, validates the result, retries or parks, and advances the phase) and `ork loop show [--json]`.
 
 ## [0.3.0] - 2026-12-01
 

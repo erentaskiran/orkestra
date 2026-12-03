@@ -1239,5 +1239,437 @@ class ContextBudget(unittest.TestCase):
             self.ork.loop_brief_check("b" * 35_004, 20000)
 
 
+# design §4, transcribed by hand: the round environment, nothing else
+ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+             "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_TMPDIR", "ORK_ROUND",
+             "ORK_ROUND_STATE", "ORK_STATE", "TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"}
+SHELL_ADDS = {"PWD", "OLDPWD", "SHLVL", "_"}  # what the wrapper's own sh exports to its children
+LEAK = "LEAK-MARKER-5c1e"
+
+
+def result(structured, usd=0.25, **over):
+    d = {"type": "result", "subtype": "success", "is_error": False, "structured_output": structured,
+         "total_cost_usd": usd, "usage": {"input_tokens": 100, "output_tokens": 20}, "session_id": "x"}
+    d.update(over)
+    return d
+
+
+class Rounds(LoopJob):
+    """Rounds in SIM: `ork loop runner --once` launches them through the systemd-run, timeout and claude
+    doubles, on the fake clock."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(ORK_CLOCK=os.path.join(self.fake, "clock"), ORK_SESSIONS=os.path.join(self.d, "sess"),
+                        LEAK_MARKER=LEAK)
+        self.set_clock(1_000_000)
+        self.token = os.path.join(self.home, ".config", "orkestra", "agent-token")
+        os.makedirs(os.path.dirname(self.token))
+        with open(self.token, "w") as f:
+            f.write("tok-123\n")
+        self.ork("plan-set", "j", "--repo", self.repo)
+        self.ork("config-set", "loop.auth_token_file", self.token)
+        self.ork("config-set", "loop.timeout_bin", self.bin("fake_timeout.py"))
+        for role in ("contract", "red", "green", "review", "acceptance", "judge", "distill"):
+            self.ork("config-set", f"loop.{role}.cmd", self.bin("claude"))
+
+    def start(self, n=1, phase=None, *sets):
+        lid = int(self.ork("loop", "start", "j", str(n), *sets).strip()[1:])
+        if phase:
+            self.sql("UPDATE loops SET phase=? WHERE id=?", phase, lid)
+        return lid
+
+    def tick(self):
+        return self.ork("loop", "runner", "--once")
+
+    def show(self, lid=1):
+        return json.loads(self.ork("loop", "show", f"L{lid}", "--json"))
+
+    def udir(self, lid, seq):
+        return os.path.join(self.env["ORK_STATE"], "loops", f"L{lid}", f"u{seq}")
+
+    def wait_rc(self, lid, seq):
+        rc = os.path.join(self.udir(lid, seq), "rc")
+        self.until(lambda: read_file(rc).endswith("\n"), f"L{lid} u{seq} rc")
+
+    def round(self, lid, seq):
+        """Wait for the unit's rc, then tick: collect it (and start what comes next)."""
+        self.wait_rc(lid, seq)
+        return self.tick()
+
+    def active(self, unit):
+        return self.until(lambda: self.state("units.json").get(unit, {}).get("ActiveState") == "active",
+                          f"{unit} active")
+
+    def edit_units(self, fn):
+        import fcntl
+        with open(os.path.join(self.fake, ".units.json.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            units = self.state("units.json")
+            fn(units)
+            self.put("units.json", units)
+
+    def loop_row(self, lid=1):
+        [r] = self.sql("SELECT phase, state, park_reason, total_rounds, usd, tokens FROM loops WHERE id=?", lid)
+        return r
+
+    def wrapper_env(self, call):
+        cmd = call["command"]
+        self.assertEqual(cmd[:2], ["env", "-i"])
+        end = cmd.index("sh")
+        return dict(x.split("=", 1) for x in cmd[2:end]), cmd[end:]
+
+
+class UnitLaunch(Rounds):
+    """V-B3 (rounds), V-L2 (launch): systemd-run argv, the wrapper, the exact round environment, D and C."""
+
+    def test_contract_round(self):
+        with open("/proc/self/cgroup") as f:  # the SIM wrapper runs in the test's own cgroup
+            peak_dir = self.env["ORK_CGROUP_ROOT"] + f.read().split(":", 2)[2].strip()
+        os.makedirs(peak_dir, exist_ok=True)
+        with open(os.path.join(peak_dir, "memory.peak"), "w") as f:
+            f.write("123456\n")
+        self.assertEqual(self.start(), 1)
+        self.scenario("contract", [{"out": result({"status": "done", "criteria": [], "deps": []})}])
+        self.tick()
+        self.wait_rc(1, 1)
+        [s] = self.calls("systemd_run")
+        self.assertEqual(s["argv"][:6], ["--user", "--scope", "--slice=ork.slice", "--unit=ork-L1-u1", "-p",
+                                         f"RuntimeMaxSec={45 * 60 + 60}"])
+        env, rest = self.wrapper_env(s)
+        self.assertEqual(set(env), ROUND_ENV)
+        D, C = self.udir(1, 1), os.path.join(self.d, "sess", "L1", "u1")
+        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
+        self.assertEqual((env["HOME"], env["CLAUDE_CONFIG_DIR"], env["CLAUDE_CODE_OAUTH_TOKEN"]), (self.home, C, "tok-123"))
+        self.assertEqual((env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+                          env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"]), ("1", "1", "1"))
+        self.assertEqual(env["ORK_STATE"], env["ORK_ROUND_STATE"])
+        for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache", "CLAUDE_CODE_TMPDIR"):
+            self.assertTrue(env[k].startswith(cache + os.sep), (k, env[k]))
+        self.assertEqual(rest[:2], ["sh", "-c"])
+        self.assertIn("ulimit -c 0", rest[2])
+        self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(45 * 60)])
+        self.assertEqual(rest[8], self.bin("claude"))
+        [c] = self.calls("claude")
+        self.assertEqual((c["role"], c["violations"], c["cwd"]), ("contract", [], self.repo))
+        self.assertEqual({k: v for k, v in c["env"].items() if k not in SHELL_ADDS}, env)
+        self.assertNotIn(LEAK, json.dumps(self.calls("claude") + self.calls("timeout")))
+        self.assertNotIn(LEAK, json.dumps(s["command"]))
+        a = c["argv"]
+        self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(a[a.index("--settings") + 1], os.path.join(C, "settings.json"))
+        self.assertNotIn("--add-dir", a)
+        with open(os.path.join(C, "settings.json")) as f:
+            settings = json.load(f)
+        self.assertEqual(settings["sandbox"]["filesystem"]["allowWrite"], [cache])
+        self.assertIn(f"Write(/{self.repo}/**)", settings["permissions"]["deny"])
+        self.assertEqual(sorted(os.listdir(D)), ["err.log", "out.json", "peak", "prompt.txt", "rc"])
+        self.assertTrue(c["prompt"].startswith("RULES: orkestra-loop-v1 · ROLE contract · LOOP L1 · UNIT u1\n"))
+        with open(os.path.join(D, "prompt.txt")) as f:
+            self.assertEqual(f.read(), c["prompt"])
+        self.tick()  # collects u1 and starts green (tdd auto without suite_junit_cmd: off)
+        u = self.show()["units"][0]
+        self.assertEqual((u["seq"], u["kind"], u["role"], u["model"], u["session"], u["config_dir"], u["peak_bytes"],
+                          u["outcome"]), (1, "round", "contract", "opus", c["session"], C, 123456, "ok"))
+
+    def test_red_round_caches_under_hidden(self):
+        self.start(1, "red", "--set", "loop.tdd=on")
+        self.tick()
+        self.wait_rc(1, 1)
+        env, _ = self.wrapper_env(self.calls("systemd_run")[0])
+        self.assertEqual(set(env), ROUND_ENV)
+        tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
+        for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache", "CLAUDE_CODE_TMPDIR"):
+            self.assertTrue(env[k].startswith(tmp + os.sep), (k, env[k]))
+        a = self.calls("claude")[0]["argv"]
+        self.assertEqual(a[a.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(a[a.index("--add-dir") + 1], os.path.dirname(tmp))
+        self.assertEqual(stat_mode(os.path.dirname(tmp)), 0o700)
+
+    def test_start_refuses_a_second_live_loop(self):
+        self.start()
+        self.ork("loop", "start", "j", "1", code=3)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loops"), [(1,)])
+        self.assertEqual(self.loop_row()[:2], ("contract", "running"))
+
+    def test_parallel_caps_open_units(self):
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.ork("config-set", "loop.parallel", "1")
+        self.scenario("contract", [{"hang": True}])
+        self.start(1)
+        self.start(2)
+        self.tick()
+        self.active("ork-L1-u1")
+        self.tick()
+        self.assertEqual([c["unit"] for c in self.calls("systemd_run")], ["ork-L1-u1"])
+
+
+def read_file(p):
+    try:
+        with open(p) as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def stat_mode(p):
+    import stat
+    return stat.S_IMODE(os.stat(p).st_mode)
+
+
+class UnitCollect(Rounds):
+    """V-Q3b, V-L2 (rounds), V-L4: collect a finished unit, advance the loop, retry an invalid result once."""
+
+    def test_runner_killed_unit_finishes(self):  # V-Q3b
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.scenario("green", [{"sleep": 30, "out": result({"status": "done", "summary": "s", "disputes": []},
+                                                            usd=0.5)}])
+        self.tick()  # the runner process exits here: it never waits for the unit
+        self.active("ork-L1-u1")
+        self.until(lambda: self.calls("claude"), "green started")
+        self.assertFalse(os.path.exists(os.path.join(self.udir(1, 1), "rc")))
+        self.advance(30)
+        self.round(1, 1)
+        [u] = self.show()["units"]
+        self.assertEqual((u["outcome"], u["usd"], u["tokens"]), ("ok", 0.5, 120))
+        self.assertEqual(self.loop_row(), ("verify", "running", None, 1, 0.5, 120))
+        self.assertEqual(len(self.calls("claude")), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.udir(1, 1), "out.json")))
+        self.assertEqual(run("git", "-C", self.repo, "status", "--porcelain"), "")
+        self.tick()
+        self.assertEqual(len(self.calls("systemd_run")), 1)  # verify is a step: no round starts
+
+    def test_every_round_a_new_session(self):  # V-L2
+        self.start(1, None, "--set", "loop.tdd=off")
+        self.scenario("contract", [{"out": result({"status": "done", "criteria": [
+            {"id": "K1", "text": "t", "proof": "test", "how": "h", "generatable": False}], "deps": []})}])
+        self.scenario("green", [{"out": result({"status": "blocked", "summary": "stuck", "disputes": []})},
+                                {"out": result({"status": "done", "summary": "s", "disputes": []})}])
+        self.tick()
+        self.round(1, 1)
+        self.round(1, 2)
+        self.round(1, 3)
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(1,)])
+        calls, units = self.calls("claude"), self.show()["units"]
+        self.assertEqual([c["role"] for c in calls], ["contract", "green", "green"])
+        self.assertEqual([u["session"] for u in units], [c["session"] for c in calls])
+        self.assertEqual(len({c["session"] for c in calls}), 3)
+        self.assertEqual([u["config_dir"] for u in units], [c["env"]["CLAUDE_CONFIG_DIR"] for c in calls])
+        self.assertEqual(len({u["config_dir"] for u in units}), 3)
+        for c, u in zip(calls, units):
+            self.assertEqual(c["violations"], [])
+            self.assertTrue(os.path.isfile(os.path.join(u["config_dir"], "settings.json")))
+        self.assertIn("K1 [test] t (how: h)", calls[1]["prompt"])
+
+    def review(self, steps):
+        self.start(1, "review", "--set", "loop.tdd=on")
+        self.scenario("review", steps)
+        self.tick()
+
+    def test_invalid_then_valid(self):  # V-L4
+        self.review([{"out": result({"status": "done", "findings": [], "gaming_check": []})},
+                     {"out": result({"status": "done", "verdict": "pass", "findings": [], "gaming_check": []})}])
+        self.round(1, 1)
+        u1, u2 = self.show()["units"]
+        self.assertEqual((u1["outcome"], u2["outcome"]), ("invalid", None))
+        self.assertEqual(self.sql("SELECT retry_of FROM loop_units WHERE seq=2"), [(1,)])
+        self.round(1, 2)
+        p1, p2 = [c["prompt"] for c in self.calls("claude")]
+        self.assertNotIn("VALIDATION ERRORS", p1)
+        self.assertIn("## VALIDATION ERRORS (L4)", p2)
+        self.assertIn("$: missing required field 'verdict'", p2)
+        self.assertEqual(self.show()["units"][1]["outcome"], "ok")
+        self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
+
+    def test_invalid_twice_parks(self):
+        bad = {"out": result({"status": "blocked"})}
+        self.review([bad, bad])
+        self.round(1, 1)
+        self.round(1, 2)
+        self.assertEqual(self.loop_row()[:3], ("review", "parked", "invalid-twice"))
+        self.tick()
+        self.assertEqual(len(self.show()["units"]), 2)
+
+    def test_budget_hit_is_not_a_validation_retry(self):
+        hit = {"out": {"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 5}}
+        self.review([hit, hit])
+        self.round(1, 1)
+        self.assertEqual(self.show()["units"][0]["outcome"], "budget-hit")
+        self.round(1, 2)
+        self.assertNotIn("VALIDATION ERRORS", self.calls("claude")[1]["prompt"])
+        self.assertEqual(self.loop_row()[:3], ("review", "parked", "budget-hit-twice"))
+
+
+class Classify(Rounds):
+    """Design §4's table (unit) and V-S3: policy and no-sandbox park without a retry."""
+
+    def test_table(self):
+        ork = load_ork()
+        ok = json.dumps(result({"status": "done"}))
+        rows = [
+            (ok, "", 0, "ok"),
+            ("noise\n" + ok + "\n", "", 0, "ok"),
+            (json.dumps({"subtype": "error_max_budget_usd", "is_error": True}), "", 1, "budget-hit"),
+            (json.dumps({"is_error": True, "api_error_status": 429}), "", 1, "provider-limit"),
+            (json.dumps({"is_error": True, "api_error_status": 529}), "", 1, "provider-limit"),
+            (json.dumps({"is_error": True, "terminal_reason": "usage limit reached"}), "", 1, "provider-limit"),
+            (json.dumps({"is_error": True, "safety_stops": ["cyber"]}), "", 1, "policy"),
+            (json.dumps({"is_error": True, "stop_reason": "refusal"}), "", 1, "policy"),
+            (json.dumps({"is_error": True, "terminal_reason": "usage policy violation"}), "", 1, "policy"),
+            (json.dumps({"is_error": True, "terminal_reason": "usage limit reached"}), "", 1, "provider-limit"),
+            (json.dumps({"is_error": True, "terminal_reason": "blocked by content policy"}), "", 1, "policy"),
+            ("garbage " + json.dumps({"is_error": True, "safety_stops": ["x"]}) + " trailing", "", 1, "policy"),
+            ("", "Error: sandbox could not start: bwrap not found\n", 1, "no-sandbox"),
+            (json.dumps({"is_error": True, "result": "Sandbox is not available on this system"}), "", 1, "no-sandbox"),
+            (json.dumps({"is_error": True, "result": "boom"}), "", 1, "failed"),
+            (json.dumps({"subtype": "success"}), "", 0, "failed"),
+            ("not json", "", 0, "failed"),
+            ("", "", 124, "timeout"),
+            (ok, "", 137, "timeout"),
+        ]
+        for out, err, rc, want in rows:
+            with self.subTest(out=out, err=err, rc=rc):
+                self.assertEqual(ork.classify_round(out, err, rc)[0], want)
+
+    def test_policy_and_no_sandbox_park(self):  # V-S3
+        cases = [
+            ("policy", {"out": {"type": "result", "is_error": True, "safety_stops": ["cyber"]}}),
+            ("policy", {"out": {"type": "result", "is_error": True, "stop_reason": "refusal"}}),
+            ("policy", {"out": {"type": "result", "is_error": True, "terminal_reason": "refused by content policy"}}),
+            ("policy", {"out": "partial line\n" + json.dumps({"is_error": True, "safety_stops": ["x"]}) + "\nEOF"}),
+            ("no-sandbox", {"sh": "echo 'sandbox failed to start: bwrap: setting up uid map'", "out": "", "rc": 1}),
+            ("no-sandbox", {"out": "error}\n" + json.dumps({"is_error": True, "result": "Sandbox unavailable"}) + "\n}",
+                            "rc": 1}),
+        ]
+        self.scenario("contract", [step for _, step in cases])
+        for n, (reason, _) in enumerate(cases, 1):
+            with self.subTest(n=n, reason=reason):
+                if n > 1:
+                    self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+                lid = self.start(n)
+                self.tick()
+                self.round(lid, 1)
+                self.assertEqual(self.loop_row(lid)[:3], ("contract", "parked", reason))
+                self.assertEqual([u["outcome"] for u in self.show(lid)["units"]], [reason])
+                self.tick()
+                self.assertEqual(len(self.show(lid)["units"]), 1)
+        self.assertEqual(len(self.calls("claude")), len(cases))
+        self.assertNotIn("VALIDATION ERRORS", json.dumps(self.calls("claude")))
+
+
+class RunnerRecovery(Rounds):
+    """V-Q3: lost and timed-out units after the runner died; V-Q8: one loop's error never stops the others."""
+
+    def stop(self, unit):
+        self.assertEqual(self.sh(self.bin("fake_systemctl.py"), "--user", "stop", unit).returncode, 0)
+
+    def test_lost_twice(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.scenario("green", [{"hang": True}, {"hang": True}])
+        self.tick()
+        self.active("ork-L1-u1")
+        self.stop("ork-L1-u1")  # unit and runner gone: no rc, scope inactive (Result=signal)
+        self.advance(16)
+        self.tick()
+        u1, u2 = self.show()["units"]
+        self.assertEqual((u1["outcome"], u2["outcome"]), ("lost", None))
+        self.assertNotEqual(u1["session"], u2["session"])
+        self.assertEqual(self.sql("SELECT retry_of FROM loop_units WHERE seq=2"), [(1,)])
+        self.active("ork-L1-u2")
+        self.stop("ork-L1-u2")
+        self.advance(16)
+        self.tick()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "lost-twice"))
+        self.assertEqual([u["outcome"] for u in self.show()["units"]], ["lost", "lost"])
+        self.assertFalse(os.path.exists(os.path.join(self.udir(1, 1), "rc")))
+
+    def test_timeout_resets_the_scope(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.scenario("green", [{"hang": True}])
+        self.tick()
+        self.active("ork-L1-u1")
+        self.stop("ork-L1-u1")
+        self.edit_units(lambda u: u["ork-L1-u1"].update(ActiveState="failed", Result="timeout"))
+        self.advance(16)
+        self.tick()
+        u1, u2 = self.show()["units"]
+        self.assertEqual((u1["outcome"], u2["outcome"]), ("timeout", None))
+        resets = [c["args"] for c in self.calls("systemctl") if c["command"] == ["reset-failed"]]
+        self.assertIn(["ork-L1-u1"], resets)
+        self.assertNotIn("ork-L1-u1", self.state("units.json"))
+
+    def test_not_yet_visible_is_not_lost(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.env["ORK_SYSTEMD_RUN"] = "true"  # launched, but its scope never shows up
+        self.tick()
+        self.env["ORK_SYSTEMD_RUN"] = self.bin("fake_systemd_run.py")
+        self.advance(5)
+        self.tick()
+        [u] = self.show()["units"]
+        self.assertIsNone(u["outcome"])
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.advance(11)
+        self.tick()
+        self.assertEqual([u["outcome"] for u in self.show()["units"]], ["lost", None])
+
+    def test_corrupt_config_parks_only_that_loop(self):  # V-Q8
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.start(1)
+        self.start(2)
+        self.sql("UPDATE loops SET config='{not json' WHERE id=1")
+        out = self.tick()
+        self.assertIn("L1: parked loop-error", out)
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "loop-error"))
+        self.assertEqual(self.loop_row(2)[:2], ("contract", "running"))
+        self.assertEqual(self.sql("SELECT loop, seq FROM loop_units"), [(2, 1)])
+        self.until(lambda: self.calls("systemd_run"), "L2 launched")
+        self.assertEqual([c["unit"] for c in self.calls("systemd_run")], ["ork-L2-u1"])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE ref='L1' AND kind='loop-error'"), [(1,)])
+
+    def in_process(self):
+        from unittest import mock
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return load_ork()
+
+    def test_database_locked_is_retried_next_tick(self):  # V-Q8
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.ork("task-add", "j", "3", "--title", "t3", "--accept", "true")
+        for n in (1, 2, 3):
+            self.start(n)
+        ork = self.in_process()
+        real, failed = ork.loop_start_next, []
+
+        def flaky(c, lid, prof):
+            if lid == 3 and len(failed) < 2:
+                failed.append(lid)
+                raise ork.sqlite3.OperationalError("database is locked")
+            return real(c, lid, prof)
+        ork.loop_start_next = flaky
+        ork.loop_tick()
+        self.until(lambda: len(self.calls("systemd_run")) == 2, "L1 and L2 launched")
+        ork.loop_tick()
+        self.assertEqual(self.loop_row(3)[:2], ("contract", "running"))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=3"), [(0,)])
+        ork.loop_tick()
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=3"), [(1,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='loop-error'"), [(0,)])
+
+    def test_transient_error_parks_after_three_ticks(self):
+        self.start(1)
+        ork = self.in_process()
+
+        def locked_db(c, lid, prof):
+            raise ork.sqlite3.OperationalError("database is locked")
+        ork.loop_start_next = locked_db
+        for _ in range(3):
+            ork.loop_tick()
+            self.assertEqual(self.loop_row()[:2], ("contract", "running"))
+        ork.loop_tick()
+        self.assertEqual(self.loop_row()[:3], ("contract", "parked", "loop-error"))
+
+
 if __name__ == "__main__":
     unittest.main()
