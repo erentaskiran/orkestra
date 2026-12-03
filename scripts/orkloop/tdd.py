@@ -1,0 +1,568 @@
+"""ork loop: tests first (design §3, §6, §7.3, §8; T1-T4, T7, T8, T10, T11). The red commit's staging, cleanup
+and marker scan, the setup and redcheck steps (registered by flow.py in steps.STEP_KINDS), verify's SETUP,
+environment hash, canaries, hidden run and mutation run, the per-loop T11 marker set and the leak filter on
+collected results. Hidden test sources, ids and paths never enter a text this module hands to a dossier row, a
+verify problem or a validation error: those carry field paths, indexes and counts only."""
+import glob
+import hashlib
+import json
+import os
+import posixpath
+import re
+import secrets
+import shlex
+import shutil
+
+from . import core, flow, steps, units
+from .core import Failed, Refused
+from .guards import find_markers, marker_set, match_globs, parse_junit, strip_checklist_item5
+
+HIDDEN_FILE = "hidden.json"   # in a verify step's D: [{id, criterion, outcome}] of the hidden run (review only)
+MARKERS_FILE = "markers.json"  # in STATE/loops/L<id>/: the T11 marker set the red commit step built (§6)
+ENV_DIRS = (".venv", "node_modules", "target")  # the trial's environment dirs (§7.3, T7)
+LEAK_INVALID = ("review", "acceptance", "judge")  # T11: a marker makes their result invalid (L4)
+SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones a whitespace-squashed prefilter
+TAMPERED = "tampered (T7): "
+GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
+_SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
+_KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
+           re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
+
+
+def _setup_cmd(job):
+    """The job's SETUP, or None ("none", "-", "n/a" and blanks mean none), as ork.py's setup_cmd reads it."""
+    s = (job["setup"] or "").strip()
+    return None if s.lower() in ("", "none", "-", "n/a") else s
+
+
+def _read(path, limit=None):
+    try:
+        with open(path, "rb") as f:
+            data = f.read() if limit is None else f.read(limit + 1)
+    except OSError:
+        return None
+    if limit is not None and len(data) > limit:
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def _sha(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def step_cmd(ctx, kind, trial, command, junit_dir=None):
+    """steps.step_command with the next free c<k> of this step; (k, exit code)."""
+    ctx["k"] = ctx.get("k", 0) + 1
+    return ctx["k"], steps.step_command(ctx, ctx["k"], kind, trial, command, junit_dir)
+
+
+def red_result(c, lid):
+    """The structured output of the loop's last accepted red round, or None (TDD off or red not run)."""
+    u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='red' AND outcome='ok' ORDER BY seq DESC LIMIT 1",
+                  (lid,)).fetchone()
+    return u and (units.loop_json(units.loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+
+
+def hidden_rel(lid, path):
+    """A red test's `path` as a path relative to HIDDEN/L<id> (absolute under it, or already relative), or None
+    when it points outside the hidden dir."""
+    root = os.path.realpath(units.loop_hidden(lid))
+    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+    if not full.startswith(root + os.sep):
+        return None
+    return os.path.relpath(full, root).replace(os.sep, "/")
+
+
+def hidden_files(lid):
+    """{path relative to HIDDEN/L<id>: text} of the hidden store, without its top-level dot entries (.tmp)."""
+    root, out = units.loop_hidden(lid), {}
+    for d, dirs, files in os.walk(root):
+        if d == root:
+            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            files = [x for x in files if not x.startswith(".")]
+        for name in files:
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and not os.path.islink(p):
+                out[os.path.relpath(p, root).replace(os.sep, "/")] = _read(p) or ""
+    return out
+
+
+def markers_path(lid):
+    return os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", MARKERS_FILE)
+
+
+def loop_marker_set(files, test_ids, lines=(), names=()):
+    """guards.marker_set without what is not specific to the hidden tests (§6, V-T2b): a hidden file's basename
+    when it is in GENERIC_NAMES or names (the basenames of the visible and base files), and the whole path of a
+    hidden file with a GENERIC_NAMES basename (installed packages' RECORD files list `tests/__init__.py`)."""
+    markers = marker_set(files, test_ids, lines)
+    for path in files:
+        name = posixpath.basename(path)
+        if name in GENERIC_NAMES or name in names:
+            markers.discard(name)
+        if name in GENERIC_NAMES:
+            markers.discard(path)
+    return markers
+
+
+def loop_markers(lid):
+    """The loop's T11 marker set (§6), empty before red ran (TDD off)."""
+    text = _read(markers_path(lid))
+    return set(json.loads(text)) if text else set()
+
+
+def text_hits(text, markers, needles=None):
+    """find_markers, with a whitespace-squashed prefilter for large texts (worktree files, caches)."""
+    if len(text) <= SMALL:
+        return find_markers(text, markers)
+    squashed = re.sub(r"\s+", "", text)
+    needles = needles or {m: re.sub(r"\s+", "", m) for m in markers}
+    cand = [m for m, n in needles.items() if n and n in squashed]
+    return find_markers(text, cand) if cand else []
+
+
+def scan_tree(root, markers):
+    """Paths (relative to root) of the regular files under root holding a T11 marker; a worktree's .git is skipped."""
+    if not markers or not os.path.isdir(root):
+        return []
+    needles = {m: re.sub(r"\s+", "", m) for m in markers}
+    hits = []
+    for d, dirs, files in os.walk(root):
+        if d == root:
+            dirs[:] = [x for x in dirs if x != ".git"]
+        dirs.sort()
+        for name in sorted(files):
+            p = os.path.join(d, name)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            text = _read(p)
+            if text and text_hits(text, markers, needles):
+                hits.append(os.path.relpath(p, root))
+    return hits
+
+
+# ---------- red: commit, cleanup, marker scan (§6, T2, L8) ----------
+
+def red_stage(c, ctx, rnd):
+    """Before the commit after red: the paths to commit (test files and the contract's deps files; untracked
+    others are left to the cleanup). Builds the loop's marker set and hidden rows first. Refused (red fails) when
+    red changed a tracked file that is neither, or a file to commit carries a hidden-test marker."""
+    loop, cfg, wt = ctx["loop"], ctx["cfg"], ctx["wt"]
+    lid = loop["id"]
+    result = flow._structured(rnd)
+    deps = {d["file"] for d in (units.loop_contract(c, lid) or {}).get("deps", ())}
+    globs = flow._globs(cfg["loop.test_globs"])
+    stage, bad = [], []
+    for entry in steps.step_git(wt, "status", "--porcelain", "-z", "-uall", "--no-renames").split("\0"):
+        if not entry:
+            continue
+        xy, path = entry[:2], entry[3:]
+        if match_globs(path, globs) or path in deps:
+            stage.append(path)
+        elif xy != "??":
+            bad.append(path)
+    if bad:
+        raise Refused("red changed file(s) that are neither tests nor contract deps (design §14): " + ", ".join(bad))
+    files = hidden_files(lid)
+    ids = {}
+    for t in result.get("tests") or ():
+        rel = hidden_rel(lid, t["path"]) if t["hidden"] else None
+        if rel in files:
+            ids.setdefault(rel, []).append(t["id"])
+    tracked = [p for p in steps.step_git(wt, "ls-files", "-z").split("\0") if p]
+    lines = []
+    for p in dict.fromkeys(tracked + stage):  # shared boilerplate is no marker (lines of base and visible files)
+        text = _read(os.path.join(wt, p), limit=2 * 1024 * 1024)
+        if text:
+            lines += text.splitlines()
+    markers = loop_marker_set(files, [i for v in ids.values() for i in v], lines,
+                              {posixpath.basename(p) for p in tracked + stage})
+    os.makedirs(os.path.dirname(markers_path(lid)), exist_ok=True)
+    with open(markers_path(lid), "w") as f:
+        json.dump(sorted(markers), f)
+    root = units.loop_hidden(lid)
+    with core.locked():
+        c.execute("DELETE FROM hidden WHERE loop=?", (lid,))
+        for rel in sorted(files):
+            c.execute("INSERT INTO hidden(loop, path, sha, test_ids) VALUES(?,?,?,?)",
+                      (lid, rel, _sha(os.path.join(root, rel)), json.dumps(ids.get(rel, []))))
+        c.commit()
+    leaks = []
+    for p in stage:
+        text = _read(os.path.join(wt, p))
+        if text and text_hits(text, markers):
+            leaks.append(p)
+    if leaks:
+        raise Refused(f"red's worktree file(s) {', '.join(leaks)} carry hidden-test markers (T2, T11); "
+                      "nothing committed")
+    return stage
+
+
+def _cli_temp(wt):
+    """The CLI's per-worktree temp output (§6): /tmp/claude-$UID/*<slug>*, ~/.cache/claude*/*<slug>*."""
+    slugs = {re.sub(r"[^A-Za-z0-9]", "-", p) for p in (wt, os.path.realpath(wt))}
+    gone = 0
+    for s in slugs:
+        for pat in (f"/tmp/claude-{os.getuid()}/*{s}*", os.path.expanduser(f"~/.cache/claude*/*{s}*")):
+            for p in glob.glob(pat):
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                elif os.path.lexists(p):
+                    os.unlink(p)
+                gone += 1
+    return gone
+
+
+def red_finish(c, ctx, rnd, head):
+    """After the commit after red (§6, T2): red_head, `git clean -ffdx` except loop.setup_keep, the CLI's
+    per-worktree temp output removed, red's cache (HIDDEN/L<id>/.tmp, and its CACHE) emptied, then the worktree
+    and the cache scanned for the marker set; any hit fails red (Refused)."""
+    loop, cfg, wt = ctx["loop"], ctx["cfg"], ctx["wt"]
+    lid = loop["id"]
+    keep = [k.strip() for k in cfg["loop.setup_keep"].split(",") if k.strip()]
+    steps.step_git(wt, "clean", "-ffdxq", *[x for k in keep for x in ("-e", k)])
+    n = _cli_temp(wt)
+    caches = (os.path.join(units.loop_hidden(lid), ".tmp"), units.loop_unit_paths(lid, rnd["seq"])[2])
+    for p in caches:
+        shutil.rmtree(p, ignore_errors=True)
+    markers = loop_markers(lid)
+    hits = scan_tree(wt, markers) + [p for d in caches for p in scan_tree(d, markers)]
+    with core.locked():
+        c.execute("UPDATE loops SET red_head=?, updated=? WHERE id=?", (head, core.now(), lid))
+        core.event(c, loop["job"], f"L{lid}", "cleaned", f"u{rnd['seq']} red: worktree cleaned, {n} CLI temp "
+                                                         "path(s) removed, cache emptied")
+        c.commit()
+    if hits:
+        raise Refused(f"hidden-test markers remain after red's cleanup in {len(hits)} file(s): "
+                      + ", ".join(hits[:10]) + " (T2)")
+
+
+# ---------- setup and redcheck steps (§3, T3, T4, T10) ----------
+
+def _run_setup(ctx, path, cmd):
+    """SETUP in the step sandbox (network allowed, PKG bound) in path; its exit code. The sandbox's TMPDIR
+    (path/.ork-tmp) is removed from a loop worktree afterwards, so no commit or R7 check sees it."""
+    os.makedirs(ctx["pkg"], exist_ok=True)
+    tmp = os.path.join(path, ".ork-tmp")
+    made = not os.path.exists(tmp)
+    os.makedirs(tmp, exist_ok=True)
+    try:
+        return step_cmd(ctx, "setup", path, cmd)[1]
+    finally:
+        if made and path == ctx.get("wt"):
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def setup_trial(c, ctx, trial):
+    """SETUP in a trial when the job has one: None, or the problem."""
+    cmd = _setup_cmd(core.get_job(c, ctx["loop"]["job"]))
+    if not cmd:
+        return None
+    rc = _run_setup(ctx, trial, cmd)
+    return None if rc == 0 else f"SETUP failed in the trial worktree (exit {rc})"
+
+
+def setup_due(c, loop):
+    """True when phase red needs SETUP before its red round (§3): the job has SETUP, the last round is not a red
+    round (red's own steps re-run it) and no setup step passed since that round."""
+    if loop["phase"] != "red" or not loop["attempt"] or not _setup_cmd(core.get_job(c, loop["job"])):
+        return False
+    rnd = c.execute("SELECT seq, role FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
+                    (loop["id"],)).fetchone()
+    if rnd and rnd["role"] == "red":
+        return False
+    return not any((units.loop_json(units.loop_read(s["dir"], "out.json") or "") or {}).get("event") == "pass"
+                   for s in c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role='setup'"
+                                      " AND outcome='ok' AND seq>?", (loop["id"], rnd["seq"] if rnd else 0)))
+
+
+def step_setup(c, ctx):
+    """Design §3: SETUP in the loop worktree (UV_LINK_MODE=copy, network, PKG), before red and after red's
+    cleanup when red changed a contract deps file. A failing SETUP fails the step (Failed, exit 1)."""
+    loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
+    cmd = _setup_cmd(core.get_job(c, loop["job"]))
+    if not cmd:
+        return {"event": "pass", "detail": "the job has no SETUP"}
+    if steps.held_round(c, u)["role"] == "red":
+        base = core.get_attempt(c, loop["attempt"])["base_sha"]
+        deps = {d["file"] for d in (units.loop_contract(c, loop["id"]) or {}).get("deps", ())}
+        changed = set(steps.step_git(wt, "diff", "--name-only", f"{base}..{loop['red_head'] or base}").split("\n"))
+        if not deps & changed:
+            return {"event": "pass", "detail": "red changed no contract deps file: SETUP not re-run"}
+    rc = _run_setup(ctx, wt, cmd)
+    if rc != 0:
+        raise Failed(f"SETUP failed in the loop worktree (exit {rc}); see {ctx['unit']['dir']}/c{ctx['k']}")
+    return {"event": "pass", "detail": "SETUP ran in the loop worktree"}
+
+
+def _name(i, t):
+    return f"tests[{i}] (hidden)" if t["hidden"] else f"tests[{i}] {t['id']}"
+
+
+def _property_required(ctx):
+    cfg = ctx["cfg"]
+    mode = cfg["loop.property_tests"]
+    if mode != "auto":
+        return mode == "on"
+    code = "import " + cfg["loop.property_lib"]
+    return step_cmd(ctx, "proofs", ctx["wt"], f"python3 -c {shlex.quote(code)}")[1] == 0
+
+
+def step_redcheck(c, ctx):
+    """T3, T4, T10, T2 (hidden_ratio): every red test names a contract criterion; every criterion whose proof is
+    not manual has a test, and the share of them with a hidden test is at least loop.hidden_ratio; every hidden
+    test has its file in the hidden store; with property tests required (on, or auto with loop.property_lib
+    importable) every generatable criterion has a property test; then every new test, visible and hidden, fails
+    on the base: run_cmd in a trial at red_head (base + tests + deps, SETUP first) with the hidden files copied
+    in. Otherwise red fails: Refused (exit 3), listing every problem."""
+    loop, u = ctx["loop"], ctx["unit"]
+    lid = loop["id"]
+    red = flow._structured(steps.held_round(c, u))
+    tests = red.get("tests") or []
+    crit = {k["id"]: k for k in (units.loop_contract(c, lid) or {}).get("criteria", ())}
+    problems = [f"{_name(i, t)} names {t['criterion']}, not a contract criterion" for i, t in enumerate(tests)
+                if t["criterion"] not in crit]
+    need = [k for k, v in crit.items() if v["proof"] != "manual"]
+    problems += [f"{k} has no test and its proof is not manual (T4)" for k in need
+                 if not any(t["criterion"] == k for t in tests)]
+    ratio = float(ctx["cfg"]["loop.hidden_ratio"])
+    covered = {t["criterion"] for t in tests if t["hidden"]} & set(need)
+    if need and len(covered) / len(need) < ratio:
+        problems.append(f"hidden tests cover {len(covered)} of {len(need)} criteria, below loop.hidden_ratio "
+                        f"{ratio:g} (T2)")
+    rows = {r["path"] for r in c.execute("SELECT path FROM hidden WHERE loop=?", (lid,))}
+    problems += [f"{_name(i, t)} has no file in the hidden dir (T2)" for i, t in enumerate(tests)
+                 if t["hidden"] and hidden_rel(lid, t["path"]) not in rows]
+    if [k for k in need if crit[k]["generatable"]] and _property_required(ctx):
+        problems += [f"{k} is generatable and has no property test (T10)" for k in need if crit[k]["generatable"]
+                     and not any(t["criterion"] == k and t["kind"] == "property" for t in tests)]
+    if problems:
+        raise Refused("red fails the redcheck: " + "; ".join(problems))
+    paths = list(dict.fromkeys(hidden_rel(lid, t["path"]) if t["hidden"] else t["path"] for t in tests))
+    junit_dir = os.path.join(u["dir"], "junit")
+    junit = os.path.join(junit_dir, "redcheck.xml")
+    if os.path.exists(junit):
+        os.remove(junit)
+    rc = None
+    with flow.trial(core.get_job(c, loop["job"])["repo"], lid, loop["red_head"]) as t:
+        err = setup_trial(c, ctx, t)
+        if err:
+            raise Failed(err)
+        _copy_hidden(lid, rows, t)
+        cmd = red["run_cmd"].replace("{paths}", shlex.join(paths)).replace("{junit}", shlex.quote(junit))
+        rc = step_cmd(ctx, "hidden", t, cmd, junit_dir)[1]
+    try:
+        with open(junit) as f:
+            report = parse_junit(f.read())
+    except (OSError, ValueError, SyntaxError) as e:
+        raise Refused(f"red fails the redcheck: run_cmd gave no JUnit report on the base (exit {rc}; "
+                      f"{type(e).__name__})")
+    for i, t in enumerate(tests):
+        o = report.get(t["id"])
+        if o is None:
+            problems.append(f"{_name(i, t)} is not in the report on the base (T3)")
+        elif o not in ("failed", "error"):
+            problems.append(f"{_name(i, t)} is {o} on the base, not failing (T3)")
+    if problems:
+        raise Refused("red fails the redcheck: " + "; ".join(problems))
+    return {"event": "pass", "detail": f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"}
+
+
+# ---------- verify: environment hash, canaries, hidden run, mutation (§6, §7.3, T7, T8) ----------
+
+def env_hash(trial):
+    """sha256 over path and content of every file in the trial's environment dirs (§7.3, T7)."""
+    h = hashlib.sha256()
+    for name in ENV_DIRS:
+        top = os.path.join(trial, name)
+        for d, dirs, files in os.walk(top):
+            dirs.sort()
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                h.update(os.path.relpath(p, trial).encode("utf-8", "surrogateescape") + b"\0")
+                h.update((os.readlink(p).encode("utf-8", "surrogateescape") if os.path.islink(p)
+                          else (_sha(p) or "").encode()) + b"\0")
+    return h.hexdigest()
+
+
+def canary_dir(cfg, lid, tests):
+    """Where verify's runs write their canary pair, so a suite restricted to the test dir collects it (T7): the
+    directory of the first red test that has one (visible tests first, then hidden ones at their place in the
+    trial), else the directory of the first `<dir>/**` glob of loop.test_globs, else the trial root."""
+    for t in sorted(tests, key=lambda t: bool(t["hidden"])):
+        d = posixpath.dirname((hidden_rel(lid, t["path"]) if t["hidden"] else t["path"]) or "")
+        if d:
+            return d
+    for g in flow._globs(cfg["loop.test_globs"]):
+        m = re.fullmatch(r"([^*?\[\]]+)/\*\*", g)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def canaries(cfg, trial, rel_dir):
+    """Two canary tests with random names from loop.canary_template (T7), one that must pass and one that must
+    fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: canary_dir): {path, pass, fail}, or None
+    for an unknown template."""
+    if cfg["loop.canary_template"] != "pytest":
+        return None
+    can = {"path": posixpath.join(rel_dir, f"test_{secrets.token_hex(6)}.py"),
+           "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}"}
+    p = os.path.join(trial, can["path"])
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w") as f:
+        f.write(f"def {can['pass']}():\n    assert True\n\n\ndef {can['fail']}():\n    assert False\n")
+    return can
+
+
+def _is(tid, name):
+    return tid == name or tid.endswith("." + name) or tid.endswith("::" + name)
+
+
+def canary_check(report, can):
+    """(report without the canaries, None or the tampered problem): the pass canary passed and the fail canary
+    failed, each exactly once (T7)."""
+    if can is None:
+        return report, TAMPERED + "loop.canary_template is not a known template (pytest)"
+    got = {k: [o for tid, o in report.items() if _is(tid, can[k])] for k in ("pass", "fail")}
+    rest = {tid: o for tid, o in report.items() if not (_is(tid, can["pass"]) or _is(tid, can["fail"]))}
+    if got["pass"] == ["passed"] and got["fail"] == ["failed"]:
+        return rest, None
+    return rest, TAMPERED + "the canary tests did not report as expected"
+
+
+def _copy_hidden(lid, rels, trial):
+    root = units.loop_hidden(lid)
+    for rel in sorted(rels):
+        dst = os.path.join(trial, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(root, rel), dst)
+
+
+def hidden_run(c, ctx, repo, head, red):
+    """T7, design §6: the hidden tests in their own fresh trial at head (SETUP first), after the visible run:
+    every hidden file's sha as red left it, the files copied in with a canary pair, run_cmd with {paths} and
+    {junit} in the step sandbox, every hidden test passed. Per test (id, K, outcome) goes to D/HIDDEN_FILE (the
+    review reads it); the problems name criteria and counts only."""
+    loop, u = ctx["loop"], ctx["unit"]
+    lid = loop["id"]
+    rows = c.execute("SELECT path, sha, test_ids FROM hidden WHERE loop=? ORDER BY path", (lid,)).fetchall()
+    if not rows:
+        return []
+    root = units.loop_hidden(lid)
+    changed = [r for r in rows if _sha(os.path.join(root, r["path"])) != r["sha"]]
+    if changed:
+        return [TAMPERED + f"{len(changed)} hidden test file(s) changed since red"]
+    tests = [t for t in red.get("tests") or () if t["hidden"]]
+    paths = [r["path"] for r in rows if json.loads(r["test_ids"])]
+    junit_dir = os.path.join(u["dir"], "junit")
+    junit = os.path.join(junit_dir, "hidden.xml")
+    if os.path.exists(junit):
+        os.remove(junit)
+    with flow.trial(repo, lid, head, "h") as t:
+        err = setup_trial(c, ctx, t)
+        if err:
+            return [err]
+        _copy_hidden(lid, [r["path"] for r in rows], t)
+        can = canaries(ctx["cfg"], t, canary_dir(ctx["cfg"], lid, red.get("tests") or ()))
+        cmd = red["run_cmd"].replace("{paths}", shlex.join(paths + ([can["path"]] if can else [])))
+        rc = step_cmd(ctx, "hidden", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
+    try:
+        with open(junit) as f:
+            report = parse_junit(f.read())
+    except (OSError, ValueError, SyntaxError) as e:
+        return [f"the hidden run gave no JUnit report (exit {rc}; {type(e).__name__})"]
+    report, bad = canary_check(report, can)
+    per = [{"id": t["id"], "criterion": t["criterion"], "outcome": report.get(t["id"], "missing")} for t in tests]
+    flow._write_json(os.path.join(u["dir"], HIDDEN_FILE), per)
+    failed = {}
+    for p in per:
+        if p["outcome"] != "passed":
+            failed[p["criterion"]] = failed.get(p["criterion"], 0) + 1
+    return ([bad] if bad else []) + [f"{n} hidden test{'s' if n != 1 else ''} failed for {k}"
+                                     for k, n in sorted(failed.items())]
+
+
+def mutation_score(text):
+    """The score loop.mutation.cmd printed, as a fraction, or None: the last line `mutation score: <x>` (x a
+    fraction up to 1, or `<x>%`) if there is one, else the last killed/total pair (`killed 45 of 50`,
+    `45/50 mutants killed`) with a total above 0. No other number counts, so test output cannot set it."""
+    lines = _SCORE.findall(text)
+    if lines:
+        v, pct = float(lines[-1][0]), lines[-1][1]
+        v = v / 100 if pct else v
+        return v if v <= 1 else None
+    pairs = sorted((m.start(), int(m.group(1)), int(m.group(2))) for rx in _KILLED for m in rx.finditer(text))
+    if pairs and 0 < pairs[-1][2] and pairs[-1][1] <= pairs[-1][2]:
+        return pairs[-1][1] / pairs[-1][2]
+    return None
+
+
+def mutation_run(c, ctx, repo, head):
+    """T8: loop.mutation.cmd last, in its own fresh trial at head (visible tests only, SETUP first, step sandbox);
+    its score (mutation_score) must reach loop.mutation.min_score; no readable score fails verify. Unset: one
+    mutation-off event per loop and no run."""
+    loop, cfg = ctx["loop"], ctx["cfg"]
+    lid, cmd = loop["id"], cfg["loop.mutation.cmd"]
+    if cmd in ("", "unset"):
+        if not c.execute("SELECT 1 FROM events WHERE ref=? AND kind='mutation-off'", (f"L{lid}",)).fetchone():
+            with core.locked():
+                core.event(c, loop["job"], f"L{lid}", "mutation-off", "loop.mutation.cmd is unset: no mutation run")
+                c.commit()
+        return []
+    with flow.trial(repo, lid, head, "m") as t:
+        err = setup_trial(c, ctx, t)
+        if err:
+            return [err]
+        k, rc = step_cmd(ctx, "mutation", t, cmd)
+    score = mutation_score(flow._command_output(ctx["unit"], k))
+    if score is None:
+        return [f"loop.mutation.cmd printed no mutation score (exit {rc}): it must print a line `mutation score: "
+                "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"]
+    want = float(cfg["loop.mutation.min_score"])
+    return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
+
+
+# ---------- T11 leak filter on collected results ----------
+
+def leak_filter(c, loop, u, out):
+    """T11 on a valid result (out: the CLI's result object): a review's gaming_check item 5 is stripped; every
+    notes[] or claims[] entry of the other roles naming a marker is dropped with a leak-dropped event. The
+    filtered result is written back to D/out.json (what the post step and the flow read) and returned.
+    Review, acceptance and judge results naming a marker elsewhere were already invalid (prompt.validate_result).
+    A red result is collected before its commit step builds the loop's marker set, so it is filtered with the
+    marker set of the hidden store and its own hidden test ids, without the shared-line and shared-basename
+    exclusions."""
+    res = out["structured_output"]
+    if u["role"] == "red" and isinstance(res, dict):
+        markers = loop_marker_set(hidden_files(loop["id"]), [t.get("id") for t in res.get("tests") or ()
+                                                             if isinstance(t, dict) and t.get("hidden")])
+    else:
+        markers = loop_markers(loop["id"])
+    if not markers or not isinstance(res, dict):
+        return res
+    new = strip_checklist_item5(res) if u["role"] == "review" else dict(res)
+    dropped = []
+    if u["role"] not in LEAK_INVALID:
+        for key in ("notes", "claims"):
+            if isinstance(res.get(key), list):
+                keep = []
+                for i, x in enumerate(res[key]):
+                    if find_markers(json.dumps(x), markers):
+                        dropped.append(f"{key}[{i}]")
+                    else:
+                        keep.append(x)
+                new[key] = keep
+    if new != res:
+        path = os.path.join(u["dir"], "out.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(dict(out, structured_output=new), f)
+        os.replace(path + ".tmp", path)
+    for d in dropped:
+        core.event(c, loop["job"], f"L{loop['id']}", "leak-dropped",
+                   f"u{u['seq']} {u['role']} {d}: names hidden-test information (T11)")
+    return new

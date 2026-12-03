@@ -1038,7 +1038,7 @@ class ResultChecks(unittest.TestCase):
 # design §5.1 transcribed by hand: role -> the sections (marker names below) the role's prompt has
 SECTIONS_BY_ROLE = {
     "contract": {"user_note", "request", "brief", "dossier", "lessons", "reviewer"},
-    "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer"},
+    "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer", "hidden_dir"},
     "green": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "visible",
               "hidden_crit", "findings"},
     "review": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "reviewer", "visible",
@@ -1079,7 +1079,7 @@ def all_inputs(**over):
                       "hidden": mk("hidden_source")}],
         "dispute": [{"finding": "F1", "dispute": mk("dispute"), "evidence": "e"}],
         "claim": {"claim": mk("claim"), "evidence": "e", "forge": mk("forge")},
-        "hidden_source": mk("hidden_source"),
+        "hidden_source": mk("hidden_source"), "hidden_dir": mk("hidden_dir"),
     }
     d.update(over)
     return d
@@ -1091,11 +1091,11 @@ HEADINGS = ["USER NOTES", "REQUEST", "BRIEF", "CONTRACT", "DOSSIER: DECISIONS, R
             "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)", "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS",
             "HIDDEN RESULTS PER TEST", "HIDDEN RESULTS PER CRITERION", "DIFF",
             "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
-            "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT"]
+            "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT", "HIDDEN DIR"]
 HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"request"}, {"brief"}, {"contract"}, {"dossier"}, {"rounds"},
                                       {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"}, {"hidden_crit"},
                                       {"diff"}, {"changed", "output"}, {"findings"}, {"checklist"}, {"dispute"},
-                                      {"claim", "forge"}]))
+                                      {"claim", "forge"}, {"hidden_dir"}]))
 CHECKLIST_LINE = "9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`)."
 
 

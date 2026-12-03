@@ -6,6 +6,7 @@ import re
 from . import core
 from .config import LOOP_ROLES
 from .core import Refused, Usage
+from .guards import find_markers
 
 LOOP_REFS = os.path.join(core.SKILL_DIR, "references")
 LOOP_ROLE_STEMS = tuple(r.replace("_", "-") for r in LOOP_ROLES)  # file stems, loop-roles.md and §5.1 spelling
@@ -25,6 +26,7 @@ JSON_TYPES = {
 LOOP_NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
                       "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
 CRITERION_ID = re.compile(r"K[1-9][0-9]*")
+LEAK_ROLES = ("review", "acceptance", "judge")  # T11: a hidden-test marker in their result makes it invalid
 
 
 def loop_role(role):
@@ -128,10 +130,24 @@ def _ctx(ctx, key, role):
     return ctx[key]
 
 
+def _strings(v, path="$"):
+    """(JSONPath, string) for every string value in v."""
+    if isinstance(v, str):
+        yield path, v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _strings(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _strings(x, f"{path}[{i}]")
+
+
 def validate_result(role, result, ctx):
     """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
     ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
-    (finding ids; green), tdd (bool; review), test_ids (ids in the verify report; review with tdd off).
+    (finding ids; green), tdd (bool; review), test_ids (ids in the verify report; review with tdd off);
+    markers (the loop's T11 marker set; review, acceptance, judge; none when absent): a string naming one makes
+    the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
     stem = loop_role(role)
     errs = schema_errors(load_schema(stem), result)
@@ -169,6 +185,17 @@ def validate_result(role, result, ctx):
             for i, e in _dicts(result, "coverage"):
                 if "test_id" in e and e["test_id"] not in ids:
                     errs.append(f"$.coverage[{i}].test_id: {_show(e['test_id'])} is not in the verify report (T9)")
+    markers = ctx.get("markers") or ()
+    if markers and stem in LEAK_ROLES:
+        item5 = [f"$.gaming_check[{i}]" for i, g in _dicts(result, "gaming_check") if g.get("item") == 5] \
+            if stem == "review" else []
+        for path, text in _strings(result):
+            if any(path == p or path.startswith(p + ".") for p in item5):
+                continue
+            if find_markers(text, markers):
+                errs.append(f"{path}: names hidden-test information (a hidden test id, path or source line); "
+                            "remove it" + (" or keep it inside gaming_check item 5" if stem == "review" else "")
+                            + " (T11)")
     return errs
 
 
@@ -192,6 +219,7 @@ def validate_result(role, result, ctx):
 #   checklist             no input: ANTI_GAMING_CHECKLIST, plus LOOP_COVERAGE_RULE when inputs["tdd"] is false
 #   dispute               [{"finding", "dispute", "evidence"}]
 #   claim                 {"claim", "evidence", "forge"}
+#   hidden_dir            str: HIDDEN/L<id>, the only place red writes hidden tests (design §6)
 # Other keys: loop (id) and unit (seq) for the header, tdd (bool, default true). Keys a role does not take,
 # and keys no row names, are ignored, so one inputs dict can serve every role.
 PROMPT_SECTIONS = (
@@ -212,6 +240,7 @@ PROMPT_SECTIONS = (
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),
     ("dispute", "FINDING, DISPUTE AND EVIDENCE", {"judge"}),
     ("claim", "CLAIM, EVIDENCE AND FORGE CONTEXT", {"claim-verify"}),
+    ("hidden_dir", "HIDDEN DIR", {"red"}),
 )
 # design §8
 ANTI_GAMING_CHECKLIST = """\
