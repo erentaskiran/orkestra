@@ -1,0 +1,129 @@
+{
+  "type": "object",
+  "properties": {
+    "unmanaged_claude": {
+      "type": "integer"
+    },
+    "loops": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "job": {
+            "type": "string",
+            "minLength": 1
+          },
+          "n": {
+            "type": "integer"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "start",
+              "contract",
+              "red",
+              "green",
+              "verify",
+              "review",
+              "judge",
+              "acceptance",
+              "land",
+              "distill",
+              "done"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "waiting:admission",
+              "waiting:budget",
+              "waiting:provider",
+              "waiting:merge",
+              "parked",
+              "paused",
+              "cancelled",
+              "done"
+            ]
+          },
+          "total_rounds": {
+            "type": "integer"
+          },
+          "blocked_rounds": {
+            "type": "integer"
+          },
+          "models": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "started": {
+            "type": "string"
+          },
+          "elapsed_s": {
+            "type": "number"
+          },
+          "usd": {
+            "type": "number"
+          },
+          "tokens": {
+            "type": "integer"
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "last_event": {
+            "type": "object",
+            "properties": {
+              "ts": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ts",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "job",
+          "n",
+          "phase",
+          "state",
+          "total_rounds",
+          "blocked_rounds",
+          "models",
+          "started",
+          "elapsed_s",
+          "usd",
+          "tokens",
+          "flags",
+          "last_event"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "unmanaged_claude",
+    "loops"
+  ],
+  "additionalProperties": false
+}

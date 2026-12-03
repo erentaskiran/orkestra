@@ -1,0 +1,380 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "job": {
+      "type": "string",
+      "minLength": 1
+    },
+    "n": {
+      "type": "integer"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "start",
+        "contract",
+        "red",
+        "green",
+        "verify",
+        "review",
+        "judge",
+        "acceptance",
+        "land",
+        "distill",
+        "done"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "waiting:admission",
+        "waiting:budget",
+        "waiting:provider",
+        "waiting:merge",
+        "parked",
+        "paused",
+        "cancelled",
+        "done"
+      ]
+    },
+    "total_rounds": {
+      "type": "integer"
+    },
+    "blocked_rounds": {
+      "type": "integer"
+    },
+    "models": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "started": {
+      "type": "string"
+    },
+    "elapsed_s": {
+      "type": "number"
+    },
+    "usd": {
+      "type": "number"
+    },
+    "tokens": {
+      "type": "integer"
+    },
+    "flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "last_event": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "ts",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "round",
+              "step"
+            ]
+          },
+          "role": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "config_dir": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "invalid",
+                  "failed",
+                  "lost",
+                  "timeout",
+                  "policy",
+                  "provider-limit",
+                  "budget-hit",
+                  "no-sandbox",
+                  "tampered"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokens": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peak_bytes": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started": {
+            "type": "string"
+          },
+          "ended": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compacted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "role",
+          "model",
+          "session",
+          "config_dir",
+          "outcome",
+          "usd",
+          "tokens",
+          "peak_bytes",
+          "started",
+          "ended",
+          "compacted"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "dossier_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "issue",
+              "task"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "project",
+              "orkestra"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "verifying",
+              "confirmed",
+              "held",
+              "confirmed-pending",
+              "rejected",
+              "duplicate",
+              "filed",
+              "over-budget",
+              "refused",
+              "approved"
+            ]
+          },
+          "verdict": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_n": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ts": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "title",
+          "body",
+          "evidence",
+          "state",
+          "verdict",
+          "ref",
+          "task_n",
+          "ts"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "config": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "level": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "value",
+          "level"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "id",
+    "job",
+    "n",
+    "phase",
+    "state",
+    "total_rounds",
+    "blocked_rounds",
+    "models",
+    "started",
+    "elapsed_s",
+    "usd",
+    "tokens",
+    "flags",
+    "last_event",
+    "units",
+    "dossier_path",
+    "claims",
+    "config"
+  ],
+  "additionalProperties": false
+}
