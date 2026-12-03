@@ -10,9 +10,10 @@ import sys
 import time
 import uuid
 
-from . import core
+from . import core, steps
 from .config import LOOP_KEYS
 from .core import Refused, Usage
+from .isolation import git_config_hash
 from .phase import loop_transition
 from .prompt import build_prompt, load_schema, validate_result
 
@@ -97,11 +98,11 @@ def loop_cfg(c, loop):
     return cfg
 
 
-def loop_tdd(cfg):
-    """loop.tdd as a bool. auto: on when loop.suite_junit_cmd is set (the start step's baseline run of T1 is
-    not built yet)."""
+def loop_tdd(cfg, baseline):
+    """loop.tdd as a bool. auto: on when the start step recorded a baseline, i.e. loop.suite_junit_cmd is set
+    and gave a JUnit report on the base (T1)."""
     v = cfg["loop.tdd"]
-    return cfg["loop.suite_junit_cmd"] not in ("", "unset") if v == "auto" else v == "on"
+    return baseline if v == "auto" else v == "on"
 
 
 def loop_state(c, loop, cfg):
@@ -110,7 +111,7 @@ def loop_state(c, loop, cfg):
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
     d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
     d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
-    d["tdd"] = loop_tdd(cfg)
+    d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
     return d
 
 
@@ -394,6 +395,9 @@ def loop_launch(c, loop, cfg, role, retry):
         f.write(prompt)
     with open(os.path.join(C, "settings.json"), "w") as f:
         json.dump(settings, f, indent=1)
+    if loop["attempt"]:  # S4: the hash the commit and collect steps compare against
+        with open(os.path.join(D, "githash"), "w") as f:
+            f.write(git_config_hash(steps.loop_common(c, loop)) + "\n")
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
             *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t, loop_round_command(argv))]
@@ -410,11 +414,24 @@ def loop_launch(c, loop, cfg, role, retry):
                      start_new_session=True)
 
 
-def loop_after(c, lid, u, outcome, result):
+def round_step(loop, u):
+    """The step a finished round of a loop with an attempt waits for before the loop moves on: commit after an
+    accepted green result (L8), collect after a read-only round that ends in ok or a retryable outcome (R7, S4)."""
+    if not loop["attempt"]:
+        return None
+    if u["role"] == "green" and u["outcome"] == "ok":
+        return "commit"
+    if u["role"] not in LOOP_WRITE_ROLES and u["outcome"] in ("ok", *LOOP_RETRY):
+        return "collect"
+    return None
+
+
+def loop_after(c, lid, u, outcome, result, step_done=False):
     """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
-    park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks."""
+    park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks. A round
+    with a round_step is held until that step passes (step_done)."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    if loop["state"] != "running":
+    if loop["state"] != "running" or (not step_done and round_step(loop, u)):
         return
     ref = f"L{lid}"
     if outcome == "provider-limit":
@@ -444,24 +461,34 @@ def loop_after(c, lid, u, outcome, result):
     loop_apply(c, loop, loop_transition(st, ev, cfg))
 
 
+def loop_unit_gone(u, prof):
+    """A unit without rc (design §4): None while it may still finish (younger than loop.launch_grace_s, or its
+    scope active), else (outcome, error): timeout when systemd says Result=timeout (then reset-failed), else lost."""
+    if loop_clock() - loop_epoch(u["started"]) < float(loop_live(prof, "loop.launch_grace_s")):
+        return None
+    active, timed_out = loop_scope(u["unit"])
+    if active:
+        return None
+    if timed_out:
+        for name in (f"{u['unit']}.scope", u["unit"]):
+            loop_systemctl("reset-failed", name)
+    return ("timeout" if timed_out else "lost"), "no rc and the scope is " + (
+        "failed with Result=timeout" if timed_out else "gone")
+
+
 def loop_collect(c, lid, prof):
-    """Reconcile and collect loop L<id>'s open rounds (design §15): D/rc present -> classify (§4), validate
-    (L4), advance; no rc, older than loop.launch_grace_s and the scope not active -> timeout when systemd says
-    Result=timeout (then reset-failed), else lost."""
-    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NULL ORDER BY seq",
-                       (lid,)).fetchall():
+    """Reconcile and collect loop L<id>'s open units (design §15): steps go to steps.step_collect_unit; a round
+    with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone."""
+    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NULL ORDER BY seq", (lid,)).fetchall():
+        if u["kind"] == "step":
+            steps.step_collect_unit(c, lid, u, prof)
+            continue
         D, rc, result, usd, tokens = u["dir"], loop_read(u["dir"], "rc"), None, 0.0, 0
         if not (rc or "").strip():  # no rc yet (or the wrapper is still writing it)
-            if loop_clock() - loop_epoch(u["started"]) < float(loop_live(prof, "loop.launch_grace_s")):
+            gone = loop_unit_gone(u, prof)
+            if gone is None:
                 continue
-            active, timed_out = loop_scope(u["unit"])
-            if active:
-                continue
-            if timed_out:
-                for name in (f"{u['unit']}.scope", u["unit"]):
-                    loop_systemctl("reset-failed", name)
-            outcome = "timeout" if timed_out else "lost"
-            err = "no rc and the scope is " + ("failed with Result=timeout" if timed_out else "gone")
+            outcome, err = gone
         else:
             code = int(rc) if rc.strip().lstrip("-").isdigit() else None
             outcome, r, err = classify_round(loop_read(D, "out.json"), loop_read(D, "err.log"), code)
@@ -487,14 +514,21 @@ def loop_collect(c, lid, prof):
 
 
 def loop_start_next(c, lid, prof):
-    """Start the next round of a running loop whose phase is a round and that has no open unit: a retry of the
-    last round when its outcome is retryable (new session, retry_of set), else a fresh round."""
+    """Start the next unit of a running loop that has no open unit: the step it needs (steps.step_due), else, in
+    a round phase, a retry of the last round when its outcome is retryable (new session, retry_of set), else a
+    fresh round."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    role = LOOP_PHASE_ROLE.get(loop["phase"])
-    if loop["state"] != "running" or role is None or c.execute(
+    if loop["state"] != "running" or c.execute(
             "SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (lid,)).fetchone():
         return
     cfg = loop_cfg(c, loop)
+    due = steps.step_due(c, loop)
+    if due:
+        steps.step_launch(c, loop, cfg, *due)
+        return
+    role = LOOP_PHASE_ROLE.get(loop["phase"])
+    if role is None:
+        return
     last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                      (lid,)).fetchone()
     retry = last if last and last["outcome"] in LOOP_RETRY and last["phase"] == loop["phase"] else None

@@ -54,6 +54,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I doe
 from orkloop import core, runner  # noqa: E402
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets  # noqa: E402
 from orkloop.core import Failed, Refused, Usage  # noqa: E402
+from orkloop.steps import STEP_KINDS, cmd_loop_step  # noqa: E402
 from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_transition  # noqa: E402
 from orkloop.prompt import (LOOP_NOTE_SECTIONS, build_prompt, load_schema, loop_brief_check, role_text,  # noqa: E402
                             schema_errors, validate_result)
@@ -1015,7 +1016,8 @@ def cmd_attempt_new(a):
         # record before acting
         c.execute("INSERT INTO attempts(id, job, n, a, role, wt, branch, state, created, updated, collapsed)"
                   " VALUES(?,?,?,?,?,?,?,'planned',?,?,?)",
-                  (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now(), "1" if a.collapse else "0"))
+                  (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now(),
+                   "loop" if a.collapse == "loop" else "1" if a.collapse else "0"))
         c.commit()
         base = fresh_base(job)
         parent_tree = json.dumps(parent_dirty(job["repo"]))
@@ -1026,6 +1028,9 @@ def cmd_attempt_new(a):
         c.execute("UPDATE tasks SET state='running' WHERE job=? AND n=?", (a.job, a.n))
         c.commit()
     print(json.dumps({"attempt": aid, "wt": wt, "branch": branch, "base": base}))
+
+
+core.bind_late(attempt_new=cmd_attempt_new)
 
 
 def cmd_attempt_set(a):
@@ -2264,6 +2269,10 @@ def main(argv=None):
     y.add_argument("job"); y.add_argument("n", type=int)
     y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
     y.add_argument("--json", action="store_true"); y.set_defaults(f=cmd_loop_config)
+    y = ls.add_parser("step", help="run one step unit of a loop (the runner launches it in orksteps.slice)")
+    y.add_argument("loop", help="L<id>"); y.add_argument("kind", choices=sorted(STEP_KINDS))
+    y.add_argument("--unit", type=int, required=True, help="the step's seq (its unit dir u<seq>)")
+    y.set_defaults(f=cmd_loop_step)
     y = ls.add_parser("start", help="start a loop on a task now; prints L<id> (exit 3 if the task has a live loop)")
     y.add_argument("job"); y.add_argument("n", type=int)
     y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
