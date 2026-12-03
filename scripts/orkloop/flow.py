@@ -372,11 +372,11 @@ def prompt_inputs(c, loop):
     last = c.execute("SELECT role, dir FROM loop_units WHERE loop=? AND role IN ('green', 'review') AND outcome='ok'"
                      " ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
     blockers = {f.get("id"): f for f in loop["open_blockers"] or ()}
-    if last and last["role"] == "green":
-        out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
-                           "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
-                          for d in _structured(last).get("disputes") or () if d["finding_id"] in blockers]
-    else:
+    disputes = (_structured(last).get("disputes") or ()) if last and last["role"] == "green" else ()
+    out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
+                       "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
+                      for d in disputes if d["finding_id"] in blockers]
+    if not out["dispute"]:  # judge at max_rounds (e.g. after a verify failure): rule on every open blocker
         out["dispute"] = [{"finding": render_findings([f]), "dispute": "none: blocked rounds reached loop.max_rounds",
                            "evidence": "(none)"} for f in blockers.values()]
     return out
