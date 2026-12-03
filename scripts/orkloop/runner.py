@@ -92,7 +92,8 @@ def loop_tick():
         prof = loop_profile(c)
         for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
                            " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():
-            loop_guard(c, r[0], loop_collect_paused if r[1] == "paused" else loop_collect, prof)
+            loop_guard(c, r[0], post.collect_recording(loop_collect_paused if r[1] == "paused" else loop_collect),
+                       prof)
         post_guard(c, post.post_collect, prof)
         post_guard(c, post.post_start, prof)
         cap = loop_live(prof, "loop.parallel")

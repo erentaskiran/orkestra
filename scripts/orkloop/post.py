@@ -27,7 +27,7 @@ from . import core, queue, steps, units
 from .admission import step_peak
 from .config import LOOP_KEYS
 from .core import Refused, Usage
-from .dossier import SECTIONS, render_dossier, update_memory_file, write_render
+from .dossier import SECTIONS, note_allowed, render_dossier, update_memory_file, write_render
 
 MAX_ATTEMPTS = 5  # design §2
 MEMORY_FILES = ("lessons", "reviewer")
@@ -62,6 +62,45 @@ def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, exte
                     (lid, section, author, text, replaces, unit, external, core.now())).lastrowid
     outbox_add(c, "render", lid, {"what": "dossier"})
     return eid
+
+
+def record_results(c, lid, rounds):
+    """Write what the rounds just collected as ok carry (design §9, M3, M7): their notes[] to the dossier (only
+    the sections note_allowed gives the role, as `<role>@<model>` entries of the unit), and a distill round's
+    lessons[] and reviewer_patterns[] as memory entries, proposed (memory.auto_accept=on: lessons accepted)."""
+    for u in rounds:
+        r = units.loop_json(units.loop_read(u["dir"], "out.json") or "") or {}
+        out = r.get("structured_output") if isinstance(r.get("structured_output"), dict) else {}
+        for n in out.get("notes") or ():
+            if isinstance(n, dict) and note_allowed(u["role"], n.get("section")) and str(n.get("text") or "").strip():
+                dossier_add(c, lid, n["section"], f"{u['role']}@{u['model']}", n["text"], unit=u["id"])
+        if u["role"] != "distill":
+            continue
+        loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        project = queue.project_name(c, loop["job"])[0]
+        auto = profile_cfg(c)["memory.auto_accept"] == "on"
+        n = 0
+        for file, key in (("lessons", "lessons"), ("reviewer", "reviewer_patterns")):
+            for text in out.get(key) or ():
+                state = "accepted" if auto and file == "lessons" else "proposed"
+                c.execute("INSERT INTO memory_entries(project, file, loop, text, state, ts) VALUES(?,?,?,?,?,?)",
+                          (project, file, lid, text, state, core.now()))
+                n += 1
+        if n:
+            core.event(c, loop["job"], f"L{lid}", "memory-proposed", f"u{u['seq']}: {n} entries for {project}")
+            outbox_add(c, "render", None, {"what": "memory", "project": project})
+
+
+def collect_recording(collect):
+    """collect(c, lid, prof) followed, in the same transaction, by record_results for the rounds it collected
+    as ok."""
+    def run(c, lid, prof):
+        open_ = [r["id"] for r in c.execute("SELECT id FROM loop_units WHERE loop=? AND kind='round'"
+                                            " AND outcome IS NULL", (lid,))]
+        collect(c, lid, prof)
+        record_results(c, lid, [u for u in (c.execute("SELECT * FROM loop_units WHERE id=?", (i,)).fetchone()
+                                            for i in open_) if u["outcome"] == "ok"])
+    return run
 
 
 # ---------- the runner side: start and collect post steps ----------
@@ -121,6 +160,10 @@ def row_failed(c, r, detail):
         return
     c.execute("UPDATE outbox SET state='failed' WHERE id=?", (r["id"],))
     if r["kind"] == "sync":
+        prev = c.execute("SELECT state FROM outbox WHERE kind='sync' AND id<? ORDER BY id DESC LIMIT 1",
+                         (r["id"],)).fetchone()
+        if prev is not None and prev["state"] == "failed":
+            return  # the same run of failures as the row before: notified once already
         reason = f"memory.sync_cmd failed {MAX_ATTEMPTS} times in a row: {core.tail(detail, 3)}"
     elif json.loads(r["payload"] or "{}").get("outbox_failed"):
         return  # an outbox-failed notice that failed itself: no notice about the notice
@@ -250,11 +293,13 @@ def render_memory(c, project, cfg):
     return paths["dir"]
 
 
-def sync_request(c):
-    """M9: one pending sync row; a write while one is pending (failed and backing off) makes it due now."""
+def sync_request(c, handed):
+    """M9: one pending sync row; a write while one is pending (failed and backing off) makes it due now, unless
+    it was handed to this step (it runs here anyway, and keeps the next try its claim set)."""
     r = c.execute("SELECT id FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id LIMIT 1").fetchone()
     if r:
-        c.execute("UPDATE outbox SET next_at=? WHERE id=?", (clock(), r["id"]))
+        if r["id"] not in handed:
+            c.execute("UPDATE outbox SET next_at=? WHERE id=?", (clock(), r["id"]))
     else:
         outbox_add(c, "sync", None, {})
 
@@ -280,6 +325,7 @@ def step_post(c, ctx):
             p = json.loads(r["payload"] or "{}")
             key = ("memory", p.get("project")) if p.get("what") == "memory" else ("dossier", r["loop"])
             targets.setdefault(key, []).append(r)
+    handed = {r["id"] for r in rows if r["kind"] == "sync"}
     done = []
     for (what, ref), rs in targets.items():
         try:
@@ -287,7 +333,7 @@ def step_post(c, ctx):
         except Exception as e:  # one target's failure is that target's rows' failure, never the others'
             _finish(c, u, rs, err=f"{type(e).__name__}: {e}")
             continue
-        _finish(c, u, rs, after=sync_request if sync_cmd else None)
+        _finish(c, u, rs, after=(lambda c: sync_request(c, handed)) if sync_cmd else None)
     notify_cmd = cfg["notify.cmd"].strip()
     for r in (r for r in rows if r["kind"] == "notify"):
         if notify_cmd in ("", "unset"):
@@ -298,7 +344,6 @@ def step_post(c, ctx):
         _finish(c, u, [r], err=None if rc == 0 else f"notify.cmd exit {rc}; {core.tail(out, 3)}")
         done.append(f"notify {r['id']}" + ("" if rc == 0 else f" exit {rc}"))
     with core.locked():  # the sync rows handed over, plus the one the renders above made due
-        handed = {r["id"] for r in rows if r["kind"] == "sync"}
         syncs = [r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
                  if r["id"] in handed or r["next_at"] <= clock()]
         claim(c, [r["id"] for r in syncs if r["id"] not in handed])

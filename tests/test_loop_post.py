@@ -174,14 +174,35 @@ class Sync(Post):
     def test_five_failures_in_a_row_notify_once(self):  # V-M9
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("sync.rc", "1")
-        for i in range(6):
+        for i in range(10):
             self.ork("loop", "say", "L1", f"note {i}")
             self.posts()
-        self.assertEqual(self.lines("sync.log").count("start"), 6)
-        self.assertEqual(len(self.events("sync-failed")), 6)
+        self.assertEqual(self.lines("sync.log").count("start"), 10)
+        self.assertEqual(len(self.events("sync-failed")), 10)
         [reason] = self.lines("notify.log")
         self.assertTrue(reason.startswith("memory.sync_cmd failed 5 times in a row"), reason)
-        self.assertEqual([r[3:5] for r in self.outbox() if r[1] == "sync"], [("failed", 5), ("pending", 1)])
+        self.assertEqual([r[3:5] for r in self.outbox() if r[1] == "sync"], [("failed", 5), ("failed", 5)])
+        self.flag("sync.rc", "0")  # a success ends the run of failures: the next five notify again
+        self.ork("loop", "say", "L1", "ok")
+        self.posts()
+        self.flag("sync.rc", "1")
+        for i in range(5):
+            self.ork("loop", "say", "L1", f"again {i}")
+            self.posts()
+        self.assertEqual(len(self.lines("notify.log")), 2)
+
+    def test_backoff_kept_when_a_write_meets_a_due_retry(self):  # design §2 backoff, M9
+        self.flag("sync.rc", "1")
+        self.ork("loop", "say", "L1", "a")
+        self.posts()
+        self.advance(60)  # the sync retry is due, and a write comes with it
+        self.ork("loop", "say", "L1", "b")
+        self.posts()
+        self.assertEqual(self.lines("sync.log").count("start"), 2)
+        [(state, attempts, next_at)] = self.sql("SELECT state, attempts, next_at FROM outbox WHERE kind='sync'")
+        self.assertEqual((state, attempts, next_at), ("pending", 2, self.ts(1_000_060 + 120)))
+        self.tick()
+        self.assertEqual(self.open_posts(), [])
 
     def test_writes_during_a_slow_sync_make_one_more_run(self):  # V-M9
         self.flag("sync.hold", "")
@@ -248,6 +269,75 @@ class NotifyRetry(Post):
         rows = self.sql("SELECT id, state, attempts, payload FROM outbox ORDER BY id")
         self.assertEqual([r[1:3] for r in rows], [("failed", 5), ("pending", 1)])
         self.assertEqual(json.loads(rows[1][3])["outbox_failed"], 1)
+
+
+class Results(Post):
+    def test_green_notes_to_the_dossier(self):  # V-M3 (allowed sections; disallowed ones fail validation)
+        self.start()
+        self.sql("UPDATE loops SET phase='green' WHERE id=1")
+        self.scenario("green", [{"out": result(dict(GREEN, notes=[{"section": "Ruled out", "text": "tried a cache"},
+                                                                   {"section": "Open questions", "text": "v2?"}]))}])
+        self.tick()
+        self.round(1, 1)
+        [(uid, model)] = self.sql("SELECT id, model FROM loop_units WHERE loop=1 AND seq=1")
+        self.assertEqual(self.sql("SELECT section, author, text, unit, external FROM dossier ORDER BY id"),
+                         [("Ruled out", f"green@{model}", "tried a cache", uid, 0),
+                          ("Open questions", f"green@{model}", "v2?", uid, 0)])
+        self.ork("loop", "pause", "L1")
+        self.posts()
+        text = read_file(self.dossier())
+        self.assertIn(f"## Ruled out\n\n> [green@{model} u1]\n> tried a cache\n> (entry 1)\n", text)
+        self.assertIn(f"## Open questions\n\n> [green@{model} u1]\n> v2?\n> (entry 2)\n", text)
+
+    def test_distill_proposes_memory_entries(self):  # V-M7 parts
+        self.ork("config-set", "memory.auto_accept", "on")
+        self.start()
+        self.sql("UPDATE loops SET phase='distill' WHERE id=1")
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": ["pin the venv"],
+                                                  "reviewer_patterns": ["look for retries"]})}])
+        self.tick()
+        self.round(1, 1)
+        self.assertEqual(self.sql("SELECT project, file, loop, text, state FROM memory_entries ORDER BY id"),
+                         [("repo", "lessons", 1, "pin the venv", "accepted"),
+                          ("repo", "reviewer", 1, "look for retries", "proposed")])
+        self.assertEqual(len(self.events("memory-proposed")), 1)
+        self.posts()
+        self.assertEqual(read_file(os.path.join(self.mem, "lessons.md")),
+                         "## Proposed\n\n## Accepted\n\n- [L1] pin the venv\n")
+        self.assertEqual(read_file(os.path.join(self.mem, "reviewer.md")),
+                         "## Proposed\n\n- [L1] look for retries\n\n## Accepted\n")
+
+
+class Paths(Post):
+    def files(self, root):
+        return sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs)
+
+    def run_paths(self):
+        self.paused()
+        self.ork("loop", "say", "L1", "x")
+        self.sql("INSERT INTO memory_entries(project, file, loop, text, state, ts) VALUES('repo','lessons',1,'l',"
+                 "'proposed','x')")
+        self.ork("memory", "accept", "1")
+        self.posts()
+
+    def test_mapped_project(self):  # V-M1
+        mapped = os.path.join(self.d, "vault", "proj")
+        os.makedirs(mapped)
+        with open(os.path.join(mapped, "Kurallar.md"), "w") as f:
+            f.write("rules\n")
+        self.ork("config-set", "memory.project.repo", mapped)
+        self.run_paths()
+        self.assertEqual(self.files(mapped), ["Kurallar.md", "ork/.lock", "ork/lessons.md", "ork/reviewer.md",
+                                              "ork/tasks/j T1 t.md"])
+        self.assertEqual(read_file(os.path.join(mapped, "Kurallar.md")), "rules\n")
+        self.assertFalse(os.path.exists(self.mem))
+
+    def test_root_without_mapping(self):  # V-M1
+        root = os.path.join(self.d, "vault")
+        self.ork("config-set", "memory.root", root)
+        self.run_paths()
+        self.assertEqual(self.files(root), [f"ork-unmapped/repo/ork/{p}" for p in
+                                            (".lock", "lessons.md", "reviewer.md", "tasks/j T1 t.md")])
 
 
 class Memory(Post):
