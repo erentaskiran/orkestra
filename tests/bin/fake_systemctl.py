@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""A stand-in for `systemctl --user` in ork loop SIM tests. Every call is logged to
+$HOME/.fake/log/systemctl.jsonl. State: $HOME/.fake/units.json and $HOME/.fake/slices.json.
+
+  show [-p K]... [--value] <unit|slice>   K=V lines (or values); a missing unit is
+                                          ActiveState=inactive, LoadState=not-found
+  set-property <unit|slice> K=V...        updates slices.json, or a unit's props
+  stop <unit>...                          marks Result=signal, ActiveState=inactive, kills its pgid
+  reset-failed [unit]                     removes failed units"""
+import os, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakelib
+
+MISSING = {"ActiveState": "inactive", "LoadState": "not-found", "Result": "success"}
+
+
+def parse(a):
+    props, flags, words = [], set(), []
+    i = 0
+    while i < len(a):
+        x = a[i]
+        if x in ("-p", "--property"):
+            i += 1
+            props += a[i].split(",") if i < len(a) else []
+        elif x.startswith("--property="):
+            props += x.split("=", 1)[1].split(",")
+        elif x.startswith("-p") and not x.startswith("--"):
+            props += x[2:].split(",")
+        elif x.startswith("-"):
+            flags.add(x)
+        else:
+            words.append(x)
+        i += 1
+    return props, flags, words
+
+
+def show(name, props, value):
+    if name in fakelib.load("slices.json"):
+        d = dict(fakelib.load("slices.json")[name], LoadState="loaded")
+    else:
+        u = fakelib.load("units.json").get(name)
+        d = MISSING if u is None else dict(
+            {"ActiveState": u.get("ActiveState"), "Result": u.get("Result"), "LoadState": "loaded"},
+            **u.get("props", {}))
+    for k in props or list(d):
+        print(d.get(k, "") if value else f"{k}={d.get(k, '')}")
+    return 0
+
+
+def set_property(name, assigns):
+    kv = dict(x.split("=", 1) for x in assigns)
+    if name.endswith(".slice") or name in fakelib.load("slices.json"):
+        with fakelib.state("slices.json") as slices:
+            slices.setdefault(name, {}).update(kv)
+        return 0
+    with fakelib.state("units.json") as units:
+        if name not in units:
+            print(f"Failed to set unit properties on {name}: Unit {name} not found.", file=sys.stderr)
+            return 1
+        units[name].setdefault("props", {}).update(kv)
+    return 0
+
+
+def stop(names):
+    rc, kill = 0, []
+    with fakelib.state("units.json") as units:
+        for name in names:
+            u = units.get(name)
+            if u is None:
+                print(f"Failed to stop {name}: Unit {name} not loaded.", file=sys.stderr)
+                rc = 5
+            elif u.get("ActiveState") == "active":
+                u.update(ActiveState="inactive", Result="signal")
+                kill.append(u.get("pgid"))
+    for pgid in kill:
+        fakelib.kill_tree(pgid)
+        end = time.time() + 5
+        while fakelib.tree(pgid) and time.time() < end:
+            time.sleep(fakelib.POLL)
+    return rc
+
+
+def reset_failed(names):
+    with fakelib.state("units.json") as units:
+        for name in [n for n, u in units.items() if u.get("ActiveState") == "failed"]:
+            if not names or name in names:
+                del units[name]
+    return 0
+
+
+def main(a):
+    props, flags, words = parse(a)
+    fakelib.log("systemctl", command=words[:1], args=words[1:], props=props)
+    if not words:
+        return 1
+    cmd, rest = words[0], words[1:]
+    if cmd == "show":
+        return max([show(n, props, "--value" in flags) for n in rest] or [0])
+    if cmd == "set-property":
+        return set_property(rest[0], rest[1:])
+    if cmd == "stop":
+        return stop(rest)
+    if cmd == "reset-failed":
+        return reset_failed(rest)
+    print(f"fake systemctl: unsupported command {cmd}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
