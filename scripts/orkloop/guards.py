@@ -170,14 +170,11 @@ SECRET_PATTERNS = (
 
 
 def secret_hits(diff_text, extra_secrets):
-    """Scan the added lines of a unified diff for known secret values and token shapes; hits name no value (L8)."""
+    """Scan every `+` line of a unified diff (headers too) for known secret values and token shapes; hits name no value (L8)."""
     secrets = [s.strip() for s in extra_secrets if s and s.strip()]
     hits = []
-    prev = ""
     for k, line in enumerate(diff_text.splitlines(), 1):
-        header = line.startswith("+++ ") and prev.startswith("--- ")
-        prev = line
-        if header or not line.startswith("+"):
+        if not line.startswith("+"):
             continue
         body = line[1:]
         for idx, s in enumerate(secrets, 1):

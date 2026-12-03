@@ -185,9 +185,12 @@ class Secrets(unittest.TestCase):
         d = self.diff("clean = 1", removed="ghp_" + "B" * 36, context=self.TOKEN)
         self.assertEqual(guards.secret_hits(d, [self.TOKEN]), [])
 
-    def test_new_file_header_not_scanned_but_content_is(self):
-        d = ("--- /dev/null\n+++ b/ghp_" + "C" * 36 + ".txt\n@@ -0,0 +1 @@\n+++ ghp_" + "D" * 36 + "\n")
-        self.assertEqual(guards.secret_hits(d, []), ["github-token at diff line 4"])
+    def test_header_lookalike_cannot_hide_added_line(self):
+        """A removed `-- x` line followed by an added `++ <token>` line renders like a file header pair."""
+        d = "@@ -1 +1 @@\n--- x\n+++ ghp_" + "E" * 36 + "\n"
+        self.assertEqual(guards.secret_hits(d, []), ["github-token at diff line 3"])
+        d = "--- /dev/null\n+++ b/ghp_" + "C" * 36 + ".txt\n@@ -0,0 +1 @@\n+ok\n"
+        self.assertEqual(guards.secret_hits(d, []), ["github-token at diff line 2"])
 
     def test_empty_extra_secret_ignored(self):
         self.assertEqual(guards.secret_hits(self.diff("x = 1"), ["", "  ", None]), [])
