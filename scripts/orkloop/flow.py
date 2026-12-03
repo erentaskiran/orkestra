@@ -54,7 +54,8 @@ def _blockers(result):
 
 def _outbox(c, kind, lid, payload):
     c.execute("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts) VALUES(?,?,?,?,?,?,?)",
-              (kind, lid, json.dumps(payload), "pending", 0, core.now(), core.now()))
+              (kind, lid, json.dumps(payload), "pending", 0, units.loop_ts(units.loop_clock()), core.now()))  # next_at on
+    # the unit clock (UTC, ORK_CLOCK-aware), the one post.post_start compares against
 
 
 def dossier_add(c, lid, section, author, text, unit):
