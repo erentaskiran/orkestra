@@ -51,7 +51,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I doe
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The loop code lives in scripts/orkloop/; it reaches ork's helpers through orkloop.core (bound below).
 # Loop names are re-exported here, so ork.<name> keeps working for them.
-from orkloop import core, flow, runner  # noqa: E402
+from orkloop import core, flow, landing, runner  # noqa: E402
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets  # noqa: E402
 from orkloop.core import Failed, Refused, Usage  # noqa: E402
 from orkloop.steps import STEP_KINDS, cmd_loop_step  # noqa: E402
@@ -1204,8 +1204,11 @@ def cmd_review(a):
 # ---------- landing ----------
 
 def in_fresh_worktree(job, base, fn):
-    """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP."""
-    with tempfile.TemporaryDirectory(prefix="ork-tmp-") as d:
+    """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP. It lives under STATE/trial/
+    (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone."""
+    root = os.path.join(os.path.abspath(STATE), "trial")
+    os.makedirs(root, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"p{os.getpid()}-", dir=root) as d:
         wt = os.path.join(d, "wt")
         git(job["repo"], "worktree", "add", "-q", "--detach", wt, base)
         try:
@@ -1267,8 +1270,8 @@ def cmd_land(a):
             if a.squash:
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
             api = Gitea(job["repo"])  # reads the token file before anything is pushed
-        def checked_merge():
-            ok, info, blame = trial_merge(job, at["head"])
+        def checked_merge():  # a.trial: the loop land step's trial in the step sandbox (orkloop.landing)
+            ok, info, blame = (getattr(a, "trial", None) or trial_merge)(job, at["head"])
             if not ok:
                 if blame == "attempt":
                     move(c, get_attempt(c, a.id), "failed", info.splitlines()[0])
@@ -1305,6 +1308,7 @@ def cmd_land(a):
             if not m:
                 raise Failed("gh pr create gave no PR url:\n" + out)
             c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(m.group(1)), a.id))
+            c.commit()  # recorded even when the move below is refused: the next land reuses the PR
             at = get_attempt(c, a.id)
         move(c, at, "pr_open", f"pr #{at['pr']}")
         c.commit()
@@ -1338,6 +1342,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None):
         if status != 201 or not isinstance(pr, dict) or not pr.get("number"):
             raise Failed(f"Gitea gave no PR (HTTP {status}): {message(pr)}")
         c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(pr["number"]), at["id"]))
+        c.commit()  # recorded even when the move below is refused: the next land reuses the PR
         at = get_attempt(c, at["id"])
     move(c, at, "pr_open", f"pr #{at['pr']}")
     c.commit()
@@ -1443,6 +1448,10 @@ def settle_pr(c, job, at):
         move(c, at, "kept", f"pr #{at['pr']} closed without merge")
         return "kept"
     return at["state"]
+
+
+landing.bind(cmd_land=cmd_land, settle_pr=settle_pr, Gitea=Gitea, gitea_gates=gitea_gates, fresh_base=fresh_base,
+             setup_cmd=setup_cmd, move=move, gh=gh)
 
 
 # ---------- cleanup ----------

@@ -94,6 +94,7 @@ def step_due(c, loop):
     failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
     after it (a step that parked the loop is not re-run by a resume); start while the loop is in phase start;
     verify while it is in phase verify with an attempt."""
+    if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)  # noqa: E701
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
         return last["role"], last

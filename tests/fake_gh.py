@@ -2,8 +2,12 @@
 """A stand-in for gh, enough for ork's tests. PRs live in $FAKE_GH_STATE (json);
 merges really happen in the bare repo $FAKE_ORIGIN.
 FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
-`fake_gh.py complete <n>` finishes a queued auto-merge."""
-import json, os, subprocess, sys, tempfile
+`fake_gh.py complete <n>` finishes a queued auto-merge.
+Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
+`pr merge` fails with that text; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
+FAKE_GH_ON_CREATE: a shell command run by `pr create` before it answers. Like gh, `pr create` refuses a
+second open PR for the same head branch."""
+import json, os, subprocess, sys, tempfile, time
 
 STATE = os.environ["FAKE_GH_STATE"]
 ORIGIN = os.environ["FAKE_ORIGIN"]
@@ -53,6 +57,13 @@ def main(a):
         save(s)
         return 0
     if a[:2] == ["pr", "create"]:
+        dup = [n for n, pr in s["prs"].items() if pr["head"] == opt(a, "--head") and pr["state"] == "OPEN"]
+        if dup:
+            print(f"a pull request for branch \"{opt(a, '--head')}\" into branch \"{opt(a, '--base')}\" already "
+                  f"exists:\nhttps://github.com/o/r/pull/{dup[0]}", file=sys.stderr)
+            return 1
+        if os.environ.get("FAKE_GH_ON_CREATE"):
+            subprocess.run(os.environ["FAKE_GH_ON_CREATE"], shell=True, check=True)
         s["n"] += 1
         s["prs"][str(s["n"])] = {"base": opt(a, "--base"), "head": opt(a, "--head"), "state": "OPEN",
                                  "title": opt(a, "--title")}
@@ -65,7 +76,10 @@ def main(a):
             print("head does not match", file=sys.stderr)
             return 1
         squash = "--squash" in a
-        if os.environ.get("FAKE_GH_REQUIRE_CHECKS"):
+        if s.get("refuse"):
+            print(s["refuse"], file=sys.stderr)
+            return 1
+        if os.environ.get("FAKE_GH_REQUIRE_CHECKS") or s.get("require_checks"):
             if "--auto" not in a:
                 print("required status checks pending", file=sys.stderr)
                 return 1
@@ -74,6 +88,8 @@ def main(a):
             return 0
         do_merge(pr, squash)
         save(s)
+        if s.get("hang_after_merge"):
+            time.sleep(600)
         return 0
     if a[:2] == ["pr", "view"]:
         pr = s["prs"][a[2]]

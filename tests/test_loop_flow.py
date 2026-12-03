@@ -71,14 +71,16 @@ class HappyPath(Flow):
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass", finding("N1", blocks=False))])
         self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
         self.drive()
         self.assertEqual(self.roles(), ["start", "contract", "collect", "green", "commit", "verify", "review",
-                                        "collect", "proofs", "acceptance", "collect"])
+                                        "collect", "proofs", "acceptance", "collect", "land", "distill", "collect"])
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
-        self.assertEqual(self.loop_row()[:2], ("land", "running"))
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
         head = run("git", "-C", wt, "rev-parse", "HEAD")
         self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(head,)])
-        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("merged", head)])
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)  # landed: local merge
         self.assertEqual(self.sql("SELECT kind FROM events WHERE ref=? AND kind IN ('verified', 'approved') "
                                   "ORDER BY rowid", aid), [("verified",), ("approved",)])
         self.assertEqual(self.sql("SELECT role, round, head FROM dispatches ORDER BY id"),
@@ -88,7 +90,7 @@ class HappyPath(Flow):
         self.assertEqual(self.sql("SELECT kind, source, text FROM notes"),
                          [("followup", "L1", "text of N1 (L1 u7 review N1)")])
         sessions = {c["role"]: c["session"] for c in self.calls("claude")}
-        self.assertEqual(len(set(sessions.values())), 4)
+        self.assertEqual(len(set(sessions.values())), 5)
         # V-L5: the contract is in the dossier, with a render row, before green starts
         [(ctext, cunit)] = self.sql("SELECT text, unit FROM dossier WHERE section='Contract'")
         self.assertIn("K1 [cmd] x is set", ctext)
@@ -112,10 +114,12 @@ class HappyPath(Flow):
         self.started("loop.acceptance=off")
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
-        self.drive()
+        self.scenario("distill", [{"hang": True}])
+        self.drive(11)
         self.assertNotIn("acceptance", self.roles())
-        self.assertEqual(self.loop_row()[:2], ("land", "running"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
 
 
 class Verify(Flow):
