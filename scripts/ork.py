@@ -139,6 +139,7 @@ def db():
     os.makedirs(STATE, exist_ok=True)
     c = sqlite3.connect(os.path.join(STATE, "ork.db"), timeout=60)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, title TEXT, state TEXT, repo TEXT, base TEXT,
       landing TEXT, suite TEXT, done_cmd TEXT, done_cond TEXT, goal TEXT, cause TEXT, change TEXT,
@@ -164,9 +165,34 @@ def db():
       head TEXT, hash TEXT, path TEXT, ts TEXT);
     CREATE TABLE IF NOT EXISTS checks(job TEXT, n INTEGER, kind TEXT, key TEXT, ok INTEGER, detail TEXT,
       ts TEXT);
+    CREATE TABLE IF NOT EXISTS loops(id INTEGER PRIMARY KEY, job TEXT, n INTEGER, attempt TEXT, phase TEXT,
+      state TEXT, seq INTEGER, blocked_rounds INTEGER, total_rounds INTEGER, usd REAL, tokens INTEGER,
+      depth INTEGER, config TEXT, red_head TEXT, verified_head TEXT, open_blockers TEXT,
+      judged_at_max INTEGER DEFAULT 0, created TEXT, updated TEXT, park_reason TEXT, wait_since TEXT,
+      wait_kind TEXT, backoff_s INTEGER, merge_probe TEXT);
+    CREATE TABLE IF NOT EXISTS loop_units(id INTEGER PRIMARY KEY, loop INTEGER, seq INTEGER, kind TEXT,
+      role TEXT, phase TEXT, model TEXT, session TEXT, unit TEXT, dir TEXT, token TEXT, started TEXT,
+      ended TEXT, outcome TEXT, usd REAL, tokens INTEGER, peak_bytes INTEGER, compacted INTEGER DEFAULT 0,
+      retry_of INTEGER, error TEXT);
+    CREATE TABLE IF NOT EXISTS loop_commits(loop INTEGER, unit INTEGER, sha TEXT PRIMARY KEY, role TEXT);
+    CREATE TABLE IF NOT EXISTS dossier(id INTEGER PRIMARY KEY, loop INTEGER, section TEXT, author TEXT,
+      text TEXT, replaces INTEGER, unit INTEGER, external INTEGER DEFAULT 0, ts TEXT);
+    CREATE TABLE IF NOT EXISTS claims(id INTEGER PRIMARY KEY, loop INTEGER, kind TEXT, target TEXT,
+      title TEXT, body TEXT, evidence TEXT, state TEXT, verdict TEXT, ref TEXT, task_n INTEGER, ts TEXT);
+    CREATE TABLE IF NOT EXISTS memory_entries(id INTEGER PRIMARY KEY, project TEXT, file TEXT, loop INTEGER,
+      text TEXT, state TEXT, ts TEXT);
+    CREATE TABLE IF NOT EXISTS hidden(loop INTEGER, path TEXT, sha TEXT, test_ids TEXT,
+      PRIMARY KEY(loop, path));
+    CREATE TABLE IF NOT EXISTS baseline(loop INTEGER PRIMARY KEY, base TEXT, test_ids TEXT, failing TEXT,
+      count INTEGER);
+    CREATE TABLE IF NOT EXISTS loop_queue(job TEXT, n INTEGER, prio INTEGER, ts TEXT, PRIMARY KEY(job, n));
+    CREATE TABLE IF NOT EXISTS renders(path TEXT PRIMARY KEY, hash TEXT, ts TEXT);
+    CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, kind TEXT, loop INTEGER, payload TEXT,
+      state TEXT, attempts INTEGER DEFAULT 0, next_at TEXT, ts TEXT);
+    CREATE TABLE IF NOT EXISTS spend(day TEXT PRIMARY KEY, usd REAL, tokens INTEGER);
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
-                       ("attempts", "collapsed")):
+                       ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config")):
         if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     return c
@@ -559,6 +585,7 @@ def cmd_plan_new(a):
 
 
 def cmd_plan_set(a):
+    sets = loop_sets(getattr(a, "loop", None), "J")
     with locked():
         c = db()
         job = get_job(c, a.job)
@@ -583,6 +610,10 @@ def cmd_plan_set(a):
             fields["landing"] = detect_landing(repo) if a.landing in (None, "auto") else a.landing
         elif a.base:
             fields["base"] = a.base
+        if sets:
+            cur = json.loads(job["loop_config"] or "{}")
+            cur.update(sets)
+            fields["loop_config"] = json.dumps(cur, sort_keys=True)
         if a.landing and a.landing != "auto" and not a.repo:
             fields["landing"] = a.landing
         where = fields.get("repo") or job["repo"]
@@ -831,8 +862,11 @@ def cmd_task_add(a):
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
         text = open(a.brief).read() if a.brief else None
         path = brief_file(a.job, a.n, text) if text is not None else None
-        c.execute("INSERT OR REPLACE INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, path, "queued", uses, text))
+        old = c.execute("SELECT loop_config FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
+        c.execute("INSERT OR REPLACE INTO tasks(job, n, title, role, model, after, accept, brief, state, uses,"
+                  " brief_text, loop_config) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, path, "queued", uses, text,
+                   old["loop_config"] if old else None))
         event(c, a.job, f"T{a.n}", "task", a.title)
         c.commit()
     print(f"{a.job} T{a.n} queued" + (f" | brief {path}" if text is not None else "")
@@ -852,7 +886,7 @@ def ready_tasks(c, job):
     if jobs_waited_on(c, job):
         return out
     for t in c.execute("SELECT * FROM tasks WHERE job=? ORDER BY n", (job,)):
-        if task_merged(c, job, t["n"]) or t["state"] in ("cancelled", "parked"):
+        if task_merged(c, job, t["n"]) or t["state"] in ("cancelled", "parked", "proposed"):
             continue
         busy = c.execute("SELECT 1 FROM attempts WHERE job=? AND n=? AND role='implement' AND state IN"
                          f" ({','.join('?' * len(OPEN_STATES))})", (job, t["n"], *OPEN_STATES)).fetchone()
@@ -865,16 +899,30 @@ def ready_tasks(c, job):
 
 
 def cmd_task_set(a):
+    sets = loop_sets(getattr(a, "loop", None), "T")
+    if a.state is None and not sets:
+        raise Usage("task-set needs a state, or --loop k=v")
     with locked():
         c = db()
-        if not c.execute("SELECT 1 FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone():
+        t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
+        if not t:
             raise Usage(f"no task T{a.n} in {a.job}")
         if task_merged(c, a.job, a.n):
             raise Refused(f"T{a.n} is merged")
-        c.execute("UPDATE tasks SET state=? WHERE job=? AND n=?", (a.state, a.job, a.n))
-        event(c, a.job, f"T{a.n}", f"task-{a.state}", a.note or "")
+        if a.state:
+            c.execute("UPDATE tasks SET state=? WHERE job=? AND n=?", (a.state, a.job, a.n))
+            event(c, a.job, f"T{a.n}", f"task-{a.state}", a.note or "")
+        if sets:
+            cur = json.loads(t["loop_config"] or "{}")
+            cur.update(sets)
+            c.execute("UPDATE tasks SET loop_config=? WHERE job=? AND n=?",
+                      (json.dumps(cur, sort_keys=True), a.job, a.n))
+            event(c, a.job, f"T{a.n}", "task-loop", ", ".join(f"{k}={v}" for k, v in sets.items()))
         c.commit()
-    print(f"{a.job} T{a.n} {a.state}")
+    if a.state:
+        print(f"{a.job} T{a.n} {a.state}")
+    for k, v in sets.items():
+        print(f"{a.job} T{a.n} {k} = {v}")
 
 
 def cmd_attempt_show(a):
@@ -1649,8 +1697,8 @@ CONFIG_KEYS = {
 
 
 def cmd_config_set(a):
-    if a.key not in CONFIG_KEYS:
-        raise Usage(f"unknown key {a.key}; known: {', '.join(CONFIG_KEYS)}")
+    if a.key not in CONFIG_KEYS and loop_key(a.key) is None:
+        raise Usage(f"unknown key {a.key}; known: {', '.join([*CONFIG_KEYS, *LOOP_KEYS])}")
     with locked():
         c = db()
         c.execute("INSERT OR REPLACE INTO config VALUES(?,?,?)", (a.key, a.value, now()))
@@ -1667,6 +1715,304 @@ def cmd_config_show(a):
         return
     for k, why in CONFIG_KEYS.items():
         print(f"{k} = {rows.get(k, '(default)')}    # {why}")
+
+
+# ---------- ork loop: configuration (design §13) ----------
+
+LOOP_ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill")
+# A role's model and effort, unset at every level, take the effective value of this key family.
+LOOP_ROLE_PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
+                    "claim_verify": "reviewer"}
+PROTECTED_GLOBS = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.py, pyproject.toml, "
+                   "requirements*.txt, *.lock, uv.lock, poetry.lock, package.json, package-lock.json, "
+                   "pnpm-lock.yaml, jest.config.*, vitest.config.*, Makefile, Cargo.toml, Cargo.lock, build.rs, "
+                   ".cargo/**, **/sitecustomize.py, **/usercustomize.py, **/*.pth, **/pytest.py, **/_pytest/**, "
+                   "**/unittest/**, CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/**, .mcp.json, .github/**, "
+                   ".gitea/**")
+
+
+def _loop_keys():
+    """key -> (default, levels, live, help). Levels: P profile (config-set), J job (plan-set --loop),
+    T task (task-set --loop), S start (--set). Every value is a string; users coerce at use."""
+    k = {
+        "loop.parallel": ("none", "P", True, "max loop units at once, or none (admission still applies)"),
+        "loop.tick_s": ("10", "P", True, "seconds between runner ticks"),
+        "loop.launch_grace_s": ("15", "P", True, "seconds before a unit without rc and scope counts as lost"),
+        "loop.auth_token_file": ("unset", "P", False, "agent token file under ~/.config/ (required)"),
+        "loop.implementer.model": ("sonnet", "PJTS", False, "model for green"),
+        "loop.implementer.effort": ("high", "PJTS", False, "effort for green"),
+        "loop.reviewer.model": ("opus", "PJTS", False, "model for contract, red, review, claim_verify"),
+        "loop.reviewer.effort": ("high", "PJTS", False, "effort for contract, red, review, claim_verify"),
+    }
+    for role in LOOP_ROLES:
+        parent = LOOP_ROLE_PARENT.get(role)
+        for f in ("model", "effort"):
+            default = k[f"loop.{parent}.{f}"][0] if parent else ("opus" if f == "model" else "high")
+            why = f"unset: loop.{parent}.{f}" if parent else f"default {default}"
+            k[f"loop.{role}.{f}"] = (default, "PJTS", False, f"{f} for {role} rounds ({why})")
+    for role in LOOP_ROLES:
+        k[f"loop.{role}.cmd"] = ("claude", "PJ", False, f"agent CLI for {role} rounds; ork adds the design §4 argv")
+    k.update({
+        "loop.escalate_after": ("2", "PJTS", False, "blocked rounds before green uses escalate_model"),
+        "loop.escalate_model": ("opus", "PJTS", False, "green model once escalate_after is reached"),
+        "loop.max_rounds": ("3", "PJTS", False, "blocked rounds before judge or park"),
+        "loop.max_total_rounds": ("12", "PJTS", False, "agent rounds before the loop parks"),
+        "loop.round_timeout_min": ("45", "PJTS", False, "minutes per agent round"),
+        "loop.step_timeout_min": ("30", "PJTS", False, "minutes per step"),
+        "loop.provider_wait_max_h": ("6", "PJT", False, "hours of provider limits before parking"),
+        "loop.merge_wait_max_h": ("24", "PJT", False, "hours waiting on a merge before parking"),
+        "loop.timeout_bin": ("/usr/bin/timeout", "P", False, "absolute path of timeout(1)"),
+        "loop.tdd": ("auto", "PJTS", False, "auto | on | off: red before green"),
+        "loop.suite_junit_cmd": ("unset", "PJ", False, "suite command writing JUnit to {junit}"),
+        "loop.canary_template": ("pytest", "PJ", False, "canary test template"),
+        "loop.setup_keep": (".venv/, node_modules/, target/", "PJ", False, "kept by the cleanup after red"),
+        "loop.hidden_ratio": ("0.3", "PJTS", False, "minimum share of hidden tests"),
+        "loop.property_tests": ("auto", "PJTS", False, "auto | on | off"),
+        "loop.property_lib": ("hypothesis", "PJTS", False, "property-testing library"),
+        "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False,
+                            "paths that are tests"),
+        "loop.protected_globs": (PROTECTED_GLOBS, "PJT", False, "paths green may not change"),
+        "loop.step_ro_paths": ("~/.local/bin, ~/.local/share/uv, ~/.cargo, ~/.rustup, ~/.nvm, ~/.pyenv", "P",
+                               False, "read-only paths in the step sandbox"),
+        "loop.step_path": ("~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False, "PATH of rounds and steps"),
+        "loop.mutation.cmd": ("unset", "PJT", False, "mutation testing command"),
+        "loop.mutation.min_score": ("0.6", "PJT", False, "minimum mutation score"),
+        "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
+        "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
+        "loop.claim_budget": ("5", "PJ", False, "claims per loop"),
+        "loop.claim_depth": ("2", "PJ", False, "max depth of loops started from claims"),
+        "loop.auto_approve": ("none", "P", True, "claim auto-approval rule"),
+        "loop.max_auto_tasks_per_day": ("5", "P", True, "auto-approved tasks per day"),
+        "loop.self_repo": ("unset", "P", False, "orkestra's own repo"),
+        "loop.self_job": ("unset", "P", False, "job that takes claims against orkestra"),
+        "memory.root": ("unset", "P", False, "memory store root"),
+        "memory.project.<repo>": ("unset", "P", False, "memory project of a repo (key pattern)"),
+        "memory.max_lines": ("200", "P", False, "max lines per memory file"),
+        "memory.sync_cmd": ("unset", "P", False, "command run after a memory write"),
+        "memory.auto_accept": ("off", "P", False, "on | off: accept distilled lessons without review"),
+        "budget.daily_usd": ("unset", "P", True, "daily USD limit"),
+        "budget.daily_tokens": ("unset", "P", True, "daily token limit"),
+        "budget.loop_usd": ("20", "PJTS", False, "USD per loop before it parks (unset: no cap)"),
+        "budget.round_usd": ("5", "PJTS", False, "USD per round (--max-budget-usd)"),
+        "admission.min_mem_gb": ("6", "P", True, "min MemAvailable to start a unit"),
+        "admission.max_psi": ("10", "P", True, "max memory pressure to start a unit"),
+        "admission.settle_s": ("30", "P", True, "seconds a new unit settles before the next start"),
+        "admission.reserve_gb": ("1.5", "P", True, "reserve for a unit without a recorded peak"),
+        "admission.max_starts_per_tick": ("1", "P", True, "unit starts per tick"),
+        "admission.min_disk_gb": ("20", "P", True, "min free disk to start a unit"),
+        "admission.slice": ("ork.slice", "P", True, "systemd slice of rounds and step commands"),
+        "admission.slice_max": ("60%", "P", True, "slice MemoryMax, share of MemTotal"),
+        "notify.cmd": ("unset", "P", True, "notification command"),
+        "notify.wait_hours": ("2", "P", True, "hours of waiting before one notification"),
+    })
+    return k
+
+
+LOOP_KEYS = _loop_keys()
+
+
+def loop_key(key):
+    """The LOOP_KEYS row of a key (memory.project.<repo> matches its pattern), or None."""
+    if "<" in key:
+        return None
+    if key.startswith("memory.project.") and len(key) > len("memory.project."):
+        return LOOP_KEYS["memory.project.<repo>"]
+    return LOOP_KEYS.get(key)
+
+
+def loop_sets(pairs, level):
+    """Parse repeated k=v (--loop, --set) for one level: unknown key -> Usage (exit 2), a key §13 does
+    not allow at this level -> Refused (exit 3). Nothing is written before every pair passes."""
+    out = {}
+    for pair in pairs or ():
+        key, eq, value = pair.partition("=")
+        if not eq:
+            raise Usage(f"expected key=value, got {pair!r}")
+        row = loop_key(key)
+        if row is None:
+            raise Usage(f"unknown key {key}; known: {', '.join(LOOP_KEYS)}")
+        if level not in row[1]:
+            raise Refused(f"{key} cannot be set at level {level}; its levels are {row[1]}")
+        out[key] = value
+    return out
+
+
+def loop_config(c, job, n, start=None):
+    """Effective loop configuration: key -> (value, level), later level winning (P < J < T < S).
+    start holds the S values, already checked by loop_sets. A role's model or effort set at no level
+    takes its parent's (value, level), see LOOP_ROLE_PARENT."""
+    prof = {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM config")}
+    j = c.execute("SELECT loop_config FROM jobs WHERE id=?", (job,)).fetchone()
+    t = c.execute("SELECT loop_config FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    layers = (("P", prof), ("J", json.loads((j and j["loop_config"]) or "{}")),
+              ("T", json.loads((t and t["loop_config"]) or "{}")), ("S", start or {}))
+    keys = [k for k in LOOP_KEYS if "<" not in k]
+    keys += sorted(k for k in prof if k.startswith("memory.project.") and loop_key(k))
+    out = {}
+    for key in keys:
+        out[key] = (loop_key(key)[0], "default")
+        for level, layer in layers:
+            if key in layer:
+                out[key] = (layer[key], level)
+    for role, parent in LOOP_ROLE_PARENT.items():
+        for f in ("model", "effort"):
+            if out[f"loop.{role}.{f}"][1] == "default":
+                out[f"loop.{role}.{f}"] = out[f"loop.{parent}.{f}"]
+    return out
+
+
+def cmd_loop_config(a):
+    start = loop_sets(a.set, "S")
+    c = db()
+    get_job(c, a.job)
+    if not c.execute("SELECT 1 FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone():
+        raise Usage(f"no task T{a.n} in {a.job}")
+    cfg = loop_config(c, a.job, a.n, start)
+    if a.json:
+        print(json.dumps({k: {"value": v, "level": lv} for k, (v, lv) in cfg.items()}, indent=1))
+        return
+    for k, (v, lv) in cfg.items():
+        print(f"{k} = {v}  ({lv})")
+
+
+# ---------- ork loop: phase machine (design §3) ----------
+
+LOOP_PHASES = ("start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
+               "distill", "done")
+# Events (the outcome a unit or step reports; the caller records open_blockers and resolves
+# loop.tdd=auto into loop["tdd"] before calling):
+#   started            start step done (attempt-new + baseline)
+#   start-refused      attempt-new refused (design §14)
+#   contract-done      contract result accepted
+#   question           contract or green returned status question
+#   red-done           red round and its commit/redcheck steps passed
+#   green-done         green result without disputes
+#   green-disputes     green result disputing open blockers (E2)
+#   green-blocked      green returned status blocked (Q9)
+#   verify-pass / verify-fail
+#   review-pass        clears open_blockers
+#   review-block
+#   acceptance-met / acceptance-not-met / acceptance-cannot-tell
+#   judged             judge rulings applied; open_blockers holds the upheld findings
+#   merged             land: PR merged or local merge done
+#   merge-pending      land: PR open or CI pending -> state waiting:merge
+#   land-conflict / land-suite-red / land-ci-failed / merge-wait-max / land-refused
+#                      land failures that park (land-refused: 5 identical unclassified refusals)
+#   distilled          distill round done
+#   resume, resume:<phase>   ork loop resume [--phase p] on a parked loop
+#   any of LOOP_PARK_ANYWHERE   park from every phase but done
+# Targets: a phase; "B" (blocked round, BLOCKED_EDGES); "park:<reason>"; "wait:merge".
+# Guards (LOOP_GUARDS) are tried in order; None always holds.
+PHASE_EDGES = {
+    ("start", "started"): ((None, "contract"),),
+    ("start", "start-refused"): ((None, "park:start-refused"),),
+    ("contract", "contract-done"): (("tdd", "red"), (None, "green")),
+    ("contract", "question"): ((None, "park:question"),),
+    ("red", "red-done"): ((None, "green"),),
+    ("green", "green-done"): ((None, "verify"),),
+    ("green", "green-disputes"): ((None, "judge"),),
+    ("green", "green-blocked"): ((None, "B"),),
+    ("green", "question"): ((None, "park:question"),),
+    ("verify", "verify-pass"): ((None, "review"),),
+    ("verify", "verify-fail"): ((None, "B"),),
+    ("review", "review-pass"): (("acceptance", "acceptance"), (None, "land")),
+    ("review", "review-block"): ((None, "B"),),
+    ("acceptance", "acceptance-met"): ((None, "land"),),
+    ("acceptance", "acceptance-not-met"): ((None, "B"),),
+    ("acceptance", "acceptance-cannot-tell"): ((None, "park:cannot-tell"),),
+    ("judge", "judged"): (("no-blockers", "verify"), ("below-max", "green"), (None, "park:max-rounds")),
+    ("land", "merged"): ((None, "distill"),),
+    ("land", "merge-pending"): ((None, "wait:merge"),),
+    ("land", "land-conflict"): ((None, "park:conflict"),),
+    ("land", "land-suite-red"): ((None, "park:red-suite"),),
+    ("land", "land-ci-failed"): ((None, "park:failed-ci"),),
+    ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
+    ("land", "land-refused"): ((None, "park:refused-5-times"),),
+    ("distill", "distilled"): ((None, "done"),),
+}
+# B: blocked_rounds += 1, then the first guard that holds (on the incremented counter).
+BLOCKED_EDGES = (("below-max", "green"), ("judge-due", "judge"), (None, "park:max-rounds"))
+# event (also the park_reason) -> the design §3 "anywhere" condition it reports
+LOOP_PARK_ANYWHERE = {
+    "max-total-rounds": "total_rounds >= max_total_rounds", "loop-usd": "usd >= budget.loop_usd",
+    "invalid-twice": "invalid twice", "lost-twice": "lost twice", "timeout-twice": "timeout twice",
+    "budget-hit-twice": "budget-hit twice", "policy": "policy", "no-sandbox": "no-sandbox",
+    "git-tamper": "git-tamper", "secret-in-diff": "secret-in-diff", "readonly-violation": "readonly-violation",
+    "provider-wait-max": "provider wait > provider_wait_max_h",
+}
+
+
+def _loop_tdd(loop, cfg):
+    v = cfg.get("loop.tdd", LOOP_KEYS["loop.tdd"][0])
+    if v == "auto":
+        if "tdd" not in loop:
+            raise Usage("loop.tdd is auto and the start step has not resolved it (loop['tdd'])")
+        return bool(loop["tdd"])
+    return v == "on"
+
+
+def _loop_max(cfg):
+    return int(cfg.get("loop.max_rounds", LOOP_KEYS["loop.max_rounds"][0]))
+
+
+LOOP_GUARDS = {
+    None: lambda loop, cfg: True,
+    "tdd": _loop_tdd,
+    "acceptance": lambda loop, cfg: cfg.get("loop.acceptance", LOOP_KEYS["loop.acceptance"][0]) == "on",
+    "no-blockers": lambda loop, cfg: not loop.get("open_blockers"),
+    "below-max": lambda loop, cfg: loop.get("blocked_rounds", 0) < _loop_max(cfg),
+    "judge-due": lambda loop, cfg: bool(loop.get("open_blockers")) and not loop.get("judged_at_max"),
+}
+
+
+def _loop_pick(edges, loop, cfg):
+    return next(target for guard, target in edges if LOOP_GUARDS[guard](loop, cfg))
+
+
+def loop_transition(loop, event, cfg):
+    """Pure: the loop dict after event (a new dict; loop is not changed), or Refused (exit 3) for an
+    edge design §3 does not draw. loop: phase, state, blocked_rounds, judged_at_max, open_blockers
+    (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto).
+    cfg: key -> value (LOOP_KEYS defaults for missing keys)."""
+    phase, state = loop.get("phase"), loop.get("state")
+    if phase == "done" or state in ("done", "cancelled"):
+        raise Refused(f"loop is {state or phase}: no transition")
+    new = dict(loop)
+    new["reached"] = list(loop.get("reached") or [phase])
+    if state == "parked":
+        if event == "resume":
+            target = phase
+        elif event.startswith("resume:"):
+            target = event.split(":", 1)[1]
+            if target not in LOOP_PHASES or target == "done" or target not in new["reached"] + [phase]:
+                raise Refused(f"resume --phase {target}: not a phase this loop has reached")
+        else:
+            raise Refused(f"loop is parked in {phase}; only ork loop resume moves it")
+        new.update(phase=target, state="running", park_reason=None)
+        return new
+    if event in LOOP_PARK_ANYWHERE:
+        target = "park:" + event
+    elif (phase, event) in PHASE_EDGES:
+        if event == "review-pass":
+            new["open_blockers"] = []
+        if event == "judged" and loop.get("blocked_rounds", 0) >= _loop_max(cfg):
+            new["judged_at_max"] = 1
+        target = _loop_pick(PHASE_EDGES[(phase, event)], new, cfg)
+        if target == "B":
+            new["blocked_rounds"] = loop.get("blocked_rounds", 0) + 1
+            target = _loop_pick(BLOCKED_EDGES, new, cfg)
+    else:
+        raise Refused(f"no edge from {phase} on {event} (design §3)")
+    if target.startswith("park:"):
+        new.update(state="parked", park_reason=target[5:])
+    elif target == "wait:merge":
+        new["state"] = "waiting:merge"
+    else:
+        new["phase"] = target
+        new["state"] = "done" if target == "done" else ("paused" if state == "paused" else "running")
+        if target not in new["reached"]:
+            new["reached"].append(target)
+    return new
 
 
 def cmd_log(a):
@@ -1947,6 +2293,8 @@ def cmd_dispatch(a):
         at = get_attempt(c, a.id)
         job = get_job(c, at["job"])
         t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
+        if t["state"] == "proposed":
+            raise Refused(f"T{at['n']} is proposed; a proposed task is not dispatched until it is approved")
         text = t["brief_text"]
         if not text:
             raise Refused(f"T{at['n']} has no stored brief (ork task-add --brief)")
@@ -2135,6 +2483,7 @@ def main(argv=None):
         x.add_argument(f"--{k}")
     x.add_argument("--program", help="put the job in a program (its P<n> decisions bind this job)")
     x.add_argument("--after-jobs", help="jobs that must be closed before this job's tasks start, comma separated")
+    x.add_argument("--loop", action="append", metavar="K=V", help="job-level loop config (repeatable)")
     x.add_argument("--landing", choices=["auto", "pr", "gitea", "local"]); x.set_defaults(f=cmd_plan_set)
 
     x = s.add_parser("git-credential", help="git credential helper for the Gitea host (get only)")
@@ -2193,10 +2542,19 @@ def main(argv=None):
     x.add_argument("--uses", default="", help="decisions the brief carries, e.g. D1,D3")
     x.set_defaults(f=cmd_task_add)
 
-    x = s.add_parser("task-set", help="cancel (drop), park or re-queue a task")
+    x = s.add_parser("task-set", help="cancel (drop), park or re-queue a task; --loop sets its loop config")
     x.add_argument("job"); x.add_argument("n", type=int)
-    x.add_argument("state", choices=["cancelled", "parked", "queued"]); x.add_argument("--note")
+    x.add_argument("state", nargs="?", choices=["cancelled", "parked", "queued"],
+                   help="required unless --loop is given"); x.add_argument("--note")
+    x.add_argument("--loop", action="append", metavar="K=V", help="task-level loop config (repeatable)")
     x.set_defaults(f=cmd_task_set)
+
+    x = s.add_parser("loop", help="ork loop commands")
+    ls = x.add_subparsers(dest="loop_cmd", required=True)
+    y = ls.add_parser("config", help="every loop config key with its effective value and level")
+    y.add_argument("job"); y.add_argument("n", type=int)
+    y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
+    y.add_argument("--json", action="store_true"); y.set_defaults(f=cmd_loop_config)
 
     x = s.add_parser("attempt-show", help="every field of an attempt (base, head, wt, pr ...)")
     x.add_argument("id"); x.add_argument("--brief", action="store_true", help="print the stored brief")
