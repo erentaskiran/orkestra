@@ -1634,6 +1634,13 @@ class RunnerRecovery(Rounds):
         self.addCleanup(patch.stop)
         return load_ork()
 
+    def patch_start_next(self, ork, fn):
+        """loop_tick lives in orkloop.runner, cached across load_ork() calls: patch it there, undo on cleanup."""
+        from unittest import mock
+        patch = mock.patch.object(ork.runner, "loop_start_next", fn)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_database_locked_is_retried_next_tick(self):  # V-Q8
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         self.ork("task-add", "j", "3", "--title", "t3", "--accept", "true")
@@ -1647,7 +1654,7 @@ class RunnerRecovery(Rounds):
                 failed.append(lid)
                 raise ork.sqlite3.OperationalError("database is locked")
             return real(c, lid, prof)
-        ork.loop_start_next = flaky
+        self.patch_start_next(ork, flaky)
         ork.loop_tick()
         self.until(lambda: len(self.calls("systemd_run")) == 2, "L1 and L2 launched")
         ork.loop_tick()
@@ -1663,7 +1670,7 @@ class RunnerRecovery(Rounds):
 
         def locked_db(c, lid, prof):
             raise ork.sqlite3.OperationalError("database is locked")
-        ork.loop_start_next = locked_db
+        self.patch_start_next(ork, locked_db)
         for _ in range(3):
             ork.loop_tick()
             self.assertEqual(self.loop_row()[:2], ("contract", "running"))

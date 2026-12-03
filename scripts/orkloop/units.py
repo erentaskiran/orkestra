@@ -1,0 +1,501 @@
+"""ork loop: rounds (design §4): the round wrapper, launch, collect, classify and advance."""
+import calendar
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+
+from . import core
+from .config import LOOP_KEYS
+from .core import Refused, Usage
+from .phase import loop_transition
+from .prompt import build_prompt, load_schema, validate_result
+
+# phases whose unit is an agent round, and its role; start, verify and land are steps
+LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
+                   "acceptance": "acceptance", "distill": "distill"}
+LOOP_WRITE_ROLES = ("red", "green")  # --permission-mode acceptEdits; every other role is read-only (dontAsk)
+LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")  # retried once (L4, B1, §4, Q3, Q7)
+LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
+# design §4; {cgroup} is ORK_CGROUP_ROOT (tests) or /sys/fs/cgroup, baked in because env -i drops ORK_*
+LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
+                '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
+                'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
+                'echo $r >"$D/rc"')
+LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
+LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
+LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
+LOOP_NO_SANDBOX = re.compile(r"sandbox\b[^\n]*\b(unavailable|not available|could not|cannot|can't|failed|unable)"
+                             r"|\b(unable|failed|could not|cannot|can't)\b[^\n]*\bsandbox", re.I)
+
+
+def loop_clock():
+    """Epoch seconds for unit timestamps (design §4): ORK_CLOCK (a file holding epoch seconds, or the number
+    itself), else the real time."""
+    v = os.environ.get("ORK_CLOCK")
+    if v:
+        try:
+            if os.path.isfile(v):
+                with open(v) as f:
+                    return int(float(f.read().strip()))
+            return int(float(v))
+        except ValueError:
+            pass
+    return int(time.time())
+
+
+def loop_ts(t):
+    return time.strftime(LOOP_TS, time.gmtime(t))
+
+
+def loop_epoch(ts):
+    return calendar.timegm(time.strptime(ts, LOOP_TS))
+
+
+def loop_sess():
+    return os.path.expanduser(os.environ.get("ORK_SESSIONS", "~/.local/share/orkestra-sessions"))
+
+
+def loop_hidden(lid):
+    return os.path.join(os.path.expanduser("~/.local/share/orkestra-hidden"), f"L{lid}")
+
+
+def loop_unit_paths(lid, seq):
+    """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
+    return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
+            os.path.join(loop_sess(), f"L{lid}", f"u{seq}"),
+            os.path.expanduser(f"~/.cache/orkestra/agent/L{lid}/u{seq}"))
+
+
+def loop_read(d, name):
+    try:
+        with open(os.path.join(d, name), errors="replace") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def loop_profile(c):
+    return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM config")}
+
+
+def loop_live(prof, key):
+    return prof.get(key, LOOP_KEYS[key][0])
+
+
+def loop_cfg(c, loop):
+    """The loop's configuration frozen at start (C3), with the live keys of design §13 read now: key -> value.
+    A corrupt config column raises (Q8 parks that loop)."""
+    cfg = {k: v["value"] for k, v in json.loads(loop["config"]).items()}
+    prof = loop_profile(c)
+    cfg.update({k: prof.get(k, row[0]) for k, row in LOOP_KEYS.items() if row[2]})
+    return cfg
+
+
+def loop_tdd(cfg):
+    """loop.tdd as a bool. auto: on when loop.suite_junit_cmd is set (the start step's baseline run of T1 is
+    not built yet)."""
+    v = cfg["loop.tdd"]
+    return cfg["loop.suite_junit_cmd"] not in ("", "unset") if v == "auto" else v == "on"
+
+
+def loop_state(c, loop, cfg):
+    """The loops row as the dict loop_transition takes."""
+    d = dict(loop)
+    phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
+    d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
+    d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
+    d["tdd"] = loop_tdd(cfg)
+    return d
+
+
+def loop_apply(c, loop, new):
+    """Write a loop_transition result back to the loops row, with its phase and parked events."""
+    c.execute("UPDATE loops SET phase=?, state=?, blocked_rounds=?, judged_at_max=?, open_blockers=?, park_reason=?,"
+              " updated=? WHERE id=?", (new["phase"], new["state"], new.get("blocked_rounds") or 0,
+                                        new.get("judged_at_max") or 0, json.dumps(new["open_blockers"]),
+                                        new.get("park_reason"), core.now(), loop["id"]))
+    ref = f"L{loop['id']}"
+    if new["phase"] != loop["phase"]:
+        core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
+    if new["state"] == "parked" and loop["state"] != "parked":
+        core.event(c, loop["job"], ref, "parked", new.get("park_reason") or "")
+
+
+def loop_park(c, lid, reason, detail):
+    """Park a loop outside the phase table, needing no config: Q8's loop-error, and a round that failed twice
+    (design §4 retries `failed` once; §3 draws no event for the second)."""
+    job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+    c.execute("UPDATE loops SET state='parked', park_reason=?, updated=? WHERE id=?", (reason, core.now(), lid))
+    if reason == "loop-error":
+        core.event(c, job, f"L{lid}", "loop-error", detail)
+    core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")
+
+
+def loop_systemctl(*args):
+    """systemctl --user with the 10 s timeout of design §1 (TimeoutExpired is transient for Q8)."""
+    p = subprocess.run([os.environ.get("ORK_SYSTEMCTL", "systemctl"), "--user", *args], capture_output=True,
+                       text=True, timeout=10)
+    return p.returncode, p.stdout
+
+
+def loop_scope(unit):
+    """(active, timed out) of a round's scope. systemd-run --scope --unit=U names it U.scope, while systemctl
+    reads a bare U as U.service, so both spellings are asked and either one counts."""
+    _, out = loop_systemctl("show", "-p", "ActiveState", "-p", "Result", f"{unit}.scope", unit)
+    lines = set(out.split())
+    active = bool(lines & {f"ActiveState={s}" for s in ("active", "activating", "deactivating", "reloading")})
+    return active, "Result=timeout" in lines
+
+
+def loop_json(text):
+    """The CLI's result object in out.json: the whole text, else the last line or the outermost {...} that
+    parses as a JSON object (output wrapped in noise); None when nothing does."""
+    cands = [text, *reversed(text.splitlines())]
+    i, j = text.find("{"), text.rfind("}")
+    if 0 <= i < j:
+        cands.append(text[i:j + 1])
+    for t in cands:
+        try:
+            v = json.loads(t)
+        except ValueError:
+            continue
+        if isinstance(v, dict):
+            return v
+    return None
+
+
+def classify_round(out, err, rc):
+    """Design §4's classification table, rows in order, before schema validation: (outcome, result object or
+    None, detail). rc 124/137 is the wrapper's timeout; "ok" means the structured output is validated next."""
+    if rc in (124, 137):
+        return "timeout", None, f"timeout(1) exit {rc}"
+    r = loop_json(out or "")
+    d = r or {}
+    term = str(d.get("terminal_reason") or "")
+    if d.get("subtype") == "success" and "structured_output" in d:
+        return "ok", r, ""
+    if d.get("subtype") == "error_max_budget_usd":
+        return "budget-hit", r, "error_max_budget_usd"
+    if str(d.get("api_error_status")) in ("429", "529") or LOOP_RATE.search(term):
+        return "provider-limit", r, f"api_error_status {d.get('api_error_status')}; {term}".strip()
+    if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
+        return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
+    said = "\n".join([err or "", str(d.get("result") or ""), term])
+    m = LOOP_NO_SANDBOX.search(said)
+    if m:
+        return "no-sandbox", r, m.group(0)
+    return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
+                                         else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
+
+
+def loop_usage(r):
+    """(usd, tokens) the CLI reported."""
+    d = r if isinstance(r, dict) else {}
+    usd = d.get("total_cost_usd")
+    usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    tokens = sum(v for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)
+                 and not isinstance(v, bool))
+    return (float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0), tokens
+
+
+def loop_contract(c, lid):
+    """The structured output of the loop's last accepted contract round, or None."""
+    u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='contract' AND outcome='ok' ORDER BY seq DESC"
+                  " LIMIT 1", (lid,)).fetchone()
+    return u and (loop_json(loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+
+
+def loop_contract_text(contract):
+    if not contract:
+        return ""
+    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}] {k['text']} (how: {k['how']})"
+             for k in contract["criteria"]]
+    return "\n".join(lines + [f"deps: {d['file']}: {d['change']}" for d in contract.get("deps", [])])
+
+
+def loop_ctx(c, loop):
+    """validate_result's ctx for this loop (verify reports, and so test_ids, come with the verify step)."""
+    contract = loop_contract(c, loop["id"]) or {}
+    return {"criteria": [k["id"] for k in contract.get("criteria", [])],
+            "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"], "test_ids": []}
+
+
+def loop_result_event(role, r, loop):
+    """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]."""
+    if r["status"] == "question":  # the schemas allow it only for contract and green (Q9)
+        return "question"
+    if role == "green":
+        return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
+    if role == "review":
+        if r["verdict"] == "pass":
+            return "review-pass"
+        loop["open_blockers"] = [f for f in r["findings"] if f.get("blocks")]
+        return "review-block"
+    if role == "acceptance":
+        return "acceptance-" + {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
+    if role == "judge":
+        over = {x["finding_id"] for x in r["rulings"] if x["ruling"] == "overruled"}
+        loop["open_blockers"] = [f for f in loop["open_blockers"] if f.get("id") not in over]
+        return "judged"
+    return {"contract": "contract-done", "red": "red-done", "distill": "distilled"}[role]
+
+
+def loop_cwd(c, loop):
+    """The round's working directory: the loop attempt's worktree, else the job's repo (the start step, which
+    makes the attempt, is not built yet)."""
+    if loop["attempt"]:
+        return core.get_attempt(c, loop["attempt"])["wt"]
+    repo = core.get_job(c, loop["job"])["repo"]
+    if not repo:
+        raise Usage(f"job {loop['job']} has no repo")
+    return repo
+
+
+def loop_auth_token(cfg):
+    path = cfg["loop.auth_token_file"]
+    if path in ("", "unset"):
+        raise Refused("loop.auth_token_file is unset; rounds need the agent token file (design §7.1)")
+    path = os.path.realpath(os.path.expanduser(path))
+    if not path.startswith(os.path.realpath(os.path.expanduser("~/.config")) + os.sep):
+        raise Refused(f"loop.auth_token_file {path} is not under ~/.config/ (design §7.1)")
+    with open(path) as f:
+        return f.read().strip()
+
+
+def loop_round_env(cfg, C, tmp, token):
+    """The round environment of design §4, and nothing else (env -i). tmp is CACHE, or HIDDEN/L<id>/.tmp for red."""
+    state = os.path.abspath(core.STATE)
+    return {"HOME": os.path.expanduser("~"),
+            "PATH": ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":")),
+            "LANG": "C.UTF-8", "CLAUDE_CONFIG_DIR": C, "CLAUDE_CODE_OAUTH_TOKEN": loop_auth_token(cfg),
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_TMPDIR": os.path.join(tmp, "cli"),
+            "ORK_ROUND": token, "ORK_ROUND_STATE": state, "ORK_STATE": state,
+            "TMPDIR": os.path.join(tmp, "tmp"), "PIP_CACHE_DIR": os.path.join(tmp, "pip"),
+            "UV_CACHE_DIR": os.path.join(tmp, "uv"), "npm_config_cache": os.path.join(tmp, "npm")}
+
+
+def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token):
+    """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
+    Permission rules mark an absolute path with `//`."""
+    lid, state, sess = loop["id"], os.path.abspath(core.STATE), loop_sess()
+    own_hidden = loop_hidden(lid)
+    hidden_root = os.path.dirname(own_hidden)
+    common = core.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    ro = [os.path.expanduser(p.strip()) for p in cfg["loop.step_ro_paths"].split(",") if p.strip()]
+    others = [r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
+                                         " AND l.state NOT IN ('done','cancelled') AND a.wt IS NOT NULL", (lid,))]
+    if role == "red":  # every other loop's hidden dir instead of the whole store
+        hidden = [f"Read(/{os.path.join(hidden_root, n)}/**)" for n in sorted(os.listdir(hidden_root))
+                  if n != f"L{lid}"] if os.path.isdir(hidden_root) else []
+    else:
+        hidden = [f"Read(/{hidden_root}/**)"]
+    mem = cfg.get("memory.root", "unset")
+    deny = [f"Read(/{state}/**)", *hidden, f"Read(/{sess}/**)", "Read(~/.claude/**)", "Read(~/.config/**)",
+            "Read(~/.ssh/**)", "Read(~/.gnupg/**)", "Read(~/.git-credentials)", "Read(~/.netrc)",
+            *([f"Read(/{os.path.expanduser(mem)}/**)"] if mem not in ("", "unset") else []),
+            *(f"Read(/{w}/**)" for w in others), "Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)",
+            f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
+            f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", "Bash(*ork.py*)", "Bash(git commit:*)",
+            "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
+    allow_read, allow_write = [wt, common, tmp, C, *ro], [wt, tmp]
+    if role == "red":
+        allow_read.append(own_hidden)
+        allow_write.append(own_hidden)
+    elif role == "green":
+        for g in (x.strip() for x in cfg["loop.protected_globs"].split(",")):
+            if g:
+                deny += [f"Edit({g})", f"Write({g})"]
+    elif role not in LOOP_WRITE_ROLES:
+        deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
+        allow_write = [tmp]
+    allow = ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"]
+    suite = cfg["loop.suite_junit_cmd"]
+    if suite not in ("", "unset"):
+        prefix = []
+        for w in shlex.split(suite):
+            if "{" in w:
+                break
+            prefix.append(w)
+        if prefix:
+            allow.insert(0, f"Bash({' '.join(prefix)}:*)")
+    ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
+    hook = f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}"
+    return {"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                        "autoAllowBashIfSandboxed": True,
+                        "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
+                        "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state],
+                                       "allowRead": allow_read, "allowWrite": allow_write,
+                                       "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
+                                                     f"{wt}/.mcp.json"]}},
+            "permissions": {"deny": deny, "allow": allow},
+            "hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": hook}]}]}}
+
+
+def loop_prompt(c, loop, cfg, role, seq, retry):
+    """build_prompt over what the tables hold so far; a retry of an invalid result appends its validation
+    errors (L4)."""
+    task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
+    inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": task["title"],
+              "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
+              "findings": loop["open_blockers"]}
+    text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
+    if retry is not None and retry["outcome"] == "invalid":
+        text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "
+                 f"result without these errors:\n{retry['error']}")
+    return text
+
+
+def loop_round_command(argv):
+    """The agent command inside the wrapper: the place design §7.6 wraps in the round sandbox (bwrap)."""
+    return argv
+
+
+def loop_wrapper(env, d, cwd, timeout_bin, timeout_s, argv):
+    """`env -i {ENV} sh -c <design §4 wrapper> sh D cwd timeout_bin timeout_s argv...`"""
+    script = LOOP_WRAPPER.replace("{cgroup}", shlex.quote(os.environ.get("ORK_CGROUP_ROOT", "/sys/fs/cgroup")))
+    return ["env", "-i", *(f"{k}={v}" for k, v in env.items()), "sh", "-c", script, "sh", d, cwd, timeout_bin,
+            str(timeout_s), *argv]
+
+
+def loop_launch(c, loop, cfg, role, retry):
+    """Start round u<seq+1> (design §4): write D/prompt.txt and C/settings.json, record the loop_units row and
+    commit, then launch systemd-run detached (it only returns when the round ends; the runner never waits)."""
+    lid, seq = loop["id"], (loop["seq"] or 0) + 1
+    D, C, cache = loop_unit_paths(lid, seq)
+    tmp = os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
+    wt = loop_cwd(c, loop)
+    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-u{seq}"
+    model = cfg[f"loop.{role}.model"]
+    if role == "green" and (loop["blocked_rounds"] or 0) >= int(cfg["loop.escalate_after"]):
+        model = cfg["loop.escalate_model"]
+    prompt = loop_prompt(c, loop, cfg, role, seq, retry)
+    env = loop_round_env(cfg, C, tmp, token)
+    settings = loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token)
+    argv = shlex.split(cfg[f"loop.{role}.cmd"]) + [
+        "-p", "--model", model, "--effort", cfg[f"loop.{role}.effort"], "--session-id", session,
+        "--output-format", "json", "--json-schema", json.dumps(load_schema(role)),
+        "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user", "--strict-mcp-config",
+        "--disallowedTools", "WebFetch,WebSearch",
+        "--permission-mode", "acceptEdits" if role in LOOP_WRITE_ROLES else "dontAsk",
+        "--max-budget-usd", cfg["budget.round_usd"]] + (["--add-dir", loop_hidden(lid)] if role == "red" else [])
+    t = int(float(cfg["loop.round_timeout_min"]) * 60)
+    if role == "red":
+        os.makedirs(loop_hidden(lid), mode=0o700, exist_ok=True)
+    for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
+        os.makedirs(p, exist_ok=True)
+    with open(os.path.join(D, "prompt.txt"), "w") as f:
+        f.write(prompt)
+    with open(os.path.join(C, "settings.json"), "w") as f:
+        json.dump(settings, f, indent=1)
+    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
+            f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t, loop_round_command(argv))]
+    c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, model, session, unit, dir, token, started,"
+              " retry_of) VALUES(?,?,'round',?,?,?,?,?,?,?,?,?)",
+              (lid, seq, role, loop["phase"], model, session, unit, D, token, loop_ts(loop_clock()),
+               retry and retry["id"]))
+    c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
+    if retry is not None:
+        core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
+    core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} {role} {model} session {session}")
+    c.commit()
+    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def loop_after(c, lid, u, outcome, result):
+    """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
+    park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop["state"] != "running":
+        return
+    ref = f"L{lid}"
+    if outcome == "provider-limit":
+        c.execute("UPDATE loops SET state='waiting:provider', wait_since=?, wait_kind='provider', updated=? WHERE id=?",
+                  (core.now(), core.now(), lid))
+        core.event(c, loop["job"], ref, "provider-wait", f"u{u['seq']}")
+        return
+    cfg = loop_cfg(c, loop)
+    st = loop_state(c, loop, cfg)
+    if outcome == "ok":
+        ev = loop_result_event(u["role"], result, st)
+    elif outcome in ("policy", "no-sandbox"):
+        ev = outcome
+        core.event(c, loop["job"], ref, "policy-park" if outcome == "policy" else "no-sandbox", f"u{u['seq']}")
+    else:
+        chain, uid = [], u["id"]
+        while uid:
+            r = c.execute("SELECT outcome, retry_of FROM loop_units WHERE id=?", (uid,)).fetchone()
+            chain.append(r["outcome"])
+            uid = r["retry_of"]
+        if chain.count(outcome) < 2:
+            return  # the start pass retries it
+        if outcome == "failed":
+            loop_park(c, lid, "failed-twice", f"u{u['seq']}: {u['error'] or ''}")
+            return
+        ev = f"{outcome}-twice"
+    loop_apply(c, loop, loop_transition(st, ev, cfg))
+
+
+def loop_collect(c, lid, prof):
+    """Reconcile and collect loop L<id>'s open rounds (design §15): D/rc present -> classify (§4), validate
+    (L4), advance; no rc, older than loop.launch_grace_s and the scope not active -> timeout when systemd says
+    Result=timeout (then reset-failed), else lost."""
+    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NULL ORDER BY seq",
+                       (lid,)).fetchall():
+        D, rc, result, usd, tokens = u["dir"], loop_read(u["dir"], "rc"), None, 0.0, 0
+        if not (rc or "").strip():  # no rc yet (or the wrapper is still writing it)
+            if loop_clock() - loop_epoch(u["started"]) < float(loop_live(prof, "loop.launch_grace_s")):
+                continue
+            active, timed_out = loop_scope(u["unit"])
+            if active:
+                continue
+            if timed_out:
+                for name in (f"{u['unit']}.scope", u["unit"]):
+                    loop_systemctl("reset-failed", name)
+            outcome = "timeout" if timed_out else "lost"
+            err = "no rc and the scope is " + ("failed with Result=timeout" if timed_out else "gone")
+        else:
+            code = int(rc) if rc.strip().lstrip("-").isdigit() else None
+            outcome, r, err = classify_round(loop_read(D, "out.json"), loop_read(D, "err.log"), code)
+            usd, tokens = loop_usage(r)
+            if outcome == "ok":
+                loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+                result = r["structured_output"]
+                errs = validate_result(u["role"], result, loop_ctx(c, loop_state(c, loop, loop_cfg(c, loop))))
+                if errs:
+                    outcome, err = "invalid", "\n".join(errs)
+        peak = (loop_read(D, "peak") or "").strip()
+        c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
+                  (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
+                   u["id"]))
+        c.execute("UPDATE loops SET usd=COALESCE(usd, 0)+?, tokens=COALESCE(tokens, 0)+?,"
+                  " total_rounds=COALESCE(total_rounds, 0)+?, updated=? WHERE id=?",
+                  (usd, tokens, 0 if outcome == "provider-limit" else 1, core.now(), lid))
+        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+        kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
+                "budget-hit": "budget-hit"}.get(outcome, "unit-end")
+        core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
+        loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
+
+
+def loop_start_next(c, lid, prof):
+    """Start the next round of a running loop whose phase is a round and that has no open unit: a retry of the
+    last round when its outcome is retryable (new session, retry_of set), else a fresh round."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    role = LOOP_PHASE_ROLE.get(loop["phase"])
+    if loop["state"] != "running" or role is None or c.execute(
+            "SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (lid,)).fetchone():
+        return
+    cfg = loop_cfg(c, loop)
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
+                     (lid,)).fetchone()
+    retry = last if last and last["outcome"] in LOOP_RETRY and last["phase"] == loop["phase"] else None
+    loop_launch(c, loop_state(c, loop, cfg), cfg, role, retry)
