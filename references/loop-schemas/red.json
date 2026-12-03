@@ -1,0 +1,131 @@
+{
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done"
+      ]
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "issue",
+              "task"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "project",
+              "orkestra"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "title",
+          "body",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "Open questions"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "section",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "criterion": {
+            "type": "string",
+            "pattern": "^K[1-9][0-9]*$"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "example",
+              "property"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "criterion",
+          "hidden",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "run_cmd": {
+      "type": "string",
+      "pattern": "\\{paths\\}.*\\{junit\\}|\\{junit\\}.*\\{paths\\}"
+    }
+  },
+  "required": [
+    "status",
+    "tests",
+    "run_cmd"
+  ],
+  "additionalProperties": false
+}
