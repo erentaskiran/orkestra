@@ -225,17 +225,17 @@ def step_commit(c, ctx):
         return bad
     wt, lid = ctx["wt"], loop["id"]
     msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
-    mark = os.path.join(u["dir"], "commit.json")
+    mark = os.path.join(rnd["dir"], "commit.json")  # the round's dir: a retried step is a new unit
     repo = core.get_job(c, loop["job"])["repo"]
     with core.locked(repo):
         head = step_git(wt, "rev-parse", "HEAD").strip()
-        parent = json.loads(units.loop_read(u["dir"], "commit.json") or "{}").get("parent")
+        parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
         if (parent and head != parent and step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
                 and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
             sha = head  # this step committed, then was killed before recording it
         else:
             step_git(wt, "add", "-A")
-            diff = step_git(wt, "diff", "--cached", "--no-color")
+            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")  # binary files too
             hits = secret_hits(diff, [units.loop_auth_token(ctx["cfg"])])
             if hits:
                 step_git(wt, "reset", "-q")
