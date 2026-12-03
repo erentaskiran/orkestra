@@ -62,6 +62,8 @@ from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_
 from orkloop.units import classify_round, loop_start_next  # noqa: E402
 from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,  # noqa: E402
                            cmd_loop_resume, cmd_loops)
+from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_memory_list,  # noqa: E402
+                          cmd_memory_reject, cmd_step)
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
@@ -2274,7 +2276,7 @@ def main(argv=None):
     y = ls.add_parser("step", help="run one step unit of a loop (the runner launches it in orksteps.slice)")
     y.add_argument("loop", help="L<id>"); y.add_argument("kind", choices=sorted(STEP_KINDS))
     y.add_argument("--unit", type=int, required=True, help="the step's seq (its unit dir u<seq>)")
-    y.set_defaults(f=cmd_loop_step)
+    y.set_defaults(f=cmd_step)
     y = ls.add_parser("start", help="start a loop on a task now; prints L<id> (exit 3 if the task has a live loop)")
     y.add_argument("job"); y.add_argument("n", type=int)
     y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
@@ -2306,8 +2308,22 @@ def main(argv=None):
     y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked (until --off)")
     y.add_argument("--off", action="store_true", help="lift the drain: queued loops start again")
     y.set_defaults(f=cmd_loop_drain)
+    y = ls.add_parser("say", help="add a user note to a loop's dossier")
+    y.add_argument("loop", help="L<id>"); y.add_argument("text"); y.set_defaults(f=cmd_loop_say)
+    y = ls.add_parser("event", help="a round's hook reports an event (PreCompact: compacted); needs its token")
+    y.add_argument("unit", help="the round's unit name, ork-L<id>-u<seq>")
+    y.add_argument("kind", choices=["compacted"])
+    y.add_argument("--token", required=True); y.set_defaults(f=cmd_loop_event)
     x = s.add_parser("loops", help="every loop: phase, state, rounds, models, elapsed, spend, last event")
     x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_loops)
+    x = s.add_parser("memory", help="distilled lessons.md and reviewer.md entries: list, accept, reject")
+    ms = x.add_subparsers(dest="memory_cmd", required=True)
+    y = ms.add_parser("list", help="every memory entry with its state"); y.add_argument("--project")
+    y.set_defaults(f=cmd_memory_list)
+    y = ms.add_parser("accept", help="accept proposed entries")
+    y.add_argument("ids", nargs="+", type=int); y.set_defaults(f=cmd_memory_accept)
+    y = ms.add_parser("reject", help="reject proposed entries")
+    y.add_argument("ids", nargs="+", type=int); y.set_defaults(f=cmd_memory_reject)
 
     x = s.add_parser("attempt-show", help="every field of an attempt (base, head, wt, pr ...)")
     x.add_argument("id"); x.add_argument("--brief", action="store_true", help="print the stored brief")

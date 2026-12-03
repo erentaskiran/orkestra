@@ -244,16 +244,24 @@ def loop_summary(c, loop):
             "last_event": {"ts": ev["ts"], "kind": ev["kind"]}}
 
 
-def dossier_path(c, loop):
-    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md (the path only; rendering comes later)."""
-    cfg = frozen(loop) or {}
-    repo = core.get_job(c, loop["job"])["repo"]
-    name = os.path.basename(os.path.normpath(repo)) if repo else loop["job"]
+def project_name(c, job):
+    """The memory project of a job (M1): its repo's directory name, else the job id."""
+    repo = core.get_job(c, job)["repo"]
+    return (os.path.basename(os.path.normpath(repo)) if repo else job), repo
+
+
+def project_paths(cfg, name, repo):
+    """M1: dossier.memory_paths of project name with cfg's memory.root and memory.project.<repo name or path>."""
     mapping = {name: v for k, v in cfg.items() if k.startswith("memory.project.") and v not in ("", "unset")
                and k[len("memory.project."):] in (name, repo)}
     root = cfg.get("memory.root", "unset")
-    paths = memory_paths(name, memory_root=None if root in ("", "unset") else root, mapping=mapping,
-                         default_root=MEMORY_DEFAULT_ROOT)
+    return memory_paths(name, memory_root=None if root in ("", "unset") else root, mapping=mapping,
+                        default_root=MEMORY_DEFAULT_ROOT)
+
+
+def dossier_path(c, loop):
+    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md."""
+    paths = project_paths(frozen(loop) or {}, *project_name(c, loop["job"]))
     title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
     return os.path.join(paths["tasks_dir"], f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-"))
 

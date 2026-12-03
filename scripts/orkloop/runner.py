@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import core
+from . import core, post
 from .config import loop_sets
 from .queue import (LIVE_STATES, dossier_path, draining, frozen, get_loop, loop_begin, loop_create, loop_promote,
                     loop_summary, queued_loops)
@@ -70,8 +70,21 @@ def loop_collect_paused(c, lid, prof):
     c.execute(f"UPDATE loops SET state='paused' WHERE id=? AND state IN ({marks})", (lid, *LIVE_STATES))
 
 
+def post_guard(c, fn, prof):
+    """Run a post-step pass (post.post_collect, post.post_start) under locked(); an error is reported and the
+    tick goes on (Q8: never the runner)."""
+    try:
+        with core.locked():
+            fn(c, prof)
+            c.commit()
+    except Exception as e:
+        c.rollback()
+        print(f"post: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def loop_tick():
-    """One runner tick of design §15: reconcile and collect every open unit (rounds and steps), then, while
+    """One runner tick of design §15: reconcile and collect every open unit (rounds and steps, and the post
+    step), start a post step when an outbox row is due (Q5: exempt from loop.parallel), then, while
     loop.parallel allows, start the next unit of each running loop, then start queued loops by queue priority
     unless a drain is on; a started loop's first unit is its start step (admission and budget come later)."""
     c = core.db()
@@ -79,13 +92,16 @@ def loop_tick():
         prof = loop_profile(c)
         for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
                            " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():
-            loop_guard(c, r[0], loop_collect_paused if r[1] == "paused" else loop_collect, prof)
+            loop_guard(c, r[0], post.collect_recording(loop_collect_paused if r[1] == "paused" else loop_collect),
+                       prof)
+        post_guard(c, post.post_collect, prof)
+        post_guard(c, post.post_start, prof)
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
 
-        def full():
+        def full():  # post steps belong to no loop and do not count (Q5)
             return cap is not None and c.execute("SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL"
-                                                 ).fetchone()[0] >= cap
+                                                 " AND loop IS NOT NULL").fetchone()[0] >= cap
         for (lid,) in c.execute("SELECT id FROM loops WHERE state='running' ORDER BY id").fetchall():
             if full():
                 break
