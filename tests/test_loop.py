@@ -1269,6 +1269,10 @@ class Rounds(LoopJob):
         with open(self.token, "w") as f:
             f.write("tok-123\n")
         self.ork("plan-set", "j", "--repo", self.repo)
+        # D12: the SIM profile lifts the one-start-per-tick cap and the disk floor (the test machine's /tmp may
+        # be below 20 GB); admission tests set their own values
+        for k, v in (("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0")):
+            self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
         self.ork("config-set", "loop.auth_token_file", self.token)
         self.ork("config-set", "loop.timeout_bin", self.bin("fake_timeout.py"))
         for role in ("contract", "red", "green", "review", "acceptance", "judge", "distill"):
