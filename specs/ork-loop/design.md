@@ -105,7 +105,7 @@ acceptance cannot tell ─▶ parked
 contract or green status question ─▶ parked (reason question); green status blocked ─▶ B
 parked ─(ork loop resume [--phase p] [--add-rounds n])─▶ the phase it parked in, or p (a phase already reached)
 anywhere: total_rounds ≥ max_total_rounds | usd ≥ budget.loop_usd | invalid twice | lost twice
-          | timeout twice | budget-hit twice | policy | no-sandbox | git-tamper | secret-in-diff
+          | timeout twice | budget-hit twice | failed twice | policy | no-sandbox | git-tamper | secret-in-diff
           | readonly-violation | provider wait > provider_wait_max_h ─▶ parked
 ```
 Steps inside phases: `start` (attempt-new + baseline), `setup` (SETUP in the loop worktree, with

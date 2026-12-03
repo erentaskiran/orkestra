@@ -493,7 +493,8 @@ DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contrac
          ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
          ("distill", "distilled")}
 ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
-            "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max"}
+            "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
+            "failed-twice"}
 EVENTS = sorted({e for _, e in DRAWN} | ANYWHERE | {"resume", "nonsense"} | {f"resume:{p}" for p in PHASES})
 
 

@@ -142,7 +142,7 @@ class LoopFlow(Steps):
         self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", None)])
         self.wait_rc(0, 1)
         self.step(1, 3)
-        self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "ok")])
+        self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "ok"), (4, "step", "verify", None)])
         self.assertEqual(self.loop_row()[:2], ("verify", "running"))
         self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u2 green")
         self.assertEqual(self.sql("SELECT loop, seq, outcome FROM loop_units WHERE role='post'"), [(None, 1, "ok")])

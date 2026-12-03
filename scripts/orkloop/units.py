@@ -10,7 +10,8 @@ import sys
 import time
 import uuid
 
-from . import core, steps
+from . import core, flow, steps
+from .admission import loop_budget_hit
 from .config import LOOP_KEYS
 from .core import Refused, Usage
 from .isolation import git_config_hash
@@ -128,11 +129,11 @@ def loop_apply(c, loop, new):
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
     if new["state"] == "parked" and loop["state"] != "parked":
         core.event(c, loop["job"], ref, "parked", new.get("park_reason") or "")
+    flow.applied(c, loop, new)
 
 
 def loop_park(c, lid, reason, detail):
-    """Park a loop outside the phase table, needing no config: Q8's loop-error, and a round that failed twice
-    (design §4 retries `failed` once; §3 draws no event for the second)."""
+    """Park a loop outside the phase table, needing no config: Q8's loop-error."""
     job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
     c.execute("UPDATE loops SET state='parked', park_reason=?, updated=? WHERE id=?", (reason, core.now(), lid))
     if reason == "loop-error":
@@ -223,10 +224,11 @@ def loop_contract_text(contract):
 
 
 def loop_ctx(c, loop):
-    """validate_result's ctx for this loop (verify reports, and so test_ids, come with the verify step)."""
+    """validate_result's ctx for this loop; test_ids are the ids of the last verify report (T9)."""
     contract = loop_contract(c, loop["id"]) or {}
     return {"criteria": [k["id"] for k in contract.get("criteria", [])],
-            "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"], "test_ids": []}
+            "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"],
+            "test_ids": sorted((flow.last_verify(c, loop["id"]) or {}).get("visible", {}))}
 
 
 def loop_result_event(role, r, loop):
@@ -347,7 +349,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": task["title"],
               "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
-              "findings": loop["open_blockers"]}
+              "findings": loop["open_blockers"], **flow.prompt_inputs(c, loop)}
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "
@@ -420,24 +422,35 @@ def loop_launch(c, loop, cfg, role, retry):
                      start_new_session=True)
 
 
-def round_step(loop, u):
-    """The step a finished round of a loop with an attempt waits for before the loop moves on: commit after an
-    accepted green result (L8), collect after every read-only round, whatever its outcome (design §3; R7, S4)."""
+def round_steps(loop, u):
+    """The steps a finished round of a loop with an attempt waits for, in order, before the loop moves on:
+    commit after an accepted green result (L8), collect after every read-only round, whatever its outcome
+    (design §3; R7, S4), and proofs after an accepted review's collect (R3, A1)."""
     if not loop["attempt"]:
-        return None
+        return ()
     if u["role"] == "green" and u["outcome"] == "ok":
-        return "commit"
+        return ("commit",)
+    if u["role"] == "review" and u["outcome"] == "ok":
+        return ("collect", "proofs")
     if u["role"] not in LOOP_WRITE_ROLES:
-        return "collect"
-    return None
+        return ("collect",)
+    return ()
 
 
-def loop_after(c, lid, u, outcome, result, step_done=False):
+def round_step(c, loop, u):
+    """The step round u still waits for: the first of its round_steps that no step unit after it passed."""
+    passed = {s["role"] for s in c.execute("SELECT role, dir FROM loop_units WHERE loop=? AND kind='step' AND seq>?"
+                                           " AND outcome='ok'", (u["loop"], u["seq"]))
+              if (loop_json(loop_read(s["dir"], "out.json") or "") or {}).get("event") == "pass"}
+    return next((k for k in round_steps(loop, u) if k not in passed), None)
+
+
+def loop_after(c, lid, u, outcome, result):
     """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
     park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks. A round
-    with a round_step is held until that step passes (step_done)."""
+    is held until every one of its round_steps passed."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    if loop["state"] != "running" or (not step_done and round_step(loop, u)):
+    if loop["state"] != "running" or round_step(c, loop, u):
         return
     ref = f"L{lid}"
     if outcome == "provider-limit":
@@ -448,7 +461,9 @@ def loop_after(c, lid, u, outcome, result, step_done=False):
     cfg = loop_cfg(c, loop)
     st = loop_state(c, loop, cfg)
     if outcome == "ok":
+        result = flow.checked(u, result)
         ev = loop_result_event(u["role"], result, st)
+        flow.recorded(c, loop, u, result, ev, st)
     elif outcome in ("policy", "no-sandbox"):
         ev = outcome
         core.event(c, loop["job"], ref, "policy-park" if outcome == "policy" else "no-sandbox", f"u{u['seq']}")
@@ -460,9 +475,6 @@ def loop_after(c, lid, u, outcome, result, step_done=False):
             uid = r["retry_of"]
         if chain.count(outcome) < 2:
             return  # the start pass retries it
-        if outcome == "failed":
-            loop_park(c, lid, "failed-twice", f"u{u['seq']}: {u['error'] or ''}")
-            return
         ev = f"{outcome}-twice"
     loop_apply(c, loop, loop_transition(st, ev, cfg))
 
@@ -534,6 +546,11 @@ def loop_start_next(c, lid, prof):
         return
     role = LOOP_PHASE_ROLE.get(loop["phase"])
     if role is None:
+        return
+    park = ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
+            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)  # L7, before a round only
+    if park:
+        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
         return
     last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                      (lid,)).fetchone()

@@ -252,6 +252,13 @@ def _one_line(text):
     return line if len(line) <= 160 else line[:157] + "..."
 
 
+def render_findings(findings):
+    """Findings as the FINDINGS TO ADDRESS section shows them, one JSON line each; the dossier's Rounds entry of
+    a blocked review uses the same text, so green reads them byte-equal from both (R4)."""
+    return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof") if k in f})
+                  for f in findings or ())
+
+
 def _render_rounds(rounds, full):
     older, newer = rounds[:len(rounds) - full], rounds[len(rounds) - full:]
     out = []
@@ -300,8 +307,7 @@ def _render_section(key, inputs, trim):
     if key == "changed_files":
         return _render_changed(v, trim["output_chars"])
     if key == "findings":
-        return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof") if k in f})
-                      for f in v or ())
+        return render_findings(v)
     if key == "checklist":
         return ANTI_GAMING_CHECKLIST + ("" if inputs.get("tdd", True) else "\n\n" + LOOP_COVERAGE_RULE)
     if key == "dispute":

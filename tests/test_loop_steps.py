@@ -228,7 +228,8 @@ class CommitStep(Steps):
         self.assertEqual((unit, role), (self.sql("SELECT id FROM loop_units WHERE seq=2")[0][0], "green"))
         self.assertEqual(self.sql("SELECT attempt, role, head FROM dispatches"), [(aid, "implement", sha)])
         self.assertEqual(self.loop_row()[:2], ("verify", "running"))
-        self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "ok")])
+        self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "ok"),
+                                            (4, "step", "verify", None)])
         # re-run after a kill between the commit and its record: the commit is found, not made twice
         self.sql("DELETE FROM loop_commits")
         self.sql("UPDATE loops SET state='parked'")  # the re-run below is the step alone
@@ -270,7 +271,7 @@ class CommitStep(Steps):
         self.tick()
         self.step(1, 4)
         self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", "lost"),
-                                            (4, "step", "commit", "ok")])
+                                            (4, "step", "commit", "ok"), (5, "step", "verify", None)])
         self.assertEqual(self.sql("SELECT retry_of FROM loop_units WHERE seq=4"), [(self.sql(
             "SELECT id FROM loop_units WHERE seq=3")[0][0],)])
         sha = run("git", "-C", wt, "rev-parse", "HEAD")
@@ -402,8 +403,9 @@ class CollectStep(Steps):
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.tick()
         self.round(1, 1)
-        self.until(lambda: len(self.calls("systemd_run")) == 2, "green launched")
-        self.assertEqual([c["unit"] for c in self.calls("systemd_run")], ["ork-L1-u1", "ork-L1-u2"])
+        loop_units = lambda: [c["unit"] for c in self.calls("systemd_run") if c["unit"].startswith("ork-L1-")]
+        self.until(lambda: len(loop_units()) == 2, "green launched")
+        self.assertEqual(loop_units(), ["ork-L1-u1", "ork-L1-u2"])
         self.assertEqual(read_file(os.path.join(self.udir(1, 1), "githash")), "")
 
 
