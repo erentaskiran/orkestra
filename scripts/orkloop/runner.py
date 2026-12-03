@@ -117,7 +117,7 @@ def charging(collect):
             usage = None if u["outcome"] in ("lost", "timeout") and not u["usd"] and not u["tokens"] else \
                 {"usd": u["usd"], "tokens": u["tokens"]}
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-            usd, tokens = admission.charge(usage, loop_cfg(c, loop))
+            usd, tokens = admission.charge(usage, frozen(loop) or {})
             c.execute("INSERT INTO spend(day, usd, tokens) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET"
                       " usd=COALESCE(usd, 0)+excluded.usd, tokens=COALESCE(tokens, 0)+excluded.tokens",
                       (spend_day(loop_clock()), usd, tokens))
@@ -236,12 +236,12 @@ def unit_due(c, loop):
 
 
 def recent_units(c, prof):
-    """admit()'s recent: the open loop units started less than admission.settle_s ago, each with the reserve of
+    """admit()'s recent: the loop units started less than admission.settle_s ago, each with the reserve of
     design §7.4 (the last peak of its kind and role in its repo, else admission.reserve_gb)."""
     now, settle = loop_clock(), float(loop_live(prof, "admission.settle_s"))
     default, out, history = float(loop_live(prof, "admission.reserve_gb")), [], {}
     for u in c.execute("SELECT u.kind, u.role, u.started, j.repo FROM loop_units u JOIN loops l ON l.id=u.loop"
-                       " JOIN jobs j ON j.id=l.job WHERE u.outcome IS NULL AND u.started >= ?",
+                       " JOIN jobs j ON j.id=l.job WHERE u.started >= ?",
                        (loop_ts(now - settle),)).fetchall():
         ago = now - loop_epoch(u["started"])
         if ago >= settle:
