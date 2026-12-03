@@ -302,6 +302,21 @@ class FakeSystemdRun(Sim):
         self.assertEqual((u["ActiveState"], u["Result"]), ("failed", "timeout"))
         self.until(lambda: not self.alive(pgid), "scope processes gone")
 
+    def test_runtime_max_sec_in_real_time_without_clock(self):
+        p = self.sh(*self.srun("u6", "sleep", "1000", props=("RuntimeMaxSec=0.3s",)))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(self.state("units.json")["u6"]["Result"], "timeout")
+
+    def test_stop_reaches_a_child_in_another_session(self):
+        wrapper = '"$1" 1000 sh -c "echo \\$\\$ > pid; exec sleep 1000"; echo $? > rc'
+        p = self.spawn(*self.srun("u7", "sh", "-c", wrapper, "sh", self.bin("fake_timeout.py")))
+        pid = int(self.until(lambda: self.text("pid"), "pid file"))
+        self.assertNotEqual(os.getpgid(pid), self.state("units.json")["u7"]["pgid"])
+        self.assertEqual(self.sh(self.bin("fake_systemctl.py"), "--user", "stop", "u7").returncode, 0)
+        self.assertEqual(p.wait(WAIT), 128 + signal.SIGKILL)
+        self.until(lambda: self.gone(pid), "sleep in the timeout's session killed")
+        self.assertIsNone(self.text("rc"))
+
     def test_wrapper_shape_gets_rc_124_from_fake_timeout(self):
         self.set_clock(0)
         wrapper = '"$1" --kill-after=30s 10 sleep 1000; echo $? > rc'

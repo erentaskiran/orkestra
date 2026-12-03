@@ -28,9 +28,10 @@ def now():
     return time.time()
 
 
-def sleep(seconds):
-    """Wait `seconds` on the fake clock when present, else in real time; polls, never spins."""
-    end = now() + seconds
+def sleep(seconds, start=None):
+    """Wait until `start` (default: now) + `seconds` on the fake clock when present, else in real
+    time; polls, never spins."""
+    end = (now() if start is None else start) + seconds
     while now() < end:
         time.sleep(POLL)
 

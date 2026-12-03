@@ -48,13 +48,14 @@ def parse(a):
 
 
 def main(a):
+    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
     try:
         o, rest = parse(a)
         duration, cmd = fakelib.parse_span(rest[0], SPAN), rest[1:]
     except (IndexError, KeyError, ValueError):
         print("timeout: usage: timeout [OPTION] DURATION COMMAND [ARG]...", file=sys.stderr)
         return 125
-    fakelib.log("timeout", duration=duration, kill_after=o["kill_after"], signal=o["signal"],
+    fakelib.log("timeout", ts=start, duration=duration, kill_after=o["kill_after"], signal=o["signal"],
                 command=cmd)
     if not cmd:
         print("timeout: missing command", file=sys.stderr)
@@ -65,7 +66,7 @@ def main(a):
         return 127
     except PermissionError:
         return 126
-    deadline = fakelib.now() + duration if duration > 0 else None
+    deadline = start + duration if duration > 0 else None
     expired = killed = False
     while p.poll() is None:
         t = fakelib.now()

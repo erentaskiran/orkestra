@@ -43,9 +43,10 @@ def parse(a):
 
 
 def main(a):
+    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
     o, cmd = parse(a)
     unit = o["unit"] or f"run-u{os.getpid()}.scope"
-    fakelib.log("systemd_run", unit=unit, slice=o["slice"], properties=o["property"],
+    fakelib.log("systemd_run", ts=start, unit=unit, slice=o["slice"], properties=o["property"],
                 setenv=o["setenv"], command=cmd)
     if not cmd:
         print("systemd-run: command line to execute required", file=sys.stderr)
@@ -63,7 +64,6 @@ def main(a):
         units[unit] = {"ActiveState": "active", "Result": "success", "pgid": p.pid, "props": props}
     limit = o["property"].get("RuntimeMaxSec")
     limit = fakelib.parse_span(limit, SPAN) if limit and limit != "infinity" else None
-    start = fakelib.now()
     while p.poll() is None:
         if limit is not None and fakelib.now() >= start + limit:
             fakelib.kill_tree(p.pid)

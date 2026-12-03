@@ -51,6 +51,7 @@ def violations(a):
 
 
 def main(a):
+    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
     prompt = sys.stdin.read() if sys.stdin else ""
     m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt)
     role = m.group(1) if m else None
@@ -59,7 +60,7 @@ def main(a):
     strict = cfg.get("strict", True)
     with fakelib.lock("claude-calls"):
         call = sum(1 for c in fakelib.read_log("claude") if c.get("role") == role)
-        fakelib.log("claude", session=session, role=role, prompt=prompt,
+        fakelib.log("claude", ts=start, session=session, role=role, prompt=prompt,
                     violations=violations(a) if strict else [], call=call)
     steps = cfg.get("scenario", {}).get(role, [])
     step = steps[call] if call < len(steps) else {}
@@ -71,7 +72,7 @@ def main(a):
     if "sh" in step:
         subprocess.run(["/bin/sh", "-c", step["sh"]], stdout=sys.stderr)
     if "sleep" in step:
-        fakelib.sleep(step["sleep"])
+        fakelib.sleep(step["sleep"], start)
     while step.get("hang"):
         time.sleep(1)
     out = step.get("out", {"type": "result", "subtype": "success", "is_error": False,
