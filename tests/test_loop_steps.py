@@ -403,8 +403,9 @@ class CollectStep(Steps):
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.tick()
         self.round(1, 1)
-        self.until(lambda: len(self.calls("systemd_run")) == 2, "green launched")
-        self.assertEqual([c["unit"] for c in self.calls("systemd_run")], ["ork-L1-u1", "ork-L1-u2"])
+        loop_units = lambda: [c["unit"] for c in self.calls("systemd_run") if c["unit"].startswith("ork-L1-")]
+        self.until(lambda: len(loop_units()) == 2, "green launched")
+        self.assertEqual(loop_units(), ["ork-L1-u1", "ork-L1-u2"])
         self.assertEqual(read_file(os.path.join(self.udir(1, 1), "githash")), "")
 
 

@@ -33,7 +33,7 @@ class Queue(test_loop.Rounds):
         return int(self.ork("loop", "enqueue", "j", str(n), *args).strip()[1:])
 
     def unit_loops(self):
-        return [r[0] for r in self.sql("SELECT loop FROM loop_units ORDER BY id")]
+        return [r[0] for r in self.sql("SELECT loop FROM loop_units WHERE loop IS NOT NULL ORDER BY id")]  # post units belong to no loop
 
     def events(self, kind):
         return self.sql("SELECT ref, detail FROM events WHERE kind=? ORDER BY rowid", kind)
