@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-from . import core, flow, steps
+from . import core, flow, steps, tdd
 from .admission import loop_budget_hit
 from .config import LOOP_KEYS
 from .core import Refused, Usage
@@ -225,11 +225,13 @@ def loop_contract_text(contract):
 
 
 def loop_ctx(c, loop):
-    """validate_result's ctx for this loop; test_ids are the ids of the last verify report (T9)."""
+    """validate_result's ctx for this loop; test_ids are the ids of the last verify report (T9), markers the
+    loop's T11 marker set."""
     contract = loop_contract(c, loop["id"]) or {}
     return {"criteria": [k["id"] for k in contract.get("criteria", [])],
             "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"],
-            "test_ids": sorted((flow.last_verify(c, loop["id"]) or {}).get("visible", {}))}
+            "test_ids": sorted((flow.last_verify(c, loop["id"]) or {}).get("visible", {})),
+            "markers": tdd.loop_markers(loop["id"])}
 
 
 def loop_result_event(role, r, loop):
@@ -349,6 +351,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": task["title"],
+              "hidden_dir": loop_hidden(loop["id"]),
               "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
               "findings": loop["open_blockers"], **flow.prompt_inputs(c, loop)}
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
@@ -494,12 +497,15 @@ def loop_launch(c, loop, cfg, role, retry):
 
 def round_steps(loop, u):
     """The steps a finished round of a loop with an attempt waits for, in order, before the loop moves on:
-    commit after an accepted green result (L8), collect after every read-only round, whatever its outcome
-    (design §3; R7, S4), and proofs after an accepted review's collect (R3, A1)."""
+    commit after an accepted green result (L8); commit, setup and redcheck after an accepted red result (§3,
+    §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4), and proofs after an
+    accepted review's collect (R3, A1)."""
     if not loop["attempt"]:
         return ()
     if u["role"] == "green" and u["outcome"] == "ok":
         return ("commit",)
+    if u["role"] == "red" and u["outcome"] == "ok":
+        return ("commit", "setup", "redcheck")
     if u["role"] == "review" and u["outcome"] == "ok":
         return ("collect", "proofs")
     if u["role"] not in LOOP_WRITE_ROLES:
@@ -587,6 +593,8 @@ def loop_collect(c, lid, prof):
                 errs = validate_result(u["role"], result, loop_ctx(c, loop_state(c, loop, loop_cfg(c, loop))))
                 if errs:
                     outcome, err = "invalid", "\n".join(errs)
+                else:
+                    result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
         peak = (loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from . import core, units
+from . import core, tdd, units
 from .admission import step_peak
 from .core import Refused, Usage
 from .guards import parse_junit, secret_hits
@@ -92,8 +92,8 @@ def step_launch(c, loop, cfg, kind, retry):
 def step_due(c, loop):
     """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
     failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
-    after it (a step that parked the loop is not re-run by a resume); start while the loop is in phase start;
-    verify while it is in phase verify with an attempt."""
+    after it (a step that parked the loop is not re-run by a resume); setup before the red round (tdd.setup_due);
+    start while the loop is in phase start; verify while it is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)  # noqa: E701
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
@@ -105,6 +105,8 @@ def step_due(c, loop):
     kind = held and units.round_step(c, loop, rnd)
     if kind:
         return kind, None
+    if tdd.setup_due(c, loop):
+        return "setup", None
     if loop["phase"] == "start":
         return "start", None
     return ("verify", None) if loop["phase"] == "verify" and loop["attempt"] else None
@@ -125,7 +127,7 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
     bw = step_bwrap_argv(kind, trial, home=os.path.expanduser("~"), git_common=ctx["common"],
                          ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                          path=cfg["loop.step_path"], pkg=ctx["pkg"], junit_dir=junit_dir,
-                         bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                         trial2=trial if kind == "mutation" else None, bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
             "-p", f"RuntimeMaxSec={t + 60}",
@@ -222,9 +224,11 @@ def step_start(c, ctx):
 
 
 def step_commit(c, ctx):
-    """L8, design §7.2: after green, commit the loop worktree as ork (hooks off) with the repo's author and the
-    message `L<id> u<seq> <role>`, record the sha in loop_commits and a dispatches row (role implement). The
-    staged diff is scanned first for the agent token's value and secret patterns: a hit commits nothing."""
+    """L8, design §7.2: after red and green, commit the loop worktree as ork (hooks off) with the repo's author
+    and the message `L<id> u<seq> <role>`, record the sha in loop_commits and, for green, a dispatches row (role
+    implement). The staged diff is scanned first for the agent token's value and secret patterns: a hit commits
+    nothing. After red only its test and contract deps files are staged (tdd.red_stage) and the cleanup and
+    marker scan follow (tdd.red_finish, design §6)."""
     loop, u = ctx["loop"], ctx["unit"]
     rnd = held_round(c, u)
     bad = git_tamper(ctx, rnd)
@@ -234,6 +238,7 @@ def step_commit(c, ctx):
     msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
     mark = os.path.join(rnd["dir"], "commit.json")  # the round's dir: a retried step is a new unit
     repo = core.get_job(c, loop["job"])["repo"]
+    red = rnd["role"] == "red"
     with core.locked(repo):
         head = step_git(wt, "rev-parse", "HEAD").strip()
         parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
@@ -241,18 +246,28 @@ def step_commit(c, ctx):
                 and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
             sha = head  # this step committed, then was killed before recording it
         else:
-            step_git(wt, "add", "-A")
+            if red:
+                stage = tdd.red_stage(c, ctx, rnd)
+                if stage:
+                    step_git(wt, "--literal-pathspecs", "add", "-A", "--", *stage)
+            else:
+                step_git(wt, "add", "-A")
             diff = step_git(wt, "diff", "--cached", "--no-color", "--text")  # binary files too
             hits = secret_hits(diff, [units.loop_auth_token(ctx["cfg"])])
             if hits:
                 step_git(wt, "reset", "-q")
                 return {"event": "secret-in-diff", "detail": "; ".join(hits)}
             if not diff.strip():
-                return {"event": "pass", "detail": "nothing to commit"}
-            with open(mark, "w") as f:
-                json.dump({"parent": head}, f)
-            step_git(wt, "commit", "-q", "--no-verify", "-m", msg)
-            sha = step_git(wt, "rev-parse", "HEAD").strip()
+                sha = None
+            else:
+                with open(mark, "w") as f:
+                    json.dump({"parent": head}, f)
+                step_git(wt, "commit", "-q", "--no-verify", "-m", msg)
+                sha = step_git(wt, "rev-parse", "HEAD").strip()
+    if red:
+        tdd.red_finish(c, ctx, rnd, sha or head)
+    if sha is None:
+        return {"event": "pass", "detail": "nothing to commit"}
     with core.locked():
         c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
                   (lid, rnd["id"], sha, rnd["role"]))
@@ -266,7 +281,8 @@ def step_commit(c, ctx):
 
 
 def step_collect(c, ctx):
-    """After a read-only round: S4 git checks, then R7 (`git status --porcelain` must be empty)."""
+    """After a read-only round: S4 git checks, then R7 (`git status --porcelain` must be empty), then, once red
+    built the marker set, the marker scan of the worktree before green can see it (T7b, T11)."""
     rnd = held_round(c, ctx["unit"])
     bad = git_tamper(ctx, rnd)
     if bad:
@@ -275,11 +291,15 @@ def step_collect(c, ctx):
     if dirty.strip():
         return {"event": "readonly-violation", "detail": f"u{rnd['seq']} {rnd['role']} changed the worktree:\n"
                                                          + core.tail(dirty, 10)}
+    hits = tdd.scan_tree(ctx["wt"], tdd.loop_markers(ctx["loop"]["id"]))
+    if hits:
+        return {"event": "readonly-violation", "detail": f"u{rnd['seq']} {rnd['role']} left hidden-test markers in "
+                                                         f"{len(hits)} worktree file(s): " + ", ".join(hits[:10])}
     return {"event": "pass", "detail": "worktree unchanged"}
 
 
-# kind -> step function(c, ctx) -> {event, detail}; flow.py registers verify and proofs and extends collect;
-# land, post, setup and redcheck come later
+# kind -> step function(c, ctx) -> {event, detail}; flow.py registers verify, proofs, setup and redcheck and
+# extends collect; land and post come later
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": step_collect}
 
 
@@ -322,6 +342,8 @@ def step_after(c, lid, u, outcome, result):
         ev = result["event"]
         if ev == "pass":
             rnd = held_round(c, u)
+            if u["role"] not in units.round_steps(loop, rnd):
+                return  # a step no round waits for (setup before the red round)
             out = units.loop_json(units.loop_read(rnd["dir"], "out.json") or "") or {}
             units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"))
             return

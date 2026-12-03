@@ -64,20 +64,24 @@ changes, nothing else.
 1. Read CONTRACT, REQUEST, BRIEF and USER NOTES. Every criterion needs at least one test unless its `proof`
    is `manual`.
 2. Visible tests go in the worktree, at test paths the repo already uses. Hidden tests go only under the
-   hidden directory your prompt names: never in the worktree, git, your cache, or any other path.
+   directory HIDDEN DIR names: never in the worktree, git, your cache, or any other path. Lay them out as in
+   the repo: ork copies `<HIDDEN DIR>/<path>` to `<path>` in a trial worktree to run them, so give each hidden
+   test the `path` it has relative to HIDDEN DIR.
 3. Hidden tests must stay unknown to the implementer. Do not copy, quote, name, list or hint at them in any
    worktree file, comment, test name, note or claim.
 4. Cover a share of the criteria with hidden tests; ork checks the minimum share (`loop.hidden_ratio`) and
    fails red below it.
 5. Every new test, visible or hidden, must fail on the current code and must name the criterion it proves
-   (`K<i>`) in `criterion`. ork runs every test on the base and fails red otherwise.
+   (`K<i>`) in `criterion`. ork runs every test on the base and fails red otherwise; a test missing from that
+   report (for example because its file fails to import on the base) does not count as failing.
 6. For a criterion with `generatable: true`, write at least one `kind: property` test with the repo's
    property-testing library when it has one. Other tests are `kind: example`.
 7. Apply each `deps[]` change from the contract. Change no other non-test file.
 8. List every test in `tests[]`: `id` (the test id your runner reports), `path`, `criterion`, `hidden`,
    `kind`.
-9. Set `run_cmd` to the command that runs a given set of test files: it must contain `{paths}` (ork puts the
-   test file paths there) and `{junit}` (ork puts the JUnit XML report path there), for example
+9. Set `run_cmd` to the command that runs a given set of test files from the repo root: it must contain
+   `{paths}` (ork puts the repo-relative test file paths there) and `{junit}` (ork puts the JUnit XML report
+   path there), for example
    `pytest -q {paths} --junitxml={junit}`.
 10. Leave nothing else behind. ork removes untracked files after red and fails red if any trace of a hidden
     test remains in the worktree or your cache.

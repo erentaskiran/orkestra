@@ -5,12 +5,13 @@ later rounds read from the steps' files (design §5.1)."""
 import contextlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
 import subprocess
 
-from . import core, steps, units
+from . import core, steps, tdd, units
 from .guards import changed_protected, parse_junit
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings
@@ -67,10 +68,11 @@ def dossier_add(c, lid, section, author, text, unit):
 
 
 @contextlib.contextmanager
-def trial(repo, lid, sha):
-    """A fresh trial worktree STATE/trial/L<id> at sha (B4, design §4: one per loop, so a re-run after a kill
-    drops the last), removed when the block ends."""
-    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}")
+def trial(repo, lid, sha, name=""):
+    """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
+    after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
+    ends."""
+    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
 
     def drop():
         if os.path.exists(path):
@@ -99,18 +101,21 @@ def _git_run(wt):
     return run
 
 
-def visible_problems(visible, base):
-    """T7's visible part against the baseline: every base test id present, at least the base count collected,
-    and every test passed unless it already failed on the base."""
+def visible_problems(visible, base, new=()):
+    """T7's visible part against the baseline and red's new visible tests (new: their ids): every base and new
+    test id present, at least the base count plus the new tests collected, and every test passed unless it
+    already failed on the base."""
     if base is None:
         return []
     ids, failing = json.loads(base["test_ids"]), set(json.loads(base["failing"]))
+    ids += [t for t in new if t not in ids]
     out = []
     missing = [t for t in ids if t not in visible]
     if missing:
         out.append(f"{len(missing)} expected test id(s) missing from the report: " + ", ".join(missing[:10]))
-    if len(visible) < base["count"]:
-        out.append(f"the report collects {len(visible)} tests, fewer than the baseline's {base['count']}")
+    if len(visible) < len(ids):
+        out.append(f"the report collects {len(visible)} tests, fewer than the baseline's {base['count']}"
+                   + (f" plus {len(ids) - base['count']} new" if len(ids) > base["count"] else ""))
     bad = sorted(f"{t} {o}" for t, o in visible.items() if o != "passed" and t not in failing)
     if bad:
         out.append(f"{len(bad)} test(s) not passed: " + ", ".join(bad[:10]))
@@ -120,8 +125,10 @@ def visible_problems(visible, base):
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), then loop.suite_junit_cmd on a fresh trial worktree
-    in the step sandbox against the baseline (T7, visible part). Pass: loops.verified_head and the attempt
-    verified at head. Fail: the reasons go to the dossier's Rounds (D9)."""
+    in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary pair) against
+    the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own trial; the
+    mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the reasons go to
+    the dossier's Rounds (D9); a wrong canary or a changed environment is also a tampered event."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
@@ -148,21 +155,40 @@ def step_verify(c, ctx):
     if text:
         problems += ORK["scope_problems"](changed, text)
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
+    red = tdd.red_result(c, lid) if loop["red_head"] else None  # TDD on: red ran
+    shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
     if not problems and cmd not in ("", "unset"):
         junit_dir = os.path.join(u["dir"], "junit")
         junit = os.path.join(junit_dir, "visible.xml")
         if os.path.exists(junit):
             os.remove(junit)
         with trial(repo, lid, head) as t:
-            rc = steps.step_command(ctx, 1, "suite", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)
-        try:
-            with open(junit) as f:
-                visible = parse_junit(f.read())
-        except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
-            problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
+            err = tdd.setup_trial(c, ctx, t)
+            if not err:
+                before = tdd.env_hash(t)
+                can = tdd.canaries(cfg, t, posixpath.dirname(shown[0]["path"]) if shown else "") if red else None
+                rc = tdd.step_cmd(ctx, "suite", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
+                if tdd.env_hash(t) != before:
+                    problems.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during "
+                                                   "the visible suite")
+        if err:
+            problems.append(err)
         else:
-            problems += visible_problems(visible, c.execute("SELECT * FROM baseline WHERE loop=?",
-                                                            (lid,)).fetchone())
+            try:
+                with open(junit) as f:
+                    visible = parse_junit(f.read())
+            except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+                problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
+            else:
+                if red:
+                    visible, bad = tdd.canary_check(visible, can)
+                    problems += [bad] if bad else []
+                problems += visible_problems(visible, c.execute("SELECT * FROM baseline WHERE loop=?",
+                                                                (lid,)).fetchone(), [t["id"] for t in shown])
+    if not problems and red:
+        problems += tdd.hidden_run(c, ctx, repo, head, red)
+    if not problems:
+        problems += tdd.mutation_run(c, ctx, repo, head)
     rng = f"{at['base_sha']}..{head}"
     with open(os.path.join(u["dir"], DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
@@ -172,6 +198,9 @@ def step_verify(c, ctx):
                  "stat": steps.step_git(wt, "diff", "--stat", rng)})
     with core.locked():
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
+        tampered = [p for p in problems if p.startswith(tdd.TAMPERED)]
+        if tampered:
+            core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
         if problems:
             dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} verify failed at {head}:\n"
                         + "\n".join(f"- {p}" for p in problems), u["id"])
@@ -259,7 +288,8 @@ def step_proofs(c, ctx):
                                        f"dismissed; {len(criteria)} contract command(s) run"}
 
 
-steps.STEP_KINDS.update(verify=step_verify, proofs=step_proofs, collect=step_collect)
+steps.STEP_KINDS.update(verify=step_verify, proofs=step_proofs, collect=step_collect, setup=tdd.step_setup,
+                        redcheck=tdd.step_redcheck)
 
 
 def checked(u, result):
@@ -353,7 +383,8 @@ def last_verify(c, lid):
 
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
-    the last verify report's visible results, its diff and changed files, the last proofs step's contract
+    the last verify report's visible results, its hidden results per test (review) and the count failed per
+    criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
     when the last round was a review (the judge-due path of design §3), every open blocker."""
     lid = loop["id"]
@@ -364,6 +395,12 @@ def prompt_inputs(c, loop):
     v = last_verify(c, lid)
     if v:
         out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]
+        out["hidden_per_test"] = json.loads(units.loop_read(v["dir"], tdd.HIDDEN_FILE) or "[]")
+        failed = {}
+        for p in out["hidden_per_test"]:
+            if p["outcome"] != "passed":
+                failed[p["criterion"]] = failed.get(p["criterion"], 0) + 1
+        out["hidden_per_criterion"] = [{"criterion": k, "failed": n} for k, n in sorted(failed.items())]
         if not v["problems"]:
             proofs = _last_step(c, lid, "proofs")
             out["diff"] = {"base": v["base"], "text": units.loop_read(v["dir"], DIFF_FILE) or "", "stat": v["stat"],
