@@ -252,6 +252,58 @@ class Redaction(Claims):
         self.assertEqual(self.leaks(comment), [])
 
 
+class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue and text approve showed
+    def pending(self, v, ref=""):
+        """L1's claim verified as v (ref), public target, loop cancelled: the claim waits in confirmed-pending."""
+        self.gh(visibility="PUBLIC", n=12, issues={"12": {"title": "unrelated words", "body": "", "labels": [],
+                                                          "state": "OPEN", "comments": []}})
+        self.start()
+        self.scenario("claim-verify", [verdict(v, ref=ref)])
+        self.proposed(claim())
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["confirmed-pending"])
+
+    @staticmethod
+    def shown(out):
+        """The text `ork claim approve` printed after its header line."""
+        head, text = out.split(":\n\n", 1)
+        return text[:-1]  # print's newline
+
+    def test_duplicate_ref_with_repo_comments_on_that_issue(self):
+        self.pending("duplicate", "o/r#12")
+        out = self.ork("claim", "approve", "1")
+        self.assertIn("(a comment on #12)", out)
+        self.drive()
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.ghs()["issues"]["12"]["comments"], [self.shown(out)])  # byte for byte
+        self.assertEqual(self.claims()[0][3:6], ("duplicate", "duplicate", "https://github.com/o/r/issues/12"))
+
+    def test_approved_new_issue_stays_new_though_a_duplicate_opens(self):
+        self.pending("confirmed")
+        out = self.ork("claim", "approve", "1")
+        self.assertIn("(a new issue)", out)
+        issues = self.ghs()["issues"]
+        issues["13"] = {"title": "parser: DROPS the last line", "body": "", "labels": [], "state": "OPEN",
+                        "comments": []}
+        self.gh(n=13, issues=issues)  # find_duplicate would match #13 now
+        self.drive()
+        [create] = self.created()
+        opt = lambda k: create[create.index(k) + 1]  # noqa: E731
+        self.assertEqual(f"{opt('--title')}\n\n{opt('--body')}", self.shown(out))  # byte for byte
+        self.assertEqual(self.ghs()["issues"]["13"]["comments"], [])
+        self.assertEqual(self.claims()[0][3:6], ("filed", "confirmed", "https://github.com/o/r/issues/14"))
+
+    def test_duplicate_ref_naming_no_issue_of_the_target_is_refused(self):
+        self.pending("duplicate", "o/x#12")
+        self.assertIn("names no issue of o/r", self.ork("claim", "approve", "1", code=3))
+        self.drive()
+        self.assertEqual(self.states(), ["confirmed-pending"])
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.ghs()["issues"]["12"]["comments"], [])
+
+
 class Proposals(Claims):
     def test_budget_depth_and_self_repo(self):  # V-I1, V-I6
         self.start()

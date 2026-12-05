@@ -15,7 +15,8 @@
   valid verdict is retried once; the second failure rejects the claim.
 - confirmed and duplicate claims are held while their loop runs (I4); once it is done, parked or cancelled the
   text is redacted (I7) and, for a private target, posted; a public target waits in confirmed-pending for
-  `ork claim approve`, which prints the redacted text that the post step then posts unchanged.
+  `ork claim approve`, which decides new issue or comment (on the issue the duplicate verdict's ref names) and
+  prints that decision with its redacted text; the post step then posts exactly that, without a new search.
 - `ork claim list|approve|refuse`; approving a task claim needs a brief with EDIT/CREATE lines and an ACCEPT
   and queues a loop one level deeper than the loop that proposed it."""
 import json
@@ -40,7 +41,7 @@ ENDED = ("done", "parked", "cancelled")  # I4: a claim's issue or comment waits 
 TRIES = 2  # claim-verify rounds per claim: a failed or invalid one is retried once (L4)
 NOT_ADMITTED = "not admitted: "  # verdict prefix of a claim refused or over budget when it was proposed (I6)
 CONTEXT = "context.json"   # in the claim's dir: what the fetch found
-APPROVED = "approved.json"  # in the claim's dir: the redacted text `ork claim approve` showed
+APPROVED = "approved.json"  # in the claim's dir: the action, issue number and redacted text approve showed
 CITE = re.compile(r"(?<![\w./-])([\w.-][\w./-]*):(\d+)(?:-(\d+))?")
 CITE_MAX, CITE_AROUND, CITE_LINES, SEARCH_LIMIT = 10, 3, 40, 50
 
@@ -309,9 +310,15 @@ def texts(c, cl, loop, cfg):
                            f"Evidence:\n{cl['evidence']}")}
 
 
-def _ref_number(ref):
-    m = re.search(r"(?:^#|/issues/)(\d+)\b", (ref or "").strip()) or re.fullmatch(r"\s*(\d+)\s*", ref or "")
-    return int(m.group(1)) if m else None
+def _ref_number(ref, slug):
+    """The issue number a verdict's ref names (#12, o/r#12, .../o/r/issues/12, 12); None when it names none or
+    names a repo other than slug."""
+    ref = (ref or "").strip()
+    m = re.match(r"([\w.-]+/[\w.-]+)?#(\d+)\b", ref) or re.search(r"([\w.-]+/[\w.-]+)/issues/(\d+)\b", ref) \
+        or re.fullmatch(r"()(\d+)", ref)
+    if not m or (m.group(1) and m.group(1).lower() != slug.lower()):
+        return None
+    return int(m.group(2))
 
 
 def forge_fetch(c, cl):
@@ -333,19 +340,29 @@ def forge_fetch(c, cl):
 
 def forge_post(c, cl):
     """I3, I4: comment on the open issue the claim duplicates (ork's own search, or the verdict's ref), else
-    create the issue with label ork-found; an approved claim posts the text `ork claim approve` showed."""
+    create the issue with label ork-found; an approved claim posts exactly what `ork claim approve` showed."""
     loop = _loop(c, cl["loop"])
     cfg = units.loop_cfg(c, loop)
-    t = (_read_json(cl["id"], APPROVED) if cl["state"] == "approved" else None) or texts(c, cl, loop, cfg)
     f = _target(c, cl, loop, cfg)
-    issues = _search(f, t["title"])
-    num = claims.find_duplicate(t["title"], issues)
-    if num is None and cl["verdict"] == "duplicate":
-        num = _ref_number(cl["ref"])
-    if num is not None:
-        ref, verdict = _comment(f, num, t["comment"], issues), "duplicate"
+    if cl["state"] == "approved":
+        d = _read_json(cl["id"], APPROVED)
+        if d is None:
+            raise core.Failed(f"claim {cl['id']} is approved but its {APPROVED} is missing")
+        if d["action"] == "comment":
+            issues = (_read_json(cl["id"], CONTEXT) or {}).get("issues") or []
+            ref, verdict = _comment(f, d["number"], d["text"], issues), "duplicate"
+        else:
+            ref, verdict = _create(f, d["title"], d["body"]), "confirmed"
     else:
-        ref, verdict = _create(f, t["title"], t["body"]), "confirmed"
+        t = texts(c, cl, loop, cfg)
+        issues = _search(f, t["title"])
+        num = claims.find_duplicate(t["title"], issues)
+        if num is None and cl["verdict"] == "duplicate":
+            num = _ref_number(cl["ref"], f["slug"])
+        if num is not None:
+            ref, verdict = _comment(f, num, t["comment"], issues), "duplicate"
+        else:
+            ref, verdict = _create(f, t["title"], t["body"]), "confirmed"
     what = f"commented on {ref}" if verdict == "duplicate" else f"filed as {ref}"
 
     def after(c):
@@ -580,15 +597,25 @@ def cmd_claim_approve(a):
             if cl["state"] != "confirmed-pending":
                 raise Refused(f"claim {cl['id']} is {cl['state']}; only a confirmed-pending issue claim is approved")
             t = texts(c, cl, loop, cfg)
-            _write_json(cl["id"], APPROVED, t)
+            if cl["verdict"] == "duplicate":
+                slug = (_read_json(cl["id"], CONTEXT) or {}).get("repo") or ""
+                num = _ref_number(cl["ref"], slug)
+                if num is None:
+                    raise Refused(f"claim {cl['id']}: the duplicate verdict's ref {cl['ref']!r} names no issue of "
+                                  f"{slug or 'the target'}; `ork claim refuse {cl['id']}` drops it")
+                d = {"action": "comment", "number": num, "text": t["comment"]}
+                what = f"a comment on #{num}"
+            else:
+                d = {"action": "create", "title": t["title"], "body": t["body"],
+                     "text": f"{t['title']}\n\n{t['body']}"}
+                what = "a new issue"
+            _write_json(cl["id"], APPROVED, d)
             new = claims.claim_next(cl["state"], "approve", {"kind": "issue"})
             c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
             _event(c, cl, "claim-approved", "issue text approved as shown")
             post.outbox_add(c, "forge", cl["loop"], {"loop": cl["loop"], "claim": cl["id"], "op": "post"})
             c.commit()
-            text = t["comment"] if cl["verdict"] == "duplicate" else f"{t['title']}\n\n{t['body']}"
-            print(f"claim {cl['id']} approved; ork posts this text "
-                  f"({'a comment on ' + cl['ref'] if cl['verdict'] == 'duplicate' else 'a new issue'}):\n\n{text}")
+            print(f"claim {cl['id']} approved; ork posts this text ({what}):\n\n{d['text']}")
             return
         if cl["state"] != "proposed":
             raise Refused(f"claim {cl['id']} is {cl['state']}; only a proposed task claim is approved")
