@@ -161,6 +161,7 @@ class Verify(Flow):
         [r] = self.rounds()
         self.assertIn("(T5): pyproject.toml", r)
         self.assertNotIn("tests/test_x.py", r)
+        self.assertIn("TDD IS OFF in this loop", self.prompts("green")[0])  # the green prompt says so (#92)
 
     def test_scope_from_the_brief(self):  # design §14: cmd_verify's scope check
         self.started()

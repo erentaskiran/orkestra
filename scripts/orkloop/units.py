@@ -392,6 +392,10 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
               "hidden_dir": loop_hidden(loop["id"]),
               "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
               "findings": loop["open_blockers"], **flow.prompt_inputs(c, loop)}
+    if role == "green" and not loop["tdd"] and inputs["brief"]:  # #92: no red round writes the tests
+        inputs["brief"] += ("\n\nTDD IS OFF in this loop (no red round): green rule 2 does not cover the test "
+                            "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
+                            "verify accepts them. Every other protected file stays off limits.")
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "
