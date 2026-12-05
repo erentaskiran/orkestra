@@ -162,7 +162,7 @@ class GitHub(Land):
         self.gh(refuse="GraphQL: something odd (mergePullRequest)")
         self.approved()
         self.drive()
-        for runs, backoff in enumerate((10, 20, 40, 80), 1):
+        for runs, backoff in enumerate((10, 20, 40, 60), 1):  # capped at MERGE_BACKOFF_MAX (60 s)
             self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
             self.assertEqual(self.waiting()[2], backoff)
             self.advance(backoff - 1)
