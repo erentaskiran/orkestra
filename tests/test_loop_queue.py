@@ -168,6 +168,18 @@ class Lifecycle(Queue):
         self.tick()
         self.assertEqual(self.unit_loops(), [1])
 
+    def test_failed_runner_check_tick_says_why(self):  # design §7.5: the gate holds, and the tick says so
+        self.start(1, None, "--set", "loop.tdd=off")
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "w") as f:
+            json.dump({"ok": False, "failed": ["bwrap"], "cli": {}}, f)
+        self.env["ORK_SYSTEMD_RUN"] = "true"  # the changed-CLI re-check is launched, never runs
+        self.tick()
+        self.env["ORK_SYSTEMD_RUN"] = self.bin("fake_systemd_run.py")
+        out = self.tick()                            # same CLI now, the recorded check still failed
+        self.assertIn("runner: the last `ork loop runner --check` did not pass (re-check after an agent CLI "
+                      "change did not finish); no unit starts this tick", out)
+        self.assertEqual(self.unit_loops(), [])
+
     def test_pause_and_resume_refusals(self):
         self.enqueue(1)
         self.ork("loop", "pause", "L1", code=3)      # queued: nothing runs yet

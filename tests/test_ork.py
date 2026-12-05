@@ -1195,6 +1195,37 @@ class Preflight(Base):
         self.assertNotIn("SETUP failed", out)
 
 
+class LocalPreflight(Base):
+    landing = "local"
+
+    def test_repo_without_remote_passes_preflight(self):
+        bare = os.path.join(self.d, "noremote")
+        run("git", "init", "-q", "-b", "main", bare)
+        run("git", "-C", bare, "config", "user.name", "t"); run("git", "-C", bare, "config", "user.email", "t@t")
+        with open(os.path.join(bare, "a.txt"), "w") as f:
+            f.write("a\n")
+        run("git", "-C", bare, "add", "."); run("git", "-C", bare, "commit", "-qm", "init")
+        self.ork("plan-new", "No remote", "--id", "k")
+        self.ork("plan-set", "k", "--repo", bare, "--suite", "test -f a.txt", "--done-cond", "x")
+        self.ork("plan-move", "k", "next")
+        self.ork("task-add", "k", "1", "--title", "t", "--accept", "false")
+        self.assertIn("PREFLIGHT OK k", self.ork("preflight", "k"))
+        self.ork("attempt-new", "k", "1")
+
+    def test_task_add_brief_must_be_a_file(self):
+        out = self.ork("task-add", "j", "1", "--title", "t", "--accept", "true",
+                       "--brief", "ROLE: implement\nTASK: x\n", code=2)
+        self.assertIn("is not a file", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_briefs_default_under_ork_state(self):
+        self.env["HOME"] = os.path.join(self.d, "home")
+        self.env.pop("ORK_BRIEFS")
+        self.task(1)
+        self.assertTrue(os.path.isfile(os.path.join(self.env["ORK_STATE"], "briefs", "j", "T1.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "home", ".local", "share", "orkestra", "briefs")))
+
+
 class Programs(Base):
     def test_program_decisions_bind_jobs_and_order_them(self):
         self.ork("program-new", "tm", "--title", "translator milestones")
