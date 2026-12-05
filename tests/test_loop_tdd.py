@@ -113,6 +113,25 @@ class Tdd(Flow):
             self.assertIn(what, e)
         return errs[0]
 
+    def red_refused(self, what):
+        """Red refused twice by the redcheck (T3, T4, T10): each redcheck step exited 3 (REFUSED) naming what and
+        was not re-run, each red round is invalid with that refusal as its error, the second red round's prompt
+        carries the first refusal (L4), and the loop parked invalid-twice before green."""
+        self.assertEqual(self.loop_row()[:3], ("red", "parked", "invalid-twice"))
+        errs = [e for (e,) in self.sql("SELECT error FROM loop_units WHERE kind='step' AND outcome='failed'")]
+        self.assertEqual(len(errs), 2, errs)
+        for e in errs:
+            self.assertTrue(e.startswith("exit 3; REFUSED: "), e)
+            self.assertIn(what, e)
+        reds = self.sql("SELECT outcome, error FROM loop_units WHERE role='red' ORDER BY seq")
+        self.assertEqual([o for o, _ in reds], ["invalid", "invalid"])
+        for _, e in reds:
+            self.assertIn(what, e)
+        self.assertIn(what, self.prompts("red")[1].split("## VALIDATION ERRORS (L4)", 1)[1])
+        self.assertEqual(self.roles().count("redcheck"), 2)
+        self.assertNotIn("green", self.roles())
+        return errs[0]
+
     def leaks(self, text):
         return [m for m in (M, I, "test_mul_hidden", "test_k2") if m in text]
 
@@ -201,27 +220,27 @@ class Redcheck(Tdd):
         k3 = dict(K2, id="K3", text="div divides")
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, k3]))}])
         self.begin("loop.hidden_ratio=0.5")
-        self.scenario("red", [self.red()])
+        self.scenario("red", [self.red(), self.red()])
         self.drive()
-        e = self.red_fails("K3 has no test and its proof is not manual (T4)")
+        e = self.red_refused("K3 has no test and its proof is not manual (T4)")
         self.assertIn("hidden tests cover 1 of 3 criteria, below loop.hidden_ratio 0.5 (T2)", e)
-        self.assertEqual(self.roles()[-2:], ["redcheck", "redcheck"])
-        self.assertNotIn("green", self.roles())
+        self.assertEqual(self.roles()[-1], "redcheck")
 
     def test_test_passing_on_base_fails_red(self):  # V-T3
         self.begin()
-        self.scenario("red", [self.red(visible="def test_add():\n    assert True\n")])
+        passing = "def test_add():\n    assert True\n"
+        self.scenario("red", [self.red(visible=passing), self.red(visible=passing)])
         self.drive()
-        e = self.red_fails("tests[0] tests.test_k1.test_add is passed on the base, not failing (T3)")
+        e = self.red_refused("tests[0] tests.test_k1.test_add is passed on the base, not failing (T3)")
         self.assertNotIn("tests[1]", e)
 
     def test_property_tests(self):  # V-T10
         k2 = dict(K2, generatable=True)
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, k2]))}])
         self.begin("loop.property_tests=on")
-        self.scenario("red", [self.red()])
+        self.scenario("red", [self.red(), self.red()])
         self.drive()
-        self.red_fails("K2 is generatable and has no property test (T10)")
+        self.red_refused("K2 is generatable and has no property test (T10)")
 
     def test_property_lib_missing_means_not_required(self):  # V-T10 (auto)
         k2 = dict(K2, generatable=True)
@@ -233,6 +252,106 @@ class Redcheck(Tdd):
         self.assertEqual(self.roles()[-2:], ["redcheck", "green"])
         probe = [b for b in self.calls("bwrap") if "import nosuchlib_q7" in b["command"][-1]]
         self.assertEqual(len(probe), 1)
+
+
+# A unittest-only runner: only unittest.TestCase classes are collected (module-level test_* functions are not),
+# as with unittest-based JUnit reporters; same arguments and test ids `<module>.<class>.<method>`.
+UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest
+from xml.sax.saxutils import quoteattr
+a = sys.argv[1:]
+i = a.index("--junit")
+junit, given = a[i + 1], a[:i] + a[i + 2:]
+root = os.getcwd()
+paths = []
+for g in given or ["."]:
+    if g.endswith(".py"):
+        paths.append(g)
+        continue
+    for d, dirs, files in os.walk(os.path.join(root, g)):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        paths += sorted(os.path.relpath(os.path.join(d, f), root) for f in files
+                        if f.startswith("test_") and f.endswith(".py"))
+sys.path[:0] = [os.path.join(root, "src"), root]
+cases = []
+for p in paths:
+    mod = p[:-3].replace("/", ".")
+    spec = importlib.util.spec_from_file_location(mod, os.path.join(root, p))
+    m = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(m)
+    except Exception:
+        cases.append((mod, "collect", "error"))
+        continue
+    for suite in unittest.defaultTestLoader.loadTestsFromModule(m):
+        for t in suite:
+            r = unittest.TestResult()
+            t.run(r)
+            o = "error" if r.errors else "failure" if r.failures else "skipped" if r.skipped else "passed"
+            cases.append((f"{mod}.{type(t).__name__}", t._testMethodName, o))
+with open(junit, "w") as out:
+    out.write("<testsuite>" + "".join(
+        f"<testcase classname={quoteattr(c)} name={quoteattr(n)}>" + ("" if o == "passed" else f"<{o}/>")
+        + "</testcase>" for c, n, o in cases) + "</testsuite>")
+'''
+UT_VISIBLE = ("import unittest\n\n\nclass TestAdd(unittest.TestCase):\n    def test_add(self):\n"
+              "        from calc import add\n        self.assertEqual(add(2, 3), 5)\n")
+UT_HIDDEN = ("import unittest\n\n\nclass TestMul(unittest.TestCase):\n    def test_mul_hidden(self):\n"
+             "        from calc import mul\n        self.assertEqual(mul(7, 6), 42, 'seven times six')\n")
+UT_TESTS = [dict(TESTS[0], id="tests.test_k1.TestAdd.test_add"),
+            dict(TESTS[1], id="tests.test_k2.TestMul.test_mul_hidden")]
+
+
+class RedcheckRetry(Tdd):
+    def test_gap_reaches_the_next_red_round(self):  # T3, T4: red runs again with the redcheck's refusal (L4)
+        self.begin()
+        first = self.red(tests=TESTS[:1])  # K2 has no test, so no hidden test either
+        del first["write"][os.path.join(self.hidden, "tests", "test_k2.py")]
+        self.scenario("red", [first, self.red()])
+        self.scenario("green", [{"hang": True}])
+        self.drive(12)
+        self.assertEqual(self.roles(), ["start", "contract", "collect", "red", "commit", "setup", "redcheck",
+                                        "red", "commit", "setup", "redcheck", "green"])
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq"),
+                         [("invalid",), ("ok",)])
+        [(err,)] = self.sql("SELECT error FROM loop_units WHERE role='redcheck' AND outcome='failed'")
+        self.assertTrue(err.startswith("exit 3; REFUSED: red fails the redcheck: "), err)
+        first_prompt, second = self.prompts("red")
+        self.assertNotIn("VALIDATION ERRORS", first_prompt)
+        gap = second.split("## VALIDATION ERRORS (L4)", 1)[1]
+        for want in ("the redcheck step u7 refused this result", "K2 has no test and its proof is not manual (T4)",
+                     "hidden tests cover 0 of 2 criteria, below loop.hidden_ratio 0.3 (T2)",
+                     "Return every test in tests[], those already committed included"):
+            self.assertIn(want, gap)
+        self.assertEqual(self.rounds(), [])  # nothing for green's prompt: the gap went to red only
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='invalid-result'")[0][0][:15],
+                         "u4 red invalid:")
+
+    def unittest_repo(self, template):
+        """A repo whose suite collects only unittest.TestCase classes, red's tests written as TestCases, with
+        loop.canary_template=template; through verify to a hanging review."""
+        runner = os.path.join(self.d, "run_unittest.py")
+        with open(runner, "w") as f:
+            f.write(UNITTEST_RUNNER)
+        self.begin(f"loop.canary_template={template}", suite=f"{sys.executable} {runner} --junit {{junit}}")
+        step = self.red(tests=UT_TESTS, visible=UT_VISIBLE, hidden=UT_HIDDEN,
+                        run_cmd=f"{sys.executable} {runner} {{paths}} --junit {{junit}}")
+        self.scenario("red", [step])
+        self.scenario("green", [green(), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+
+    def test_unittest_canary_on_a_unittest_only_suite(self):  # T7: canaries are not pytest-only
+        self.unittest_repo("unittest")
+        self.assertEqual(self.roles()[-2:], ["verify", "review"])
+        self.assertEqual(self.rounds(), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='tampered'"), [(0,)])
+
+    def test_pytest_canary_is_not_collected_by_a_unittest_only_suite(self):  # the control: the template matters
+        self.unittest_repo("pytest")
+        self.assertIn("green", self.roles())
+        self.assertNotIn("review", self.roles())
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='tampered'")
+        self.assertIn("tampered (T7): the canary tests did not report as expected", detail)
 
 
 class RedCleanup(Tdd):

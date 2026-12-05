@@ -96,7 +96,8 @@ def step_due(c, loop):
     start while the loop is in phase start; verify while it is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)  # noqa: E701
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
-    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed") \
+            and not red_refused(last):
         return last["role"], last
     rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()
@@ -166,7 +167,7 @@ def step_start(c, ctx):
     """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
-    attempt's base."""
+    attempt's base. No baseline with loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
     if aid and core.get_attempt(c, aid)["state"] == "planned":
@@ -182,6 +183,7 @@ def step_start(c, ctx):
     at = core.get_attempt(c, aid)
     cmd = ctx["cfg"]["loop.suite_junit_cmd"]
     if cmd in ("", "unset"):
+        _tdd_off(c, loop, ctx["cfg"], "loop.suite_junit_cmd is unset")
         return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd unset: no baseline, TDD auto off"}
     have = c.execute("SELECT count FROM baseline WHERE loop=?", (lid,)).fetchone()
     if have:
@@ -213,6 +215,7 @@ def step_start(c, ctx):
         with open(junit) as f:
             ids = parse_junit(f.read())
     except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+        _tdd_off(c, loop, ctx["cfg"], f"loop.suite_junit_cmd gave no JUnit report on the base (exit {rc})")
         return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
                                               f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
     failing = sorted(t for t, o in ids.items() if o in ("failed", "error"))
@@ -221,6 +224,17 @@ def step_start(c, ctx):
                   (lid, at["base_sha"], json.dumps(sorted(ids)), json.dumps(failing), len(ids)))
         c.commit()
     return {"event": "started", "detail": f"attempt {aid}; baseline {len(ids)} tests, {len(failing)} failing"}
+
+
+def _tdd_off(c, loop, cfg, why):
+    """T1: with loop.tdd auto and no baseline TDD is off; one tdd-off event per loop says so and why."""
+    if cfg["loop.tdd"] != "auto" or c.execute("SELECT 1 FROM events WHERE ref=? AND kind='tdd-off'",
+                                              (f"L{loop['id']}",)).fetchone():
+        return
+    with core.locked():
+        core.event(c, loop["job"], f"L{loop['id']}", "tdd-off", f"loop.tdd auto is off: {why} (T1); no red round, "
+                                                                "no hidden tests, no canaries")
+        c.commit()
 
 
 def step_commit(c, ctx):
@@ -323,11 +337,30 @@ def cmd_loop_step(a):
     print(json.dumps(STEP_KINDS[a.kind](c, ctx)))
 
 
+def red_refused(u):
+    """A redcheck step that refused red's result (REFUSED, exit 3: T3, T4, T10). Re-running the step would refuse
+    the same result, so it is not retried: step_after makes the red round invalid and red runs again."""
+    return (u["kind"] == "step" and u["role"] == "redcheck" and u["outcome"] == "failed"
+            and (units.loop_read(u["dir"], "rc") or "").strip() == "3")
+
+
 def step_after(c, lid, u, outcome, result):
     """Advance the loop with a collected step: `pass` releases the round it follows (units.loop_after);
-    start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once."""
+    start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once,
+    except a redcheck refusal (red_refused): the red round it checked becomes invalid with the refusal as its
+    error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running":
+        return
+    if red_refused(u):
+        rnd = held_round(c, u)
+        refusal = core.tail(units.loop_read(u["dir"], "err.log") or "", 3)
+        err = (f"the redcheck step u{u['seq']} refused this result: {refusal}\nReturn every test in tests[], those "
+               "already committed included: the redcheck reads only the latest red result.")
+        c.execute("UPDATE loop_units SET outcome='invalid', error=? WHERE id=?", (err, rnd["id"]))
+        core.event(c, loop["job"], f"L{lid}", "invalid-result", f"u{rnd['seq']} red invalid: {core.tail(err, 3)}")
+        units.loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (rnd["id"],)).fetchone(),
+                         "invalid", None)
         return
     if outcome != "ok":
         chain, uid = [], u["id"]
