@@ -40,6 +40,7 @@ ROLE = "claim_verify"
 ENDED = ("done", "parked", "cancelled")  # I4: a claim's issue or comment waits for one of these loop states
 TRIES = 2  # claim-verify rounds per claim: a failed or invalid one is retried once (L4)
 NOT_ADMITTED = "not admitted: "  # verdict prefix of a claim refused or over budget when it was proposed (I6)
+FETCH_FAILED = "fetch failed: "  # verdict prefix of a claim rejected because its forge fetch row failed (#84)
 CONTEXT = "context.json"   # in the claim's dir: what the fetch found
 APPROVED = "approved.json"  # in the claim's dir: the action, issue number and redacted text approve showed
 CITE = re.compile(r"(?<![\w./-])([\w.-][\w./-]*):(\d+)(?:-(\d+))?")
@@ -110,8 +111,8 @@ def record_claims(c, lid, u, out):
         return
     loop = _loop(c, lid)
     cfg = units.loop_cfg(c, loop)
-    used = c.execute("SELECT COUNT(*) FROM claims WHERE loop=? AND (verdict IS NULL OR verdict NOT LIKE ?)",
-                     (lid, NOT_ADMITTED + "%")).fetchone()[0]
+    used = c.execute("SELECT COUNT(*) FROM claims WHERE loop=? AND (verdict IS NULL OR (verdict NOT LIKE ?"
+                     " AND verdict NOT LIKE ?))", (lid, NOT_ADMITTED + "%", FETCH_FAILED + "%")).fetchone()[0]
     depth, max_depth = (loop["depth"] or 0) + 1, int(cfg["loop.claim_depth"])
     self_job = cfg["loop.self_job"]
     admitted = claims.admit_claims(got, budget=int(cfg["loop.claim_budget"]) - used, depth=depth,
@@ -385,6 +386,26 @@ def forge_row(c, r):
 
 
 post.OUTBOX_KINDS["forge"] = forge_row
+
+
+def forge_failed(c, r, detail):
+    """post.row_failed's hook for a forge row failed for the last time (#84): a fetch row ends its claim if it is
+    still proposed (rejected, verdict FETCH_FAILED + the error tail, freeing its loop.claim_budget slot). Runs in
+    the caller's transaction; does not commit."""
+    p = json.loads(r["payload"] or "{}")
+    if p.get("op") != "fetch":
+        return
+    cl = c.execute("SELECT * FROM claims WHERE id=?", (p.get("claim"),)).fetchone()
+    if cl is None or cl["state"] != "proposed":
+        return
+    new = claims.claim_next(cl["state"], "verified-rejected", {"kind": cl["kind"]})
+    why = f"forge fetch failed {post.MAX_ATTEMPTS} times: {core.tail(detail, 3)}"
+    c.execute("UPDATE claims SET state=?, verdict=? WHERE id=?", (new, FETCH_FAILED + why, cl["id"]))
+    _event(c, cl, "claim-rejected", f"{new}, {why}")
+    post.dossier_add(c, cl["loop"], "Claims", "ork", f"claim {cl['id']} {new}: {why}")
+
+
+post.OUTBOX_FAILED["forge"] = forge_failed
 
 
 # ---------- state changes after a verdict or a loop's end (runner) ----------
