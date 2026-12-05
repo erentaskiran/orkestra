@@ -44,9 +44,9 @@ class Land(Steps):
     def prs(self):
         return json.loads(read_file(self.gh_state) or '{"prs": {}}')["prs"]
 
-    def approved(self, path="src/land.txt", text="l\n"):
+    def approved(self, path="src/land.txt", text="l\n", *plan_loop):
         """L1 past its start step, a commit in its worktree, the attempt approved at it and the loop in land."""
-        aid, wt = self.started()[:2]
+        aid, wt = self.started(*plan_loop)[:2]
         with open(os.path.join(wt, *path.split("/")), "w") as f:
             f.write(text)
         subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
@@ -96,6 +96,15 @@ class Land(Steps):
 
 
 class GitHub(Land):
+    def test_merge_method_squash(self):  # loop.merge_method (user 2026-12-05: squash merges)
+        aid, wt, head = self.approved("src/land.txt", "l\n", "loop.merge_method=squash")
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merged"])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(run("git", "--git-dir", self.origin, "log", "-1", "--format=%P", "main").count(" "), 0)
+        self.assertEqual(self.events("merge-asked"), ["--squash"])
+
     def test_land_distill_done_and_archive(self):  # V-S1, V-M7 parts, V-B4 loop land
         self.env["TMPDIR"] = "/nonexistent"
         aid, wt, head = self.approved()

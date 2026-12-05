@@ -68,6 +68,7 @@ def _loop_keys():
                                       "group 2 marks a percentage); its last match on stdout, else stderr, is the "
                                       "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
+        "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
         "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
         "loop.claim_budget": ("5", "PJ", False, "claims per loop"),
         "loop.claim_depth": ("2", "PJ", False, "max depth of loops started from claims"),

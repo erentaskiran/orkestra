@@ -115,7 +115,10 @@ def _cmd_land(c, ctx, at, gates, seen):
     """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed)."""
     c.commit()  # no open transaction on this connection while cmd_land writes on its own
     out = io.StringIO()
-    args = argparse.Namespace(id=at["id"], squash=False, no_merge=False, body=None, trial=_trial(c, ctx, gates, seen))
+    squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
+        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"  # gitea landing merges with do=merge
+    args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
+                              trial=_trial(c, ctx, gates, seen))
     try:
         with contextlib.redirect_stdout(out):
             ORK["cmd_land"](args)
@@ -173,7 +176,8 @@ def _github(c, ctx, job, at, seen):
             return None  # seen holds the verdict
         try:
             with core.locked():
-                how, pending = ORK["pr_merge"](c, job, at, "--merge")
+                how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
+                                               else "--merge")
         except core.Failed as e:
             return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
     if how == "merged":
