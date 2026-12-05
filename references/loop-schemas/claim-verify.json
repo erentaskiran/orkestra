@@ -1,0 +1,82 @@
+{
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done"
+      ]
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "issue",
+              "task"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "project",
+              "orkestra"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "title",
+          "body",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "rejected",
+        "duplicate"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "proof": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "status",
+    "verdict",
+    "ref",
+    "proof"
+  ],
+  "additionalProperties": false
+}

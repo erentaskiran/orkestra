@@ -7,6 +7,82 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+First live release of `ork loop`, a headless, systemd-supervised autonomous task runner
+that drives tasks through contract, optional test-first `red`, implementation,
+verification, review, judge, acceptance, landing, and memory distillation inside
+sandboxed rounds.
+
+### Added
+
+- **Autonomous task loop (`ork loop`)**: SQLite WAL schema for loops, units, commits,
+  dossiers, claims, memory entries, hidden tests, baselines, queues, renders, outbox, and
+  daily spend; the `proposed` task state; a table-driven phase machine (`start` ->
+  `contract` -> `red` -> `green` -> `verify` -> `review` -> `judge` -> `acceptance` ->
+  `land` -> `distill` -> `done`); and four-level configuration (`ork config-set`,
+  `ork plan-set --loop`, `ork task-set --loop`, `ork loop start|enqueue --set`, and
+  `ork loop config`).
+- **Detached systemd runner and lifecycle commands**: `ork loop runner` (a `Type=notify`
+  systemd user service with watchdog and `OnFailure=ork-notify@`, plus `--units`,
+  `--once`, and `--check`), detached round and step scopes (`ork.slice`,
+  `orksteps.slice`) that outlive runner restarts, and lifecycle commands `ork loop start`,
+  `enqueue`, `pause`, `resume [--phase] [--add-rounds]`, `cancel`, `drain [--off]`,
+  `say`, `show [--json]`, and `ork loops [--json]`.
+- **Role instructions, schemas, and prompt budgeting**: role prompts and JSON result
+  schemas (`references/loop-roles.md`, `references/loop-schemas/`), a stdlib validator
+  checking schema and semantic rules (criterion IDs, disputed blockers, dossier note
+  sections, TDD-off coverage), and a per-role prompt builder bounded by
+  `loop.context_budget`.
+- **Test-first TDD, hidden tests, and anti-tamper guards**: optional `red` phase with
+  visible and hidden tests, JUnit baseline/redcheck/verify runs, canary tests
+  (`loop.canary_template`), leak filtering so hidden-test markers never reach later
+  rounds, optional mutation testing (`loop.mutation.*`), and anti-tamper checks for test
+  framework imports and frame introspection in non-test code.
+- **Admission control, budgets, and waits**: memory/PSI/disk admission checks
+  (`admission.*`), automatic slice `MemoryMax`/`MemoryHigh` caps, per-round, per-loop,
+  and daily USD/token budgets (`budget.*`), provider-limit and merge-pending backoff
+  waits, and outbox notifications via `notify.cmd`.
+- **Dossiers, distilled memory, and follow-up claims**: generated per-loop Markdown
+  dossiers updated via `ork loop say` and outbox `post` steps; distilled `lessons.md` and
+  `reviewer.md` entries managed with `ork memory list|accept|reject`; and agent-proposed
+  issues/tasks verified by read-only `claim_verify` rounds, redacted, and managed with
+  `ork claim list|approve|refuse`.
+- **Loop test suite and simulator**: loop unit/integration test suites
+  (`tests/test_loop*.py`) and test doubles (`tests/bin/`).
+
+### Changed
+
+- Moved `ork loop` implementation out of `scripts/ork.py` into the standard-library
+  package `scripts/orkloop/`; `scripts/ork.py` retains core orchestration logic and CLI
+  wiring, and `CONTRIBUTING.md` reflects the new layout.
+
+### Security
+
+- Agent OAuth tokens (`loop.auth_token_file`, required under `~/.config/`) are passed
+  over file descriptor 3 instead of command-line arguments, so tokens never appear in
+  process `argv`, systemd unit properties, or the user journal.
+- Rounds and step commands run inside `env -i` wrappers and `bwrap` sandboxes (with
+  `--unshare-net` on non-setup steps, private tmpfs `$HOME`/`/tmp`/`/run`, and denied
+  credential/state/sibling-worktree paths), `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, git
+  config tamper detection, diff secret scanning, and an agent-authority guard
+  (`ORK_ROUND`) blocking mutating `ork` calls.
+- `ork loop runner --check` probes lingering, `bwrap`, nested user namespaces, token
+  isolation, and every role and step sandbox on a scratch repo; any failure (or an agent
+  CLI binary change) blocks new units until the check passes.
+
+### Fixed
+
+- Compatibility with Claude CLI 2.1.335 and JSON result schemas that the CLI rejected.
+- Local-landing preflight so loops can start and land on repositories without a GitHub
+  or Gitea remote.
+- `verify` steps without `loop.suite_junit_cmd` configured now run the job's `SUITE` and
+  task's `ACCEPT` commands directly instead of skipping verification.
+- Blinded rounds now fail when a file tool is blocked by `permission_denials`; Bash
+  deny-rule hits are recorded without failing the round.
+- User notes added with `ork loop say` now reach subsequent round prompts.
+- `ork land` waits for every PR status check on the verified head commit before merging.
+
 ## [0.3.0] - 2026-12-01
 
 Gaps found in the first real full-send run (six jobs, 33 PRs, about 24 hours) are now
@@ -115,7 +191,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/erentaskiran/orkestra/releases/tag/v0.1.0

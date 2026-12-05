@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Tests for the ork loop flow with TDD off (design §3, §5, §14): contract -> green -> commit -> verify -> review ->
+collect -> proofs -> acceptance -> land under the runner, with the judge, escalation and blocked rounds
+(V-R1, V-R3, V-R4, V-R6, V-A1-A3, V-E1-E3, V-L5, V-L7, V-L8, V-T5, V-T5b, V-T7c visible part, V-T9, V-Q9 c-e).
+Run: python3 -I tests/test_loop_flow.py -v"""
+import json, os, sys, unittest
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_loop import result, run  # noqa: E402
+from test_loop_steps import JUNIT, Steps  # noqa: E402
+
+K1 = {"id": "K1", "text": "x is set", "proof": "cmd", "how": "run `cat src/x.py` and see x", "generatable": False}
+K2 = {"id": "K2", "text": "looks right", "proof": "manual", "how": "read src/x.py", "generatable": False}
+CONTRACT = {"status": "done", "criteria": [K1, K2], "deps": []}
+COVER = [{"criterion": "K1", "manual": "m"}, {"criterion": "K2", "manual": "m"}]
+MET = {"status": "done", "per_criterion": [{"id": "K1", "result": "met", "evidence": "e"},
+                                           {"id": "K2", "result": "met", "evidence": "e"}],
+       "request_met": "met", "evidence": "all met"}
+
+
+def green(i, disputes=(), **step):
+    return dict({"write": {"src/x.py": f"x = {i}\n"}},
+                out=result({"status": "done", "summary": f"green {i}", "disputes": list(disputes)}), **step)
+
+
+def review(verdict, *findings, coverage=COVER):
+    return {"out": result({"status": "done", "verdict": verdict, "findings": list(findings), "gaming_check": [],
+                           "coverage": coverage})}
+
+
+def finding(fid, blocks=True, **proof):
+    return {"id": fid, "blocks": blocks, "proof": proof or {"path": "src/x.py", "line": 1, "quote": "x ="},
+            "criterion": "K1", "text": f"text of {fid}"}
+
+
+class Flow(Steps):
+    def setUp(self):
+        super().setUp()
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+
+    def drive(self, stop_at=None, lid=1, limit=60):
+        """Tick, then wait for each open unit's rc and tick again, until a tick leaves no unit open or the open
+        unit is u<stop_at> or later (a round left hanging; returns once its claude call is logged, as the round
+        is launched detached)."""
+        self.tick()
+        for _ in range(limit):
+            open_ = self.sql("SELECT seq, kind, session FROM loop_units WHERE loop=? AND outcome IS NULL", lid)
+            if not open_ or (stop_at and open_[0][0] >= stop_at):
+                if open_ and open_[0][1] == "round":
+                    self.until(lambda: any(c["session"] == open_[0][2] for c in self.calls("claude")),
+                               f"L{lid} u{open_[0][0]} claude call")
+                return
+            self.wait_rc(lid, open_[0][0])
+            self.tick()
+        self.fail("the loop did not settle")
+
+    def roles(self):
+        return [u[2] for u in self.units()]
+
+    def prompts(self, role):
+        return [c["prompt"] for c in self.calls("claude") if c["role"] == role]
+
+    def notifies(self):
+        return [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+
+    def rounds(self):
+        return [t for (t,) in self.sql("SELECT text FROM dossier WHERE section='Rounds' ORDER BY id")]
+
+
+class HappyPath(Flow):
+    def test_tdd_off_reaches_land(self):  # V-R1, V-A1, V-L5, design §14
+        aid, wt, base = self.started()[:3]
+        self.scenario("green", [green(1)])
+        self.scenario("review", [review("pass", finding("N1", blocks=False))])
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        self.assertEqual(self.roles(), ["start", "contract", "collect", "green", "commit", "verify", "review",
+                                        "collect", "proofs", "acceptance", "collect", "land", "distill", "collect"])
+        self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        head = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(head,)])
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("merged", head)])
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)  # landed: local merge
+        self.assertEqual(self.sql("SELECT kind FROM events WHERE ref=? AND kind IN ('verified', 'approved') "
+                                  "ORDER BY rowid", aid), [("verified",), ("approved",)])
+        self.assertEqual(self.sql("SELECT role, round, head FROM dispatches ORDER BY id"),
+                         [("implement", None, head), ("review", 1, head)])
+        self.assertEqual(self.sql("SELECT round, verdict, blockers, followups, dismissed, thread, head FROM reviews"),
+                         [(1, "pass", 0, 1, 0, "L1 u7", head)])
+        self.assertEqual(self.sql("SELECT kind, source, text FROM notes"),
+                         [("followup", "L1", "text of N1 (L1 u7 review N1)")])
+        sessions = {c["role"]: c["session"] for c in self.calls("claude")}
+        self.assertEqual(len(set(sessions.values())), 5)
+        # V-L5: the contract is in the dossier, with a render row, before green starts
+        [(ctext, cunit)] = self.sql("SELECT text, unit FROM dossier WHERE section='Contract'")
+        self.assertIn("K1 [cmd] x is set", ctext)
+        self.assertEqual(json.loads(self.sql("SELECT payload FROM outbox WHERE kind='render'")[0][0]), {"loop": 1})
+        # the review sees the diff; acceptance sees changed files and the contract command's output, no brief
+        [rp] = self.prompts("review")
+        self.assertIn("+x = 1", rp)
+        [ap] = self.prompts("acceptance")
+        self.assertIn("K1 $ cat src/x.py\nx = 1\nexit: 0", ap)
+        self.assertIn("- src/x.py", ap)
+        self.assertNotIn("## BRIEF", ap)
+        self.assertNotIn("text of N1", ap)
+        proofs = [b for b in self.calls("bwrap") if b["command"][-1] == "cat src/x.py"]
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        self.assertEqual(len(proofs), 1)
+        self.assertIn(["--ro-bind", trial, trial], proofs[0]["options"])
+        self.assertFalse(os.path.exists(trial))
+        self.assertEqual(self.notifies(), [])
+
+    def test_acceptance_off_goes_to_land(self):  # V-A4
+        self.started("loop.acceptance=off")
+        self.scenario("green", [green(1)])
+        self.scenario("review", [review("pass")])
+        self.scenario("distill", [{"hang": True}])
+        self.drive(11)
+        self.assertNotIn("acceptance", self.roles())
+        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+
+
+class Verify(Flow):
+    def test_commit_not_made_by_ork_fails(self):  # V-L8
+        wt = self.started()[1]
+        sneak = "git add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky && echo y > src/y.py"
+        self.scenario("green", [dict(green(1), sh=sneak), {"hang": True}])
+        self.drive(7)
+        sneaky = run("git", "-C", wt, "rev-parse", "HEAD^")
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "green")])
+        self.assertIn(f"not made by ork (L8): {sneaky}", self.rounds()[0])
+        self.assertIn(sneaky, self.prompts("green")[1])
+
+    def test_protected_and_test_files_fail(self):  # V-T5, V-T5b
+        self.started()
+        self.scenario("green", [{"write": {"src/x.py": "x\n", "tests/test_x.py": "t\n", "pyproject.toml": "p\n",
+                                           "src/x.pth": "p\n", "AGENTS.md": "a\n"},
+                                 "out": result({"status": "done", "summary": "s", "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        [r] = self.rounds()
+        for name in ("tests/test_x.py", "pyproject.toml", "src/x.pth", "AGENTS.md"):
+            self.assertIn(name, r)
+        self.assertNotIn("src/x.py,", r)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+
+    def test_scope_from_the_brief(self):  # design §14: cmd_verify's scope check
+        self.started()
+        self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
+        self.scenario("green", [dict(green(1), write={"src/x.py": "x\n", "a.txt": "b\n"}), {"hang": True}])
+        self.drive(7)
+        self.assertIn("files outside EDIT/CREATE: a.txt", self.rounds()[0])
+
+    def test_visible_report_against_baseline(self):  # V-T7c visible part, V-T9
+        suite = (f"if [ -e src/x.py ] && grep -q drop src/x.py; then printf '<testsuite><testcase classname=\"t\" "
+                 f"name=\"a\"/></testsuite>' > {{junit}}; else {JUNIT}; fi")
+        self.started("loop.tdd=off", f"loop.suite_junit_cmd={suite}")
+        self.assertEqual(self.sql("SELECT count FROM baseline"), [(3,)])
+        self.scenario("green", [dict(green(1), write={"src/x.py": "drop\n"}), green(2), {"hang": True}])
+        bad = [{"criterion": "K1", "test_id": "t.zzz"}, {"criterion": "K2", "manual": "m"}]
+        self.scenario("review", [review("pass", coverage=bad),
+                                 review("pass", coverage=[{"criterion": "K1", "test_id": "t.a"},
+                                                          {"criterion": "K2", "manual": "m"}])])
+        self.scenario("acceptance", [{"hang": True}])
+        self.drive(15)
+        r = self.rounds()[0]
+        self.assertIn("2 expected test id(s) missing from the report: t.b, t.c", r)
+        self.assertIn("collects 1 tests, fewer than the baseline's 3", r)
+        self.assertIn("## VISIBLE TEST RESULTS\n- t.a: passed\n\n", self.prompts("green")[1])
+        units = self.units()
+        self.assertEqual([(u[2], u[3]) for u in units if u[1] == "round"][-3:],
+                         [("review", "invalid"), ("review", "ok"), ("acceptance", None)])
+        self.assertIn("t.zzz", self.sql("SELECT error FROM loop_units WHERE role='review' AND outcome='invalid'")[0][0])
+
+
+class VerifyNoJunit(Flow):
+    """#88: with loop.suite_junit_cmd unset, verify runs the task's ACCEPT and the job's SUITE in the step sandbox
+    on a trial worktree at head."""
+
+    def commands(self):
+        return [b for b in self.calls("bwrap") if b["command"][-1] in (self.accept, self.suite)]
+
+    def test_suite_and_accept_pass(self):
+        self.accept, self.suite = "grep -q 'x = 1' src/x.py", "test -f src/x.py && echo suite-ok"
+        self.started()
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "review"])
+        self.assertEqual(self.rounds(), [])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-pass%'")
+        self.assertIn("ACCEPT and SUITE passed", detail)
+        self.assertNotIn("test(s) passed", detail)
+        ran = self.commands()
+        self.assertEqual([b["command"][-1] for b in ran], [self.accept, self.suite])
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        for b in ran:
+            self.assertIn("--unshare-net", [o[0] for o in b["options"]])
+            self.assertIn(["--ro-bind", trial, trial], b["options"])
+        self.assertFalse(os.path.exists(trial))
+
+    def test_failing_accept_and_suite_block_the_round(self):
+        self.accept, self.suite = "grep -q 'x = 2' src/x.py", "echo suite-broke; exit 3"
+        self.started()
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1), {"hang": True}])
+        self.drive(7)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase, verified_head FROM loops"), [(1, "green", None)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        [r] = self.rounds()
+        self.assertIn(f"- ACCEPT failed (exit 1):\n$ {self.accept}\n", r)
+        self.assertIn(f"- SUITE failed (exit 3):\n$ {self.suite}\nsuite-broke", r)
+        self.assertIn("SUITE failed (exit 3)", self.prompts("green")[1])
+        self.assertEqual(len(self.commands()), 2)
+
+    def test_only_what_is_set_runs_and_is_named(self):
+        self.accept, self.suite = "", "test -f src/x.py"
+        self.started()
+        self.sql("UPDATE tasks SET accept='' WHERE job='j' AND n=1")
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-pass%'")
+        self.assertIn("; SUITE passed", detail)
+        self.assertNotIn("ACCEPT", detail)
+        self.assertEqual([b["command"][-1] for b in self.commands()], [self.suite])
+
+
+class Review(Flow):
+    def test_blockers_proofs_followups(self):  # V-R3, V-R4, V-R6
+        self.started()
+        f1 = finding("F1")
+        f2 = finding("F2", path="src/x.py", line=1, quote="not there")
+        f3 = finding("F3", cmd="cat src/x.py", expect="never printed")
+        f4 = finding("F4", cmd="cat src/x.py", expect="x = 1")
+        n1 = finding("N1", blocks=False)
+        self.scenario("green", [green(1), green(2), {"hang": True}])
+        self.scenario("review", [review("block", f1, f2, f3, f4, n1), {"hang": True}])
+        self.drive(13)
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "review")])
+        self.assertEqual([b["id"] for b in json.loads(self.sql("SELECT open_blockers FROM loops")[0][0])],
+                         ["F1", "F4"])
+        block = [r for r in self.rounds() if "review blocked" in r][0]
+        rendered = "\n".join("- " + json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof")})
+                             for f in (f1, f4))
+        self.assertEqual(block, f"u7 review blocked:\n{rendered}")
+        gp = self.prompts("green")[1]
+        self.assertIn(block, gp.split("## DOSSIER: ROUNDS\n", 1)[1])
+        self.assertIn(f"## FINDINGS TO ADDRESS\n{rendered}", gp)
+        notes = self.sql("SELECT source, text FROM notes ORDER BY id")
+        self.assertEqual([s for s, _ in notes], ["L1"] * 3)
+        self.assertEqual([t.split(" ")[2] for _, t in notes], ["F2", "F3", "N1"])
+        self.assertIn("blocker dismissed: the quote is not on src/x.py:1", notes[0][1])
+        self.assertEqual([d.split(":")[0] for (d,) in self.sql("SELECT detail FROM events WHERE kind='proof-dismissed'"
+                                                               " ORDER BY rowid")], ["u7 F2", "u7 F3"])
+        self.assertEqual(self.sql("SELECT verdict, blockers, followups, dismissed FROM reviews"),
+                         [("block", 2, 1, 2)])
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        reruns = [b for b in self.calls("bwrap") if b["command"][-1] == "cat src/x.py"]
+        self.assertEqual(len(reruns), 2)
+        for b in reruns:
+            self.assertIn(["--ro-bind", trial, trial], b["options"])
+            self.assertIn("--unshare-net", [o[0] for o in b["options"]])
+
+    def test_dispute_goes_to_judge_before_verify(self):  # V-E2
+        self.started()
+        self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "it is fine"}])])
+        self.scenario("review", [review("block", finding("F1")), review("pass")])
+        self.scenario("judge", [{"out": result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "overruled", "reason": "fine"}]})}])
+        self.scenario("acceptance", [{"hang": True}])
+        self.drive(18)
+        roles = self.roles()
+        i = roles.index("judge")
+        self.assertEqual(roles[i - 2:i + 3], ["green", "commit", "judge", "collect", "verify"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, open_blockers FROM loops"), [(1, "[]")])
+        [jp] = self.prompts("judge")
+        self.assertIn('FINDING: - {"id": "F1"', jp)
+        self.assertIn("EVIDENCE: it is fine", jp)
+        self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
+
+    def test_dispute_upheld_returns_to_green(self):  # V-E2 second scenario
+        self.started()
+        self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "no"}]),
+                                {"hang": True}])
+        self.scenario("review", [review("block", finding("F1"))])
+        self.scenario("judge", [{"out": result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "upheld", "reason": "real"}]})}])
+        self.drive(14)
+        self.assertEqual(self.roles()[-3:], ["judge", "collect", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "green")])
+        self.assertIn("F1 upheld: real", self.rounds()[-1])
+
+    def test_escalation_then_judge_upholds_at_max(self):  # V-E1, V-E3, V-L7 (a)
+        self.started()
+        self.scenario("green", [green(i) for i in range(1, 4)])
+        self.scenario("review", [review("block", finding("F1"))] * 3)
+        self.scenario("judge", [{"out": result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "upheld", "reason": "real"}]})}])
+        self.drive()
+        models = [c["argv"][c["argv"].index("--model") + 1] for c in self.calls("claude") if c["role"] == "green"]
+        self.assertEqual(models, ["sonnet", "sonnet", "opus"])
+        self.assertEqual(self.roles()[-2:], ["judge", "collect"])
+        self.assertIn('FINDING: - {"id": "F1"', self.prompts("judge")[0])
+        self.assertEqual(self.loop_row()[:3], ("judge", "parked", "max-rounds"))
+        self.assertEqual(self.sql("SELECT blocked_rounds, judged_at_max FROM loops"), [(3, 1)])
+        [n] = self.notifies()
+        self.assertEqual((n["loop"], n["reason"]), (1, "max-rounds"))
+        self.assertIn("F1", n["text"])
+
+
+class Acceptance(Flow):
+    def test_not_met_then_cannot_tell(self):  # V-A2
+        self.started()
+        self.scenario("green", [green(1), green(2)])
+        self.scenario("review", [review("pass")] * 2)
+        notmet = dict(MET, per_criterion=[{"id": "K1", "result": "met", "evidence": "e"}], request_met="not met",
+                      evidence="the request wants y")
+        self.scenario("acceptance", [{"out": result(notmet)},
+                                     {"out": result(dict(MET, request_met="cannot tell", evidence="unclear"))}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("acceptance", "parked", "cannot-tell"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(1,)])
+        self.assertIn("acceptance: request not met: the request wants y", self.rounds()[0])
+        [n] = self.notifies()
+        self.assertEqual(n["reason"], "cannot-tell")
+        ap = self.prompts("acceptance")
+        self.assertNotIn("the request wants y", ap[1])  # acceptance gets no dossier Rounds
+        reviews = {c["session"] for c in self.calls("claude") if c["role"] == "review"}
+        self.assertFalse(reviews & {c["session"] for c in self.calls("claude") if c["role"] == "acceptance"})
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+
+    def test_always_not_met_parks_without_judge(self):  # V-A3
+        self.started()
+        self.scenario("green", [green(i) for i in range(1, 4)])
+        self.scenario("review", [review("pass")] * 3)
+        notmet = dict(MET, request_met="not met", evidence="no")
+        self.scenario("acceptance", [{"out": result(notmet)}] * 3)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("acceptance", "parked", "max-rounds"))
+        self.assertNotIn("judge", self.roles())
+        self.assertEqual(len(self.notifies()), 1)
+
+
+class Limits(Flow):
+    def test_loop_usd_parks_before_the_next_round(self):  # V-L7 (c)
+        self.started("budget.loop_usd=2")
+        self.scenario("contract", [{"out": result(CONTRACT, usd=1)}])
+        self.scenario("green", [dict(green(1), out=result({"status": "done", "summary": "s", "disputes": []},
+                                                          usd=1))])
+        self.drive()
+        self.assertEqual(self.loop_row()[:5], ("review", "parked", "loop-usd", 2, 2.0))
+        self.assertEqual(self.roles()[-1], "verify")
+        self.assertEqual(self.notifies()[0]["reason"], "loop-usd")
+
+    def test_max_total_rounds_counts_rounds_only(self):  # V-L7 (b)
+        self.started("loop.max_total_rounds=3")
+        self.scenario("green", [green(1)])
+        self.scenario("review", [review("pass")])
+        self.drive()
+        self.assertEqual(self.loop_row()[:4], ("acceptance", "parked", "max-total-rounds", 3))
+        self.assertEqual(len(self.units()), 9)
+
+    def test_failed_twice_parks_through_the_table(self):  # D8
+        self.started()
+        self.scenario("green", [{"out": "not json"}, {"out": "not json"}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "failed-twice"))
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice",)])
+        self.assertEqual(self.notifies()[0]["reason"], "failed-twice")
+
+
+class Resume(Flow):
+    def test_resume_after_a_step_park_starts_a_round(self):  # a parking step is not re-run
+        self.started()
+        self.scenario("green", [dict(green(1), write={"src/x.py": "TOKEN = 'tok-123'\n"}), {"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "secret-in-diff"))
+        self.ork("loop", "resume", "L1")
+        self.tick()
+        self.assertEqual(self.units()[-2:], [(5, "step", "commit", "ok"), (6, "round", "green", None)])
+
+
+class Questions(Flow):
+    def test_green_question_and_blocked(self):  # V-Q9 (c), (d)
+        self.started()
+        self.scenario("green", [{"out": result({"status": "blocked", "summary": "stuck on y", "disputes": []})},
+                                {"out": result({"status": "question", "summary": "s", "disputes": [],
+                                                "questions": ["which y?"]})}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "question"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(1,)])
+        self.assertEqual(self.rounds(), ["u4 green blocked: stuck on y"])
+        self.assertEqual(self.sql("SELECT text FROM dossier WHERE section='Open questions'"), [("which y?",)])
+        self.assertEqual([n["reason"] for n in self.notifies()], ["question"])
+        self.assertIn("u4 green blocked: stuck on y", self.prompts("green")[1])
+
+    def test_review_question_is_invalid(self):  # V-Q9 (e)
+        self.started()
+        self.scenario("green", [green(1)])
+        self.scenario("review", [{"out": result({"status": "question", "verdict": "pass", "findings": [],
+                                                 "gaming_check": [], "coverage": COVER})}, {"hang": True}])
+        self.drive(9)
+        self.assertEqual(self.units()[-3:-1], [(7, "round", "review", "invalid"), (8, "step", "collect", "ok")])
+
+
+if __name__ == "__main__":
+    unittest.main()
