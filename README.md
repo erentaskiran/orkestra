@@ -21,9 +21,9 @@ A single coding agent spends your conversation on mechanics: reading files, runn
 orkestra separates judgment from mechanics:
 
 - **The orchestrator** (the agent you talk to) owns the plan and the outcome. It frames the work with you, writes scoped briefs, evaluates worker reports and review findings, and keeps your conversation free while workers run in the background.
-- **`ork`** (a single-file Python CLI with no external dependencies) owns the state and enforces the rules. Plans, numbered decisions, tasks, worktrees, verification, review round limits, merges, and cleanup live in one local SQLite database. Rules live in code so an agent cannot forget or bypass them.
+- **`ork`** (a Python CLI with no external dependencies: `scripts/ork.py` plus the `scripts/orkloop/` package) owns the state and enforces the rules. Plans, numbered decisions, tasks, worktrees, verification, review round limits, merges, and cleanup live in one local SQLite database. Rules live in code so an agent cannot forget or bypass them.
 
-It is built for developers who use a coding agent with skill loading and background sub-agents, and want parallel execution backed by deterministic git, test, and review checks.
+It is built for developers who use a coding agent with skill loading and background sub-agents, and want parallel execution backed by deterministic git, test, and review checks. For fully headless task execution on Linux, [`ork loop`](#ork-loop) drives planned tasks end to end under a `systemd --user` runner inside `bwrap` sandboxes.
 
 ## How a job works
 
@@ -163,6 +163,87 @@ Short commands work in every mode, alone or inside a sentence, in any language (
 
 **Default authorizations** (active in every mode unless you turn them off): commit, push, open PRs, merge PRs, parallel workers with no cap, and Opus. Orkestra always asks before deploys or remote changes, deletes outside the plan, `sudo`, and machine shutdown.
 
+## `ork loop`
+
+`ork loop` is a headless, systemd-supervised runner for individual planned tasks. Instead of keeping an interactive orchestrator session open, `ork loop runner` drives each task through a table-driven phase machine:
+
+`start` → `contract` → `red` *(optional TDD)* → `green` → `verify` → `review` *(→ `judge` on disputes or `loop.max_rounds`)* → `acceptance` *(optional, default `on`)* → `land` → `distill` → `done`
+
+Each agent round and verification step runs detached in its own `systemd --user` scope (`ork.slice` / `orksteps.slice`) inside a `bwrap` sandbox with `env -i`, so active units survive runner restarts and cannot read host credentials, sibling worktrees, or `ork.db`. Admission control gates starts on free memory, PSI pressure, and disk space; per-round, per-loop, and daily budgets cap spend; and every loop writes a Markdown dossier and can propose follow-up claims (`ork claim`) and distilled lessons (`ork memory`).
+
+Loop settings resolve across four levels—profile (`ork config-set`), job (`ork plan-set --loop`), task (`ork task-set --loop`), and start (`ork loop start|enqueue --set`)—and freeze when a loop starts.
+
+### Setup
+
+`ork loop` requires Linux with `systemd --user`, user lingering (`loginctl enable-linger "$USER"`), `bwrap` (bubblewrap), GNU `timeout`, and the `claude` CLI on `loop.step_path`.
+
+1. **Create and register the agent token file.** Generate an OAuth token with `claude setup-token`, save it in a mode-`600` file under `~/.config/` (paths outside `~/.config/` are refused), and point `loop.auth_token_file` at it:
+
+```bash
+install -d -m 700 ~/.config/orkestra
+# Paste the token from `claude setup-token` into ~/.config/orkestra/claude.token
+chmod 600 ~/.config/orkestra/claude.token
+python3 ~/.claude/skills/orkestra/scripts/ork.py config-set loop.auth_token_file ~/.config/orkestra/claude.token
+```
+
+2. **Validate the host and sandboxes.** Run `ork loop runner --check` before starting the service:
+
+```bash
+python3 ~/.claude/skills/orkestra/scripts/ork.py loop runner --check
+```
+
+This prints one line per probe (`ok`, `warn`, or `FAIL`) covering user lingering, `bwrap`, nested user namespaces, the token file, every role's real round sandbox on a scratch repo, and both step sandboxes (`proofs` without network and `setup` with network). If any probe fails (exit `1`), or if the agent CLI binary changes later, the runner refuses to start new units until `--check` passes.
+
+3. **Install and enable the runner service.** Print the unit files (`ork-loop-runner.service` and `ork-notify@.service`), save them under `~/.config/systemd/user/`, and enable the runner:
+
+```bash
+python3 ~/.claude/skills/orkestra/scripts/ork.py loop runner --units
+# Save the two units under ~/.config/systemd/user/, then:
+systemctl --user daemon-reload
+systemctl --user enable --now ork-loop-runner.service
+```
+
+### Running a first loop
+
+Start from any planned job (`plan-new`, `plan-set --repo ... --suite ...`, `task-add`). For JUnit-backed TDD (`red` before `green`), set `loop.suite_junit_cmd` on the job; when it is unset, `loop.tdd=auto` skips `red` and `verify` runs the job's `SUITE` and task's `ACCEPT` commands directly.
+
+```bash
+# Optional: enable JUnit-backed TDD for a job
+python3 ~/.claude/skills/orkestra/scripts/ork.py plan-set my-job --loop 'loop.suite_junit_cmd=pytest --junitxml={junit}'
+
+# Inspect effective loop settings for task T1
+python3 ~/.claude/skills/orkestra/scripts/ork.py loop config my-job 1
+
+# Start immediately (prints L<id>) or enqueue with a priority
+python3 ~/.claude/skills/orkestra/scripts/ork.py loop start my-job 1
+# Or: python3 ~/.claude/skills/orkestra/scripts/ork.py loop enqueue my-job 1 --prio 10
+```
+
+Pass `--set K=V` (repeatable) to override start-level keys such as `--set loop.tdd=off` or `--set budget.loop_usd=10`. To run a single tick manually without the service, run `python3 ~/.claude/skills/orkestra/scripts/ork.py loop runner --once`.
+
+### Status, parking, and resuming
+
+| Command | Action |
+|---|---|
+| `ork loops [--json]` | Lists every loop: phase, state, rounds, models, elapsed time, spend, and last event |
+| `ork loop show <L-id> [--json]` | Shows a loop's units (sessions, config dirs, outcomes, spend), claims, dossier path, and frozen config |
+| `ork loop say <L-id> "<note>"` | Appends a user note to the loop's dossier for subsequent rounds |
+| `ork loop pause <L-id>` | Lets any running unit finish and collect, then starts no new unit until resumed |
+| `ork loop resume <L-id> [--phase <p>] [--add-rounds <n>]` | Resumes a paused or parked loop; for a parked loop, raises round limits for one more round by default (or by `<n>`), and `--phase` re-enters any phase the loop has already reached |
+| `ork loop cancel <L-id>` | Stops any running unit, keeps the attempt and worktree, and marks the loop `cancelled` |
+| `ork loop drain [--off]` | Stops starting queued loops while active loops continue to `done` or `parked` |
+| `ork claim list\|approve\|refuse` | Reviews follow-up issues and tasks proposed by loops |
+| `ork memory list\|accept\|reject` | Reviews distilled `lessons.md` and `reviewer.md` entries |
+
+Transient waits—resource admission (`waiting:admission`), provider rate limits (`waiting:provider`, backed off up to `loop.provider_wait_max_h`), and pending PR merges (`waiting:merge`, backed off up to `loop.merge_wait_max_h`)—retry automatically. When a loop hits a question, a round or USD cap, a repeated error, a sandbox/tamper/secret guard, or a landing failure, it stops in `parked` with a `park_reason`. Inspect `ork loop show <L-id>` and the dossier, add guidance with `ork loop say` if needed, and continue with `ork loop resume <L-id>`.
+
+### Known limits
+
+- **First live release.** Validate every host with `ork loop runner --check` before relying on unattended runs.
+- **Canary test template.** `loop.canary_template` defaults to `pytest`; setting `unittest` for `unittest`-only repositories is tracked in [#102](https://github.com/erentaskiran/orkestra/issues/102).
+- **Open `v2` issues.** Known `severity:major` gaps are tracked under the [`v2`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av2) label: [#72](https://github.com/erentaskiran/orkestra/issues/72), [#75](https://github.com/erentaskiran/orkestra/issues/75), [#79](https://github.com/erentaskiran/orkestra/issues/79), [#81](https://github.com/erentaskiran/orkestra/issues/81), [#82](https://github.com/erentaskiran/orkestra/issues/82), [#84](https://github.com/erentaskiran/orkestra/issues/84), [#91](https://github.com/erentaskiran/orkestra/issues/91), [#92](https://github.com/erentaskiran/orkestra/issues/92), [#93](https://github.com/erentaskiran/orkestra/issues/93), [#94](https://github.com/erentaskiran/orkestra/issues/94), [#95](https://github.com/erentaskiran/orkestra/issues/95), and [#102](https://github.com/erentaskiran/orkestra/issues/102).
+- **Live scenario harness.** Automated end-to-end live scenario testing is tracked in [#98](https://github.com/erentaskiran/orkestra/issues/98).
+
 ## Landing
 
 `ork` supports three landing modes per job:
@@ -221,6 +302,7 @@ The orchestrator calls `ork.py`, and you can call it directly to inspect or mana
 | Attempts and checks | `attempt-new` `attempt-set` `attempt-show` `dispatch` `verify` `review` |
 | Landing and cleanup | `land` `pr` `reconcile` `clean` `close` `discard` `cleanup` `git-credential` |
 | Runs, config, and inspection | `run-start` `run-note` `run-show` `run-end` `config-set` `config-show` `status` `log` `handoff` `watchdog` |
+| Loops, claims, and memory | `loop` (`start` `enqueue` `show` `config` `pause` `resume` `cancel` `drain` `say` `runner`) `loops` `claim` `memory` |
 
 **Paths and environment variables**
 
@@ -229,6 +311,7 @@ The orchestrator calls `ork.py`, and you can call it directly to inspect or mana
 | State database | `~/.local/state/orkestra/ork.db` | `ORK_STATE` (directory) |
 | Worktrees | `~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<attempt>` | `ORK_WORKTREES` (root directory) |
 | Briefs | `~/.local/share/orkestra/briefs/<job>/T<n>.md` | `ORK_BRIEFS` (root directory) |
+| Loop sessions | `~/.local/share/orkestra-sessions` | `ORK_SESSIONS` (root directory) |
 | GitHub CLI binary | `gh` | `ORK_GH` |
 | Gitea credentials file | `~/.config/orkestra/gitea.env` | `ORK_GITEA_ENV` (file path) |
 | Gitea PR poll interval | `30` seconds (`ork pr --wait`) | `ORK_POLL_SECONDS` |
@@ -249,9 +332,12 @@ orkestra/
 │   ├── protocol.md       plans, model routing, brief templates, message formats
 │   ├── modes.md          cowork, plan, full send, night; preflight; short commands
 │   ├── worker-rules.md   the contract every worker reads first (orkestra-v4)
-│   └── harnesses.md      starting, tracking and cancelling workers per harness
+│   ├── harnesses.md      starting, tracking and cancelling workers per harness
+│   ├── loop-roles.md     role instructions for ork loop rounds
+│   └── loop-schemas/     JSON result schemas for ork loop rounds and CLI output
 ├── scripts/
-│   ├── ork.py            single-file state and git CLI (Python standard library)
+│   ├── ork.py            state, git, PR, and CLI wiring (Python standard library)
+│   ├── orkloop/          ork loop package: runner, phase machine, sandboxing, TDD, claims, dossiers
 │   ├── snap.sh           working-tree snapshot helper
 │   └── overlap.sh        checks that parallel briefs touch disjoint files
 ├── orkestra-setup/       setup skill: models and providers per role
@@ -270,7 +356,7 @@ orkestra/
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and test commands. Rules that must hold belong in `ork.py` with a test, not only in prose.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and test commands. Rules that must hold belong in `ork.py` or `scripts/orkloop/` with a test, not only in prose.
 
 ## License
 
