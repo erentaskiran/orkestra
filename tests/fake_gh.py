@@ -10,7 +10,8 @@ second open PR for the same head branch.
 `pr checks <n> --json ...` prints the PR's "checks" list, else the state file's "checks", else one passing check
 named CI; an empty list answers like gh does with no checks ("no checks reported on the '<branch>' branch", exit 1).
 Issues (ork's claims, design §10) live in the same state file: "issues" {n: {title, body, labels, state, comments}},
-"labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text.
+"labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text; "refuse_fetch": every `repo view` and
+`issue list` (a claim's fetch) fails with that text.
 Every issue and label call is logged to "issue_log" as its argv."""
 import json, os, subprocess, sys, tempfile, time
 
@@ -116,6 +117,9 @@ def main(a):
     if a[0] in ("issue", "label", "repo"):
         s.setdefault("issue_log", []).append(a)
         save(s)
+    if a[:2] in (["repo", "view"], ["issue", "list"]) and s.get("refuse_fetch"):
+        print(s["refuse_fetch"], file=sys.stderr)
+        return 1
     if a[:2] == ["repo", "view"]:
         print(json.dumps({"visibility": s.get("visibility", "PUBLIC")}))
         return 0

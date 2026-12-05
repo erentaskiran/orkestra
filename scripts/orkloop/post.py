@@ -35,6 +35,9 @@ RESULT_HOOKS = []
 # outbox kind -> fn(c, row) -> (detail, after(c) or None), run by the post step outside the lock; after(c) runs in
 # the transaction that marks the row done (claimflow registers forge)
 OUTBOX_KINDS = {}
+# outbox kind -> fn(c, row, detail), run by row_failed in the caller's transaction when a row of that kind fails for
+# the last time (claimflow registers forge: a failed fetch ends its claim)
+OUTBOX_FAILED = {}
 MEMORY_FILES = ("lessons", "reviewer")
 USER_SECTION = "Decisions"  # where `ork loop say` notes and imported hand edits go (author user)
 _FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")  # an entry's footer line in a render (dossier._quote)
@@ -161,12 +164,15 @@ def post_start(c, prof):
 
 def row_failed(c, r, detail):
     """A failed attempt on outbox row r (its next_at was set when it was claimed); the 5th fails the row with
-    one notification. A sync failure is a sync-failed event."""
+    one notification and runs the row kind's OUTBOX_FAILED hook (in the caller's transaction). A sync failure is
+    a sync-failed event."""
     if r["kind"] == "sync":
         core.event(c, None, "outbox", "sync-failed", f"attempt {r['attempts']}: {core.tail(detail, 3)}")
     if (r["attempts"] or 0) < MAX_ATTEMPTS:
         return
     c.execute("UPDATE outbox SET state='failed' WHERE id=?", (r["id"],))
+    if r["kind"] in OUTBOX_FAILED:
+        OUTBOX_FAILED[r["kind"]](c, r, detail)
     if r["kind"] == "sync":
         prev = c.execute("SELECT state FROM outbox WHERE kind='sync' AND id<? ORDER BY id DESC LIMIT 1",
                          (r["id"],)).fetchone()

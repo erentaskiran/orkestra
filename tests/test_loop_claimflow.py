@@ -438,5 +438,124 @@ class GiteaTarget(Claims):
         self.assertEqual(self.states(), ["confirmed"])
 
 
+class Issue84FetchFailed(Claims):
+    """#84: an issue claim whose forge fetch row fails for the last time is rejected and frees its budget slot."""
+    REFUSAL = "gh: HTTP 502 fake fetch refused"
+    PRELUDE = ("import json, sqlite3, sys\nsys.path.insert(0, sys.argv[1])\nimport ork\n"
+               "from orkloop import claimflow, post\nc = ork.db()\nc.row_factory = sqlite3.Row\n")
+
+    def setUp(self):
+        super().setUp()
+        self.ork("config-set", "loop.claim_budget", "1")
+        self.ork("config-set", "notify.cmd", "true")
+
+    def py(self, code):
+        """Run code in ork's own modules (post, claimflow, connection c); returns its stdout."""
+        p = run_py(self.PRELUDE + code, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def fetch_row(self, cid):
+        return self.sql("SELECT id, state, attempts FROM outbox WHERE kind='forge' AND json_extract(payload,"
+                        " '$.op')='fetch' AND json_extract(payload, '$.claim')=?", cid)
+
+    def record(self, *claims_):
+        self.py(f"claimflow.record_claims(c, 1, {{'seq': 99}}, {{'claims': {claims_!r}}})\nc.commit()\n")
+
+    def add_claim(self, state, verdict_=None):
+        self.sql("INSERT INTO claims(loop, kind, target, title, body, evidence, state, verdict, ts)"
+                 " VALUES(1, 'issue', 'project', ?, 'b', 'src/m.txt:1', ?, ?, 'x')", TITLE, state, verdict_)
+        return self.sql("SELECT MAX(id) FROM claims")[0][0]
+
+    def add_row(self, kind, payload):
+        self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                 " VALUES(?, 1, ?, 'pending', 5, 'x', 'x')", kind, json.dumps(payload))
+        return self.sql("SELECT MAX(id) FROM outbox")[0][0]
+
+    def fail_last(self, rid, commit=True):
+        """post.row_failed on outbox row rid at its last attempt, then commit (or roll back)."""
+        self.py(f"r = c.execute('SELECT * FROM outbox WHERE id=?', ({rid},)).fetchone()\n"
+                f"post.row_failed(c, r, 'boom on the last try')\nc.{'commit' if commit else 'rollback'}()\n")
+
+    def fetch_events(self, cid):
+        return self.sql("SELECT detail FROM events WHERE detail LIKE ?", f"claim {cid}:%fetch%")
+
+    def test_last_failed_fetch_rejects_and_frees_the_budget(self):  # K1-K5
+        self.gh(refuse_fetch=self.REFUSAL)
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        [(rid, state, attempts)] = self.fetch_row(1)
+        self.assertEqual((state, attempts), ("pending", 1))
+        for minutes in (1, 2, 4, 8):
+            self.assertEqual(self.claims()[0][3:5], ("proposed", None))
+            self.assertEqual(self.fetch_row(1)[0][1], "pending")
+            self.assertEqual(self.fetch_events(1), [])
+            self.advance(minutes * 60 - 1)
+            self.drive()
+            self.assertEqual(self.fetch_row(1)[0][2], attempts)
+            self.advance(1)
+            self.drive()
+            attempts += 1
+            self.assertEqual(self.fetch_row(1)[0][2], attempts)
+        self.assertEqual(attempts, 5)
+        self.assertEqual(self.fetch_row(1)[0][1], "failed")
+        [(_, _, _, state, verdict_, _, _)] = self.claims()
+        self.assertEqual(state, "rejected")
+        self.assertTrue(verdict_.startswith(self.py("print(claimflow.FETCH_FAILED, end='')")), verdict_)
+        self.assertIn("fetch failed", verdict_)
+        self.assertIn(self.REFUSAL, verdict_)
+        self.assertEqual(len(self.fetch_events(1)), 1)
+        self.assertTrue([t for (t,) in self.sql("SELECT text FROM dossier WHERE loop=1 AND section='Claims'")
+                         if "claim 1 " in t and "fetch" in t])
+        self.record(claim(title="another one"))
+        self.assertEqual(self.claims()[1][3:5], ("proposed", None))
+
+    def test_verify_rejected_still_counts(self):  # K6
+        self.start()
+        self.add_claim("rejected", "rejected")
+        self.record(claim(title="another one"))
+        self.assertEqual(self.claims()[1][3], "over-budget")
+        self.assertTrue(self.claims()[1][4].startswith("not admitted: "))
+
+    def test_only_a_proposed_claim_is_ended(self):  # K7
+        self.start()
+        for state, verdict_ in (("held", "confirmed"), ("confirmed", "confirmed"), ("rejected", "rejected"),
+                                ("verifying", None)):
+            cid = self.add_claim(state, verdict_)
+            rid = self.add_row("forge", {"loop": 1, "claim": cid, "op": "fetch"})
+            self.fail_last(rid)
+            self.assertEqual(self.sql("SELECT state FROM outbox WHERE id=?", rid), [("failed",)])
+            self.assertEqual(self.sql("SELECT state, verdict FROM claims WHERE id=?", cid), [(state, verdict_)])
+            self.assertEqual(self.fetch_events(cid), [])
+            self.assertFalse(self.sql("SELECT 1 FROM dossier WHERE text LIKE ?", f"claim {cid} %fetch%"))
+
+    def test_other_rows_end_no_claim(self):  # K8
+        self.start()
+        cid = self.add_claim("confirmed", "confirmed")
+        before = self.claims()
+        for kind, payload in (("forge", {"loop": 1, "claim": cid, "op": "post"}), ("notify", {"reason": "x"})):
+            rid = self.add_row(kind, payload)
+            self.fail_last(rid)
+            self.assertEqual(self.sql("SELECT state FROM outbox WHERE id=?", rid), [("failed",)])
+        self.assertEqual(self.claims(), before)
+
+    def test_row_failed_does_not_commit(self):  # K9
+        self.start()
+        cid = self.add_claim("proposed")
+        rid = self.add_row("forge", {"loop": 1, "claim": cid, "op": "fetch"})
+        self.fail_last(rid, commit=False)
+        self.assertEqual(self.sql("SELECT state FROM outbox WHERE id=?", rid), [("pending",)])
+        self.assertEqual(self.sql("SELECT state, verdict FROM claims WHERE id=?", cid), [("proposed", None)])
+        self.fail_last(rid)
+        self.assertEqual(self.sql("SELECT state FROM claims WHERE id=?", cid), [("rejected",)])
+
+
+def run_py(code, env):
+    import subprocess
+    return subprocess.run([sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(HERE), "scripts")],
+                          env=env, capture_output=True, text=True)
+
+
 if __name__ == "__main__":
     unittest.main()
