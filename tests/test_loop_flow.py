@@ -429,5 +429,57 @@ class Questions(Flow):
         self.assertEqual(self.units()[-3:-1], [(7, "round", "review", "invalid"), (8, "step", "collect", "ok")])
 
 
+class Issue77DismissedBlockers(Flow):
+    """#77: a "block" review whose every blocker was dismissed under R3 is a passed review."""
+    F2 = finding("F2", path="src/x.py", line=1, quote="not there")
+    F3 = finding("F3", cmd="cat src/x.py", expect="never printed")
+
+    def scenario_all_dismissed(self):
+        self.scenario("green", [green(1), green(2), {"hang": True}])
+        self.scenario("review", [review("block", self.F2, self.F3, finding("N1", blocks=False)), {"hang": True}])
+
+    def test_all_dismissed_goes_to_acceptance(self):  # K1-K6, K9
+        self.started()
+        self.scenario_all_dismissed()
+        self.scenario("acceptance", [{"hang": True}])
+        self.drive(10)
+        self.assertEqual(self.roles()[-4:], ["review", "collect", "proofs", "acceptance"])
+        self.assertNotIn("green", self.roles()[7:])
+        self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds, open_blockers FROM loops"), [(0, "[]")])
+        notes = self.sql("SELECT source, text FROM notes ORDER BY id")
+        self.assertEqual([s for s, _ in notes], ["L1"] * 3)
+        self.assertEqual([t.split(" ")[2] for _, t in notes], ["F2", "F3", "N1"])
+        self.assertIn("blocker dismissed: the quote is not on src/x.py:1", notes[0][1])
+        self.assertIn("blocker dismissed: the output of `cat src/x.py`", notes[1][1])
+        self.assertEqual([d.split(":")[0] for (d,) in self.sql("SELECT detail FROM events WHERE kind='proof-dismissed'"
+                                                               " ORDER BY rowid")], ["u7 F2", "u7 F3"])
+        self.assertEqual(self.sql("SELECT verdict, blockers, followups, dismissed FROM reviews"),
+                         [("pass", 0, 1, 2)])
+        self.assertFalse([r for r in self.rounds() if "review blocked" in r])
+        ap = self.prompts("acceptance")[0]
+        self.assertIn("K1 $ cat src/x.py\nx = 1\nexit: 0", ap)
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        runs = [b for b in self.calls("bwrap") if b["command"][-1] == "cat src/x.py"]
+        self.assertEqual(len(runs), 2)  # the F3 re-run and the K1 criterion, in one trial worktree
+        for b in runs:
+            self.assertIn(["--ro-bind", trial, trial], b["options"])
+        with open(os.path.join(self.udir(1, 7), "out.json")) as f:
+            raw = json.load(f)["structured_output"]
+        self.assertEqual(raw["verdict"], "block")
+        self.assertEqual({f["id"]: f["blocks"] for f in raw["findings"]}, {"F2": True, "F3": True, "N1": False})
+
+    def test_acceptance_off_goes_to_land(self):  # K7
+        self.started("loop.acceptance=off")
+        self.scenario_all_dismissed()
+        self.scenario("distill", [{"hang": True}])
+        self.drive(11)
+        self.assertNotIn("acceptance", self.roles())
+        self.assertNotIn("green", self.roles()[7:])
+        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -302,22 +302,24 @@ def step_proofs(c, ctx):
     lid = loop["id"]
     rnd = steps.held_round(c, u)
     result, dismissed = _structured(rnd), _checks(rnd)
-    reruns = [f for f in _blockers(result) if "cmd" in f["proof"] and f["id"] not in dismissed]
+    blockers = _blockers(result)
+    reruns = [f for f in blockers if "cmd" in f["proof"] and f["id"] not in dismissed]
+    # a review whose blockers all end up dismissed counts as a pass (#77), so its criteria run too: that is known
+    # now when nothing is re-run, else after the re-runs (one trial serves both)
+    def passed():
+        return result.get("verdict") == "pass" or all(f["id"] in dismissed for f in blockers)
+
+    rerun_ids = {f["id"] for f in reruns}
+    could_pass = result.get("verdict") == "pass" or (bool(blockers) and all(
+        f["id"] in dismissed or f["id"] in rerun_ids for f in blockers))
     criteria, bare = [], []
-    if result.get("verdict") == "pass" and cfg["loop.acceptance"] == "on":
+    if cfg["loop.acceptance"] == "on" and could_pass:
         for k in (units.loop_contract(c, lid) or {}).get("criteria", ()):
             m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
             if m:
                 criteria.append((k["id"], m.group(1)))
             elif k["proof"] == "cmd":
                 bare.append(k["id"])
-    if bare:
-        with core.locked():
-            for kid in bare:
-                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
-                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
-                           "manual (D10)")
-            c.commit()
     outputs, n = [], 0
     if reruns or criteria:
         head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()
@@ -327,15 +329,25 @@ def step_proofs(c, ctx):
                 rc = steps.step_command(ctx, n, "proofs", t, f["proof"]["cmd"])
                 if f["proof"]["expect"] not in _command_output(u, n):
                     dismissed[f["id"]] = f"the output of `{f['proof']['cmd']}` (exit {rc}) lacks the expected text"
-            for kid, cmd in criteria:
-                n += 1
-                rc = steps.step_command(ctx, n, "proofs", t, cmd)
-                outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+            if passed():
+                for kid, cmd in criteria:
+                    n += 1
+                    rc = steps.step_command(ctx, n, "proofs", t, cmd)
+                    outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+    if not passed():
+        bare = []  # a review that still blocks goes back to green, not to acceptance
+    if bare:
+        with core.locked():
+            for kid in bare:
+                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
+                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
+                           "manual (D10)")
+            c.commit()
     _write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
     with open(os.path.join(u["dir"], OUTPUT_FILE), "w") as f:
         f.write("\n\n".join(outputs))
     return {"event": "pass", "detail": f"{len(reruns)} command proof(s) re-run, {len(dismissed)} proof(s) "
-                                       f"dismissed; {len(criteria)} contract command(s) run"}
+                                       f"dismissed; {len(outputs)} contract command(s) run"}
 
 
 steps.STEP_KINDS.update(verify=step_verify, proofs=step_proofs, collect=step_collect, setup=tdd.step_setup,
@@ -347,8 +359,11 @@ def checked(u, result):
     dismissed = _checks(u) if u["role"] == "review" else {}
     if not dismissed:
         return result
-    return dict(result, findings=[dict(f, blocks=False) if f.get("id") in dismissed else f
-                                  for f in result["findings"]])
+    findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
+    verdict = result["verdict"]
+    if verdict == "block" and not _blockers({"findings": findings}):
+        verdict = "pass"  # #77: every blocker was dismissed, so the review passed; out.json keeps the raw verdict
+    return dict(result, verdict=verdict, findings=findings)
 
 
 def _review_rows(c, loop, u, result, ev):
