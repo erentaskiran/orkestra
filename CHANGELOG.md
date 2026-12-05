@@ -7,7 +7,7 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-05
+## [0.4.1] - 2026-12-05
 
 ### Changed
 
@@ -202,8 +202,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.5.0
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.2.0
