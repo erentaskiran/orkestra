@@ -14,8 +14,9 @@ worker's thread id with `ork attempt-set`.
 Environment (for tests and other machines):
   ORK_STATE      state dir   (default ~/.local/state/orkestra)
   ORK_WORKTREES  worktrees   (default ~/.local/share/orkestra/worktrees)
-  ORK_BRIEFS     briefs      (default ~/.local/share/orkestra/briefs; ork writes every brief
-                 here from the database, so a reboot or a lost /tmp loses nothing)
+  ORK_BRIEFS     briefs      (default ~/.local/share/orkestra/briefs, or ORK_STATE/briefs when ORK_STATE
+                 is set; ork writes every brief here from the database, so a reboot or a lost /tmp
+                 loses nothing)
   ORK_NOW        "YYYY-MM-DD HH:MM" to pretend the clock says that (tests)
   ORK_GH         gh binary   (default gh)
   ORK_GITEA_ENV  Gitea token file (default ~/.config/orkestra/gitea.env; KEY=VALUE lines
@@ -67,7 +68,8 @@ from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_m
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
-BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS", "~/.local/share/orkestra/briefs"))
+BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS") or (os.path.join(STATE, "briefs") if "ORK_STATE" in os.environ
+                                                               else "~/.local/share/orkestra/briefs"))
 SKILL_DIR = core.SKILL_DIR
 PROTOCOL = "orkestra-v4"
 TIME = "%Y-%m-%d %H:%M"
@@ -870,6 +872,8 @@ def cmd_task_add(a):
         get_job(c, a.job)
         after = ",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
+        if a.brief and not os.path.isfile(a.brief):
+            raise Usage(f"--brief takes a brief file; {a.brief!r} is not a file")
         text = open(a.brief).read() if a.brief else None
         path = brief_file(a.job, a.n, text) if text is not None else None
         old = c.execute("SELECT loop_config FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
@@ -1942,7 +1946,7 @@ def cmd_preflight(a):
     if not job["repo"]:
         raise Usage(f"{a.job} has no repo (ork plan-set {a.job} --repo ...)")
     repo, problems, warnings, info = job["repo"], [], [], []
-    has_origin = bool(git(repo, "remote", "get-url", "origin", check=False))
+    has_origin = sh(["git", "-C", repo, "remote", "get-url", "origin"], check=False)[0] == 0
     if has_origin:
         code, out = sh(["git", "-C", repo, "fetch", "-q", "origin"], check=False)
         if code:

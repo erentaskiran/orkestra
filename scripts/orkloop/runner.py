@@ -342,6 +342,10 @@ def loop_tick():
         post_guard(c, post.post_start, prof)
         try:  # T6, design §7.5: no unit starts while the last runner --check failed
             if not check.gate():
+                failed = (check.load() or {}).get("failed") or []
+                print("runner: the last `ork loop runner --check` did not pass"
+                      + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
+                      file=sys.stderr)
                 return
         except Exception as e:  # fail closed
             print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
