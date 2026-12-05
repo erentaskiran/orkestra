@@ -277,6 +277,103 @@ class PRFlow(Base):
         self.assertIn("planned -> failed", self.ork("reconcile", "j"))
 
 
+class LandChecks(Base):
+    """D15: ork land merges a GitHub PR only once every check on its verified head passed."""
+    PENDING = {"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}
+    PASS = {"name": "lint", "state": "SUCCESS", "bucket": "pass"}
+
+    def gh(self, pr=None, **knobs):
+        """Knobs of the fake gh's state file; with pr, knobs of that PR."""
+        path = self.env["FAKE_GH_STATE"]
+        s = {"n": 0, "prs": {}}
+        if os.path.exists(path):
+            with open(path) as f:
+                s = json.load(f)
+        (s["prs"][str(pr)] if pr else s).update(knobs)
+        with open(path, "w") as f:
+            json.dump(s, f)
+        return s
+
+    def state(self, aid):
+        return json.loads(self.ork("attempt-show", aid))["state"]
+
+    def test_pending_waits_and_reconcile_merges_once_all_pass(self):
+        self.gh(checks=[self.PENDING, self.PASS])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("PR #1 open, waiting for checks: CI", self.ork("land", aid, "--squash"))
+        self.assertEqual(self.state(aid), "pr_open")
+        self.assertIn("PR #1 open, waiting for checks: CI", self.ork("reconcile", "j"))
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.gh(1, checks=[{"name": "CI", "state": "SKIPPED", "bucket": "skipping"}, self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("MERGED j/T1.1 as PR #1", out)
+        self.assertIn("remove j/T1.1", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "MERGED")
+        self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
+
+    def test_failed_or_cancelled_checks_refuse(self):
+        self.gh(checks=[{"name": "CI", "state": "FAILURE", "bucket": "fail"}, self.PASS,
+                        {"name": "deploy", "state": "CANCELLED", "bucket": "cancel"}, self.PENDING])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("PR #1 checks failed: CI, deploy", self.ork("land", aid, code=1))
+        self.assertEqual(self.state(aid), "pr_open")
+        self.assertIn("PR #1 checks failed: CI, deploy", self.ork("reconcile", "j"))
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+
+    def test_no_checks_yet_waits_when_the_head_has_workflows(self):
+        os.makedirs(os.path.join(self.repo, ".github", "workflows"))
+        with open(os.path.join(self.repo, ".github", "workflows", "ci.yml"), "w") as f:
+            f.write("on: pull_request\n")
+        run("git", "-C", self.repo, "add", ".")
+        run("git", "-C", self.repo, "commit", "-qm", "ci")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+        self.gh(checks=[])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("PR #1 open, waiting for checks: none posted yet", self.ork("land", aid))
+        self.assertIn("waiting for checks: none posted yet", self.ork("reconcile", "j"))
+        self.gh(1, checks=[self.PASS])
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+
+    def test_no_checks_and_no_workflows_merges_at_once(self):
+        self.gh(checks=[])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("land", aid))
+        self.assertEqual(self.state(aid), "merged")
+
+    def test_reconcile_refuses_a_moved_head(self):
+        self.gh(checks=[self.PENDING])
+        self.task(1)
+        at = self.through_review(1)
+        self.ork("land", at["attempt"])
+        self.gh(1, checks=[self.PASS])
+        moved = self.work(at["wt"], "src/t1.txt", "after review\n")
+        run("git", "-C", at["wt"], "push", "-q", "origin", "HEAD:refs/heads/" + self.gh()["prs"]["1"]["head"])
+        self.assertIn(f"PR head {moved[:12]} is not the verified head", self.ork("reconcile", "j"))
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(at["attempt"]), "pr_open")
+
+    def test_reconcile_leaves_a_no_merge_pr_open(self):
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("not merged (--no-merge)", self.ork("land", aid, "--no-merge"))
+        self.assertIn("pr_open -> pr_open", self.ork("reconcile", "j"))
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_squash_kept_after_failed_checks_rerun(self):
+        self.gh(checks=[{"name": "CI", "state": "FAILURE", "bucket": "fail"}])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("PR #1 checks failed: CI", self.ork("land", aid, "--squash", code=1))
+        self.gh(1, checks=[self.PASS])
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+        self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
+
+
 class GiteaBase(Base):
     """A fake Gitea API in a thread, git through a local bare repo."""
     landing = "gitea"
