@@ -20,7 +20,7 @@ from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg,
                     loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
-MERGE_BACKOFF_MAX = 15 * 60  # S1, design §14: the land step re-run backoff doubles from loop.tick_s to this
+MERGE_BACKOFF_MAX = 60  # S1, design §14: the land step re-run backoff doubles from loop.tick_s to this (user 2026-12-05: at least once a minute)
 NOTIFY_UNIT = "ork-notify@.service"
 
 def loop_guard(c, lid, fn, *args):
