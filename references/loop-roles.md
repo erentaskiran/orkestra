@@ -47,7 +47,9 @@ read-only: you cannot change the worktree.
 4. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
    result), `output` (an observable output of the program) or `manual` (a person or the acceptance round
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
-   output to observe, or the manual check.
+   output to observe, or the manual check. For `cmd`, put the exact command in backticks in `how` (for
+   example: run `pytest -q tests/test_x.py`, expect 3 passed); ork runs the first backticked span for
+   acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`.
 5. Set `generatable: true` when the criterion's inputs can be generated (a property test can range over
    them), else `false`.
 6. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer

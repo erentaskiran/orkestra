@@ -257,18 +257,28 @@ def _command_output(u, k):
 def step_proofs(c, ctx):
     """After an accepted review's collect: re-run each command proof of a blocker in the step sandbox with the
     trial bound read-only (R3; a run whose output lacks `expect` dismisses it) and, when the review passed and
-    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1)."""
+    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1); a `cmd`
+    criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event."""
     loop, u, cfg = ctx["loop"], ctx["unit"], ctx["cfg"]
     lid = loop["id"]
     rnd = steps.held_round(c, u)
     result, dismissed = _structured(rnd), _checks(rnd)
     reruns = [f for f in _blockers(result) if "cmd" in f["proof"] and f["id"] not in dismissed]
-    criteria = []
+    criteria, bare = [], []
     if result.get("verdict") == "pass" and cfg["loop.acceptance"] == "on":
         for k in (units.loop_contract(c, lid) or {}).get("criteria", ()):
             m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
             if m:
                 criteria.append((k["id"], m.group(1)))
+            elif k["proof"] == "cmd":
+                bare.append(k["id"])
+    if bare:
+        with core.locked():
+            for kid in bare:
+                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
+                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
+                           "manual (D10)")
+            c.commit()
     outputs, n = [], 0
     if reruns or criteria:
         head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()

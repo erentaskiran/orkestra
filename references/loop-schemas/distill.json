@@ -56,27 +56,6 @@
         "additionalProperties": false
       }
     },
-    "notes": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "section": {
-            "type": "string",
-            "enum": []
-          },
-          "text": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "section",
-          "text"
-        ],
-        "additionalProperties": false
-      }
-    },
     "lessons": {
       "type": "array",
       "items": {
