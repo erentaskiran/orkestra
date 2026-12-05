@@ -8,6 +8,8 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 from orkloop import dossier  # noqa: E402
+sys.path.insert(0, HERE)
+import test_loop_flow as flowtests  # noqa: E402 (the module, so its test classes do not run here)
 
 HEADINGS = ["## Request", "## Contract", "## Decisions", "## Rounds", "## Ruled out", "## Open questions",
             "## Claims", "## Follow-ups"]
@@ -324,6 +326,26 @@ class MemoryFileTests(Tmp):
         t.join(10)
         self.assertTrue(done.is_set())
         self.assertIn(b"- p1", self.read(self.p("ork", "lessons.md")))
+
+
+class UserNotesInPrompt(flowtests.Flow):
+    """#90, D11: `ork loop say` notes reach the rounds' USER NOTES; imported hand edits (external) do not."""
+
+    def test_say_note_reaches_contract_green_and_review(self):
+        self.started()
+        self.ork("loop", "say", "L1", "use the v2 API")
+        self.sql("INSERT INTO dossier(loop, section, author, text, external, ts) VALUES(1, 'Decisions', 'user', ?, 1,"
+                 " 't')", "hand edit from disk")
+        self.scenario("green", [flowtests.green(1)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        prompts = [self.prompts(r) for r in ("contract", "green", "review")]
+        self.assertEqual([len(p) for p in prompts], [1, 1, 1])
+        for [p] in prompts:
+            self.assertIn("## USER NOTES\n", p)
+            self.assertEqual(p.split("## USER NOTES\n", 1)[1].split("\n\n", 1)[0], "- use the v2 API")
+            self.assertNotIn("hand edit from disk", p)  # M4: no external entry in any section
+            self.assertEqual(p.count("use the v2 API"), 1)
 
 
 if __name__ == "__main__":
