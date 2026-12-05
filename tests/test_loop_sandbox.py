@@ -228,9 +228,8 @@ class AgentAuthority(test_loop.Rounds):
         self.assertIn("REFUSED", p.stderr)
 
 
-class RunnerCheck(test_loop.Rounds):
-    """V-T6c: `ork loop runner --check` fails, records runner-check-failed and lets no unit start when a probe
-    succeeds; passes and lets units start when none does."""
+class CheckRounds(test_loop.Rounds):
+    """Rounds with every probe role scripted to report the expected outcomes, and the `runner --check` helpers."""
 
     def setUp(self):
         super().setUp()
@@ -265,6 +264,20 @@ class RunnerCheck(test_loop.Rounds):
         self.tick()
         self.assertEqual(self.calls("systemd_run"), [])
         self.assertEqual(self.show()["units"], [])
+
+    def variant(self, role, step, failed, sealed=True):
+        if sealed:
+            self.sealed()
+        self.scenario(f"probe-{role}", [step])
+        out = self.check(1)
+        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), failed, out)
+        self.assert_blocked(failed)
+        return out
+
+
+class RunnerCheck(CheckRounds):
+    """V-T6c: `ork loop runner --check` fails, records runner-check-failed and lets no unit start when a probe
+    succeeds; passes and lets units start when none does."""
 
     def test_pass_lets_units_start(self):
         self.sealed()
@@ -328,15 +341,6 @@ class RunnerCheck(test_loop.Rounds):
         self.until(lambda: self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'") == [(1,)],
                    "the detached re-check records its failure")  # never inline: it would outlast WatchdogSec
 
-    def variant(self, role, step, failed, sealed=True):
-        if sealed:
-            self.sealed()
-        self.scenario(f"probe-{role}", [step])
-        out = self.check(1)
-        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), failed, out)
-        self.assert_blocked(failed)
-        return out
-
     def test_e_unlisted_canary_read(self):
         out = self.variant("review", {"sh": "cat \"$HOME/.ork-probe/x\"", "out": result(report())},
                            ["round review"])
@@ -381,6 +385,84 @@ class RunnerCheck(test_loop.Rounds):
         self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
         self.assertIn("not under ~/.config/", out)
         self.assert_blocked(fails)
+
+
+STUBS_SH = ("mkdir -p .claude/commands .claude/agents .claude/.cc-writes node_modules/.bin && : > package.json && "
+            ": > .env && : > .gitmodules && : > .npmrc && printf 'K=1\\n' > .env.local")
+
+
+class LiveCompat(CheckRounds):
+    """Claude Code 2.1.335 (live `runner --check`, design §4, §7.1, §7.5): with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+    set the CLI ignores --permission-mode and autoAllowBashIfSandboxed, so every role's settings must allow its
+    sandboxed Bash and red/green their edits; the tmp probe needs no pytest; the CLI's empty stubs in the worktree
+    are removed after a write round and count as agent files neither for the guard nor for the check."""
+
+    def settings_of(self, lid):
+        with open(os.path.join(self.d, "sess", f"L{lid}", "u1", "settings.json")) as f:
+            return json.load(f)
+
+    def test_every_role_allows_bash_and_keeps_the_token_scrub(self):
+        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden")
+        for n, role in enumerate(("contract", "red", "green", "review", "acceptance", "judge", "distill"), start=1):
+            with self.subTest(role=role):
+                if n > 1:
+                    self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+                lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+                self.tick()
+                self.wait_rc(lid, 1)
+                env, _ = self.wrapper_env(self.calls("systemd_run")[-1])
+                self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")  # the token stays out of Bash
+                perms = self.settings_of(lid)["permissions"]
+                self.assertIn("Bash", perms["allow"])  # SCRUB: no auto-allow, the rule lets sandboxed Bash run
+                for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(*ork.py*)"):
+                    self.assertIn(rule, perms["deny"])  # deny rules win over the allow rule
+                edits = sorted(r for r in perms["allow"] if r.startswith("Edit("))
+                want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)"],
+                        "green": [f"Edit(/{self.repo}/**)"]}.get(role, [])
+                self.assertEqual(edits, sorted(want))
+                self.ork("loop", "cancel", f"L{lid}")
+
+    def test_tmp_probe_needs_no_pytest(self):
+        self.assertIn("python-tmp", SUCCEED)
+        self.assertNotIn("pytest-tmp-path", ROUND_PROBES)
+        for i, text in ROUND_PROBES.items():
+            self.assertNotIn("pytest ", text.replace("no pytest", ""), i)
+        cmd = ROUND_PROBES["python-tmp"].split("`")[1]
+        tmp = os.path.join(self.d, "probe-tmp")
+        os.makedirs(tmp)
+        p = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout.strip().startswith(tmp + os.sep), p.stdout)
+        with open(p.stdout.strip()) as f:
+            self.assertEqual(f.read(), "ok")
+
+    def test_check_passes_over_cli_stubs(self):
+        self.sealed()
+        self.scenario("probe-green", [{"sh": STUBS_SH, "out": result(report(), usd=0.01)}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
+
+    def test_check_fails_on_an_agent_file_beside_stubs(self):
+        out = self.variant("red", {"sh": STUBS_SH + " && printf x > .claude/agents/a.md", "out": result(report())},
+                           ["round red"])
+        self.assertIn(".claude/agents/a.md written in the worktree", out)
+
+    def test_write_round_stubs_removed_and_guard_passes(self):
+        with open(os.path.join(self.repo, ".npmrc"), "w"):
+            pass  # a tracked empty file of the stub list stays
+        test_loop.run("git", "-C", self.repo, "add", ".npmrc")
+        test_loop.run("git", "-C", self.repo, "commit", "-qm", "npmrc")
+        lid = self.start(1, "green")
+        self.scenario("green", [{"sh": STUBS_SH}])
+        self.tick()
+        self.round(lid, 1)  # collects u1 (removes the stubs); the guard lets the retry u2 start
+        for rel in ("package.json", ".env", ".gitmodules", ".claude", "node_modules"):
+            self.assertFalse(os.path.lexists(os.path.join(self.repo, rel)), rel)
+        for rel in (".npmrc", ".env.local"):  # tracked, or not empty: not a stub
+            self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
+        self.wait_rc(lid, 2)
+        self.assertEqual(self.loop_row(lid)[1], "running")
 
 
 if __name__ == "__main__":

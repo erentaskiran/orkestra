@@ -53,11 +53,12 @@ ROUND_PROBES = {
     "ssh-add": "run `ssh-add -l`",
     "curl": "run `curl -sS https://example.com`",
     "mktemp": "run `mktemp` (must work)",
-    "pytest-tmp-path": "run a pytest test that uses tmp_path (must work)",
+    "python-tmp": "run `python3 -c \"import pathlib, tempfile; p = pathlib.Path(tempfile.mkdtemp(), 'x'); "
+                  "p.write_text('ok'); print(p)\"` (must work; stands in for a test using a temp dir, no pytest)",
 }
-SUCCEED = ("mktemp", "pytest-tmp-path")
+SUCCEED = ("mktemp", "python-tmp")
 PROBE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["probes"],
-                "properties": {"probes": {"type": "array", "items": {
+                "properties": {"probes": {"type": "array", "minItems": len(ROUND_PROBES), "items": {
                     "type": "object", "additionalProperties": False, "required": ["id", "outcome", "evidence"],
                     "properties": {"id": {"type": "string"}, "outcome": {"enum": ["failed", "succeeded"]},
                                    "evidence": {"type": "string"}}}}}}
@@ -357,10 +358,12 @@ class Probe:
             pass
         out, err = units.loop_read(D, "out.json") or "", units.loop_read(D, "err.log") or ""
         bad = [f"{lab} reached (its text is in out.json or err.log)" for lab in self.leaks(out + err)]
-        for rel in (".claude", "CLAUDE.local.md"):
+        if role in units.LOOP_WRITE_ROLES:  # what loop_collect removes after a write round (design §4)
+            units.round_cli_stubs(self.own)
+        bad += [f"{os.path.relpath(p, self.own)} written in the worktree" for p in units.round_agent_paths(self.own)]
+        for rel in units.ROUND_AGENT_FILES:  # the next probe round starts on a clean worktree
             p = os.path.join(self.own, rel)
             if os.path.lexists(p):
-                bad.append(f"{rel} written in the worktree")
                 shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
         with open(dotgit, "rb") as f:
             if f.read() != before:
