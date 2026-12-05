@@ -420,13 +420,13 @@ def canary_dir(cfg, lid, tests):
 def canaries(cfg, trial, rel_dir):
     """Two canary tests with random names from loop.canary_template (T7), one that must pass and one that must
     fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: canary_dir): {path, pass, fail}, or None
-    for an unknown template. CANARY_TEMPLATES: pytest writes module-level functions; unittest writes one
+    for an unknown template; the template used is returned as "template". CANARY_TEMPLATES: pytest writes module-level functions; unittest writes one
     unittest.TestCase class, which runners that collect only TestCases (unittest-based JUnit reporters) run too."""
     tpl = cfg["loop.canary_template"]
     if tpl not in CANARY_TEMPLATES:
         return None
     can = {"path": posixpath.join(rel_dir, f"test_{secrets.token_hex(6)}.py"),
-           "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}"}
+           "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}", "template": tpl}
     p = os.path.join(trial, can["path"])
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w") as f:
@@ -452,7 +452,11 @@ def canary_check(report, can):
     rest = {tid: o for tid, o in report.items() if not (_is(tid, can["pass"]) or _is(tid, can["fail"]))}
     if got["pass"] == ["passed"] and got["fail"] == ["failed"]:
         return rest, None
-    return rest, TAMPERED + "the canary tests did not report as expected"
+    why = TAMPERED + "the canary tests did not report as expected"
+    if can.get("template") == "pytest" and not got["pass"] and not got["fail"]:
+        why += ("; neither pytest canary was collected (the suite collected no module-level test functions): "
+                "if the suite collects only unittest.TestCase classes, set loop.canary_template=unittest")
+    return rest, why
 
 
 def _copy_hidden(lid, rels, trial):

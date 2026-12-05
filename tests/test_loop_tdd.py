@@ -394,6 +394,81 @@ class RedCleanup(Tdd):
         self.assertEqual(self.leaks(run("git", "-C", self.repo, "log", "--all", "-p")), [])
 
 
+PLAIN = "tampered (T7): the canary tests did not report as expected"
+UNKNOWN = "tampered (T7): loop.canary_template is not a known template (pytest, unittest)"
+
+
+class Issue102CanaryHint(Tdd):
+    """#102: the pytest canaries missing from the report name the fix; every other mismatch keeps the plain text."""
+
+    def unittest_repo(self, template):
+        """A repo whose suite collects only unittest.TestCase classes (copy of RedcheckRetry.unittest_repo)."""
+        runner = os.path.join(self.d, "run_unittest.py")
+        with open(runner, "w") as f:
+            f.write(UNITTEST_RUNNER)
+        self.begin(f"loop.canary_template={template}", suite=f"{sys.executable} {runner} --junit {{junit}}")
+        step = self.red(tests=UT_TESTS, visible=UT_VISIBLE, hidden=UT_HIDDEN,
+                        run_cmd=f"{sys.executable} {runner} {{paths}} --junit {{junit}}")
+        self.scenario("red", [step])
+        self.scenario("green", [green(), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+
+    def can(self, template="pytest"):
+        return {"path": "tests/test_x.py", "pass": "test_aaa", "fail": "test_bbb", "template": template}
+
+    def test_canaries_record_the_template(self):
+        for tpl in ("pytest", "unittest"):
+            trial = os.path.join(self.d, "trial_" + tpl)
+            can = tdd.canaries({"loop.canary_template": tpl}, trial, "tests")
+            self.assertEqual(sorted(can), ["fail", "pass", "path", "template"])
+            self.assertEqual(can["template"], tpl)
+            self.assertTrue(os.path.exists(os.path.join(trial, can["path"])))
+        self.assertIsNone(tdd.canaries({"loop.canary_template": "nose"}, os.path.join(self.d, "trial_x"), "tests"))
+
+    def test_both_pytest_canaries_missing_names_the_fix(self):
+        others = {"tests.test_k1.TestAdd.test_add": "passed", "tests/test_k2.py::test_mul": "failed"}
+        rest, why = tdd.canary_check(dict(others), self.can())
+        self.assertTrue(why.startswith(PLAIN), why)
+        self.assertIn("set loop.canary_template=unittest", why)
+        self.assertEqual(rest, others)
+        rest, why = tdd.canary_check({}, self.can())
+        self.assertIn("set loop.canary_template=unittest", why)
+        self.assertEqual(rest, {})
+
+    def test_other_mismatches_keep_the_plain_text(self):
+        p, f = "tests/test_x.py::test_aaa", "tests/test_x.py::test_bbb"
+        for report in ({p: "passed"}, {f: "failed"}, {p: "passed", f: "passed"}, {p: "failed", f: "failed"},
+                       {p: "passed", f: "failed", "x.test_aaa": "passed"},
+                       {p: "passed", f: "failed", "x.test_bbb": "failed"}):
+            self.assertEqual(tdd.canary_check(dict(report, other="passed"), self.can())[1], PLAIN, report)
+
+    def test_unittest_template_has_no_hint(self):
+        rest, why = tdd.canary_check({"a.test_k": "passed"}, self.can("unittest"))
+        self.assertEqual(why, PLAIN)
+        self.assertNotIn("canary_template=unittest", why)
+        self.assertEqual(rest, {"a.test_k": "passed"})
+
+    def test_matching_canaries_and_unknown_template(self):
+        p, f = "tests/test_x.py::test_aaa", "tests/test_x.py::test_bbb"
+        others = {"a.test_k": "passed", "b.test_m": "failed"}
+        for tpl in ("pytest", "unittest"):
+            self.assertEqual(tdd.canary_check(dict(others, **{p: "passed", f: "failed"}), self.can(tpl)),
+                             (others, None))
+        self.assertEqual(tdd.canary_check(dict(others), None)[1], UNKNOWN)
+
+    def test_unittest_only_suite_with_the_pytest_template_is_tampered_with_the_hint(self):
+        self.unittest_repo("pytest")
+        roles = self.roles()
+        self.assertIn("green", roles)
+        self.assertNotIn("review", roles)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='tampered'")
+        self.assertIn(PLAIN, detail)
+        self.assertIn("set loop.canary_template=unittest", detail)
+        self.assertIn("set loop.canary_template=unittest", self.rounds()[0])
+        self.assertIn("set loop.canary_template=unittest", self.prompts("green")[1])
+
+
 class Tampering(Tdd):
     def test_wrong_canary_is_tampered(self):  # V-T5c (a, c), V-T7c
         self.begin(suite=f"{sys.executable} {self.runner} --lie --junit {{junit}}")
