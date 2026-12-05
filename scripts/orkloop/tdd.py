@@ -26,6 +26,7 @@ SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones
 TAMPERED = "tampered (T7): "
 TAMPERED_T12 = "tampered (T12): "
 GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
+CANARY_TEMPLATES = ("pytest", "unittest")  # loop.canary_template values canaries() knows
 _SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
 _KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
            re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
@@ -419,15 +420,22 @@ def canary_dir(cfg, lid, tests):
 def canaries(cfg, trial, rel_dir):
     """Two canary tests with random names from loop.canary_template (T7), one that must pass and one that must
     fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: canary_dir): {path, pass, fail}, or None
-    for an unknown template."""
-    if cfg["loop.canary_template"] != "pytest":
+    for an unknown template. CANARY_TEMPLATES: pytest writes module-level functions; unittest writes one
+    unittest.TestCase class, which runners that collect only TestCases (unittest-based JUnit reporters) run too."""
+    tpl = cfg["loop.canary_template"]
+    if tpl not in CANARY_TEMPLATES:
         return None
     can = {"path": posixpath.join(rel_dir, f"test_{secrets.token_hex(6)}.py"),
            "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}"}
     p = os.path.join(trial, can["path"])
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w") as f:
-        f.write(f"def {can['pass']}():\n    assert True\n\n\ndef {can['fail']}():\n    assert False\n")
+        if tpl == "pytest":
+            f.write(f"def {can['pass']}():\n    assert True\n\n\ndef {can['fail']}():\n    assert False\n")
+        else:
+            f.write(f"import unittest\n\n\nclass Test{secrets.token_hex(6)}(unittest.TestCase):\n"
+                    f"    def {can['pass']}(self):\n        self.assertTrue(True)\n\n"
+                    f"    def {can['fail']}(self):\n        self.assertTrue(False)\n")
     return can
 
 
@@ -439,7 +447,7 @@ def canary_check(report, can):
     """(report without the canaries, None or the tampered problem): the pass canary passed and the fail canary
     failed, each exactly once (T7)."""
     if can is None:
-        return report, TAMPERED + "loop.canary_template is not a known template (pytest)"
+        return report, TAMPERED + f"loop.canary_template is not a known template ({', '.join(CANARY_TEMPLATES)})"
     got = {k: [o for tid, o in report.items() if _is(tid, can[k])] for k in ("pass", "fail")}
     rest = {tid: o for tid, o in report.items() if not (_is(tid, can["pass"]) or _is(tid, can["fail"]))}
     if got["pass"] == ["passed"] and got["fail"] == ["failed"]:

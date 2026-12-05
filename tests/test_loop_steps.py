@@ -115,6 +115,7 @@ class StartStep(Steps):
         self.assertNotIn(trial, run("git", "-C", self.repo, "worktree", "list"))
         self.assertEqual(run("git", "-C", wt, "status", "--porcelain"), "")
         self.assertEqual(self.units(), [(1, "step", "start", "ok")])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='tdd-off'"), [(0,)])
         # the contract round runs in the loop worktree; its collect step passes; TDD auto is on -> red
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.tick()
@@ -128,6 +129,9 @@ class StartStep(Steps):
         self.started()
         self.assertEqual(self.sql("SELECT COUNT(*) FROM baseline"), [(0,)])
         self.assertTrue(self.sql("SELECT 1 FROM events WHERE kind='unit-end' AND detail LIKE '%TDD auto off%'"))
+        self.assertEqual(self.sql("SELECT ref, detail FROM events WHERE kind='tdd-off'"),  # T1: not silent
+                         [("L1", "loop.tdd auto is off: loop.suite_junit_cmd is unset (T1); no red round, "
+                                 "no hidden tests, no canaries")])
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.tick()
         self.round(1, 2)
