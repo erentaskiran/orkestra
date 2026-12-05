@@ -150,6 +150,8 @@ def validate_result(role, result, ctx):
     the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
     stem = loop_role(role)
+    if stem not in LOOP_NOTE_SECTIONS and isinstance(result, dict) and result.get("notes") == []:
+        result = {k: v for k, v in result.items() if k != "notes"}  # §9: no sections; an empty notes[] is no notes
     errs = schema_errors(load_schema(stem), result)
     if not isinstance(result, dict):
         return errs

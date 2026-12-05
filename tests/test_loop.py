@@ -950,21 +950,25 @@ class SchemaValidator(unittest.TestCase):
         self.assertIn("$.notes: expected array, got string", errs)
         self.assertIn("$.findings[0]: expected object, got integer", errs)
 
-    def test_notes_empty_enum_roles(self):  # N198: §9 allows no notes for these roles
+    def test_notes_absent_for_roles_with_no_sections(self):  # N198: §9 allows no notes for these roles
         for role in ("acceptance", "judge", "claim-verify", "distill"):
             with self.subTest(role=role):
                 schema = self.ork.load_schema(role)
-                self.assertEqual(self.errs(schema, dict(VALID[role], notes=[])), [])
-                for section in ("Ruled out", "Open questions", "Decisions"):
-                    errs = self.errs(schema, dict(VALID[role], notes=[{"section": section, "text": "t"}]))
-                    self.assertEqual(len(errs), 1, errs)
-                    self.assertTrue(errs[0].startswith("$.notes[0].section:"), errs)
+                self.assertNotIn("notes", schema["properties"])
+                self.assertEqual(self.errs(schema, VALID[role]), [])
+                self.assertEqual(self.ork.validate_result(role, dict(VALID[role], notes=[]), CTX), [])
+                errs = self.ork.validate_result(role, dict(VALID[role], notes=[{"section": "Open questions",
+                                                                                "text": "t"}]), CTX)
+                self.assertTrue(errs and errs[0].startswith("$: unknown field 'notes'"), errs)
 
     def test_note_sections_table_equals_schema_enums(self):
         for role in STEMS:
             with self.subTest(role=role):
-                enum = self.ork.load_schema(role)["properties"]["notes"]["items"]["properties"]["section"]["enum"]
-                self.assertEqual(list(self.ork.LOOP_NOTE_SECTIONS.get(role, ())), enum)
+                props = self.ork.load_schema(role)["properties"]
+                self.assertEqual("notes" in props, role in self.ork.LOOP_NOTE_SECTIONS)
+                if "notes" in props:
+                    enum = props["notes"]["items"]["properties"]["section"]["enum"]
+                    self.assertEqual(list(self.ork.LOOP_NOTE_SECTIONS[role]), enum)
 
 
 class ResultChecks(unittest.TestCase):
