@@ -3,7 +3,7 @@
 Each probe prints one line (ok, FAIL or warn). The result goes to STATE/runner-check.json; a failure also writes
 a runner-check-failed event. While the last recorded check failed the runner tick starts no unit (gate()); it
 re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed. With no check recorded the
-gate is open.
+gate is closed too: the user runs `ork loop runner --check` first.
 
 Round probes run every role's real settings variant (units.loop_settings), environment (units.loop_round_env)
 and sandbox (units.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
@@ -476,12 +476,13 @@ def check():
 
 
 def gate():
-    """True when the tick may start units: no check recorded, or the last one passed and the agent CLI is the
-    one it checked. A changed CLI re-runs the check first, detached in its own scope ork-check-<ts>
-    (ORK_SYSTEMD_RUN), so a runner restart does not kill it."""
+    """True when the tick may start units: a check is recorded, it passed, and the agent CLI is the one it
+    checked. With no check recorded (file missing or malformed) the gate is closed and nothing is launched. A
+    changed CLI re-runs the check first, detached in its own scope ork-check-<ts> (ORK_SYSTEMD_RUN), so a
+    runner restart does not kill it."""
     st = load()
     if st is None:
-        return True
+        return False
     c = core.db()
     try:
         cli = cli_identity(profile_cfg(c))
