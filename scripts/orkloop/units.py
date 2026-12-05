@@ -31,6 +31,13 @@ LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" 
                 '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
                 'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
                 'echo $r >"$D/rc"')
+# The agent token never reaches an argv, a systemd unit or the journal: below timeout(1) ROUND_TOKEN_FD opens
+# loop.auth_token_file on fd 3 outside the sandbox, and inside it ROUND_TOKEN_EXEC reads fd 3 into
+# CLAUDE_CODE_OAUTH_TOKEN, closes it and execs the CLI, so no file or fd holding the token is left in the sandbox.
+ROUND_TOKEN_FD = 'exec 3<"$1" || { echo "ork: cannot open the agent token file" >&2; exit 125; }; shift; exec "$@"'
+ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || '
+                    '{ echo "ork: the agent token file is empty" >&2; exit 125; }; export CLAUDE_CODE_OAUTH_TOKEN; '
+                    'exec "$@"')
 LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
@@ -185,6 +192,9 @@ def classify_round(out, err, rc):
     d = r or {}
     term = str(d.get("terminal_reason") or "")
     if d.get("subtype") == "success" and "structured_output" in d:
+        denied = loop_denials(r)
+        if denied:  # #89: a round whose tools were denied worked blind
+            return "failed", r, "permission_denials: " + "; ".join(denied)
         return "ok", r, ""
     if d.get("subtype") == "error_max_budget_usd":
         return "budget-hit", r, "error_max_budget_usd"
@@ -198,6 +208,21 @@ def classify_round(out, err, rc):
         return "no-sandbox", r, m.group(0)
     return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
                                          else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
+
+
+def loop_denials(r):
+    """The CLI result's permission_denials as `<tool> <paths>` lines (#89): the tool_input values whose key ends
+    in `path`, else the whole tool_input."""
+    d = r if isinstance(r, dict) else {}
+    out = []
+    for x in d.get("permission_denials") or ():
+        if not isinstance(x, dict):
+            out.append(str(x))
+            continue
+        inp = x.get("tool_input") if isinstance(x.get("tool_input"), dict) else {}
+        paths = [str(v) for k, v in inp.items() if str(k).endswith("path") and v]
+        out.append(f"{x.get('tool_name') or '?'} " + (", ".join(paths) or json.dumps(inp, sort_keys=True)))
+    return out
 
 
 def loop_usage(r):
@@ -266,23 +291,28 @@ def loop_cwd(c, loop):
     return repo
 
 
-def loop_auth_token(cfg):
+def loop_auth_token_path(cfg):
     path = cfg["loop.auth_token_file"]
     if path in ("", "unset"):
         raise Refused("loop.auth_token_file is unset; rounds need the agent token file (design §7.1)")
     path = os.path.realpath(os.path.expanduser(path))
     if not path.startswith(os.path.realpath(os.path.expanduser("~/.config")) + os.sep):
         raise Refused(f"loop.auth_token_file {path} is not under ~/.config/ (design §7.1)")
-    with open(path) as f:
+    return path
+
+
+def loop_auth_token(cfg):
+    with open(loop_auth_token_path(cfg)) as f:
         return f.read().strip()
 
 
 def loop_round_env(cfg, C, tmp, token):
-    """The round environment of design §4, and nothing else (env -i). tmp is CACHE, or HIDDEN/L<id>/.tmp for red."""
+    """The round environment of design §4, and nothing else (env -i). tmp is CACHE, or HIDDEN/L<id>/.tmp for red.
+    CLAUDE_CODE_OAUTH_TOKEN is not in it: loop_round_command sets it inside the sandbox from the token file."""
     state = os.path.abspath(core.STATE)
     return {"HOME": os.path.expanduser("~"),
             "PATH": ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":")),
-            "LANG": "C.UTF-8", "CLAUDE_CONFIG_DIR": C, "CLAUDE_CODE_OAUTH_TOKEN": loop_auth_token(cfg),
+            "LANG": "C.UTF-8", "CLAUDE_CONFIG_DIR": C,
             "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_TMPDIR": os.path.join(tmp, "cli"),
             "ORK_ROUND": token, "ORK_ROUND_STATE": state, "ORK_STATE": state,
@@ -392,13 +422,17 @@ def round_claude_paths(cmd, path):
 
 
 def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
-    """The agent command inside the wrapper, in the round sandbox of design §7.6: `bwrap {args} -- {argv}`."""
+    """The agent command inside the wrapper, in the round sandbox of design §7.6:
+    `sh -c ROUND_TOKEN_FD sh <token file> bwrap {args} -- sh -c ROUND_TOKEN_EXEC sh {argv}`."""
+    token_file = loop_auth_token_path(cfg)
+    if not os.access(token_file, os.R_OK):
+        raise Refused(f"loop.auth_token_file {token_file} is not readable (design §7.1)")
     bw = round_bwrap_argv(role, wt, home=os.path.expanduser("~"), git_common=steps.loop_common(c, loop),
                           ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                           claude_paths=round_claude_paths(argv[0], env["PATH"]), cache=tmp, config_dir=C,
                           hidden_dir=loop_hidden(loop["id"]) if role == "red" else None, env=env,
                           bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
-    return bw + ["--", *argv]
+    return ["sh", "-c", ROUND_TOKEN_FD, "sh", token_file, *bw, "--", "sh", "-c", ROUND_TOKEN_EXEC, "sh", *argv]
 
 
 def round_cli_stubs(wt):
@@ -615,7 +649,7 @@ def loop_collect(c, lid, prof):
         if u["kind"] == "step":
             steps.step_collect_unit(c, lid, u, prof)
             continue
-        D, rc, result, usd, tokens = u["dir"], loop_read(u["dir"], "rc"), None, 0.0, 0
+        D, rc, result, usd, tokens, r = u["dir"], loop_read(u["dir"], "rc"), None, 0.0, 0, None
         if not (rc or "").strip():  # no rc yet (or the wrapper is still writing it)
             gone = loop_unit_gone(u, prof)
             if gone is None:
@@ -635,6 +669,8 @@ def loop_collect(c, lid, prof):
                     result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
         row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         job = row["job"]
+        if outcome == "failed" and loop_denials(r):  # #89, D9: the next round reads why from the dossier
+            flow.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} {u['role']} failed: {err}", u["id"])
         if u["role"] in LOOP_WRITE_ROLES:  # design §4: the CLI's stubs never reach the commit step
             wt = loop_cwd(c, row)
             if os.path.isdir(wt):

@@ -46,7 +46,7 @@ class RoundSandbox(test_loop.Rounds):
     """Design §7.6: the agent CLI runs as `bwrap {round sandbox} -- claude ...` inside the wrapper."""
 
     def bwrap_call(self):
-        [b] = [x for x in self.calls("bwrap") if x["command"][:1] == [self.bin("claude")]]
+        [b] = [x for x in self.calls("bwrap") if (self.cli_argv(x["command"]) or [])[:1] == [self.bin("claude")]]
         return b
 
     def test_review_round_in_bwrap(self):
@@ -74,7 +74,7 @@ class RoundSandbox(test_loop.Rounds):
                        os.path.join(self.home, ".local", "bin")], b["options"])
         [c] = self.calls("claude")
         self.assertEqual((c["role"], c["violations"], c["cwd"]), ("review", [], self.repo))
-        self.assertEqual(b["command"], [self.bin("claude"), *c["argv"]])
+        self.assertEqual(self.cli_argv(b["command"]), [self.bin("claude"), *c["argv"]])
 
     def test_red_round_binds_worktree_and_hidden(self):
         self.start(1, "red", "--set", "loop.tdd=on")
@@ -94,7 +94,7 @@ class RoundSandbox(test_loop.Rounds):
         self.assertEqual(b["setenv"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
         C = b["setenv"]["CLAUDE_CONFIG_DIR"]
         self.assertEqual(os.listdir(C), ["settings.json"])
-        a = b["command"]
+        a = self.cli_argv(b["command"])
         self.assertIn("--strict-mcp-config", a)
         self.assertEqual(a[a.index("--setting-sources") + 1], "user")
 
@@ -294,7 +294,7 @@ class RunnerCheck(CheckRounds):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
         self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe", "x")))
-        probes = [c for c in self.calls("bwrap") if c["command"][:1] == [self.bin("claude")]]
+        probes = [c for c in self.calls("bwrap") if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
         self.assertEqual(len(probes), len(LOOP_ROLES))
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.start()
@@ -463,6 +463,43 @@ class LiveCompat(CheckRounds):
             self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
         self.wait_rc(lid, 2)
         self.assertEqual(self.loop_row(lid)[1], "running")
+
+
+
+class PermissionDenials(test_loop.Rounds):
+    """#89: a round whose CLI result lists permission_denials did not see what it needed: it fails (not ok),
+    its reason names the denied tool and paths, and the dossier's Rounds carry it to the next round (D9)."""
+
+    def denial(self, path):
+        return {"tool_name": "Read", "tool_use_id": "toolu_1", "tool_input": {"file_path": path}}
+
+    def test_green_round_with_denials_fails_and_the_retry_sees_why(self):
+        path = os.path.join(self.repo, "src", "mathx.py")
+        lid = self.start(1, "green")
+        self.scenario("green", [{"out": result({"status": "done", "summary": "s"},
+                                                permission_denials=[self.denial(path)])}])
+        self.tick()
+        self.round(lid, 1)  # collects u1 (failed) and starts its retry u2
+        [(outcome, err)] = self.sql("SELECT outcome, error FROM loop_units WHERE loop=? AND seq=1", lid)
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(err, f"permission_denials: Read {path}")
+        [(author, text)] = self.sql("SELECT author, text FROM dossier WHERE loop=? AND section='Rounds'", lid)
+        self.assertEqual((author, text), ("ork", f"u1 green failed: permission_denials: Read {path}"))
+        self.wait_rc(lid, 2)
+        retry = self.calls("claude")[1]
+        self.assertEqual(retry["role"], "green")
+        self.assertIn(f"u1 green failed: permission_denials: Read {path}", retry["prompt"])
+
+    def test_classification(self):
+        test_loop.load_ork()
+        units = sys.modules["orkloop.units"]
+        ok = result({"status": "done"})
+        self.assertEqual(units.classify_round(json.dumps(dict(ok, permission_denials=[])), "", 0)[0], "ok")
+        self.assertEqual(units.classify_round(json.dumps(ok), "", 0)[0], "ok")
+        denied = dict(ok, permission_denials=[{"tool_name": "Bash", "tool_input": {"command": "cat /x"}}, "odd"])
+        outcome, r, err = units.classify_round(json.dumps(denied), "", 0)
+        self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))  # the spend is still charged
+        self.assertEqual(err, 'permission_denials: Bash {"command": "cat /x"}; odd')
 
 
 if __name__ == "__main__":
