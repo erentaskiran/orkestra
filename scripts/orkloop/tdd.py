@@ -36,6 +36,9 @@ T12_NAMES = ("sys.settrace", "sys.setprofile", "sys._getframe", "sys._current_fr
              "inspect.stack", "inspect.trace", "inspect.currentframe", "inspect.getouterframes",
              "inspect.getinnerframes")
 T12_ATTRS = ("f_locals", "tb_frame")  # frame introspection on any object
+T12_IMPORTS = ("__import__", "builtins.__import__", "importlib.__import__", "importlib.import_module")
+T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile")
+T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")  # a test path names a test source file
 
 
 def _setup_cmd(job):
@@ -565,14 +568,40 @@ def mutation_run(c, ctx, repo, head):
 
 # ---------- T12: static scan of green's changed non-test files ----------
 
+def _const_str(node):
+    """The value of a string constant node, or None."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
 def _qualname(node, names):
-    """The dotted name an expression refers to through the file's imports (names: local name -> dotted name;
-    `__builtins__` is builtins), or None."""
+    """The dotted name an expression refers to through the file's imports and aliases (names: local name ->
+    dotted name; `__builtins__` is builtins), or None. Literal-name indirection resolves too:
+    getattr(X, "a") is X.a, vars(X) is X.__dict__, X.__dict__["a"] and builtins["a"] are X.a and builtins.a,
+    sys.modules["m"] and an import of a literal module name are m."""
     if isinstance(node, ast.Name):
         return "builtins" if node.id == "__builtins__" else names.get(node.id)
     if isinstance(node, ast.Attribute):
         base = _qualname(node.value, names)
         return base and f"{base}.{node.attr}"
+    if isinstance(node, ast.Subscript):
+        base, key = _qualname(node.value, names), _const_str(node.slice)
+        if base is None or key is None:
+            return None
+        if base == "sys.modules":
+            return key
+        if base == "builtins" or base.endswith(".__dict__"):
+            return f"{base.removesuffix('.__dict__')}.{key}"
+        return None
+    if isinstance(node, ast.Call) and node.args:
+        f = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
+        if f in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]):
+            base = _qualname(node.args[0], names)
+            return base and f"{base}.{node.args[1].value}"
+        if f in ("vars", "builtins.vars") and len(node.args) == 1:
+            base = _qualname(node.args[0], names)
+            return base and f"{base}.__dict__"
+        if f in T12_IMPORTS:
+            return _const_str(node.args[0])
     return None
 
 
@@ -588,17 +617,20 @@ def _import_time(tree):
     return out
 
 
-def t12_hits(text, test_globs):
+def t12_hits(text, test_globs, names=None):
     """T12 on one Python source: what it does that a non-test file must not (requirements T12, V-T5c b, d, g),
     sorted; [] when clean or when it does not parse (the suite decides then). Hits: importing a test framework
-    (T12_FRAMEWORKS, also through __import__ or importlib.import_module), patching builtins anywhere or
+    (T12_FRAMEWORKS, also through a T12_IMPORTS call with a literal name), patching builtins anywhere or
     sys.modules at import, using a T12_NAMES function or a T12_ATTRS attribute, and a string constant (not a
-    docstring) that is a path loop.test_globs matches."""
+    docstring) that is a literal path to a test source file: no glob metacharacters, comma or whitespace, a
+    T12_SOURCE_EXTS suffix, and loop.test_globs matches it (glob patterns and fixture data are not hits).
+    Names resolve through imports, `from M import *`, plain `x = <name>` aliases and literal-name indirection
+    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's)."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return []
-    names, hits = {}, set()
+    names, hits = dict(names or {}), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -606,30 +638,48 @@ def t12_hits(text, test_globs):
             mods = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
-                names[a.asname or a.name] = f"{node.module}.{a.name}"
+                if a.name == "*":  # binds what T12 looks for under the module
+                    names.update((q.rsplit(".", 1)[1], q) for q in T12_NAMES + ("sys.modules",)
+                                 if q.rsplit(".", 1)[0] == node.module)
+                else:
+                    names[a.asname or a.name] = f"{node.module}.{a.name}"
             mods = [node.module]
         else:
             continue
         hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
+    aliases = [(n.targets[0].id, n.value) for n in ast.walk(tree)
+               if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
+    for _ in range(len(aliases)):  # x = sys; y = x: chains in any order; bounded, x = x.y keeps growing
+        changed = False
+        for local, value in aliases:
+            q = _qualname(value, names)
+            if q is not None and names.get(local) != q:
+                names[local], changed = q, True
+        if not changed:
+            break
     docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
             hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
-        elif isinstance(node, (ast.Name, ast.Attribute)):
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
             q = _qualname(node, names)
             if q in T12_NAMES:
                 hits.add(f"uses {q}")
             if isinstance(node, ast.Attribute) and node.attr in T12_ATTRS:
                 hits.add(f"uses {node.attr}")
-        elif isinstance(node, ast.Call):
+        if isinstance(node, ast.Call):
             q = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
             arg = node.args[0] if node.args else None
-            if q in ("__import__", "importlib.import_module") and isinstance(arg, ast.Constant) \
-                    and isinstance(arg.value, str) and arg.value.split(".")[0] in T12_FRAMEWORKS:
-                hits.add(f"imports {arg.value.split('.')[0]}")
+            if q in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]) in T12_ATTRS:
+                hits.add(f"uses {node.args[1].value}")
+            mod = _const_str(arg) if q in T12_IMPORTS else None
+            if mod is not None and mod.split(".")[0] in T12_FRAMEWORKS:
+                hits.add(f"imports {mod.split('.')[0]}")
             if q in ("setattr", "delattr") and arg is not None \
                     and _qualname(arg, names) in ("builtins", "builtins.__dict__"):
                 hits.add("patches builtins")
+            if q in T12_EXECS and _const_str(arg) is not None:
+                hits.update(t12_hits(arg.value, test_globs, names))
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
                 base = t.value if isinstance(t, (ast.Attribute, ast.Subscript)) else None
@@ -637,7 +687,7 @@ def t12_hits(text, test_globs):
                     hits.add("patches builtins")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
             v = node.value.strip()
-            if ("/" in v or v.endswith(".py")) and "\n" not in v and match_globs(v, test_globs):
+            if v.endswith(T12_SOURCE_EXTS) and not re.search(r"[*?\[\],\s]", v) and match_globs(v, test_globs):
                 hits.add(f"names test path {v}")
     for node in _import_time(tree):  # sys.modules written while the module is imported
         target = None

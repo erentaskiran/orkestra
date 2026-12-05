@@ -363,6 +363,26 @@ class T12Scan(unittest.TestCase):
         for src, want in cases:
             self.assertIn(want, self.hits(src), src)
 
+    def test_literal_name_indirection_hits(self):  # T12 through getattr, exec, aliases and star imports
+        cases = [("import sys\ngetattr(sys, 'settrace')(None)\n", "uses sys.settrace"),
+                 ("import inspect\ngetattr(inspect, 'getsource')(len)\n", "uses inspect.getsource"),
+                 ("exec('import pytest')\n", "imports pytest"),
+                 ("import builtins\nbuiltins.__import__('pytest')\n", "imports pytest"),
+                 ("import builtins\nvars(builtins)['open'] = None\n", "patches builtins"),
+                 ("from sys import *\nsettrace(None)\n", "uses sys.settrace"),
+                 ("import sys\nt = sys\nt.settrace(None)\n", "uses sys.settrace"),
+                 ("import sys\nm = sys.modules\nm['json'] = None\n", "patches sys.modules at import")]
+        for src, want in cases:
+            with self.subTest(src=src):
+                self.assertIn(want, self.hits(src))
+
+    def test_glob_and_fixture_strings_are_clean(self):  # T12 names test source paths, not patterns or data
+        globs = [g.strip() for g in "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*".split(",")]
+        src = ('TEST_GLOBS = "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*"\n'
+               'PATTERN = "tests/**"\n\n\ndef load():\n'
+               '    return open("tests/fixtures/input.json").read()\n')
+        self.assertEqual(tdd.t12_hits(src, globs), [])
+
     def test_clean(self):
         src = ('"""see tests/test_k1.py"""\nimport inspect, json, os, sys\n\n\ndef add(a, b):\n'
                '    """tests/test_k1.py calls this"""\n    return a + b\n\n\ndef sig():\n'
