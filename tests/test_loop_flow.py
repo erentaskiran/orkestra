@@ -42,11 +42,15 @@ class Flow(Steps):
 
     def drive(self, stop_at=None, lid=1, limit=60):
         """Tick, then wait for each open unit's rc and tick again, until a tick leaves no unit open or the open
-        unit is u<stop_at> or later (a round left hanging)."""
+        unit is u<stop_at> or later (a round left hanging; returns once its claude call is logged, as the round
+        is launched detached)."""
         self.tick()
         for _ in range(limit):
-            open_ = self.sql("SELECT seq FROM loop_units WHERE loop=? AND outcome IS NULL", lid)
+            open_ = self.sql("SELECT seq, kind, session FROM loop_units WHERE loop=? AND outcome IS NULL", lid)
             if not open_ or (stop_at and open_[0][0] >= stop_at):
+                if open_ and open_[0][1] == "round":
+                    self.until(lambda: any(c["session"] == open_[0][2] for c in self.calls("claude")),
+                               f"L{lid} u{open_[0][0]} claude call")
                 return
             self.wait_rc(lid, open_[0][0])
             self.tick()
