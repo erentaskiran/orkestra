@@ -356,6 +356,23 @@ class LandChecks(Base):
         self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
         self.assertEqual(self.state(at["attempt"]), "pr_open")
 
+    def test_reconcile_leaves_a_no_merge_pr_open(self):
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("not merged (--no-merge)", self.ork("land", aid, "--no-merge"))
+        self.assertIn("pr_open -> pr_open", self.ork("reconcile", "j"))
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_squash_kept_after_failed_checks_rerun(self):
+        self.gh(checks=[{"name": "CI", "state": "FAILURE", "bucket": "fail"}])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("PR #1 checks failed: CI", self.ork("land", aid, "--squash", code=1))
+        self.gh(1, checks=[self.PASS])
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+        self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
+
 
 class GiteaBase(Base):
     """A fake Gitea API in a thread, git through a local bare repo."""

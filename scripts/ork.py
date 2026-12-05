@@ -1315,7 +1315,10 @@ def cmd_land(a):
         if a.no_merge:
             print(f"PR #{at['pr']} open, not merged (--no-merge)")
             return
-        how, pending = pr_merge(c, job, at, "--squash" if a.squash else "--merge")
+        method = "--squash" if a.squash else "--merge"
+        event(c, job["id"], a.id, "merge-asked", method)  # ork reconcile merges only these, with this method
+        c.commit()
+        how, pending = pr_merge(c, job, at, method)
         if how != "merged":
             print(pr_waiting(at, how, pending))
             return
@@ -1484,8 +1487,8 @@ def pr_merge(c, job, at, method):
         event(c, job["id"], at["id"], "merge-refused", str(e))
         c.commit()
         raise
-    if pending:  # the method leads the detail: ork reconcile merges the way ork land was asked to
-        event(c, job["id"], at["id"], "merge-waiting", f"{method} waiting for checks: {', '.join(pending)}")
+    if pending:
+        event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
         c.commit()
         return "waiting", pending
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
@@ -1612,11 +1615,11 @@ def cmd_reconcile(a):
                                 "('pr_open','approved')", (job["id"],)).fetchall():
                 state = settle_pr(c, job, at)
                 print(f"{at['id']}: {at['state']} -> {state}")
-                if state == "pr_open" and job["landing"] != "gitea":  # D15: merged once every check passed
-                    squash = c.execute("SELECT 1 FROM events WHERE ref=? AND kind='merge-waiting' AND detail LIKE "
-                                       "'--squash %'", (at["id"],)).fetchone()
-                    try:
-                        how, pending = pr_merge(c, job, get_attempt(c, at["id"]), "--squash" if squash else "--merge")
+                asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
+                                  (at["id"],)).fetchone()
+                if state == "pr_open" and job["landing"] != "gitea" and asked:  # D15: merged once every check
+                    try:  # passed, only when ork land asked for a merge (not --no-merge), the way it asked
+                        how, pending = pr_merge(c, job, get_attempt(c, at["id"]), asked["detail"])
                     except Failed as e:
                         print(e)
                         continue
