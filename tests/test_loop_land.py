@@ -208,6 +208,51 @@ class GitHub(Land):
         self.assertEqual(self.notifies(), ["wait-long", "merge-wait-max"])
         self.assertEqual(self.waiting(), (None, None, None))
 
+    def test_pending_checks_wait_then_merge(self):  # D15: no merge before every check on the head passed
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
+        self.gh(prs=s["prs"])
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending", "merged"])
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(len(self.trials()), 1)
+
+    def test_failed_checks_park(self):  # D15: a failed check parks the loop, the PR stays open
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.drive()
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = [{"name": "CI", "state": "FAILURE", "bucket": "fail"}]
+        self.gh(prs=s["prs"])
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "land-ci-failed"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
+    def test_failed_checks_at_first_land_park(self):  # D15: through cmd_land on the approved attempt
+        self.gh(checks=[{"name": "CI", "state": "CANCELLED", "bucket": "cancel"}])
+        self.approved()
+        self.drive()
+        self.assertEqual(self.verdicts(), ["land-ci-failed"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
     def test_killed_after_the_merge_reruns_to_distill(self):  # V-Q3c (land), Q7 retry once
         self.gh(hang_after_merge=True)
         aid, wt, head = self.approved()

@@ -7,6 +7,8 @@ Knobs in the state file too (loop steps run with env -i): "require_checks" as ab
 `pr merge` fails with that text; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
 FAKE_GH_ON_CREATE: a shell command run by `pr create` before it answers. Like gh, `pr create` refuses a
 second open PR for the same head branch.
+`pr checks <n> --json ...` prints the PR's "checks" list, else the state file's "checks", else one passing check
+named CI; an empty list answers like gh does with no checks ("no checks reported on the '<branch>' branch", exit 1).
 Issues (ork's claims, design §10) live in the same state file: "issues" {n: {title, body, labels, state, comments}},
 "labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text.
 Every issue and label call is logged to "issue_log" as its argv."""
@@ -98,6 +100,14 @@ def main(a):
         pr = s["prs"][a[2]]
         print(json.dumps({"state": pr["state"], "headRefOid": pr.get("headRefOid") or head_of(pr["head"]),
                           "mergeCommit": {"oid": pr.get("mergeCommit", "")} if pr.get("mergeCommit") else None}))
+        return 0
+    if a[:2] == ["pr", "checks"]:
+        pr = s["prs"][a[2]]
+        checks = pr.get("checks", s.get("checks", [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]))
+        if not checks:
+            print(f"no checks reported on the '{pr['head']}' branch", file=sys.stderr)
+            return 1
+        print(json.dumps(checks))
         return 0
     if a[:2] == ["pr", "close"]:
         s["prs"][a[2]]["state"] = "CLOSED"

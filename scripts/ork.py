@@ -1315,21 +1315,10 @@ def cmd_land(a):
         if a.no_merge:
             print(f"PR #{at['pr']} open, not merged (--no-merge)")
             return
-        method = "--squash" if a.squash else "--merge"
-        args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
-        code, out = gh(*args, repo=job["repo"], check=False)
-        if code:
-            code2, out2 = gh(*args, "--auto", repo=job["repo"], check=False)
-            if code2:
-                event(c, job["id"], a.id, "merge-refused", tail(out2, 3))
-                c.commit()
-                raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}\n{tail(out2)}")
-            event(c, job["id"], a.id, "auto-merge", f"pr #{at['pr']}")
-            c.commit()
-            print(f"PR #{at['pr']} set to auto-merge; ork reconcile settles it")
+        how, pending = pr_merge(c, job, at, "--squash" if a.squash else "--merge")
+        if how != "merged":
+            print(pr_waiting(at, how, pending))
             return
-        settle_pr(c, job, get_attempt(c, a.id))
-        c.commit()
     print(f"MERGED {a.id} as PR #{at['pr']}")
 
 
@@ -1450,8 +1439,80 @@ def settle_pr(c, job, at):
     return at["state"]
 
 
+def pr_checks(job, at):
+    """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
+    the verified commit (a moved head is Failed). Buckets pass and skipping count as passed, fail and cancel as
+    failed, anything else waits; an unreadable answer waits, and so does none posted yet while the head has files
+    in .github/workflows (a head without them has no CI to wait for)."""
+    n = at["pr"]
+    code, out = gh("pr", "view", str(n), "--json", "headRefOid", repo=job["repo"], check=False)
+    try:
+        sha = "" if code else (json.loads(out).get("headRefOid") or "")
+    except (ValueError, AttributeError):
+        sha = ""
+    if sha != at["head"]:
+        raise Failed(f"PR #{n} not merged: PR head {sha[:12] or '?'} is not the verified head {at['head'][:12]}")
+    code, out = gh("pr", "checks", str(n), "--json", "name,state,bucket", repo=job["repo"], check=False)
+    try:
+        checks = json.loads(out)
+    except ValueError:
+        checks = [] if "no checks reported" in out else None
+    if not isinstance(checks, list):
+        return ["GitHub did not answer"], []
+    pending, failed = [], []
+    for x in checks:
+        x = x if isinstance(x, dict) else {}
+        bucket, name = x.get("bucket"), x.get("name") or "?"
+        if bucket in ("fail", "cancel"):
+            failed.append(name)
+        elif bucket not in ("pass", "skipping"):
+            pending.append(name)
+    if not checks and git(job["repo"], "ls-tree", "-r", "--name-only", at["head"], ".github/workflows", check=False):
+        pending.append("none posted yet")
+    return pending, failed
+
+
+def pr_merge(c, job, at, method):
+    """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
+    (pr_checks). Returns (how, pending): "waiting" with the pending check names, "auto" when GitHub only queued the
+    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused."""
+    try:
+        pending, failed = pr_checks(job, at)
+        if failed:
+            raise Failed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
+    except Failed as e:
+        event(c, job["id"], at["id"], "merge-refused", str(e))
+        c.commit()
+        raise
+    if pending:  # the method leads the detail: ork reconcile merges the way ork land was asked to
+        event(c, job["id"], at["id"], "merge-waiting", f"{method} waiting for checks: {', '.join(pending)}")
+        c.commit()
+        return "waiting", pending
+    args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
+    code, out = gh(*args, repo=job["repo"], check=False)
+    if code:
+        code2, out2 = gh(*args, "--auto", repo=job["repo"], check=False)
+        if code2:
+            event(c, job["id"], at["id"], "merge-refused", tail(out2, 3))
+            c.commit()
+            raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}\n{tail(out2)}")
+        event(c, job["id"], at["id"], "auto-merge", f"pr #{at['pr']}")
+        c.commit()
+        return "auto", []
+    settle_pr(c, job, get_attempt(c, at["id"]))
+    c.commit()
+    return "merged", []
+
+
+def pr_waiting(at, how, pending):
+    """The line ork land and ork reconcile print for a PR pr_merge left open."""
+    if how == "waiting":
+        return f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"
+    return f"PR #{at['pr']} set to auto-merge; ork reconcile settles it"
+
+
 landing.bind(cmd_land=cmd_land, settle_pr=settle_pr, Gitea=Gitea, gitea_gates=gitea_gates, fresh_base=fresh_base,
-             setup_cmd=setup_cmd, move=move, gh=gh)
+             setup_cmd=setup_cmd, move=move, gh=gh, pr_merge=pr_merge)
 claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts, gitea_env=gitea_env,
                brief_file=brief_file, brief_paths=brief_paths)
 
@@ -1549,7 +1610,17 @@ def cmd_reconcile(a):
                 install_credential_helper(job["repo"])  # repairs the helper path if ork.py moved
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
                                 "('pr_open','approved')", (job["id"],)).fetchall():
-                print(f"{at['id']}: {at['state']} -> {settle_pr(c, job, at)}")
+                state = settle_pr(c, job, at)
+                print(f"{at['id']}: {at['state']} -> {state}")
+                if state == "pr_open" and job["landing"] != "gitea":  # D15: merged once every check passed
+                    squash = c.execute("SELECT 1 FROM events WHERE ref=? AND kind='merge-waiting' AND detail LIKE "
+                                       "'--squash %'", (at["id"],)).fetchone()
+                    try:
+                        how, pending = pr_merge(c, job, get_attempt(c, at["id"]), "--squash" if squash else "--merge")
+                    except Failed as e:
+                        print(e)
+                        continue
+                    print(f"MERGED {at['id']} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state='planned'",
                                 (job["id"],)).fetchall():
                 if at["wt"] and os.path.isdir(at["wt"]):

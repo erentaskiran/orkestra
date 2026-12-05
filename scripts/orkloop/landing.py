@@ -2,7 +2,8 @@
 
 The land step branches on the attempt state (design §14): `approved` and a Gitea `pr_open` go through ork.py's
 cmd_land (the Gitea one through its re-entry path), with the trial merge run here in the step sandbox; a GitHub
-`pr_open` is settled with settle_pr and, still open, given `gh pr merge --auto --match-head-commit` again; `merged`
+`pr_open` is settled with settle_pr and, still open, goes through ork.py's pr_merge again, which merges with
+--match-head-commit only once every check on the verified head passed (D15); `merged`
 is success, so a re-run after a kill finds a merge that already happened (Q3). A trial merge runs only when the PR
 head, the newest base sha or the gate state differ from loops.merge_probe, the probe of the last trial that passed.
 The step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
@@ -23,7 +24,7 @@ from . import core, flow, post, queue, steps, units  # noqa: F401 (flow: registe
 from .isolation import git_safe_args
 
 # ork.py's land path (design §14); ork.py calls bind() once they are defined, each time it is executed
-BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh")
+BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
 ORK = {}
 REFUSALS = 5  # S1: identical unclassified merge refusals in a row that park the loop
 _collect = steps.STEP_KINDS["collect"]  # flow's collect step, wrapped below for distill
@@ -151,9 +152,16 @@ def _settle(c, job, at):
     return state
 
 
+def _checks_failed(at, err):
+    """D15: the verdict for pr_merge's failed checks (ork land's "PR #<n> checks failed: ..."), else None."""
+    if str(err).startswith(f"PR #{at['pr']} checks failed: "):
+        return {"event": "land-ci-failed", "detail": str(err)}
+    return None
+
+
 def _github(c, ctx, job, at, seen):
-    """design §14, GitHub pr_open (settled, still open): a trial merge if the probe changed, then `gh pr merge
-    --auto --match-head-commit` again."""
+    """design §14, GitHub pr_open (settled, still open): a trial merge if the probe changed, then pr_merge again
+    (D15: merged only once every check on the verified head passed)."""
     with core.locked(job["repo"]):
         ok, info, blame = _trial(c, ctx, None, seen)(job, at["head"])
         if not ok:
@@ -163,15 +171,16 @@ def _github(c, ctx, job, at, seen):
                 ORK["move"](c, core.get_attempt(c, at["id"]), "failed", info.splitlines()[0])
                 c.commit()
             return None  # seen holds the verdict
-        code, out = ORK["gh"]("pr", "merge", str(at["pr"]), "--merge", "--match-head-commit", at["head"], "--auto",
-                              repo=job["repo"], check=False)
-    if code == 0:
-        return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
-    text = core.tail(out, 1)
-    with core.locked():
-        core.event(c, job["id"], at["id"], "merge-refused", core.tail(out, 3))
-        c.commit()
-    return _refusal(c, ctx["unit"], text)
+        try:
+            with core.locked():
+                how, pending = ORK["pr_merge"](c, job, at, "--merge")
+        except core.Failed as e:
+            return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+    if how == "merged":
+        return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
+    if how == "waiting":
+        return {"event": "merge-pending", "detail": f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"}
+    return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
 
 
 def _land(c, ctx):
@@ -202,7 +211,7 @@ def _land(c, ctx):
     if at["state"] == "merged":
         return _merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")
     if err is None and at["state"] == "pr_open":
-        return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
+        return {"event": "merge-pending", "detail": core.tail(printed, 1)}
     if err is None or at["state"] != "pr_open" or seen.get("kind") == "setup":
         raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
     if job["landing"] == "gitea":
@@ -211,7 +220,7 @@ def _land(c, ctx):
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
             return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
-    return _refusal(c, u, core.tail(str(err), 1))
+    return _checks_failed(at, err) or _refusal(c, u, core.tail(str(err), 1))
 
 
 def step_land(c, ctx):
