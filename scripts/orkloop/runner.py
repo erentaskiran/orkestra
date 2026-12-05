@@ -14,7 +14,7 @@ from . import admission, check, claimflow, core, post, steps
 from .config import loop_sets
 from .phase import loop_transition
 from .queue import (LIVE_STATES, budget_today, dossier_path, draining, frozen, get_loop, loop_begin, loop_create,
-                    loop_promote, loop_summary, queued_loops, spend_day)
+                    loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_state, loop_systemctl, loop_ts)
@@ -256,6 +256,32 @@ def measure():
             "disk_gb": float(disk) if disk else admission.free_disk_gb(core.STATE)}
 
 
+def measure_streak(c, error):
+    """Q5: a measurement failure is recorded once per streak as a runner-wide admission-wait event (ref "loops");
+    STATE/loops/admission-measure-failed holds the streak, a working measurement ends it (error None)."""
+    mark = os.path.join(core.STATE, "loops", "admission-measure-failed")
+    if error is None:
+        if os.path.exists(mark):
+            os.remove(mark)
+    elif not os.path.exists(mark):
+        core.event(c, None, "loops", "admission-wait", error)
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        open(mark, "w").close()
+
+
+def refused_mark(refused):
+    """Write or remove the flag `ork loops` shows queued loops as waiting:admission (queue.refused_flag)."""
+    path = refused_flag()
+    try:
+        if refused:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError as e:
+        print(f"admission: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def unit_due(c, loop):
     """(kind, role) of the unit loop_start_next would start for this loop now, or None (nothing due, or a unit
     of the loop still open)."""
@@ -289,7 +315,9 @@ def recent_units(c, prof):
 
 
 def admit_unit(c, prof, meas, starts):
-    """admit() for the next unit to start this tick: (ok, reason)."""
+    """admit() for the next unit to start this tick: (ok, reason). A failed measurement is a refusal (Q5)."""
+    if "error" in meas:
+        return False, meas["error"]
     return admission.admit(**meas, recent=recent_units(c, prof), cfg=prof, starts_this_tick=starts)
 
 
@@ -358,9 +386,13 @@ def loop_tick():
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
         max_starts = int(float(loop_live(prof, "admission.max_starts_per_tick")))
-        meas = tick_guard(c, "admission", lambda c: measure())
-        if meas is None:
-            return
+        try:
+            meas = measure()
+            tick_guard(c, "admission", measure_streak, None)
+        except Exception as e:  # a host condition, not the loop's fault: every start is refused and retried (Q5)
+            print(f"admission: {type(e).__name__}: {e}", file=sys.stderr)
+            meas = {"error": f"measurement failed: {type(e).__name__}: {e}"}
+            tick_guard(c, "admission", measure_streak, meas["error"])
         starts = 0
 
         def full():  # post steps belong to no loop and do not count (Q5); claim-verify rounds do (I2)
@@ -394,11 +426,13 @@ def loop_tick():
                 break
             ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
             if not ok:
+                out["refused"] = True
                 break  # Q5: the queued loop stays queued and is tried again next tick
             loop_guard(c, lid, loop_promote)  # its own commit: a failed first start must not undo the promotion
             before = seq(lid)
             loop_guard(c, lid, loop_start_next, prof)
             starts += seq(lid) != before
+        refused_mark(bool(out.get("refused")))
     finally:
         c.close()
 

@@ -199,6 +199,107 @@ class Gate(Admit):
         self.assertEqual(self.loop_row()[1], "waiting:admission")
 
 
+class Issue79AdmissionMeasureFails(Admit):
+    """#79: a failed measurement refuses every non-post start (Q5) instead of silently ending the tick."""
+    def pressure(self):
+        return os.path.join(self.d, "proc", "pressure", "memory")
+
+    def refused(self, lid):
+        return "waiting:admission" in self.flags(lid)
+
+    def failing(self):
+        self.mem(24)
+        self.psi(0.0)
+        os.remove(self.pressure())
+
+    def test_running_loop_waits_then_starts(self):  # K1, K2, K3, K4, K9
+        self.failing()
+        self.scenario("contract", [{"hang": True}])
+        self.start(1)
+        qid = self.enqueue(2)
+        self.tick()
+        self.assertEqual(self.units(), [])
+        self.assertEqual(self.loop_row(1)[:2], ("contract", "waiting:admission"))
+        self.assertEqual(self.events("loop-error"), [])
+        self.assertEqual(self.sql("SELECT wait_kind FROM loops WHERE id=1"), [("admission",)])
+        self.assertIsNotNone(self.sql("SELECT wait_since FROM loops WHERE id=1")[0][0])
+        self.assertIn("waiting:admission", self.flags(1))
+        self.assertIn("waiting:admission", self.flags(qid))
+        self.tick()
+        self.assertEqual(self.units(), [])
+        [(ref, detail)] = [e for e in self.events("admission-wait") if e[0] == "L1"]
+        self.assertTrue(detail.startswith("measurement failed: "), detail)
+        self.assertIn("FileNotFoundError", detail)
+        self.assertIn("pressure", detail)
+        self.assertEqual(len([e for e in self.events("admission-wait") if e[0] == "loops"]), 1)
+        self.assertEqual(self.sql("SELECT state FROM loops WHERE id=?", qid), [("queued",)])
+        self.psi(0.0)
+        self.tick()
+        self.assertEqual(self.units(1), [(1, 1)])
+        self.assertEqual(self.sql("SELECT state, wait_since, wait_kind FROM loops WHERE id=1"),
+                         [("running", None, None)])
+        self.assertNotIn("waiting:admission", self.flags(1))
+        self.assertNotIn("waiting:admission", self.flags(qid))
+        os.remove(self.pressure())  # a new streak records one more runner-wide event
+        self.tick()
+        self.tick()
+        self.assertEqual(len([e for e in self.events("admission-wait") if e[0] == "loops"]), 2)
+
+    def test_queued_loop_stays_queued(self):  # K8: a measurement failure and an ordinary refusal
+        for refuse in (lambda: os.remove(self.pressure()), lambda: self.mem(4)):
+            self.mem(24)
+            self.psi(0.0)
+            qid = self.enqueue(len(self.sql("SELECT id FROM loops")) + len(self.sql("SELECT n FROM loop_queue")) + 1)
+            refuse()
+            self.tick()
+            self.assertEqual(self.sql("SELECT state FROM loops WHERE id=?", qid), [("queued",)])
+            self.assertEqual(len(self.sql("SELECT 1 FROM loop_queue")), 1)
+            self.assertTrue(self.refused(qid))
+            self.assertEqual(self.events("loop-error"), [])
+            self.mem(24)
+            self.psi(0.0)
+            self.tick()
+            self.assertFalse(self.refused(qid))
+            self.ork("loop", "cancel", f"L{qid}")
+
+    def test_memory_refusal_records_no_runner_event(self):  # K5
+        self.mem(4)
+        self.scenario("contract", [{"hang": True}])
+        self.start(1)
+        self.tick()
+        self.assertEqual([e[0] for e in self.events("admission-wait")], ["L1"])
+
+    def test_post_step_still_starts(self):  # K7
+        self.failing()
+        self.start(1)
+        self.ork("loop", "pause", "L1")
+        self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                 " VALUES('notify', NULL, '{}', 'pending', 0, ?, '2000-01-01 00:00')", 0)
+        self.tick()
+        self.assertEqual(self.sql("SELECT role FROM loop_units WHERE loop IS NULL"), [("post",)])
+
+    def test_claim_verify_waits(self):  # K6: with no running loop, the claim-verify pass meets the refusal
+        self.failing()
+        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))
+        self.scenario("claim-verify", [{"hang": True}])
+        self.start(1)
+        self.ork("loop", "pause", "L1")
+        self.sql("INSERT INTO claims(id, loop, kind, target, title, body, evidence, state, ts)"
+                 " VALUES(1, 1, 'issue', 'project', 't', 'b', 'e', 'verifying', '2000-01-01 00:00')")
+        cdir = os.path.join(self.env["ORK_STATE"], "claims", "c1")
+        os.makedirs(cdir)
+        with open(os.path.join(cdir, "context.json"), "w") as f:
+            json.dump({"forge": "github", "repo": "o/r", "visibility": "PRIVATE", "issues": [], "files": []}, f)
+        qid = self.enqueue(2)
+        self.tick()
+        self.assertEqual(self.sql("SELECT 1 FROM loop_units WHERE role='claim_verify'"), [])
+        self.assertEqual(self.sql("SELECT 1 FROM loop_units WHERE loop=?", qid), [])
+        self.assertEqual(self.sql("SELECT state FROM loops WHERE id=?", qid), [("queued",)])
+        self.psi(0.0)
+        self.tick()
+        self.assertEqual(len(self.sql("SELECT 1 FROM loop_units WHERE role='claim_verify'")), 1)
+
+
 class Budget(Admit):
     def three_rounds(self, key, limit, out):
         """V-B1: L1 and L3 distill, L2 contract then green; three rounds at once reach the limit; L4 is enqueued

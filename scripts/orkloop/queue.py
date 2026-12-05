@@ -50,6 +50,12 @@ def draining():
     return os.path.exists(drain_flag())
 
 
+def refused_flag():
+    """STATE/loops/admission-refused: present while the last tick's admission refused a start (Q5); the runner
+    writes it on a refusal and removes it on a tick without one."""
+    return os.path.join(core.STATE, "loops", "admission-refused")
+
+
 def loop_create(c, job, n, start, state):
     """Q1: a loops row for task <job> T<n> with its configuration frozen now (C3; start holds the S values);
     exit 3 while the task has a live loop (Q9: parked counts as live). Returns (id, config)."""
@@ -252,6 +258,8 @@ def loop_summary(c, loop):
         flags.append("waiting:admission")
     if loop["state"] == "queued" and budget_today(c)["hit"]:  # B1: no new loop starts today
         flags.append("budget-stop")
+    if loop["state"] == "queued" and os.path.exists(refused_flag()):  # Q5: refused, so it stays queued
+        flags.append("waiting:admission")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
             "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},
