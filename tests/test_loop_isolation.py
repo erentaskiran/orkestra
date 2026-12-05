@@ -2,14 +2,15 @@
 """Tests for scripts/orkloop/isolation.py: step and round bwrap argv (design §7.3, §7.6) and git hardening
 (§7.2). RealBwrap runs the argv under the host's bwrap and skips when bwrap does not work.
 Run: python3 -I tests/test_loop_isolation.py -v"""
-import os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 sys.path.insert(0, HERE)
 from orkloop import isolation  # noqa: E402
-from test_loop import Sim  # noqa: E402
+from test_loop import Sim, result  # noqa: E402
+import test_loop_claimflow, test_loop_sandbox  # noqa: E402
 
 H = "/home/u"
 RO = ["~/.local/bin", "/opt/tools"]
@@ -403,6 +404,57 @@ class RealBwrap(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.home, "wt", "g.txt")))
         self.ok(self.rnd("red", f"echo h > {hidden}/h", hidden=hidden))
         self.assertTrue(os.path.exists(os.path.join(hidden, "h")))
+
+
+
+class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
+    """The agent token never reaches an argv (ps, the systemd unit's ExecStart, the journal): a loop round, a
+    claim-verify round and every `runner --check` probe round open the token file on fd 3 below timeout(1) and
+    read it into the CLI's environment inside the sandbox. No argv, command, --setenv or environment the
+    systemd-run, timeout and bwrap doubles record holds it; the CLI's environment does."""
+    SECRET = "sk-ant-oat01-T36-canary-7f3e9a"
+
+    def setUp(self):
+        super().setUp()
+        with open(self.token, "w") as f:
+            f.write(self.SECRET + "\n")
+
+    def assert_hidden(self, n_claude):
+        for name in ("systemd_run", "timeout", "bwrap"):
+            for call in self.calls(name):
+                self.assertNotIn(self.SECRET, json.dumps(call), name)
+        calls = self.calls("claude")
+        self.assertEqual(len(calls), n_claude)
+        for call in calls:  # the positive control: the CLI got the token, and only in its environment
+            self.assertEqual(call["env"]["CLAUDE_CODE_OAUTH_TOKEN"], self.SECRET)
+            self.assertNotIn(self.SECRET, json.dumps({k: v for k, v in call.items() if k != "env"}))
+            self.assertEqual(call["violations"], [])
+        for name in ("timeout", "bwrap"):  # steps (collect, post) run through them too
+            self.assertGreaterEqual(len(self.calls(name)), n_claude, name)
+
+    def test_loop_and_claim_verify_rounds(self):
+        self.start()
+        self.scenario("claim-verify", [test_loop_claimflow.verdict("confirmed")])
+        self.proposed(test_loop_claimflow.claim())
+        self.drive()
+        self.assertEqual([c["role"] for c in self.calls("claude")], ["contract", "claim-verify"])
+        self.assert_hidden(2)
+
+    def test_runner_check_probe_rounds(self):
+        self.sealed()
+        self.check(0)
+        n = len([c for c in self.calls("claude") if (c["role"] or "").startswith("probe-")])
+        self.assertEqual(n, len(test_loop_sandbox.LOOP_ROLES))
+        self.assert_hidden(n)
+
+    def test_unreadable_token_file_refused_at_launch(self):
+        os.chmod(self.token, 0)
+        if os.access(self.token, os.R_OK):
+            self.skipTest("running as a user that reads mode 000 files")
+        self.start()
+        self.tick()
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual(self.show()["units"], [])
 
 
 if __name__ == "__main__":

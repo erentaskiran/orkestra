@@ -141,11 +141,13 @@ the scope not active: `timeout` if `systemctl --user show -p Result` says `timeo
 else `lost`. `peak` feeds admission (§7.4).
 
 Round environment `{ENV}` (nothing else): `HOME`, `PATH` (`loop.step_path`), `LANG`,
-`CLAUDE_CONFIG_DIR=C`, `CLAUDE_CODE_OAUTH_TOKEN` (from `loop.auth_token_file`),
-`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
+`CLAUDE_CONFIG_DIR=C`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_TMPDIR` (red: `HIDDEN/L<id>/.tmp/cli`; others:
 `CACHE/cli`), `ORK_ROUND`, `ORK_ROUND_STATE=STATE`, `ORK_STATE=STATE`, `TMPDIR`, `PIP_CACHE_DIR`,
 `UV_CACHE_DIR`, `npm_config_cache` (red: under `HIDDEN/L<id>/.tmp`; others: under `CACHE`).
+The agent token is not in `{ENV}` and never in an argv, a unit property or the journal: below `timeout(1)`
+`sh` opens `loop.auth_token_file` on fd 3 outside the sandbox, and inside it `sh` reads fd 3 into
+`CLAUDE_CODE_OAUTH_TOKEN`, closes fd 3 and execs the CLI (`units.py` `ROUND_TOKEN_FD`, `ROUND_TOKEN_EXEC`).
 Step supervisor environment: the round list minus the `CLAUDE_*` and `ORK_ROUND*` entries, with `TMPDIR` and
 caches moved under `STATE/tmp/L<id>`, plus
 `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` (for nested `systemd-run`), and every `ORK_*` override the
@@ -183,7 +185,8 @@ Classification of `out.json` before schema validation (§7.5 records the real fi
 
 | Condition | Outcome |
 |---|---|
-| `subtype == "success"` and `structured_output` present | validate (L4) |
+| `subtype == "success"`, `structured_output` present, and `permission_denials` names a file tool (Read, Edit, Write, MultiEdit, NotebookEdit, Glob, Grep) | `failed`, the denied tool and paths in the reason and dossier Rounds (#89, D9, D19) |
+| `subtype == "success"` and `structured_output` present | validate (L4); each other denial (Bash deny rules) is a `permission-denied` event, never a failure (D19) |
 | `subtype == "error_max_budget_usd"` | `budget-hit` (retry once, B1) |
 | `api_error_status` 429/529 or `terminal_reason` naming a usage/rate limit | `provider-limit` |
 | `safety_stops` non-empty, `stop_reason == "refusal"`, or a policy error in `terminal_reason` | `policy` |

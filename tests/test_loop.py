@@ -1250,7 +1250,7 @@ class ContextBudget(unittest.TestCase):
 
 
 # design §4, transcribed by hand: the round environment, nothing else
-ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
              "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_TMPDIR", "ORK_ROUND",
              "ORK_ROUND_STATE", "ORK_STATE", "TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"}
 SHELL_ADDS = {"PWD", "OLDPWD", "SHLVL", "_"}  # what the wrapper's own sh exports to its children
@@ -1328,6 +1328,13 @@ class Rounds(LoopJob):
         [r] = self.sql("SELECT phase, state, park_reason, total_rounds, usd, tokens FROM loops WHERE id=?", lid)
         return r
 
+    def cli_argv(self, cmd):
+        """The CLI argv of a round sandbox command `sh -c <read fd 3 into CLAUDE_CODE_OAUTH_TOKEN> sh CLI...`,
+        or None when cmd is not one."""
+        if cmd[:2] != ["sh", "-c"] or cmd[3:4] != ["sh"] or "CLAUDE_CODE_OAUTH_TOKEN <&3" not in cmd[2]:
+            return None
+        return cmd[4:]
+
     def wrapper_env(self, call):
         cmd = call["command"]
         self.assertEqual(cmd[:2], ["env", "-i"])
@@ -1355,7 +1362,7 @@ class UnitLaunch(Rounds):
         self.assertEqual(set(env), ROUND_ENV)
         D, C = self.udir(1, 1), os.path.join(self.d, "sess", "L1", "u1")
         cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
-        self.assertEqual((env["HOME"], env["CLAUDE_CONFIG_DIR"], env["CLAUDE_CODE_OAUTH_TOKEN"]), (self.home, C, "tok-123"))
+        self.assertEqual((env["HOME"], env["CLAUDE_CONFIG_DIR"]), (self.home, C))
         self.assertEqual((env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
                           env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"]), ("1", "1", "1"))
         self.assertEqual(env["ORK_STATE"], env["ORK_ROUND_STATE"])
@@ -1364,11 +1371,15 @@ class UnitLaunch(Rounds):
         self.assertEqual(rest[:2], ["sh", "-c"])
         self.assertIn("ulimit -c 0", rest[2])
         self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(45 * 60)])
-        self.assertEqual(rest[8], self.bin("fake_bwrap.py"))  # design §7.6: the CLI runs in the round sandbox
-        self.assertEqual(rest[rest.index("--") + 1], self.bin("claude"))
+        # the token file opened on fd 3 below timeout(1), read into the CLI's env inside the sandbox
+        self.assertEqual((rest[8:10], rest[11:13]), (["sh", "-c"], ["sh", self.token]))
+        self.assertIn('exec 3<"$1"', rest[10])
+        self.assertEqual(rest[13], self.bin("fake_bwrap.py"))  # design §7.6: the CLI runs in the round sandbox
+        self.assertEqual(self.cli_argv(rest[rest.index("--") + 1:])[0], self.bin("claude"))
         [c] = self.calls("claude")
         self.assertEqual((c["role"], c["violations"], c["cwd"]), ("contract", [], self.repo))
-        self.assertEqual({k: v for k, v in c["env"].items() if k not in SHELL_ADDS}, env)
+        self.assertEqual({k: v for k, v in c["env"].items() if k not in SHELL_ADDS},
+                         dict(env, CLAUDE_CODE_OAUTH_TOKEN="tok-123"))
         self.assertNotIn(LEAK, json.dumps(self.calls("claude") + self.calls("timeout")))
         self.assertNotIn(LEAK, json.dumps(s["command"]))
         a = c["argv"]
