@@ -25,8 +25,8 @@ EDGES = {
     ("held", "loop-ended"): ("confirmed-pending", "confirmed", "duplicate"),
     ("confirmed-pending", "approve"): ("approved",),
     ("confirmed-pending", "refuse"): ("refused",),
-    ("confirmed", "filed"): ("filed",),
-    ("duplicate", "filed"): ("duplicate",),                      # the comment is posted; V-I3 keeps it duplicate
+    ("confirmed", "filed"): ("filed", "duplicate"),             # duplicate: ork's own search before filing (I3)
+    ("duplicate", "filed"): ("duplicate", "filed"),             # the comment is posted; V-I3 keeps it duplicate
     ("approved", "filed"): ("filed", "duplicate"),               # issue claims approved from confirmed-pending
 }
 
@@ -47,7 +47,9 @@ def claim_next(state, event, ctx):
       kind            "issue" | "task" (default "issue")
       loop_running    the claim's loop is not yet done, parked or cancelled (default True: hold)
       needs_approval  needs_approval() of the target (default True)
-      verdict         the claim-verify verdict, "confirmed" | "duplicate" (for loop-ended and filed)
+      verdict         the claim-verify verdict, "confirmed" | "duplicate" (for loop-ended); for filed, what
+                      the post step did: "duplicate" (commented on an open issue) or "confirmed" (created one);
+                      a duplicate claim defaults to "duplicate", any other to "confirmed"
       brief_ok        the task has a brief with EDIT/CREATE lines and an ACCEPT (approve of a task)
       auto, template  approval by a loop.auto_approve rule, and the brief template it names
       auto_today, max_auto   auto approvals today and loop.max_auto_tasks_per_day"""
@@ -78,8 +80,9 @@ def claim_next(state, event, ctx):
         elif not ctx.get("brief_ok"):
             raise ValueError(f"claim: {state!r} on {event!r} needs a brief with EDIT/CREATE lines and an ACCEPT")
         return "approved"
-    if event == "filed" and state == "approved":
-        return "duplicate" if ctx.get("verdict") == "duplicate" else "filed"
+    if event == "filed":
+        verdict = ctx.get("verdict", "duplicate" if state == "duplicate" else "confirmed")
+        return "duplicate" if verdict == "duplicate" else "filed"
     return EDGES[(state, event)][0]
 
 
@@ -129,10 +132,11 @@ def _norm(line):
     return " ".join(line.split()).casefold()
 
 
-def redact(text, *, home, memory_root, secrets, user_note_lines):
+def redact(text, *, home, memory_root, secrets, user_note_lines, paths=()):
     """`text` with what I7 keeps off a forge removed: any line containing a normalized user-note line of
     at least 12 characters, the given secret values (token file value, forge tokens), the memory root,
-    absolute home paths (`home`, /home/<user>/..., ~/...) and token-shaped strings."""
+    absolute home paths (`home`, /home/<user>/..., ~/...), the absolute `paths` (STATE, HIDDEN, wherever they
+    lie) and token-shaped strings."""
     notes = [n for n in (_norm(x) for x in user_note_lines) if len(n) >= MIN_NOTE]
     lines = text.split("\n")
     for i, line in enumerate(lines):
@@ -146,7 +150,8 @@ def redact(text, *, home, memory_root, secrets, user_note_lines):
         text = rx.sub("[redacted]", text)
     for rx in KEYED_SECRET_RES:
         text = rx.sub(r"\1[redacted]", text)
-    for root, mark in ((memory_root, "<memory>"), (home, "<path>")):
+    roots = [(memory_root, "<memory>")] + [(p, "<path>") for p in sorted(paths, key=len, reverse=True)]
+    for root, mark in roots + [(home, "<path>")]:
         root = (root or "").rstrip("/")
         if root:
             text = re.sub(re.escape(root) + r"(?![^/\s'\"`<>()\[\]{},;])(?:/" + PATH_TAIL + ")?", mark, text)

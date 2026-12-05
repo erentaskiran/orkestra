@@ -51,7 +51,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I doe
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The loop code lives in scripts/orkloop/; it reaches ork's helpers through orkloop.core (bound below).
 # Loop names are re-exported here, so ork.<name> keeps working for them.
-from orkloop import core, flow, landing, runner  # noqa: E402
+from orkloop import claimflow, core, flow, landing, runner  # noqa: E402
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets  # noqa: E402
 from orkloop.core import Failed, Refused, Usage  # noqa: E402
 from orkloop.steps import STEP_KINDS, cmd_loop_step  # noqa: E402
@@ -1452,6 +1452,8 @@ def settle_pr(c, job, at):
 
 landing.bind(cmd_land=cmd_land, settle_pr=settle_pr, Gitea=Gitea, gitea_gates=gitea_gates, fresh_base=fresh_base,
              setup_cmd=setup_cmd, move=move, gh=gh)
+claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts, gitea_env=gitea_env,
+               brief_file=brief_file, brief_paths=brief_paths)
 
 
 # ---------- cleanup ----------
@@ -2366,6 +2368,16 @@ def main(argv=None):
     y.add_argument("--token", required=True); y.set_defaults(f=cmd_loop_event)
     x = s.add_parser("loops", help="every loop: phase, state, rounds, models, elapsed, spend, last event")
     x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_loops)
+    x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")
+    cs = x.add_subparsers(dest="claim_cmd", required=True)
+    y = cs.add_parser("list", help="every claim with its state"); y.add_argument("--loop", help="L<id>")
+    y.set_defaults(f=claimflow.cmd_claim_list)
+    y = cs.add_parser("approve", help="queue a proposed task claim as a loop (brief with EDIT/CREATE lines and an"
+                      " ACCEPT required), or post a confirmed-pending issue claim (prints the redacted text)")
+    y.add_argument("id", type=int); y.add_argument("--brief", help="brief file for a task claim")
+    y.add_argument("--accept", help="ACCEPT command for a task claim"); y.set_defaults(f=claimflow.cmd_claim_approve)
+    y = cs.add_parser("refuse", help="refuse a proposed or confirmed-pending claim (a task claim's task is cancelled)")
+    y.add_argument("id", type=int); y.add_argument("--reason"); y.set_defaults(f=claimflow.cmd_claim_refuse)
     x = s.add_parser("memory", help="distilled lessons.md and reviewer.md entries: list, accept, reject")
     ms = x.add_subparsers(dest="memory_cmd", required=True)
     y = ms.add_parser("list", help="every memory entry with its state"); y.add_argument("--project")

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import admission, check, core, post, steps
+from . import admission, check, claimflow, core, post, steps
 from .config import loop_sets
 from .phase import loop_transition
 from .queue import (LIVE_STATES, budget_today, dossier_path, draining, frozen, get_loop, loop_begin, loop_create,
@@ -320,8 +320,10 @@ def loop_tick():
     backoff and its park); the daily budget; start a post step when an outbox row is due (Q5: exempt from
     admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
-    queued loops by queue priority, unless a drain is on, a daily budget is hit or a loop waits on a provider
-    (B1). A started loop's first unit is its start step."""
+    claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
+    daily budget is hit or a loop waits on a provider (B1). A started loop's first unit is its start step.
+    Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
+    before the post step starts."""
     c = core.db()
     try:
         prof = loop_profile(c)
@@ -330,6 +332,8 @@ def loop_tick():
             loop_guard(c, r[0], charging(post.collect_recording(
                 loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
         post_guard(c, post.post_collect, prof)
+        tick_guard(c, "claims", claimflow.verify_collect, prof)
+        tick_guard(c, "claims", claimflow.release)
         tick_guard(c, "slice", slice_ensure, prof)
         for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission',"
                                 " 'waiting:merge') ORDER BY id").fetchall():
@@ -350,9 +354,10 @@ def loop_tick():
             return
         starts = 0
 
-        def full():  # post steps belong to no loop and do not count (Q5)
+        def full():  # post steps belong to no loop and do not count (Q5); claim-verify rounds do (I2)
             return starts >= max_starts or cap is not None and c.execute(
-                "SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND loop IS NOT NULL").fetchone()[0] >= cap
+                "SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
+                (claimflow.ROLE,)).fetchone()[0] >= cap
 
         def seq(lid):
             return c.execute("SELECT seq FROM loops WHERE id=?", (lid,)).fetchone()[0] or 0
@@ -366,6 +371,15 @@ def loop_tick():
             starts += seq(lid) != before
             if out.get("refused"):
                 break
+        for cid in [] if stop_new or out.get("refused") else tick_guard(c, "claims", claimflow.verify_due,
+                                                                       default=[]):
+            if full():
+                break
+            ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
+            if not ok:
+                out["refused"] = True
+                break
+            starts += bool(tick_guard(c, "claims", claimflow.verify_start, cid, prof, default=False))
         for lid in [] if draining() or stop_new or out.get("refused") else queued_loops(c):
             if full():
                 break
