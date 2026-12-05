@@ -332,6 +332,7 @@ class RunnerStart(Land):
             os.makedirs(os.path.join(root, name, "src"))
         self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started) VALUES(1, 9, 'step', 'land',"
                  " 'land', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))  # an open unit of L1
+        self.seed_check()
         runner = subprocess.Popen([sys.executable, ORK, "loop", "runner"], env=self.env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(runner.wait)

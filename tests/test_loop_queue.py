@@ -293,6 +293,48 @@ class Lifecycle(Queue):
         self.ork("loop", "resume", "L1", code=3)     # running now
 
 
+class Issue91GateClosedWithoutCheck(Queue):
+    """Issue #91 (design §7.5): with no runner check recorded the tick starts no unit and says why."""
+
+    def tick_unseeded(self):  # Rounds.tick seeds a passing check; this one must not
+        return self.ork("loop", "runner", "--once")
+
+    def check_path(self):
+        return os.path.join(self.env["ORK_STATE"], "runner-check.json")
+
+    def assert_closed(self, out):
+        self.assertIn("ork loop runner --check", out)
+        self.assertIn("no unit starts this tick", out)
+        self.assertNotIn("did not pass", out)
+        self.assertEqual(self.unit_loops(), [])
+        self.assertEqual(self.calls("systemd_run"), [])  # no unit, and no detached re-check either
+        self.assertFalse(os.path.exists(self.check_path()))
+        self.assertEqual(self.loop_row()[1], "queued")
+
+    def test_missing_check_starts_no_unit_then_passing_check_starts_it(self):
+        self.enqueue(1)
+        self.assertFalse(os.path.exists(self.check_path()))
+        self.assert_closed(self.tick_unseeded())
+        with open(self.check_path(), "w") as f:
+            json.dump({"ok": True, "failed": [], "cli": self.cli_identity(), "enableWeakerNestedSandbox": False}, f)
+        self.tick_unseeded()
+        self.assertEqual(self.unit_loops(), [1])
+
+    def test_malformed_check_starts_no_unit(self):
+        self.enqueue(1)
+        os.makedirs(os.path.dirname(self.check_path()), exist_ok=True)
+        with open(self.check_path(), "w") as f:
+            f.write("{not json")
+        out = self.tick_unseeded()
+        self.assertIn("ork loop runner --check", out)
+        self.assertIn("no unit starts this tick", out)
+        self.assertNotIn("did not pass", out)
+        self.assertEqual(self.unit_loops(), [])
+        self.assertEqual(self.calls("systemd_run"), [])
+        with open(self.check_path()) as f:
+            self.assertEqual(f.read(), "{not json")
+
+
 class Listing(Queue):
     def test_json_matches_the_schemas(self):  # V-O1 (schema part)
         proc = self.env["ORK_PROC_ROOT"]
@@ -376,6 +418,7 @@ class Service(Queue):
         self.ork("config-set", "loop.tick_s", "0.05")
         self.hold_start_steps()
         self.enqueue(1)
+        self.seed_check()
         p = self.spawn(sys.executable, test_loop.ORK, "loop", "runner")
         self.assertEqual(s.recv(256), b"READY=1")
         self.assertEqual(s.recv(256), b"WATCHDOG=1")

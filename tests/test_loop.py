@@ -1294,7 +1294,42 @@ class Rounds(LoopJob):
         self.sql("UPDATE loops SET phase=? WHERE id=?", phase or "contract", lid)
         return lid
 
+    CLI_IDENTITY = """import sys, json
+sys.path.insert(0, sys.argv[1])
+import ork
+from orkloop import check
+c = ork.db()
+try:
+    print(json.dumps(check.cli_identity(check.profile_cfg(c))))
+finally:
+    c.close()
+"""
+
+    def cli_identity(self):
+        """The agent CLI identity gate() compares against, as of now (it follows loop.<role>.cmd and step_path)."""
+        p = subprocess.run([sys.executable, "-I", "-c", self.CLI_IDENTITY, os.path.dirname(ORK)], env=self.env,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def seed_check(self):
+        """A passing STATE/runner-check.json for the CLI identity of this moment: the runner gate is closed
+        with no check recorded (design §7.5, #91). A file a test wrote itself, or a real --check produced, stays."""
+        path = os.path.join(self.env["ORK_STATE"], "runner-check.json")
+        try:
+            with open(path) as f:
+                if f.read() != getattr(self, "_seeded_check", None):
+                    return
+        except FileNotFoundError:
+            pass
+        text = json.dumps({"ok": True, "failed": [], "cli": self.cli_identity(), "enableWeakerNestedSandbox": False})
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        self._seeded_check = text
+
     def tick(self):
+        self.seed_check()
         return self.ork("loop", "runner", "--once")
 
     def show(self, lid=1):
@@ -1674,6 +1709,7 @@ class RunnerRecovery(Rounds):
         for n in (1, 2, 3):
             self.start(n)
         ork = self.in_process()
+        self.seed_check()
         real, failed = ork.loop_start_next, []
 
         def flaky(c, lid, prof):
@@ -1694,6 +1730,7 @@ class RunnerRecovery(Rounds):
     def test_transient_error_parks_after_three_ticks(self):
         self.start(1)
         ork = self.in_process()
+        self.seed_check()
 
         def locked_db(c, lid, prof):
             raise ork.sqlite3.OperationalError("database is locked")
@@ -1710,6 +1747,7 @@ class RunnerRecovery(Rounds):
         self.start(1)
         self.start(2)
         ork = self.in_process()
+        self.seed_check()
         real = ork.loop_start_next
         from unittest import mock
 
