@@ -1583,8 +1583,9 @@ class Classify(Rounds):
             (json.dumps({"is_error": True, "terminal_reason": "usage limit reached"}), "", 1, "provider-limit"),
             (json.dumps({"is_error": True, "terminal_reason": "blocked by content policy"}), "", 1, "policy"),
             ("garbage " + json.dumps({"is_error": True, "safety_stops": ["x"]}) + " trailing", "", 1, "policy"),
-            ("", "Error: sandbox could not start: bwrap not found\n", 1, "no-sandbox"),
-            (json.dumps({"is_error": True, "result": "Sandbox is not available on this system"}), "", 1, "no-sandbox"),
+            ("", "Error: sandbox required but unavailable: bwrap not found\n", 1, "no-sandbox"),
+            (json.dumps({"is_error": True, "result": "Error: sandbox required but unavailable: bwrap not found"}), "",
+             1, "no-sandbox"),
             (json.dumps({"is_error": True, "result": "boom"}), "", 1, "failed"),
             (json.dumps({"subtype": "success"}), "", 0, "failed"),
             ("not json", "", 0, "failed"),
@@ -1601,8 +1602,9 @@ class Classify(Rounds):
             ("policy", {"out": {"type": "result", "is_error": True, "stop_reason": "refusal"}}),
             ("policy", {"out": {"type": "result", "is_error": True, "terminal_reason": "refused by content policy"}}),
             ("policy", {"out": "partial line\n" + json.dumps({"is_error": True, "safety_stops": ["x"]}) + "\nEOF"}),
-            ("no-sandbox", {"sh": "echo 'sandbox failed to start: bwrap: setting up uid map'", "out": "", "rc": 1}),
-            ("no-sandbox", {"out": "error}\n" + json.dumps({"is_error": True, "result": "Sandbox unavailable"}) + "\n}",
+            ("no-sandbox", {"sh": "echo 'bwrap: setting up uid map: Permission denied'", "out": "", "rc": 1}),
+            ("no-sandbox", {"out": "error}\n" + json.dumps({
+                "is_error": True, "result": "Error: sandbox required but unavailable: bwrap not found"}) + "\n}",
                             "rc": 1}),
         ]
         self.scenario("contract", [step for _, step in cases])
@@ -1619,6 +1621,68 @@ class Classify(Rounds):
                 self.assertEqual(len(self.show(lid)["units"]), 1)
         self.assertEqual(len(self.calls("claude")), len(cases))
         self.assertNotIn("VALIDATION ERRORS", json.dumps(self.calls("claude")))
+
+
+class Issue73NoSandboxWording(Rounds):
+    """#73: no-sandbox only for the CLI's fatal sandbox-unavailable wording and ork's outer bwrap failing to start
+    (a stderr line starting "bwrap: "); a round that merely mentions sandbox next to failed is failed and retried."""
+
+    FATAL = [
+        "Error: sandbox required but unavailable: bwrap not found",
+        "sandbox unavailable detail: no bwrap",
+        "Sandbox needs bwrap. Set sandbox.failIfUnavailable=false to allow unsandboxed execution.",
+        "The sandbox cannot run on this machine yet: missing bwrap",
+        "ERROR: Sandbox Required But Unavailable: x",
+    ]
+
+    @staticmethod
+    def err_result(text):
+        return json.dumps({"is_error": True, "result": text})
+
+    def test_fatal_wording_is_no_sandbox(self):
+        ork = load_ork()
+        rows = [("", "Error: sandbox required but unavailable: bwrap not found\n"),
+                (self.err_result("Error: sandbox required but unavailable: bwrap not found"), ""),
+                ("", "bwrap: setting up uid map: Permission denied\n"),
+                ("", "noise\nbwrap: setting up uid map: Permission denied\n")]
+        for text in self.FATAL:
+            rows += [("", text + "\n"), (self.err_result(text), "")]
+        for out, err in rows:
+            with self.subTest(out=out, err=err):
+                got = ork.classify_round(out, err, 1)
+                self.assertEqual(len(got), 3)
+                self.assertEqual(got[0], "no-sandbox")
+                self.assertIsInstance(got[2], str)
+                self.assertTrue(got[2])
+
+    def test_mentions_are_failed(self):
+        ork = load_ork()
+        rows = [(self.err_result("tests/test_sandbox.py::test_x FAILED"), ""),
+                (self.err_result("the sandbox test failed"), ""),
+                ("", "[Sandbox] cannot look into /x, so sandboxed commands cannot write there\n"),
+                (self.err_result("boom"), "[Sandbox] cannot look into /x, so sandboxed commands cannot write there\n"),
+                ("", "[Sandbox] cannot resolve the deny rule for /y\n"),
+                (self.err_result("boom"), "[Sandbox] cannot resolve the deny rule for /y\n"),
+                ("", "test_sandbox ... unable to connect\n"),
+                (self.err_result("boom"), "test_sandbox ... unable to connect\n"),
+                ("", "the sandbox failed to start: bwrap: setting up uid map\n"),
+                (self.err_result("bwrap: setting up uid map: Permission denied"), "")]
+        for out, err in rows:
+            with self.subTest(out=out, err=err):
+                self.assertEqual(ork.classify_round(out, err, 1)[0], "failed")
+
+    def test_sandbox_test_failure_is_retried(self):  # K7
+        lid = self.start()
+        self.scenario("contract", [
+            {"out": {"type": "result", "is_error": True, "result": "tests/test_sandbox.py::test_x FAILED"}, "rc": 1},
+            {"out": result({"status": "done", "criteria": [], "deps": []})}])
+        self.tick()
+        self.round(lid, 1)
+        self.assertEqual(self.show(lid)["units"][0]["outcome"], "failed")
+        self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
+        self.round(lid, 2)
+        self.assertEqual(len(self.calls("claude")), 2)
+        self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
 
 
 class RunnerRecovery(Rounds):
