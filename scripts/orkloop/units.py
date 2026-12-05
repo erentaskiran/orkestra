@@ -22,7 +22,7 @@ from .prompt import build_prompt, load_schema, validate_result
 # phases whose unit is an agent round, and its role; start, verify and land are steps
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
                    "acceptance": "acceptance", "distill": "distill"}
-LOOP_WRITE_ROLES = ("red", "green")  # --permission-mode acceptEdits; every other role is read-only (dontAsk)
+LOOP_WRITE_ROLES = ("red", "green")  # may edit the worktree (Edit allow rules); every other role is read-only
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")  # retried once (L4, B1, §4, Q3, Q7)
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
 COMPACTED = ".ork-compacted"  # D13: the PreCompact hook's marker in the round's cache dir
@@ -292,7 +292,10 @@ def loop_round_env(cfg, C, tmp, token):
 
 def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
-    Permission rules mark an absolute path with `//`. The PreCompact hook touches tmp/COMPACTED first (D13: inside
+    Permission rules mark an absolute path with `//`. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes Claude Code 2.1.335
+    ignore --permission-mode (default mode) and autoAllowBashIfSandboxed, so the allow rules say what a round may
+    do: sandboxed Bash in every role (the deny rules still win), edits in the worktree for red and green (red: also
+    its hidden dir). The PreCompact hook touches tmp/COMPACTED first (D13: inside
     the round sandbox STATE does not exist, so `loop event` fails there; loop_collect reads the marker). weaker:
     set sandbox.enableWeakerNestedSandbox (design §7.6); None takes it from the last `runner --check`."""
     lid, state, sess = loop["id"], os.path.abspath(core.STATE), loop_sess()
@@ -315,27 +318,19 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
             f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", "Bash(*ork.py*)", "Bash(git commit:*)",
             "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
-    allow_read, allow_write = [wt, common, tmp, C, *ro], [wt, tmp]
+    allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
     if role == "red":
         allow_read.append(own_hidden)
         allow_write.append(own_hidden)
+        edit.append(own_hidden)
     elif role == "green":
         for g in (x.strip() for x in cfg["loop.protected_globs"].split(",")):
             if g:
                 deny += [f"Edit({g})", f"Write({g})"]
     elif role not in LOOP_WRITE_ROLES:
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
-        allow_write = [tmp]
-    allow = ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"]
-    suite = cfg["loop.suite_junit_cmd"]
-    if suite not in ("", "unset"):
-        prefix = []
-        for w in shlex.split(suite):
-            if "{" in w:
-                break
-            prefix.append(w)
-        if prefix:
-            allow.insert(0, f"Bash({' '.join(prefix)}:*)")
+        allow_write, edit = [tmp], []
+    allow = ["Bash", *(f"Edit(/{p}/**)" for p in edit)]
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
@@ -370,6 +365,14 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
 
 
 ROUND_AGENT_FILES = (".claude", "CLAUDE.local.md", ".mcp.json")  # design §4: refused unless in the base commit
+# design §4: the empty stubs Claude Code 2.1.335 creates in its starting directory (the worktree) when
+# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set, and the Write tool's staging dir; dirs listed children first
+CLI_STUB_FILES = ("bunfig.toml", "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".gitmodules",
+                  "package-lock.json", "yarn.lock", "pnpm-lock.yaml", ".env", ".env.local", ".env.development",
+                  ".env.development.local", ".env.test", ".env.test.local", ".env.production",
+                  ".env.production.local")
+CLI_STUB_DIRS = (".claude/commands", ".claude/agents", ".claude/.cc-writes", "node_modules/.bin", ".claude",
+                 "node_modules")
 
 
 def round_claude_paths(cmd, path):
@@ -398,10 +401,28 @@ def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
     return bw + ["--", *argv]
 
 
-def round_agent_files(c, loop, wt):
-    """Design §4, S4: refuse the round when the worktree holds .claude/, CLAUDE.local.md or .mcp.json content
-    that is not in the base commit (the attempt's base, else the repo's HEAD). Compared by git blob id against
-    `git ls-tree` of the base, read from the job's repo."""
+def round_cli_stubs(wt):
+    """Remove the CLI's stubs (CLI_STUB_FILES, CLI_STUB_DIRS) from the worktree after a write round, so no step
+    commits them: a stub file only when it is empty, a regular file and not tracked, a stub dir only when
+    empty."""
+    tracked = set(subprocess.run(["git", *git_safe_args(), "-C", wt, "ls-files", "-z", "--", *CLI_STUB_FILES],
+                                 capture_output=True).stdout.decode(errors="replace").split("\0"))
+    for rel in CLI_STUB_FILES:
+        p = os.path.join(wt, rel)
+        if rel not in tracked and os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) == 0:
+            os.remove(p)
+    for rel in CLI_STUB_DIRS:
+        p = os.path.join(wt, rel)
+        if os.path.isdir(p) and not os.path.islink(p):
+            try:
+                os.rmdir(p)
+            except OSError:  # not empty
+                pass
+
+
+def round_agent_paths(wt):
+    """The agent files design §4 counts in the worktree: every file and symlink under ROUND_AGENT_FILES (an
+    empty dir is no agent file). The guard below and `runner --check` both use it."""
     found = []
     for name in ROUND_AGENT_FILES:
         top = os.path.join(wt, name)
@@ -413,6 +434,14 @@ def round_agent_files(c, loop, wt):
                 found += [os.path.join(root, n) for n in dirs if os.path.islink(os.path.join(root, n))]
         else:
             found.append(top)
+    return found
+
+
+def round_agent_files(c, loop, wt):
+    """Design §4, S4: refuse the round when the worktree holds .claude/, CLAUDE.local.md or .mcp.json content
+    that is not in the base commit (the attempt's base, else the repo's HEAD). Compared by git blob id against
+    `git ls-tree` of the base, read from the job's repo."""
+    found = round_agent_paths(wt)
     if not found:
         return
     repo = core.get_job(c, loop["job"])["repo"]
@@ -604,7 +633,12 @@ def loop_collect(c, lid, prof):
                     outcome, err = "invalid", "\n".join(errs)
                 else:
                     result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
-        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+        row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        job = row["job"]
+        if u["role"] in LOOP_WRITE_ROLES:  # design §4: the CLI's stubs never reach the commit step
+            wt = loop_cwd(c, row)
+            if os.path.isdir(wt):
+                round_cli_stubs(wt)
         cache = loop_unit_paths(lid, u["seq"])[2]
         marker = os.path.join(os.path.join(loop_hidden(lid), ".tmp") if u["role"] == "red" else cache, COMPACTED)
         if os.path.lexists(marker):  # D13: the hook ran inside the sandbox; recorded once, a retry starts clean

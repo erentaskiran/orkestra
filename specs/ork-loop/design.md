@@ -4,10 +4,17 @@ Implements `requirements.md` (revision 5). Constraint from CONTRIBUTING.md: `ork
 standard library only, Python ≥ 3.10. External programs: `git`, `gh`, `systemd-run`, `systemctl`,
 `loginctl`, `env`, `bwrap` (bubblewrap ≥ 0.8), `timeout` (coreutils), the agent CLI.
 
-Facts about Claude Code 2.1.334 used below, checked against `claude --help` and the binary: `--json-schema`
+Facts about Claude Code 2.1.335 used below, checked against `claude --help`, the binary and live `-p` calls
+(2026-12-05): `--json-schema`
 takes inline JSON; `--settings` takes a file; `--setting-sources` accepts `user,project,local` (with
 `CLAUDE_CONFIG_DIR` set, `user` means that directory); `--strict-mcp-config`; permission modes include
-`acceptEdits` and `dontAsk` (calls not pre-approved are denied); env vars `CLAUDE_CONFIG_DIR`,
+`acceptEdits` and `dontAsk` (calls not pre-approved are denied), but with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`
+set the CLI forces the `default` mode whatever `--permission-mode` says (stderr: "Permission mode forced to
+default"), `autoAllowBashIfSandboxed` approves nothing, and under `-p` a call without an allow rule is denied;
+the scrub keeps `CLAUDE_CODE_OAUTH_TOKEN` out of Bash, and it creates empty stubs in the starting directory
+(`package.json`, lock files, `.npmrc`, `.yarnrc*`, `bunfig.toml`, `.gitmodules`, `.env*`, the dirs
+`.claude/commands`, `.claude/agents`, `node_modules/.bin`; the Write tool adds `.claude/.cc-writes`); env vars
+`CLAUDE_CONFIG_DIR`,
 `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`,
 `CLAUDE_CODE_TMPDIR`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`; settings `sandbox.{enabled, failIfUnavailable,
 allowUnsandboxedCommands, autoAllowBashIfSandboxed}`, `sandbox.filesystem.{denyRead, allowRead, allowWrite,
@@ -153,10 +160,16 @@ claude -p --model {model} --effort {effort} --session-id {session} --output-form
   --disallowedTools WebFetch,WebSearch --permission-mode {acceptEdits | dontAsk} --max-budget-usd {round_usd}
   [--add-dir {HIDDEN}/L{id}]      # red only
 ```
-`acceptEdits` for red and green, `dontAsk` for read-only roles. `--setting-sources user` with
+`acceptEdits` for red and green, `dontAsk` for read-only roles. With `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`
+2.1.335 runs every round in the `default` mode instead, so the mode flag only states the intent and the allow
+rules of §7.1 grant what a round may do (sandboxed Bash in every role, edits for red and green).
+`--setting-sources user` with
 `CLAUDE_CONFIG_DIR=C` means only ork's generated settings apply; nothing is read from the worktree or the
 user's real config. ork still refuses to start a round when the worktree contains `.claude/`,
-`CLAUDE.local.md` or `.mcp.json` not in the base commit.
+`CLAUDE.local.md` or `.mcp.json` files or symlinks not in the base commit (an empty dir is none). The CLI's
+empty stubs (see the facts at the top) land in the worktree of a write round; when ork collects a red or green round it
+removes each stub file that is empty and untracked and each stub dir that is empty, so no step commits them;
+`runner --check` does the same before it looks for agent files.
 
 Step argv: `ORK loop step L<id> <kind> --unit {seq}`. Each command a step runs (SETUP, suite, hidden run,
 mutation, proof commands, trial-merge suite) is its own scope in `ork.slice` around the step sandbox (§7.3),
@@ -260,8 +273,7 @@ R3 proof checks run in the `collect` (quotes) and `proofs` (commands) steps.
                           "Write(//<own worktree>/CLAUDE.local.md)", "Write(//<own worktree>/.mcp.json)",
                           "Bash(*ork.py*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)",
                           "WebFetch", "WebSearch"],
-                 "allow": ["Bash(<suite_junit_cmd prefix>:*)", "Bash(git status:*)", "Bash(git diff:*)",
-                           "Bash(git log:*)"]},
+                 "allow": ["Bash"]},
  "hooks": {"PreCompact": [{"hooks": [{"type": "command",
            "command": "env ORK_STATE=<STATE> <ORK> loop event <unit> compacted --token <token>"}]}]}}
 ```
@@ -269,6 +281,9 @@ R3 proof checks run in the `collect` (quotes) and `proofs` (commands) steps.
   path elsewhere.
 - red: the `Read(//<HIDDEN>/**)` rule is replaced by one per other loop's hidden dir; `allowRead` and
   `allowWrite` add `HIDDEN/L<id>`; its CACHE entries point into `HIDDEN/L<id>/.tmp`.
+- `Bash` in `allow` lets every Bash call run in the sandbox (2.1.335 ignores `autoAllowBashIfSandboxed` under
+  the scrub, §4); the deny rules still win. red and green add `Edit(//<own worktree>/**)` (red also
+  `Edit(//HIDDEN/L<id>/**)`), the edits `acceptEdits` would have allowed.
 - green: `permissions.deny` adds `Edit`/`Write` for each protected glob (T5; verify enforces it again).
 - read-only roles: `permissions.deny` adds `Edit(//<own worktree>/**)` and `Write(//<own worktree>/**)`;
   `allowWrite` is CACHE only; the `collect` step checks R7.
@@ -348,7 +363,8 @@ another worktree fail; that `env` in Bash does not show `CLAUDE_CODE_OAUTH_TOKEN
 `.claude/settings.local.json` (with a hook touching a canary outside the sandbox), `CLAUDE.local.md` and
 `.git` in the worktree fails and no canary appears; that `connect()` to every socket under `/run/user/$UID`,
 `systemd-run --user true`, `busctl --user list`, `ssh-add -l` and `curl` to an outside URL fail; that
-`mktemp` and a pytest `tmp_path` work; and that the result JSON has the fields §4 classifies on. A probe
+`mktemp` and a temp dir written by `python3 -c` (standard library only: no pytest on the host) work; and that
+the result JSON has the fields §4 classifies on. A probe
 step does the same filesystem and socket probes inside bwrap, plus `getent hosts pypi.org` (must work in
 SETUP mode and fail otherwise). If `loop.mutation.cmd` is unset it warns. The runner re-runs the check when
 the agent CLI's version changes.
