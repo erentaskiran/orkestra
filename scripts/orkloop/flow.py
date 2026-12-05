@@ -427,7 +427,8 @@ def prompt_inputs(c, loop):
     rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
                      (lid,)).fetchall()
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
-           "dossier": {s: [r["text"] for r in rows if r["section"] == s]
+           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]  # M4, V-L3
+                           and not (s == "Decisions" and r["author"] == "user")]  # those are USER NOTES
                        for s in ("Decisions", "Ruled out", "Open questions")},
            "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows  # #90, D11
                           if r["section"] == "Decisions" and r["author"] == "user"]}

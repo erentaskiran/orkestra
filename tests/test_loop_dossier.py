@@ -344,6 +344,8 @@ class UserNotesInPrompt(flowtests.Flow):
         for [p] in prompts:
             self.assertIn("## USER NOTES\n", p)
             self.assertEqual(p.split("## USER NOTES\n", 1)[1].split("\n\n", 1)[0], "- use the v2 API")
+            self.assertNotIn("hand edit from disk", p)  # M4: no external entry in any section
+            self.assertEqual(p.count("use the v2 API"), 1)
 
 
 if __name__ == "__main__":
