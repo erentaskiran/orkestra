@@ -10,20 +10,23 @@ Clone the repository and verify the baseline checks before making changes:
 ./install.sh --check
 bash -n install.sh scripts/snap.sh scripts/overlap.sh
 python3 -I tests/test_ork.py -v
+for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
+python3 -I tests/test_version.py -v
 ```
 
-CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and `python3 -I tests/test_ork.py -v` on Ubuntu across Python 3.10 through 3.14.
+CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tests/test_ork.py -v`, all `tests/test_loop*.py` files, and `python3 -I tests/test_version.py -v` on Ubuntu across Python 3.10 through 3.14.
 
 ## Design constraints
 
-- `ork.py` stays a single file using only the Python standard library.
-- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards) goes in `ork.py` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
+- `scripts/ork.py` and the `scripts/orkloop/` package use only the Python standard library (no external dependencies). Core orchestration state, git, PR, and CLI wiring stay in `scripts/ork.py`; `ork loop` implementation lives in `scripts/orkloop/`. Modules in `scripts/orkloop/` never import `ork` directly—they access shared exceptions and `ork.py` helpers through `orkloop.core`, which `ork.py` binds at load time.
+- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards, loop phase and sandbox rules) goes in `ork.py` or `scripts/orkloop/` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
 
 ## Where changes belong
 
 | Change | Location | Notes |
 |---|---|---|
-| Enforced state, git, PR, or cleanup rules | `ork.py`, `tests/test_ork.py` | Add a test covering both pass and refusal or failure paths |
+| Enforced state, git, PR, or cleanup rules | `scripts/ork.py`, `tests/test_ork.py` | Add a test covering both pass and refusal or failure paths |
+| `ork loop` runner, phase machine, sandboxing, TDD, claims, and dossiers | `scripts/orkloop/`, `tests/test_loop*.py` | Keep CLI wiring in `scripts/ork.py`, bind shared helpers through `orkloop.core`, and keep `references/loop-roles.md` and `references/loop-schemas/` aligned |
 | Orchestrator workflow, modes, or templates | `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `ork.py` |
 | Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `scripts/ork.py` |
 | Agent harness support | `harnesses.md` | State explicitly whether the harness was tested end to end |
