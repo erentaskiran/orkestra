@@ -17,7 +17,7 @@ from .prompt import render_findings
 
 # ork.py's helpers this module shares (design §14: the verify step uses cmd_verify's checks); ork.py calls bind()
 # each time it is executed, as it does core.bind()
-BOUND = ("tree_problems", "scope_problems", "move")
+BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope")
 ORK = {}
 VERIFY_FILE = "verify.json"   # in a verify step's D: head, base, visible {id: outcome}, files, stat, problems
 DIFF_FILE = "diff.txt"        # in a verify step's D: git diff base..head
@@ -145,15 +145,20 @@ def step_verify(c, ctx):
     since = loop["red_head"] or at["base_sha"]  # green's range (design §14)
     status = steps.step_git(wt, "diff", "--name-status", "-M", f"{since}..{head}")
     changed = sorted({p for line in status.splitlines() for p in line.split("\t")[1:]})
-    bad = changed_protected(changed, _globs(cfg["loop.protected_globs"]) + _globs(cfg["loop.test_globs"]))
-    if bad:
-        problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
                      (loop["job"], loop["n"])).fetchone()
     text = task["brief_text"]
     if not text and task["brief"] and os.path.exists(task["brief"]):
         with open(task["brief"]) as f:
             text = f.read()
+    tests = changed_protected(changed, _globs(cfg["loop.test_globs"]))
+    if not units.loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None):
+        # #92: with TDD off no red round writes the tests, so green may change the test files its brief lists
+        listed = ORK["brief_paths"](text or "")
+        tests = [p for p in tests if not ORK["in_scope"](p, listed)]
+    bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
+    if bad:
+        problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
         problems += ORK["scope_problems"](changed, text)
     problems += tdd.t12_problems(c, ctx, since, head)  # static, before any of green's code runs

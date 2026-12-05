@@ -151,6 +151,17 @@ class Verify(Flow):
         self.assertNotIn("src/x.py,", r)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
+    def test_tdd_off_allows_brief_listed_test_files(self):  # #92
+        self.started()
+        self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1",
+                 "EDIT: src/x.py, tests/test_x.py, pyproject.toml\nCREATE: none\n")
+        self.scenario("green", [dict(green(1), write={"src/x.py": "x\n", "tests/test_x.py": "t\n",
+                                                       "pyproject.toml": "p\n"}), {"hang": True}])
+        self.drive(7)
+        [r] = self.rounds()
+        self.assertIn("(T5): pyproject.toml", r)
+        self.assertNotIn("tests/test_x.py", r)
+
     def test_scope_from_the_brief(self):  # design §14: cmd_verify's scope check
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")

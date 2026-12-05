@@ -1143,7 +1143,8 @@ def scope_problems(changed, text):
     return ["files outside EDIT/CREATE: " + ", ".join(out)] if out else []
 
 
-flow.bind(tree_problems=tree_problems, scope_problems=scope_problems, move=move)
+flow.bind(tree_problems=tree_problems, scope_problems=scope_problems, move=move, brief_paths=brief_paths,
+          in_scope=in_scope)
 
 
 def review_round(c, at):
