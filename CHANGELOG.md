@@ -11,7 +11,7 @@ section for the tagged version as the GitHub release notes.
 
 ### Changed
 
-- Rewrote `README.md` around `ork` and its two execution modes (`/orkestra` and `ork loop`), adding a side-by-side comparison, concrete CLI examples, updated Mermaid phase diagrams, and accurate setup/landing instructions verified against v0.4.0.
+- Rewrote `README.md` around `ork loop` as the primary workflow, highlighting its phase machine, `bwrap`/FD-3 sandboxing, hidden-test TDD, concrete CLI output examples, and accurate v0.4 setup/landing instructions, with the interactive `/orkestra` skill documented as an optional section.
 - Updated `/orkestra-setup` (`orkestra-setup/SKILL.md`) to detect Gitea config and Linux `ork loop` readiness, configure optional `watchdog.wake`, and walk through optional `ork loop` token, budget, `--check`, and systemd unit setup.
 
 ### Removed
