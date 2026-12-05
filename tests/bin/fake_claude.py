@@ -5,7 +5,10 @@ Reads the prompt from stdin, takes the role from its "ROLE: <role>" line or from
 "RULES: orkestra-loop-v1 · ROLE <role> · ...", logs
 {argv, env, cwd, ts, session, role, prompt, violations, call} to $HOME/.fake/log/claude.jsonl,
 then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool}.
-A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n}."""
+A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n}.
+ORK_FAKE_CLAUDE_DELAY=<seconds> in a SIM test's environment (rounds run under --clearenv, so the Sim puts it
+in $HOME/.fake/claude-delay.json) sleeps that long in real time before the call is logged, to reproduce a test
+reading the call log too early; unset or 0 means no delay."""
 import json, os, re, subprocess, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -59,6 +62,9 @@ def main(a):
     session = opt(a, "--session-id")
     cfg = fakelib.load("claude.json")
     strict = cfg.get("strict", True)
+    delay = float(fakelib.load("claude-delay.json", 0) or 0)
+    if delay > 0:
+        time.sleep(delay)
     with fakelib.lock("claude-calls"):
         call = sum(1 for c in fakelib.read_log("claude") if c.get("role") == role)
         fakelib.log("claude", ts=start, session=session, role=role, prompt=prompt,

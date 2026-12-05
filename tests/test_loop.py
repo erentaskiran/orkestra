@@ -59,6 +59,9 @@ class Sim(unittest.TestCase):
                         ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc,
                         GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
                         GIT_COMMITTER_EMAIL="w@w")
+        delay = float(os.environ.get("ORK_FAKE_CLAUDE_DELAY") or 0)
+        if delay > 0:  # rounds run under --clearenv, so the fake claude reads it from $HOME/.fake
+            self.put("claude-delay.json", delay)
 
     def tearDown(self):
         for u in self.state("units.json").values():
