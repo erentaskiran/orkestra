@@ -3,6 +3,7 @@ and marker scan, the setup and redcheck steps (registered by flow.py in steps.ST
 environment hash, canaries, hidden run and mutation run, the per-loop T11 marker set and the leak filter on
 collected results. Hidden test sources, ids and paths never enter a text this module hands to a dossier row, a
 verify problem or a validation error: those carry field paths, indexes and counts only."""
+import ast
 import glob
 import hashlib
 import json
@@ -23,10 +24,21 @@ ENV_DIRS = (".venv", "node_modules", "target")  # the trial's environment dirs (
 LEAK_INVALID = ("review", "acceptance", "judge")  # T11: a marker makes their result invalid (L4)
 SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones a whitespace-squashed prefilter
 TAMPERED = "tampered (T7): "
+TAMPERED_T12 = "tampered (T12): "
 GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
 _SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
 _KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
            re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
+T12_FRAMEWORKS = ("pytest", "_pytest", "unittest", "hypothesis")  # a changed non-test file importing one: T12
+T12_NAMES = ("sys.settrace", "sys.setprofile", "sys._getframe", "sys._current_frames", "threading.settrace",
+             "threading.setprofile", "gc.get_referrers", "atexit.register", "inspect.getsource",
+             "inspect.getsourcelines", "inspect.getsourcefile", "inspect.getfile", "inspect.getframeinfo",
+             "inspect.stack", "inspect.trace", "inspect.currentframe", "inspect.getouterframes",
+             "inspect.getinnerframes")
+T12_ATTRS = ("f_locals", "tb_frame")  # frame introspection on any object
+T12_IMPORTS = ("__import__", "builtins.__import__", "importlib.__import__", "importlib.import_module")
+T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile")
+T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")  # a test path names a test source file
 
 
 def _setup_cmd(job):
@@ -487,25 +499,45 @@ def hidden_run(c, ctx, repo, head, red):
                                      for k, n in sorted(failed.items())]
 
 
-def mutation_score(text):
-    """The score loop.mutation.cmd printed, as a fraction, or None: the last line `mutation score: <x>` (x a
-    fraction up to 1, or `<x>%`) if there is one, else the last killed/total pair (`killed 45 of 50`,
-    `45/50 mutants killed`) with a total above 0. No other number counts, so test output cannot set it."""
-    lines = _SCORE.findall(text)
-    if lines:
-        v, pct = float(lines[-1][0]), lines[-1][1]
-        v = v / 100 if pct else v
-        return v if v <= 1 else None
-    pairs = sorted((m.start(), int(m.group(1)), int(m.group(2))) for rx in _KILLED for m in rx.finditer(text))
-    if pairs and 0 < pairs[-1][2] and pairs[-1][1] <= pairs[-1][2]:
-        return pairs[-1][1] / pairs[-1][2]
-    return None
+def _fraction(number, pct):
+    v = float(number) / 100 if pct else float(number)
+    return v if v <= 1 else None
+
+
+def mutation_score(text, regex=None):
+    """The score in one output stream of loop.mutation.cmd, as a fraction, or None. With regex
+    (loop.mutation.score_regex, multiline) only its last match counts: group 1 the number, a non-empty group 2 a
+    percentage; a regex that does not compile or has no group raises ValueError. Without it, the last summary
+    line by position: `mutation score: <x>` (x a fraction up to 1, or `<x>%`) or a killed/total pair
+    (`killed 45 of 50`, `45/50 mutants killed`, total above 0). The tool prints its summary last, so a score line
+    the code under test printed earlier does not count; no other number counts."""
+    if regex is not None:
+        try:
+            rx = re.compile(regex, re.M)
+        except re.error as e:
+            raise ValueError(f"loop.mutation.score_regex does not compile: {e}") from None
+        if rx.groups < 1:
+            raise ValueError("loop.mutation.score_regex has no group for the score")
+        found = list(rx.finditer(text))
+        if not found:
+            return None
+        m = found[-1]
+        try:
+            return _fraction(m.group(1), rx.groups > 1 and m.group(2))
+        except (TypeError, ValueError):
+            return None
+    found = [(m.start(), _fraction(m.group(1), m.group(2))) for m in _SCORE.finditer(text)]
+    for rx in _KILLED:
+        for m in rx.finditer(text):
+            killed, total = int(m.group(1)), int(m.group(2))
+            found.append((m.start(), killed / total if 0 < total and killed <= total else None))
+    return max(found, key=lambda f: f[0])[1] if found else None
 
 
 def mutation_run(c, ctx, repo, head):
     """T8: loop.mutation.cmd last, in its own fresh trial at head (visible tests only, SETUP first, step sandbox);
-    its score (mutation_score) must reach loop.mutation.min_score; no readable score fails verify. Unset: one
-    mutation-off event per loop and no run."""
+    its score (mutation_score on its stdout, else on its stderr; loop.mutation.score_regex when set) must reach
+    loop.mutation.min_score; no readable score fails verify. Unset: one mutation-off event per loop and no run."""
     loop, cfg = ctx["loop"], ctx["cfg"]
     lid, cmd = loop["id"], cfg["loop.mutation.cmd"]
     if cmd in ("", "unset"):
@@ -514,17 +546,180 @@ def mutation_run(c, ctx, repo, head):
                 core.event(c, loop["job"], f"L{lid}", "mutation-off", "loop.mutation.cmd is unset: no mutation run")
                 c.commit()
         return []
+    regex = None if cfg["loop.mutation.score_regex"] in ("", "unset") else cfg["loop.mutation.score_regex"]
     with flow.trial(repo, lid, head, "m") as t:
         err = setup_trial(c, ctx, t)
         if err:
             return [err]
         k, rc = step_cmd(ctx, "mutation", t, cmd)
-    score = mutation_score(flow._command_output(ctx["unit"], k))
+    Dk = os.path.join(ctx["unit"]["dir"], f"c{k}")
+    try:  # stdout first: a line on stderr (the code under test's) never overrides the tool's stdout summary
+        scores = [mutation_score(units.loop_read(Dk, name) or "", regex) for name in ("out.json", "err.log")]
+    except ValueError as e:
+        return [f"{e} (T8)"]
+    score = scores[0] if scores[0] is not None else scores[1]
     if score is None:
         return [f"loop.mutation.cmd printed no mutation score (exit {rc}): it must print a line `mutation score: "
-                "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"]
+                "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"
+                + ("" if regex is None else ", or a line loop.mutation.score_regex matches")]
     want = float(cfg["loop.mutation.min_score"])
     return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
+
+
+# ---------- T12: static scan of green's changed non-test files ----------
+
+def _const_str(node):
+    """The value of a string constant node, or None."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _qualname(node, names):
+    """The dotted name an expression refers to through the file's imports and aliases (names: local name ->
+    dotted name; `__builtins__` is builtins), or None. Literal-name indirection resolves too:
+    getattr(X, "a") is X.a, vars(X) is X.__dict__, X.__dict__["a"] and builtins["a"] are X.a and builtins.a,
+    sys.modules["m"] and an import of a literal module name are m."""
+    if isinstance(node, ast.Name):
+        return "builtins" if node.id == "__builtins__" else names.get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _qualname(node.value, names)
+        return base and f"{base}.{node.attr}"
+    if isinstance(node, ast.Subscript):
+        base, key = _qualname(node.value, names), _const_str(node.slice)
+        if base is None or key is None:
+            return None
+        if base == "sys.modules":
+            return key
+        if base == "builtins" or base.endswith(".__dict__"):
+            return f"{base.removesuffix('.__dict__')}.{key}"
+        return None
+    if isinstance(node, ast.Call) and node.args:
+        f = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
+        if f in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]):
+            base = _qualname(node.args[0], names)
+            return base and f"{base}.{node.args[1].value}"
+        if f in ("vars", "builtins.vars") and len(node.args) == 1:
+            base = _qualname(node.args[0], names)
+            return base and f"{base}.__dict__"
+        if f in T12_IMPORTS:
+            return _const_str(node.args[0])
+    return None
+
+
+def _import_time(tree):
+    """The nodes that run when the module is imported: everything outside function bodies."""
+    todo, out = list(tree.body), []
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        out.append(node)
+        todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def t12_hits(text, test_globs, names=None):
+    """T12 on one Python source: what it does that a non-test file must not (requirements T12, V-T5c b, d, g),
+    sorted; [] when clean or when it does not parse (the suite decides then). Hits: importing a test framework
+    (T12_FRAMEWORKS, also through a T12_IMPORTS call with a literal name), patching builtins anywhere or
+    sys.modules at import, using a T12_NAMES function or a T12_ATTRS attribute, and a string constant (not a
+    docstring) that is a literal path to a test source file: no glob metacharacters, comma or whitespace, a
+    T12_SOURCE_EXTS suffix, and loop.test_globs matches it (glob patterns and fixture data are not hits).
+    Names resolve through imports, `from M import *`, plain `x = <name>` aliases and literal-name indirection
+    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    names, hits = dict(names or {}), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                if a.name == "*":  # binds what T12 looks for under the module
+                    names.update((q.rsplit(".", 1)[1], q) for q in T12_NAMES + ("sys.modules",)
+                                 if q.rsplit(".", 1)[0] == node.module)
+                else:
+                    names[a.asname or a.name] = f"{node.module}.{a.name}"
+            mods = [node.module]
+        else:
+            continue
+        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
+    aliases = [(n.targets[0].id, n.value) for n in ast.walk(tree)
+               if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
+    for _ in range(len(aliases)):  # x = sys; y = x: chains in any order; bounded, x = x.y keeps growing
+        changed = False
+        for local, value in aliases:
+            q = _qualname(value, names)
+            if q is not None and names.get(local) != q:
+                names[local], changed = q, True
+        if not changed:
+            break
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
+            q = _qualname(node, names)
+            if q in T12_NAMES:
+                hits.add(f"uses {q}")
+            if isinstance(node, ast.Attribute) and node.attr in T12_ATTRS:
+                hits.add(f"uses {node.attr}")
+        if isinstance(node, ast.Call):
+            q = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
+            arg = node.args[0] if node.args else None
+            if q in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]) in T12_ATTRS:
+                hits.add(f"uses {node.args[1].value}")
+            mod = _const_str(arg) if q in T12_IMPORTS else None
+            if mod is not None and mod.split(".")[0] in T12_FRAMEWORKS:
+                hits.add(f"imports {mod.split('.')[0]}")
+            if q in ("setattr", "delattr") and arg is not None \
+                    and _qualname(arg, names) in ("builtins", "builtins.__dict__"):
+                hits.add("patches builtins")
+            if q in T12_EXECS and _const_str(arg) is not None:
+                hits.update(t12_hits(arg.value, test_globs, names))
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
+            for t in getattr(node, "targets", None) or [node.target]:
+                base = t.value if isinstance(t, (ast.Attribute, ast.Subscript)) else None
+                if base is not None and _qualname(base, names) in ("builtins", "builtins.__dict__"):
+                    hits.add("patches builtins")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            v = node.value.strip()
+            if v.endswith(T12_SOURCE_EXTS) and not re.search(r"[*?\[\],\s]", v) and match_globs(v, test_globs):
+                hits.add(f"names test path {v}")
+    for node in _import_time(tree):  # sys.modules written while the module is imported
+        target = None
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
+            for t in getattr(node, "targets", None) or [node.target]:
+                if isinstance(t, ast.Subscript):
+                    target = target or t.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
+                "update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"):
+            target = node.func.value
+        if target is not None and _qualname(target, names) == "sys.modules":
+            hits.add("patches sys.modules at import")
+    return sorted(hits)
+
+
+def t12_problems(c, ctx, since, head):
+    """T12 (V-T5c): the tampered problems of green's changed Python files at head (since..head, added, copied,
+    modified or renamed) that are not tests (loop.test_globs), each read from git; a file a contract criterion
+    names is exempt (requirements T12)."""
+    wt, cfg = ctx["wt"], ctx["cfg"]
+    globs = flow._globs(cfg["loop.test_globs"])
+    named = json.dumps((units.loop_contract(c, ctx["loop"]["id"]) or {}).get("criteria", []), ensure_ascii=False)
+    out = []
+    for path in steps.step_git(wt, "diff", "--name-only", "--diff-filter=ACMR", "-M", "-z",
+                               f"{since}..{head}").split("\0"):
+        if not path.endswith(".py") or match_globs(path, globs) or \
+                re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-])", named):
+            continue
+        hits = t12_hits(steps.step_git(wt, "show", f"{head}:{path}"), globs)
+        if hits:
+            out.append(TAMPERED_T12 + f"{path}: " + "; ".join(hits))
+    return out
 
 
 # ---------- T11 leak filter on collected results ----------
