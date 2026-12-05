@@ -490,16 +490,36 @@ class PermissionDenials(test_loop.Rounds):
         self.assertEqual(retry["role"], "green")
         self.assertIn(f"u1 green failed: permission_denials: Read {path}", retry["prompt"])
 
+    def test_bash_denial_is_an_event_not_a_failure(self):
+        """D19: a Bash deny-rule hit (git commit, ork.py, ...) is an expected guard hit: the round stays ok and
+        a permission-denied event records the command."""
+        lid = self.start(1, "green")
+        bash = {"tool_name": "Bash", "tool_use_id": "toolu_2", "tool_input": {"command": "git commit -m x"}}
+        self.scenario("green", [{"out": result({"status": "done", "summary": "s", "disputes": []},
+                                                permission_denials=[bash])}])
+        self.tick()
+        self.round(lid, 1)
+        [(outcome, err)] = self.sql("SELECT outcome, error FROM loop_units WHERE loop=? AND seq=1", lid)
+        self.assertEqual((outcome, err), ("ok", None))
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='permission-denied'"),
+                         [("u1 green Bash git commit -m x",)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM dossier WHERE loop=? AND section='Rounds'", lid), [(0,)])
+
     def test_classification(self):
         test_loop.load_ork()
         units = sys.modules["orkloop.units"]
         ok = result({"status": "done"})
         self.assertEqual(units.classify_round(json.dumps(dict(ok, permission_denials=[])), "", 0)[0], "ok")
         self.assertEqual(units.classify_round(json.dumps(ok), "", 0)[0], "ok")
-        denied = dict(ok, permission_denials=[{"tool_name": "Bash", "tool_input": {"command": "cat /x"}}, "odd"])
+        bash = {"tool_name": "Bash", "tool_input": {"command": "cat /x"}}
+        self.assertEqual(units.classify_round(json.dumps(dict(ok, permission_denials=[bash, "odd"])), "", 0)[0],
+                         "ok")  # D19: only a file tool fails the round
+        denied = dict(ok, permission_denials=[bash, {"tool_name": "Grep", "tool_input": {"pattern": "p"}},
+                                              {"tool_name": "Edit", "tool_input": {"file_path": "/a"}}])
         outcome, r, err = units.classify_round(json.dumps(denied), "", 0)
         self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))  # the spend is still charged
-        self.assertEqual(err, 'permission_denials: Bash {"command": "cat /x"}; odd')
+        self.assertEqual(err, 'permission_denials: Grep {"pattern": "p"}; Edit /a')
+        self.assertEqual(units.loop_denials(denied), (['Grep {"pattern": "p"}', "Edit /a"], ["Bash cat /x"]))
 
 
 if __name__ == "__main__":

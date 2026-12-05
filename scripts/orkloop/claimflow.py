@@ -509,7 +509,7 @@ def verify_collect(c, prof):
     """Collect finished claim-verify rounds (§4 classification, schema validation), charge their spend to the
     day and to the claim's loop (B1), and apply the verdict; a second failed try rejects the claim."""
     for u in open_rounds(c):
-        D, rc, result, usd, tokens = u["dir"], (units.loop_read(u["dir"], "rc") or "").strip(), None, 0.0, 0
+        D, rc, result, usd, tokens, r = u["dir"], (units.loop_read(u["dir"], "rc") or "").strip(), None, 0.0, 0, None
         if not rc:
             gone = units.loop_unit_gone(u, prof)
             if gone is None:
@@ -542,6 +542,8 @@ def verify_collect(c, prof):
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
                 "budget-hit": "budget-hit"}.get(outcome, "unit-end")
         _event(c, cl, kind, f"claim-verify {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
+        for d in units.loop_denials(r)[1]:  # D19: an expected guard hit, recorded, never a failure
+            _event(c, cl, "permission-denied", f"claim-verify {d}")
         if cl["state"] != "verifying":
             continue  # refused while its round ran
         if outcome != "ok":

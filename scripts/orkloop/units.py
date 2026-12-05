@@ -38,6 +38,7 @@ ROUND_TOKEN_FD = 'exec 3<"$1" || { echo "ork: cannot open the agent token file" 
 ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || '
                     '{ echo "ork: the agent token file is empty" >&2; exit 125; }; export CLAUDE_CODE_OAUTH_TOKEN; '
                     'exec "$@"')
+LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})  # D19
 LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
@@ -192,8 +193,8 @@ def classify_round(out, err, rc):
     d = r or {}
     term = str(d.get("terminal_reason") or "")
     if d.get("subtype") == "success" and "structured_output" in d:
-        denied = loop_denials(r)
-        if denied:  # #89: a round whose tools were denied worked blind
+        denied = loop_denials(r)[0]
+        if denied:  # #89, D19: a round whose file tools were denied worked blind
             return "failed", r, "permission_denials: " + "; ".join(denied)
         return "ok", r, ""
     if d.get("subtype") == "error_max_budget_usd":
@@ -211,18 +212,22 @@ def classify_round(out, err, rc):
 
 
 def loop_denials(r):
-    """The CLI result's permission_denials as `<tool> <paths>` lines (#89): the tool_input values whose key ends
-    in `path`, else the whole tool_input."""
+    """The CLI result's permission_denials as (file, other) lists of `<tool> <what>` lines (#89): <what> is the
+    tool_input values whose key ends in `path`, else its command, else the whole tool_input. D19: only a denied
+    file tool (LOOP_FILE_TOOLS) fails a round; the rest (Bash deny rules: git commit, ork.py, ...) are expected
+    guard hits that loop_collect records as permission-denied events."""
     d = r if isinstance(r, dict) else {}
-    out = []
+    file, other = [], []
     for x in d.get("permission_denials") or ():
         if not isinstance(x, dict):
-            out.append(str(x))
+            other.append(str(x))
             continue
         inp = x.get("tool_input") if isinstance(x.get("tool_input"), dict) else {}
         paths = [str(v) for k, v in inp.items() if str(k).endswith("path") and v]
-        out.append(f"{x.get('tool_name') or '?'} " + (", ".join(paths) or json.dumps(inp, sort_keys=True)))
-    return out
+        what = ", ".join(paths) or str(inp.get("command") or "") or json.dumps(inp, sort_keys=True)
+        tool = x.get("tool_name") or "?"
+        (file if tool in LOOP_FILE_TOOLS else other).append(f"{tool} {what}")
+    return file, other
 
 
 def loop_usage(r):
@@ -669,8 +674,11 @@ def loop_collect(c, lid, prof):
                     result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
         row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         job = row["job"]
-        if outcome == "failed" and loop_denials(r):  # #89, D9: the next round reads why from the dossier
+        file_denied, other_denied = loop_denials(r)
+        if outcome == "failed" and file_denied:  # #89, D9: the next round reads why from the dossier
             flow.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} {u['role']} failed: {err}", u["id"])
+        for d in other_denied:  # D19: an expected guard hit, recorded, never a failure
+            core.event(c, job, f"L{lid}", "permission-denied", f"u{u['seq']} {u['role']} {d}")
         if u["role"] in LOOP_WRITE_ROLES:  # design §4: the CLI's stubs never reach the commit step
             wt = loop_cwd(c, row)
             if os.path.isdir(wt):
