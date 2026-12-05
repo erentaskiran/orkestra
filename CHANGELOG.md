@@ -7,6 +7,10 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the license from MIT to the PolyForm Noncommercial License 1.0.0: commercial use is no longer permitted. Releases up to and including v0.4.1 remain available under MIT.
+
 ## [0.4.1] - 2026-12-05
 
 ### Changed

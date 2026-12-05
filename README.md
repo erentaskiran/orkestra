@@ -6,7 +6,7 @@
 
 [![tests](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml/badge.svg)](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/erentaskiran/orkestra)](https://github.com/erentaskiran/orkestra/releases)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 ![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
 
@@ -387,4 +387,4 @@ Upcoming `ork loop` improvements and next-version work are tracked under the [`v
 
 ## License
 
-[MIT](LICENSE)
+[PolyForm Noncommercial License 1.0.0](LICENSE). Personal use, research, education and use by noncommercial organizations are allowed; commercial use is not. Releases up to and including v0.4.1 were published under the MIT License and stay available under it.
