@@ -7,6 +7,15 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrote `README.md` around `ork` and its two execution modes (`/orkestra` and `ork loop`), adding a side-by-side comparison, concrete CLI examples, updated Mermaid phase diagrams, and accurate setup/landing instructions verified against v0.4.0.
+- Updated `/orkestra-setup` (`orkestra-setup/SKILL.md`) to detect Gitea config and Linux `ork loop` readiness, configure optional `watchdog.wake`, and walk through optional `ork loop` token, budget, `--check`, and systemd unit setup.
+
+### Removed
+
+- Removed `specs/ork-loop/` design and task spec files from the repository.
+
 ## [0.4.0] - 2026-12-05
 
 First live release of `ork loop`, a headless, systemd-supervised autonomous task runner
