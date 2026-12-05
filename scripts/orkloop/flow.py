@@ -124,11 +124,12 @@ def visible_problems(visible, base, new=()):
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
-    (tdd.t12_problems), then loop.suite_junit_cmd on a fresh trial worktree
-    in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary pair) against
-    the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own trial; the
-    mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the reasons go to
-    the dossier's Rounds (D9); a wrong canary, a changed environment or a T12 hit is also a tampered event."""
+    (tdd.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the job's SUITE, #88) on a fresh
+    trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
+    pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
+    trial; the mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the
+    reasons go to the dossier's Rounds (D9); a wrong canary, a changed environment or a T12 hit is also a
+    tampered event."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
@@ -147,7 +148,8 @@ def step_verify(c, ctx):
     bad = changed_protected(changed, _globs(cfg["loop.protected_globs"]) + _globs(cfg["loop.test_globs"]))
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
-    task = c.execute("SELECT brief, brief_text FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
+    task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
+                     (loop["job"], loop["n"])).fetchone()
     text = task["brief_text"]
     if not text and task["brief"] and os.path.exists(task["brief"]):
         with open(task["brief"]) as f:
@@ -158,7 +160,10 @@ def step_verify(c, ctx):
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = tdd.red_result(c, lid) if loop["red_head"] else None  # TDD on: red ran
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
-    if not problems and cmd not in ("", "unset"):
+    ran = []  # without suite_junit_cmd: the names of the commands run (ACCEPT, SUITE)
+    if not problems and cmd in ("", "unset"):
+        problems += _suite_accept(c, ctx, repo, head, task["accept"], ran)
+    elif not problems:
         junit_dir = os.path.join(u["dir"], "junit")
         junit = os.path.join(junit_dir, "visible.xml")
         if os.path.exists(junit):
@@ -211,7 +216,36 @@ def step_verify(c, ctx):
         c.commit()
     if problems:
         return {"event": "verify-fail", "detail": "; ".join(p.splitlines()[0] for p in problems)}
+    if cmd in ("", "unset"):
+        return {"event": "verify-pass", "detail": f"head {head}; "
+                + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run")}
     return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed"}
+
+
+def _suite_accept(c, ctx, repo, head, accept, ran):
+    """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the job's SUITE, as cmd_verify runs them, each a
+    suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
+    problems, a failed command's with its output. Appends each command's name to ran."""
+    lid, out = ctx["loop"]["id"], []
+    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", core.get_job(c, ctx["loop"]["job"])["suite"]))
+            if (v or "").strip()]
+    if not cmds:
+        return out
+    with trial(repo, lid, head) as t:
+        err = tdd.setup_trial(c, ctx, t)
+        if err:
+            return [err]
+        before = tdd.env_hash(t)
+        for name, cmd in cmds:
+            k, rc = tdd.step_cmd(ctx, "suite", t, cmd)
+            ran.append(name)
+            if rc != 0:
+                d = os.path.join(ctx["unit"]["dir"], f"c{k}")
+                out.append(f"{name} failed (exit {rc}):\n$ {cmd}\n"
+                           + core.tail((units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or "")))
+        if tdd.env_hash(t) != before:
+            out.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during SUITE/ACCEPT")
+    return out
 
 
 def _quote_check(wt, proof):
@@ -384,15 +418,19 @@ def last_verify(c, lid):
 
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
+    the user's notes (post.USER_SECTION rows by author user, with their external flag; #90, D11),
     the last verify report's visible results, its hidden results per test (review) and the count failed per
     criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
     when the last round was a review (the judge-due path of design §3), every open blocker."""
     lid = loop["id"]
-    rows = c.execute("SELECT section, text FROM dossier WHERE loop=? ORDER BY id", (lid,)).fetchall()
+    rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
+                     (lid,)).fetchall()
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
            "dossier": {s: [r["text"] for r in rows if r["section"] == s]
-                       for s in ("Decisions", "Ruled out", "Open questions")}}
+                       for s in ("Decisions", "Ruled out", "Open questions")},
+           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows  # #90, D11
+                          if r["section"] == "Decisions" and r["author"] == "user"]}
     v = last_verify(c, lid)
     if v:
         out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]

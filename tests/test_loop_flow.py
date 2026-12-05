@@ -180,6 +180,65 @@ class Verify(Flow):
         self.assertIn("t.zzz", self.sql("SELECT error FROM loop_units WHERE role='review' AND outcome='invalid'")[0][0])
 
 
+class VerifyNoJunit(Flow):
+    """#88: with loop.suite_junit_cmd unset, verify runs the task's ACCEPT and the job's SUITE in the step sandbox
+    on a trial worktree at head."""
+
+    def commands(self):
+        return [b for b in self.calls("bwrap") if b["command"][-1] in (self.accept, self.suite)]
+
+    def test_suite_and_accept_pass(self):
+        self.accept, self.suite = "grep -q 'x = 1' src/x.py", "test -f src/x.py && echo suite-ok"
+        self.started()
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "review"])
+        self.assertEqual(self.rounds(), [])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-pass%'")
+        self.assertIn("ACCEPT and SUITE passed", detail)
+        self.assertNotIn("test(s) passed", detail)
+        ran = self.commands()
+        self.assertEqual([b["command"][-1] for b in ran], [self.accept, self.suite])
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        for b in ran:
+            self.assertIn("--unshare-net", [o[0] for o in b["options"]])
+            self.assertIn(["--ro-bind", trial, trial], b["options"])
+        self.assertFalse(os.path.exists(trial))
+
+    def test_failing_accept_and_suite_block_the_round(self):
+        self.accept, self.suite = "grep -q 'x = 2' src/x.py", "echo suite-broke; exit 3"
+        self.started()
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1), {"hang": True}])
+        self.drive(7)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase, verified_head FROM loops"), [(1, "green", None)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        [r] = self.rounds()
+        self.assertIn(f"- ACCEPT failed (exit 1):\n$ {self.accept}\n", r)
+        self.assertIn(f"- SUITE failed (exit 3):\n$ {self.suite}\nsuite-broke", r)
+        self.assertIn("SUITE failed (exit 3)", self.prompts("green")[1])
+        self.assertEqual(len(self.commands()), 2)
+
+    def test_only_what_is_set_runs_and_is_named(self):
+        self.accept, self.suite = "", "test -f src/x.py"
+        self.started()
+        self.sql("UPDATE tasks SET accept='' WHERE job='j' AND n=1")
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1)])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-pass%'")
+        self.assertIn("; SUITE passed", detail)
+        self.assertNotIn("ACCEPT", detail)
+        self.assertEqual([b["command"][-1] for b in self.commands()], [self.suite])
+
+
 class Review(Flow):
     def test_blockers_proofs_followups(self):  # V-R3, V-R4, V-R6
         self.started()
