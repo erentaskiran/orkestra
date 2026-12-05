@@ -167,7 +167,7 @@ Short commands work in every mode, alone or inside a sentence, in any language (
 
 `ork loop` is a headless, systemd-supervised runner for individual planned tasks. Instead of keeping an interactive orchestrator session open, `ork loop runner` drives each task through a table-driven phase machine:
 
-`start` → `contract` → `red` *(optional TDD)* → `green` → `verify` → `review` *(→ `judge` on disputes or `loop.max_rounds`)* → `acceptance` *(optional, default `on`)* → `land` → `distill` → `done`
+`start` → `contract` → `red` *(optional TDD)* → `green` → `verify` → `review` → `acceptance` *(optional, default `on`)* → `land` → `distill` → `done`. A `judge` round settles disputes from `green` and blocked rounds once they reach `loop.max_rounds`.
 
 Each agent round and verification step runs detached in its own `systemd --user` scope (`ork.slice` / `orksteps.slice`) inside a `bwrap` sandbox with `env -i`, so active units survive runner restarts and cannot read host credentials, sibling worktrees, or `ork.db`. Admission control gates starts on free memory, PSI pressure, and disk space; per-round, per-loop, and daily budgets cap spend; and every loop writes a Markdown dossier and can propose follow-up claims (`ork claim`) and distilled lessons (`ork memory`).
 
@@ -240,7 +240,7 @@ Transient waits—resource admission (`waiting:admission`), provider rate limits
 ### Known limits
 
 - **First live release.** Validate every host with `ork loop runner --check` before relying on unattended runs.
-- **Canary test template.** `loop.canary_template` defaults to `pytest`; setting `unittest` for `unittest`-only repositories is tracked in [#102](https://github.com/erentaskiran/orkestra/issues/102).
+- **Canary test template.** `loop.canary_template` defaults to `pytest`. For `unittest`-only repositories set `loop.canary_template=unittest`; detecting the runner automatically is tracked in [#102](https://github.com/erentaskiran/orkestra/issues/102).
 - **Open `v2` issues.** Known `severity:major` gaps are tracked under the [`v2`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av2) label: [#72](https://github.com/erentaskiran/orkestra/issues/72), [#75](https://github.com/erentaskiran/orkestra/issues/75), [#79](https://github.com/erentaskiran/orkestra/issues/79), [#81](https://github.com/erentaskiran/orkestra/issues/81), [#82](https://github.com/erentaskiran/orkestra/issues/82), [#84](https://github.com/erentaskiran/orkestra/issues/84), [#91](https://github.com/erentaskiran/orkestra/issues/91), [#92](https://github.com/erentaskiran/orkestra/issues/92), [#93](https://github.com/erentaskiran/orkestra/issues/93), [#94](https://github.com/erentaskiran/orkestra/issues/94), [#95](https://github.com/erentaskiran/orkestra/issues/95), and [#102](https://github.com/erentaskiran/orkestra/issues/102).
 - **Live scenario harness.** Automated end-to-end live scenario testing is tracked in [#98](https://github.com/erentaskiran/orkestra/issues/98).
 
