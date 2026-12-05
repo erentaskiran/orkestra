@@ -42,8 +42,13 @@ LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit
 LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
-LOOP_NO_SANDBOX = re.compile(r"sandbox\b[^\n]*\b(unavailable|not available|could not|cannot|can't|failed|unable)"
-                             r"|\b(unable|failed|could not|cannot|can't)\b[^\n]*\bsandbox", re.I)
+# #73: only the CLI's fatal sandbox-unavailable wording (Claude Code, failIfUnavailable at start), in stderr or the
+# result text. The non-fatal "[Sandbox] cannot look into ..." warnings and text that merely mentions a sandbox
+# next to "failed" do not match.
+LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
+                             r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
+                             r"|the sandbox cannot run on this machine yet", re.I)
+LOOP_NO_SANDBOX_BWRAP = re.compile(r"^bwrap: .*", re.M)  # ork's outer round sandbox failing to start (a stderr line)
 
 
 def loop_clock():
@@ -204,7 +209,7 @@ def classify_round(out, err, rc):
     if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
     said = "\n".join([err or "", str(d.get("result") or ""), term])
-    m = LOOP_NO_SANDBOX.search(said)
+    m = LOOP_NO_SANDBOX.search(said) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
     if m:
         return "no-sandbox", r, m.group(0)
     return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
