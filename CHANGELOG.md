@@ -7,6 +7,12 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-05
+
+### Changed
+
+- Changed the license from MIT to the PolyForm Noncommercial License 1.0.0: commercial use is no longer permitted. Releases up to and including v0.4.1 remain available under MIT.
+
 ## [0.4.1] - 2026-12-05
 
 ### Changed
@@ -202,7 +208,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0
