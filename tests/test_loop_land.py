@@ -4,7 +4,7 @@ local landing through cmd_land, waiting:merge with backoff, parks on conflict, r
 and 5 identical refusals, a land step killed after the merge, distill and the dossier archive, trial worktrees
 under STATE/trial (V-S1, V-S1b, V-S1c, V-Q3c land part, V-Q7 c/f, V-M7 parts, V-B4).
 Run: python3 -I tests/test_loop_land.py -v"""
-import calendar, json, os, shlex, subprocess, sys, time, unittest
+import calendar, fcntl, glob, json, os, shlex, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -152,8 +152,8 @@ class GitHub(Land):
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
         self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
         self.assertEqual(self.waiting(), (since, "merge", 20))
-        subprocess.run([sys.executable, os.path.join(HERE, "fake_gh.py"), "complete", "1"],
-                       env=dict(self.env, FAKE_GH_STATE=self.gh_state, FAKE_ORIGIN=self.origin), check=True)
+        self.assertFalse(self.prs()["1"].get("auto"))
+        self.gh(require_checks=False)
         self.advance(20)
         self.drive(5)
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending", "merged"])
@@ -217,7 +217,7 @@ class GitHub(Land):
         self.assertEqual([r for r in self.roles() if r[0] == "sync"], [])
 
     def test_merge_wait_max_parks_and_wait_long_notifies(self):
-        self.gh(require_checks=True)
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.drive()
         since = self.waiting()[0]
@@ -659,6 +659,78 @@ class RunnerStart(Land):
         self.until(lambda: self.events("runner-start"), "runner start")
         self.assertEqual(sorted(os.listdir(root)), ["L1", f"p{os.getpid()}-y"])
         self.assertIn(f"trial leftovers removed: L7, p{dead.pid}-x", self.events("runner-start")[0])
+
+
+class Issue172LandLock(Land):
+    PENDING = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
+    PASS = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
+
+    def last_detail(self):
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' ORDER BY seq DESC LIMIT 1")
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))["detail"]
+
+    def test_trial_suite_runs_outside_the_repo_lock(self):
+        marker = os.path.join(self.d, "suite.started")
+        fifo = os.path.join(self.d, "suite.fifo")
+        os.mkfifo(fifo)
+        self.approved()
+        self.ork("plan-set", "j", "--suite", f": > {shlex.quote(marker)}; read x < {shlex.quote(fifo)}")
+        self.scenario("distill", [{"hang": True}])
+        self.tick()
+        self.until(lambda: os.path.exists(marker), "the trial suite started")
+        locks = glob.glob(os.path.join(self.state_dir, "repo-*.lock"))
+        self.assertTrue(locks)
+        for path in locks:
+            with open(path, "w") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        def release():
+            try:
+                fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return False
+            os.write(fd, b"go\n")
+            os.close(fd)
+            return True
+        self.until(release, "the suite reading the fifo")
+        self.wait_rc(1, 2)
+        self.tick()
+        self.assertIn(self.verdicts()[0], ("merge-pending", "merged"))
+
+    def test_base_moved_before_the_merge_waits_and_retrials(self):
+        self.gh(checks=self.PENDING)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertTrue(self.sql("SELECT merge_probe FROM loops")[0][0])
+        self.assertEqual(len(self.trials()), 1)
+        before = run("git", "--git-dir", self.origin, "rev-parse", "main")
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = self.PASS
+        self.gh(prs=s["prs"], push_base_on_checks=True)
+        self.advance(10)
+        self.drive()
+        self.assertNotEqual(run("git", "--git-dir", self.origin, "rev-parse", "main"), before)
+        self.assertFalse(json.loads(read_file(self.gh_state)).get("push_base_on_checks"))
+        self.assertEqual(self.verdicts()[-1], "merge-pending")
+        self.assertIn("base moved", self.last_detail())
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(len(self.trials()), 1)
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(len(self.trials()), 2)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.verdicts()[-1], "merged")
+
+    def test_loop_never_queues_auto_merge(self):
+        self.gh(require_checks=True)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending"])
+        self.assertFalse(self.prs()["1"].get("auto"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
 
 
 if __name__ == "__main__":

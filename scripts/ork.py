@@ -1310,7 +1310,7 @@ def cmd_land(a):
         method = "--squash" if a.squash else "--merge"
         event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
-        how, pending = pr_merge(c, job, at, method)
+        how, pending = pr_merge(c, job, at, method, auto=getattr(a, "auto", True))
         if how != "merged":
             print(pr_waiting(at, how, pending))
             return
@@ -1467,11 +1467,13 @@ def pr_checks(job, at):
     return pending, failed
 
 
-def pr_merge(c, job, at, method, before_merge=None):
+def pr_merge(c, job, at, method, before_merge=None, auto=True):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     (pr_checks). Returns (how, pending): "waiting" with the pending check names, "auto" when GitHub only queued the
     merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
-    before_merge, when given, runs once no check is pending or failed, right before gh pr merge."""
+    before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
+    returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. auto=False never queues
+    --auto: a refused direct merge is Failed."""
     try:
         pending, failed = pr_checks(job, at)
         if failed:
@@ -1484,10 +1486,17 @@ def pr_merge(c, job, at, method, before_merge=None):
         event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
         c.commit()
         return "waiting", pending
-    if before_merge:
-        before_merge()
+    wait = before_merge() if before_merge else None
+    if isinstance(wait, str) and wait:
+        event(c, job["id"], at["id"], "merge-waiting", wait)
+        c.commit()
+        return "waiting", [wait]
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
+    if code and not auto:
+        event(c, job["id"], at["id"], "merge-refused", tail(out, 3))
+        c.commit()
+        raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}")
     if code:
         code2, out2 = gh(*args, "--auto", repo=job["repo"], check=False)
         if code2:
