@@ -551,6 +551,91 @@ class Issue84FetchFailed(Claims):
         self.assertEqual(self.sql("SELECT state FROM claims WHERE id=?", cid), [("rejected",)])
 
 
+class Issue94NoForgeOrigin(Claims):
+    """#94: an issue claim on a repo whose origin names no forge is refused when recorded."""
+    WHY = "origin names no forge"
+
+    def local_origin(self):
+        run("git", "-C", self.repo, "remote", "set-url", "origin", self.origin)
+
+    def assert_refused(self, row=0):
+        c = self.claims()[row]
+        self.assertEqual(c[3], "refused")
+        self.assertTrue(c[4].startswith("not admitted: "), c[4])
+        self.assertIn(self.WHY, c[4])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM outbox WHERE kind='forge'"), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='claim_verify'"), [(0,)])
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_local_origin_refuses_issue_claim(self):
+        self.local_origin()
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        self.assertEqual(self.states(), ["refused"])
+        self.assert_refused()
+        out = self.ork("claim", "list")
+        self.assertIn("refused", out)
+        self.assertIn(self.WHY, out)
+        [detail] = self.events("claim-refused")
+        self.assertIn(self.WHY, detail)
+        self.assertTrue([t for (t,) in self.sql("SELECT text FROM dossier WHERE loop=1 AND section='Claims'")
+                         if self.WHY in t])
+
+    def test_no_origin_refuses_issue_claim(self):
+        run("git", "-C", self.repo, "remote", "remove", "origin")
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        self.assertEqual(self.states(), ["refused"])
+        self.assert_refused()
+
+    def test_orkestra_target_checks_self_repo(self):
+        own = os.path.join(self.d, "orkestra")
+        run("git", "init", "-q", "-b", "main", own)
+        run("git", "-C", own, "remote", "add", "origin", self.origin)
+        self.ork("config-set", "loop.self_repo", own)
+        self.start()
+        self.proposed(claim(target="orkestra"))
+        self.drive()
+        self.assertEqual(self.states(), ["refused"])
+        self.assert_refused()
+
+    def test_task_claim_is_still_proposed(self):
+        self.local_origin()
+        self.start()
+        self.proposed(claim(), claim(kind="task", title="a task"))
+        self.drive()
+        self.assertEqual(self.states(), ["refused", "proposed"])
+        self.assertIsNotNone(self.claims()[1][6])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM tasks WHERE state='proposed' AND title='a task'"), [(1,)])
+
+    def test_refusal_does_not_use_the_budget(self):
+        self.ork("config-set", "loop.claim_budget", "1")
+        self.local_origin()
+        self.start()
+        self.proposed(claim())
+        self.assertEqual(self.states(), ["refused"])
+        run("git", "-C", self.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+        code = (f"claimflow.record_claims(c, 1, {{'seq': 99}}, {{'claims': [{claim(title='next')!r}]}})\n"
+                "c.commit()\n")
+        p = run_py(Issue84FetchFailed.PRELUDE + code, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.states(), ["refused", "proposed"])
+
+    def test_failed_forge_row_logs_its_reason(self):
+        self.gh(refuse_fetch=Issue84FetchFailed.REFUSAL)
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        [(rid,)] = self.sql("SELECT id FROM outbox WHERE kind='forge'")
+        outs = [read_file(os.path.join(d, "out.json")) for (d,) in
+                self.sql("SELECT dir FROM loop_units WHERE role='post'")]
+        details = [json.loads(o)["detail"] for o in outs if o]
+        self.assertTrue([t for t in details if f"forge {rid} failed" in t and "HTTP 502 fake fetch refused" in t],
+                        details)
+
+
 def run_py(code, env):
     import subprocess
     return subprocess.run([sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(HERE), "scripts")],
