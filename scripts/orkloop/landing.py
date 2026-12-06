@@ -179,6 +179,11 @@ def _refusal(c, u, text):
 def _merged(c, loop, at, how):
     with core.locked():
         core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
+        if not c.execute("SELECT 1 FROM outbox WHERE kind='notify' AND loop=? AND json_extract(payload, '$.reason')="
+                         "'landed'", (loop["id"],)).fetchone():
+            post.outbox_add(c, "notify", loop["id"], {
+                "loop": loop["id"], "reason": "landed",
+                "text": f"L{loop['id']} {loop['job']} T{loop['n']} landed: {how}"})
         c.commit()
     return {"event": "merged", "detail": how}
 
