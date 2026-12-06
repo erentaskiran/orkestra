@@ -535,8 +535,20 @@ class Issue164Resolve(SyncBase):
         self.assertEqual(out["event"], "verify-pass", out)
         self.assertNotIn("test_o.py", out["detail"])
         self.assertEqual(self.loop_row()[:2], ("review", "running"))
-        new = run("git", "-C", wt, "rev-parse", "HEAD")
-        self.assertEqual(self.sql("SELECT red_head FROM loops"), [(new,)])
+        self.assertEqual(self.sql("SELECT red_head FROM loops"), [(head,)])
+
+    def test_green_edits_beside_the_resolve_stay_checked_with_red_head(self):
+        aid, wt, head, base = self.resolved()
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.scenario("green", [{"write": {"a.txt": "mine\ntheirs\n", "tests/test_sneak.py": "x = 1\n",
+                                           "outside.txt": "o\n"},
+                                 "out": result({"status": "done", "summary": "s", "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("(T5): tests/test_sneak.py", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
 
     def test_markers_left_fail_verify_with_red_head(self):
         aid, wt, head, base = self.resolved(MARKED)

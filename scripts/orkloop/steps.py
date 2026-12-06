@@ -287,9 +287,6 @@ def step_commit(c, ctx):
     with core.locked():
         c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
                   (lid, rnd["id"], sha, rnd["role"]))
-        if (rnd["role"] == "green" and loop["red_head"]
-                and len(step_git(wt, "rev-list", "--parents", "-n1", sha).split()) > 2):
-            c.execute("UPDATE loops SET red_head=? WHERE id=?", (sha, lid))
         if rnd["role"] == "green" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'"
                                                     " AND head=?", (loop["attempt"], sha)).fetchone():
             c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
