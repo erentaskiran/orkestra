@@ -73,12 +73,20 @@ def state(name):
         save(name, data)
 
 
-def read_log(name):
+def read_records(p):
+    """Parse the complete lines of a call log; an unterminated last line is still being written
+    and is skipped. A complete line that is not JSON raises."""
     try:
-        with open(path(os.path.join("log", f"{name}.jsonl"))) as f:
-            return [json.loads(line) for line in f if line.strip()]
+        with open(p, "rb") as f:
+            data = f.read()
     except FileNotFoundError:
         return []
+    text = data[:data.rfind(b"\n") + 1].decode()
+    return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+
+def read_log(name):
+    return read_records(path(os.path.join("log", f"{name}.jsonl")))
 
 
 def exec_env():
@@ -97,9 +105,16 @@ def log(name, **extra):
     entry = {"argv": sys.argv[1:], "env": exec_env(), "cwd": os.getcwd(), "ts": now()}
     entry.update(extra)
     os.makedirs(path("log"), exist_ok=True)
-    with open(path(os.path.join("log", f"{name}.jsonl")), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.write(json.dumps(entry) + "\n")
+    data = (json.dumps(entry) + "\n").encode()
+    fd = os.open(path(os.path.join("log", f"{name}.jsonl")),
+                 os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
     return entry
 
 
