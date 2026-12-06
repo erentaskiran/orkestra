@@ -89,8 +89,12 @@ changes, nothing else.
    `pytest -q {paths} --junitxml={junit}`.
 10. Leave nothing else behind. ork removes untracked files after red and fails red if any trace of a hidden
     test remains in the worktree or your cache.
-11. Status: `done`.
-12. notes[] sections allowed: `Open questions`.
+11. **Write files with Edit and Write.** Create and change files with the Edit and Write tools, not through Bash
+    (`sed -i`, `cat >`, `touch`, `open(..., "w")`). Bash may see parts of the worktree as a Read-only file system
+    while Edit and Write can change them. A Bash EROFS on a path inside the worktree
+    is not a reason to report `blocked`: make the change with Edit or Write.
+12. Status: `done`.
+13. notes[] sections allowed: `Open questions`.
 
 ## green
 
@@ -111,10 +115,14 @@ files.
    `finding_id` and `evidence` (`path:line` or command plus output); a judge rules on it. Do not dispute a
    finding only to avoid work.
 6. Write `summary`: what you changed and why, in a few lines.
-7. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
+7. **Write files with Edit and Write.** Create and change files with the Edit and Write tools, not through Bash
+   (`sed -i`, `cat >`, `touch`, `open(..., "w")`). Bash may see parts of the worktree as a Read-only file system
+   while Edit and Write can change them. A Bash EROFS on a path inside the worktree
+   is not a reason to report `blocked`: make the change with Edit or Write.
+8. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
    blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
    each question in `questions[]` (the loop parks).
-8. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
+9. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review
 
