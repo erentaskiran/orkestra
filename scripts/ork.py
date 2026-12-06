@@ -2425,6 +2425,8 @@ def main(argv=None):
     y.add_argument("--phase", help="parked loop: re-enter this phase (one it has reached)")
     y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
                    " enough for one more round)")
+    y.add_argument("--set", action="append", metavar="K=V", help="raise a time limit, loop.round_timeout_min or"
+                   " loop.step_timeout_min (repeatable); on a running or waiting loop it changes nothing else")
     y.set_defaults(f=cmd_loop_resume)
     y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
     y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=move)

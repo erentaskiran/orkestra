@@ -884,7 +884,7 @@ TABLE = [
     ("loop.escalate_after", "2", "PJTS", False), ("loop.escalate_model", "opus", "PJTS", False),
     ("loop.max_rounds", "3", "PJTS", False), ("loop.max_syncs", "2", "PJTS", False),
     ("loop.max_total_rounds", "12", "PJTS", False),
-    ("loop.round_timeout_min", "45", "PJTS", False), ("loop.step_timeout_min", "30", "PJTS", False),
+    ("loop.round_timeout_min", "120", "PJTS", False), ("loop.step_timeout_min", "60", "PJTS", False),
     ("loop.provider_wait_max_h", "6", "PJT", False), ("loop.merge_wait_max_h", "24", "PJT", False),
     ("loop.timeout_bin", "/usr/bin/timeout", "P", False), ("loop.tdd", "auto", "PJTS", False),
     ("loop.suite_junit_cmd", "unset", "PJ", False), ("loop.canary_template", "pytest", "PJ", False),
@@ -1676,7 +1676,7 @@ class UnitLaunch(Rounds):
         self.wait_rc(1, 1)
         [s] = self.calls("systemd_run")
         self.assertEqual(s["argv"][:6], ["--user", "--scope", "--slice=ork.slice", "--unit=ork-L1-u1", "-p",
-                                         f"RuntimeMaxSec={45 * 60 + 60}"])
+                                         f"RuntimeMaxSec={120 * 60 + 60}"])
         env, rest = self.wrapper_env(s)
         self.assertEqual(set(env), ROUND_ENV)
         D, C = self.udir(1, 1), os.path.join(self.d, "sess", "L1", "u1")
@@ -1689,7 +1689,7 @@ class UnitLaunch(Rounds):
             self.assertTrue(env[k].startswith(cache + os.sep), (k, env[k]))
         self.assertEqual(rest[:2], ["sh", "-c"])
         self.assertIn("ulimit -c 0", rest[2])
-        self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(45 * 60)])
+        self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(120 * 60)])
         self.assertEqual((rest[8:10], rest[11:13]), (["sh", "-c"], ["sh", self.token]))
         self.assertIn('exec 3<"$1"', rest[10])
         self.assertEqual(rest[13], self.bin("fake_bwrap.py"))
