@@ -121,6 +121,8 @@ def loop_state(c, loop, cfg):
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
     d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
     d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
+    d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
+                           "outcome='ok'", (loop["id"],)).fetchone()[0]
     d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
     return d
 

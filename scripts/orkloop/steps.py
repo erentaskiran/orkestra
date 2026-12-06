@@ -95,6 +95,7 @@ def step_due(c, loop):
     after it (a step that parked the loop is not re-run by a resume); setup before the red round (tdd.setup_due);
     start while the loop is in phase start; verify while it is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)
+    if loop["phase"] == "sync" and loop["attempt"]: return sys.modules[__package__ + ".landing"].sync_due(c, loop)
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed") \
             and not red_refused(last):

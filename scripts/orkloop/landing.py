@@ -21,7 +21,7 @@ import shutil
 import subprocess
 
 from . import core, flow, post, queue, steps, units
-from .isolation import git_safe_args
+from .isolation import git_safe_args, worktree_pointer_ok
 
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
 ORK = {}
@@ -51,7 +51,7 @@ def _output(u, k):
 def loop_trial(ctx, job, head, base):
     """ork.py's trial_merge for a loop (B4, design §14), the caller holding locked(repo): head merged onto base in
     STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. Returns (ok, info,
-    blame, kind): blame "attempt" (kind conflict or suite) or "env" (kind setup), as trial_merge's."""
+    blame, kind): blame "sync" (kind conflict or suite: the attempt is kept, the loop syncs the base) or "env" (kind setup)."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -68,7 +68,7 @@ def loop_trial(ctx, job, head, base):
                             "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head], capture_output=True,
                            encoding="utf-8", errors="replace")
         if p.returncode:
-            return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "attempt", "conflict"
+            return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "sync", "conflict"
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
         cmd = ORK["setup_cmd"](job)
@@ -81,7 +81,7 @@ def loop_trial(ctx, job, head, base):
             rc = steps.step_command(ctx, 2, "suite", path, job["suite"])
             if rc != 0:
                 return (False, f"suite fails on the newest base (exit {rc}):\n$ {job['suite']}\n{_output(u, 2)}",
-                        "attempt", "suite")
+                        "sync", "suite")
         return True, base, None, None
     finally:
         drop()
@@ -167,12 +167,9 @@ def _github(c, ctx, job, at, seen):
     with core.locked(job["repo"]):
         ok, info, blame = _trial(c, ctx, None, seen)(job, at["head"])
         if not ok:
-            if blame != "attempt":
-                raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays pr_open)\n{info}")
-            with core.locked():
-                ORK["move"](c, core.get_attempt(c, at["id"]), "failed", info.splitlines()[0])
-                c.commit()
-            return None
+            if seen.get("kind") in ("conflict", "suite"):
+                return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
+            raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays pr_open)\n{info}")
         try:
             with core.locked():
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
@@ -265,4 +262,64 @@ def step_collect(c, ctx):
     return {"event": "pass", "detail": f"{v['detail']}; {archive(c, ctx['loop'])}"}
 
 
-steps.STEP_KINDS.update(land=step_land, collect=step_collect)
+def sync_due(c, loop):
+    """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, else a sync step."""
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+        return last["role"], last
+    return "sync", None
+
+
+def _sync_git(wt, *args):
+    return subprocess.run(["git", *git_safe_args(), "-C", wt, *args], capture_output=True, encoding="utf-8",
+                          errors="replace")
+
+
+def _synced(c, ctx, at, base, sha, detail):
+    loop, u = ctx["loop"], ctx["unit"]
+    lid = loop["id"]
+    with core.locked():
+        if sha:
+            c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
+                      (lid, u["id"], sha, "sync"))
+        c.execute("UPDATE attempts SET base_sha=?, head=? WHERE id=?", (base, sha or at["head"], at["id"]))
+        if sha and loop["red_head"]:
+            c.execute("UPDATE loops SET red_head=? WHERE id=?", (sha, lid))
+        if at["state"] != "live":
+            ORK["move"](c, core.get_attempt(c, at["id"]), "live", f"synced on {base[:12]} (L{lid} u{u['seq']})")
+        core.event(c, loop["job"], f"L{lid}", "synced", f"u{u['seq']} {base[:12]}: {detail}")
+        c.commit()
+    return {"event": "synced", "detail": detail}
+
+
+def step_sync(c, ctx):
+    """Merge the newest base into the attempt worktree (a --no-ff merge commit, recorded as an ork commit): the
+    attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict aborts the merge
+    and gives sync-conflict, leaving the attempt as it was."""
+    loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
+    lid = loop["id"]
+    at = core.get_attempt(c, loop["attempt"])
+    job = core.get_job(c, loop["job"])
+    with core.locked(job["repo"]):
+        base = ORK["fresh_base"](job)
+        if not worktree_pointer_ok(wt, ctx["common"]):
+            return {"event": "sync-conflict", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
+        head = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
+        if head != at["head"]:
+            parents = _sync_git(wt, "rev-list", "--parents", "-n1", "HEAD").stdout.split()
+            if parents != [head, at["head"], base]:
+                return {"event": "sync-conflict", "detail": "worktree head moved"}
+            return _synced(c, ctx, at, base, head, f"merged {base[:12]} into {at['head'][:12]}: {head}")
+        if _sync_git(wt, "merge-base", "--is-ancestor", base, head).returncode == 0:
+            return _synced(c, ctx, at, base, None, f"{base[:12]} is already in {head[:12]}")
+        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "-m", f"L{lid} u{u['seq']} sync {base[:12]}", base)
+        if p.returncode:
+            files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            _sync_git(wt, "merge", "--abort")
+            return {"event": "sync-conflict",
+                    "detail": "conflict in " + (", ".join(files) if files else core.tail(p.stdout + p.stderr, 3))}
+        sha = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
+    return _synced(c, ctx, at, base, sha, f"merged {base[:12]} into {head[:12]}: {sha}")
+
+
+steps.STEP_KINDS.update(land=step_land, collect=step_collect, sync=step_sync)
