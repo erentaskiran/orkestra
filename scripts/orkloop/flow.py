@@ -183,7 +183,7 @@ def step_verify(c, ctx):
     if text:
         problems += ORK["scope_problems"](changed, text)
     problems += tdd.t12_problems(c, ctx, since, head)
-    marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{since}..{head}").split("\0"))
+    marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
     if marked:
         problems.append("conflict markers left in: " + ", ".join(marked))
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]

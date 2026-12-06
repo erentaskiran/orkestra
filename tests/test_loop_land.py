@@ -538,6 +538,18 @@ class Issue164Resolve(SyncBase):
         new = run("git", "-C", wt, "rev-parse", "HEAD")
         self.assertEqual(self.sql("SELECT red_head FROM loops"), [(new,)])
 
+    def test_markers_left_fail_verify_with_red_head(self):
+        aid, wt, head, base = self.resolved(MARKED)
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.scenario("green", [{"write": {"a.txt": MARKED}, "out": result({"status": "done", "summary": "s",
+                                                                          "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("conflict markers left in: a.txt", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+
     def test_wrong_git_pointer_parks_without_a_green_round(self):
         aid, wt, head = self.approved("a.txt", "mine\n")
         self.push_other("a.txt", "theirs\n")
