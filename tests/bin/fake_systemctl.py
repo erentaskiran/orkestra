@@ -35,11 +35,18 @@ def parse(a):
     return props, flags, words
 
 
+def resolve(units, name):
+    if name not in units and name.endswith(".scope") and name[:-len(".scope")] in units:
+        return name[:-len(".scope")]
+    return name
+
+
 def show(name, props, value):
     if name in fakelib.load("slices.json"):
         d = dict(fakelib.load("slices.json")[name], LoadState="loaded")
     else:
-        u = fakelib.load("units.json").get(name)
+        units = fakelib.load("units.json")
+        u = units.get(resolve(units, name))
         d = MISSING if u is None else dict(
             {"ActiveState": u.get("ActiveState"), "Result": u.get("Result"), "LoadState": "loaded"},
             **u.get("props", {}))
@@ -55,10 +62,11 @@ def set_property(name, assigns):
             slices.setdefault(name, {}).update(kv)
         return 0
     with fakelib.state("units.json") as units:
-        if name not in units:
+        key = resolve(units, name)
+        if key not in units:
             print(f"Failed to set unit properties on {name}: Unit {name} not found.", file=sys.stderr)
             return 1
-        units[name].setdefault("props", {}).update(kv)
+        units[key].setdefault("props", {}).update(kv)
     return 0
 
 
@@ -66,7 +74,7 @@ def stop(names):
     rc, kill = 0, []
     with fakelib.state("units.json") as units:
         for name in names:
-            u = units.get(name)
+            u = units.get(resolve(units, name))
             if u is None:
                 print(f"Failed to stop {name}: Unit {name} not loaded.", file=sys.stderr)
                 rc = 5
