@@ -20,7 +20,7 @@ from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg,
                     loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
-MERGE_BACKOFF_MAX = 60  # S1, design §14: the land step re-run backoff doubles from loop.tick_s to this (user 2026-12-05: at least once a minute)
+MERGE_BACKOFF_MAX = 60
 NOTIFY_UNIT = "ork-notify@.service"
 
 def loop_guard(c, lid, fn, *args):
@@ -47,14 +47,14 @@ def loop_guard(c, lid, fn, *args):
             if n <= LOOP_TRANSIENT_TICKS:
                 print(f"L{lid}: {e} (transient {n}/{LOOP_TRANSIENT_TICKS}, retried next tick)", file=sys.stderr)
                 return
-    except Exception as e:  # Q8: one loop's error parks that loop, never the runner
+    except Exception as e:
         c.rollback()
         err = e
     try:
         with core.locked():
             loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
             c.commit()
-    except Exception as e:  # the park itself failed (the database still locked): next tick tries again
+    except Exception as e:
         c.rollback()
         print(f"L{lid}: {type(err).__name__}: {err}; parking it failed too ({type(e).__name__}: {e}), "
               f"retried next tick", file=sys.stderr)
@@ -205,7 +205,7 @@ def loop_wait(c, lid, prof):
     if loop["state"] == "waiting:admission":
         try:
             since = loop_epoch(loop["wait_since"])
-        except (TypeError, ValueError):  # no runner stamp: the wait counts from now
+        except (TypeError, ValueError):
             since = now
             c.execute("UPDATE loops SET wait_since=? WHERE id=?", (loop_ts(now), lid))
         wait_long(c, loop, "admission", since, prof)
@@ -368,7 +368,7 @@ def loop_tick():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
         post_guard(c, post.post_start, prof)
-        try:  # T6, design §7.5: no unit starts while the last runner --check failed
+        try:
             if not check.gate():
                 recorded = check.load()
                 if recorded is None:
@@ -380,7 +380,7 @@ def loop_tick():
                       + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
                       file=sys.stderr)
                 return
-        except Exception as e:  # fail closed
+        except Exception as e:
             print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
             return
         cap = loop_live(prof, "loop.parallel")
@@ -389,13 +389,13 @@ def loop_tick():
         try:
             meas = measure()
             tick_guard(c, "admission", measure_streak, None)
-        except Exception as e:  # a host condition, not the loop's fault: every start is refused and retried (Q5)
+        except Exception as e:
             print(f"admission: {type(e).__name__}: {e}", file=sys.stderr)
             meas = {"error": f"measurement failed: {type(e).__name__}: {e}"}
             tick_guard(c, "admission", measure_streak, meas["error"])
         starts = 0
 
-        def full():  # post steps belong to no loop and do not count (Q5); claim-verify rounds do (I2)
+        def full():
             return starts >= max_starts or cap is not None and c.execute(
                 "SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
                 (claimflow.ROLE,)).fetchone()[0] >= cap
@@ -427,8 +427,8 @@ def loop_tick():
             ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
             if not ok:
                 out["refused"] = True
-                break  # Q5: the queued loop stays queued and is tried again next tick
-            loop_guard(c, lid, loop_promote)  # its own commit: a failed first start must not undo the promotion
+                break
+            loop_guard(c, lid, loop_promote)
             before = seq(lid)
             loop_guard(c, lid, loop_start_next, prof)
             starts += seq(lid) != before
@@ -487,10 +487,10 @@ def sd_notify(state):
 def runner_units():
     """Q2: the runner's systemd user service (Type=notify, watchdog, outside the admission slice) and the
     OnFailure= template that runs notify.cmd."""
-    def unit(v):  # systemd expands % specifiers in every line
+    def unit(v):
         return v.replace("%", "%%")
 
-    def cmdline(v):  # and $ variables in ExecStart= only
+    def cmdline(v):
         return unit(v).replace("$", "$$")
     me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(core.ORK_SCRIPT))}"
     env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"

@@ -114,7 +114,7 @@ def _procs():
         except OSError:
             continue
         rest = s[s.rindex(")") + 2:].split()
-        out[int(n)] = (int(rest[1]), int(rest[2]), rest[0])  # ppid, pgrp, state
+        out[int(n)] = (int(rest[1]), int(rest[2]), rest[0])
     return out
 
 

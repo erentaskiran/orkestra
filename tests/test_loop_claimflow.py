@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import Rounds, read_file, result, run  # noqa: E402
+from test_loop import Rounds, read_file, result, run
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 TITLE = "Parser drops the last line"
@@ -29,7 +29,7 @@ class Claims(Rounds):
         super().setUp()
         self.gh_state = os.path.join(self.d, "gh.json")
         gh = os.path.join(self.d, "gh")
-        with open(gh, "w") as f:  # post steps run under env -i: the fake's own variables are baked in
+        with open(gh, "w") as f:
             f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
                     f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
         os.chmod(gh, 0o755)
@@ -52,7 +52,7 @@ class Claims(Rounds):
         self.scenario("contract", [{"out": result(dict(CONTRACT, claims=list(claims_)))}])
         self.tick()
         self.ork("loop", "pause", f"L{lid}")
-        self.round(lid, 1)  # collected: the claims are recorded
+        self.round(lid, 1)
 
     def drive(self, limit=30):
         """Tick, wait for every open unit's rc, until none is open."""
@@ -82,7 +82,7 @@ class Claims(Rounds):
 
 
 class Issues(Claims):
-    def test_confirmed_private_held_then_filed(self):  # V-I2, V-I4 (GitHub, held)
+    def test_confirmed_private_held_then_filed(self):
         self.start()
         self.scenario("claim-verify", [verdict("confirmed", usd=0.5)])
         self.proposed(claim())
@@ -100,14 +100,14 @@ class Issues(Claims):
         self.assertEqual(self.sql("SELECT loop, seq, kind, role, outcome FROM loop_units WHERE role='claim_verify'"),
                          [(None, 1, "round", "claim_verify", "ok")])
         [(usd,)] = self.sql("SELECT usd FROM spend")
-        self.assertAlmostEqual(usd, 0.75)  # the contract round's 0.25 and the claim-verify round's 0.5
+        self.assertAlmostEqual(usd, 0.75)
         self.assertAlmostEqual(self.loop_row()[4], 0.75)
-        self.assertEqual(self.loop_row()[3], 1)  # a side round is no round of the loop
+        self.assertEqual(self.loop_row()[3], 1)
         self.ork("loop", "cancel", "L1")
         self.drive()
         self.assertEqual(self.states(), ["filed"])
         [create] = self.created()
-        opt = lambda k: create[create.index(k) + 1]  # noqa: E731
+        opt = lambda k: create[create.index(k) + 1]
         self.assertEqual((opt("--repo"), opt("--title"), opt("--label")), ("o/r", TITLE, "ork-found"))
         self.assertIn("Found by ork loop L1 (claim 1).", opt("--body"))
         self.assertEqual(self.ghs()["labels"], ["ork-found"])
@@ -116,7 +116,7 @@ class Issues(Claims):
         self.assertEqual(self.ork("claim", "list"), "1 L1 issue project filed https://github.com/o/r/issues/1"
                                                     " [confirmed]: Parser drops the last line\n")
 
-    def test_orkestra_target_files_on_self_repo(self):  # V-I4 (orkestra target)
+    def test_orkestra_target_files_on_self_repo(self):
         own = os.path.join(self.d, "orkestra")
         run("git", "init", "-q", "-b", "main", own)
         run("git", "-C", own, "remote", "add", "origin", "https://github.com/ork/orkestra.git")
@@ -136,7 +136,7 @@ class Issues(Claims):
         self.assertEqual(create[create.index("--repo") + 1], "ork/orkestra")
         self.assertEqual(self.states(), ["filed"])
 
-    def test_rejected_is_never_filed(self):  # V-I2
+    def test_rejected_is_never_filed(self):
         self.start()
         self.scenario("claim-verify", [verdict("rejected")])
         self.proposed(claim())
@@ -147,7 +147,7 @@ class Issues(Claims):
         self.assertEqual(self.created(), [])
         self.assertFalse([a for a in self.ghs().get("issue_log", []) if a[:2] == ["issue", "comment"]])
 
-    def test_open_issue_with_same_title_words_gets_a_comment(self):  # V-I3
+    def test_open_issue_with_same_title_words_gets_a_comment(self):
         self.gh(n=1, issues={"1": {"title": "parser: DROPS the last line", "body": "", "labels": [],
                                    "state": "OPEN", "comments": []}})
         self.start()
@@ -164,7 +164,7 @@ class Issues(Claims):
         [text] = self.ghs()["issues"]["1"]["comments"]
         self.assertIn("ork loop L1", text)
 
-    def test_confirmed_claim_with_same_title_words_gets_a_comment(self):  # V-I3: ork's own search decides
+    def test_confirmed_claim_with_same_title_words_gets_a_comment(self):
         self.gh(n=1, issues={"1": {"title": "parser: DROPS the last line", "body": "", "labels": [],
                                    "state": "OPEN", "comments": []}})
         self.start()
@@ -200,7 +200,7 @@ class Redaction(Claims):
         return [s for s in ("/home/x", self.memroot, self.env["ORK_STATE"], "tok-123", "ghp_", "Zed Corp")
                 if s in text]
 
-    def test_private_target_filed_without_approval_redacted(self):  # V-I7
+    def test_private_target_filed_without_approval_redacted(self):
         self.start()
         self.ork("loop", "say", "L1", self.note)
         self.scenario("claim-verify", [verdict("confirmed")])
@@ -213,7 +213,7 @@ class Redaction(Claims):
         self.assertEqual(self.leaks(body), [])
         self.assertIn("Found by ork loop L1", body)
 
-    def test_public_target_waits_for_approval(self):  # V-I7b
+    def test_public_target_waits_for_approval(self):
         self.gh(visibility="PUBLIC", n=5, issues={"5": {"title": "other words here", "body": "", "labels": [],
                                                         "state": "OPEN", "comments": []}})
         self.ork("config-set", "notify.cmd", "true")
@@ -222,7 +222,7 @@ class Redaction(Claims):
                                    {"out": result(dict(CONTRACT, claims=[claim(title="other words here",
                                                                                 body=self.body)]))}])
         self.scenario("claim-verify", [verdict("confirmed"), verdict("duplicate", ref="#5")])
-        for lid in (1, 2):  # one loop after the other: each takes the next scenario steps
+        for lid in (1, 2):
             self.start(lid)
             self.ork("loop", "say", f"L{lid}", self.note)
             self.tick()
@@ -236,7 +236,7 @@ class Redaction(Claims):
         self.assertEqual(self.ghs()["issues"]["5"]["comments"], [])
         self.assertEqual(len(self.events("claim-pending")), 2)
         reasons = [json.loads(r[0])["reason"] for r in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
-        self.assertEqual(reasons.count("claim-pending"), 2)  # one per loop (O3)
+        self.assertEqual(reasons.count("claim-pending"), 2)
         shown = self.ork("claim", "approve", "1")
         self.assertEqual(self.leaks(shown), [])
         self.assertIn("a new issue", shown)
@@ -252,7 +252,7 @@ class Redaction(Claims):
         self.assertEqual(self.leaks(comment), [])
 
 
-class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue and text approve showed
+class Approval(Claims):
     def pending(self, v, ref=""):
         """L1's claim verified as v (ref), public target, loop cancelled: the claim waits in confirmed-pending."""
         self.gh(visibility="PUBLIC", n=12, issues={"12": {"title": "unrelated words", "body": "", "labels": [],
@@ -269,7 +269,7 @@ class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue 
     def shown(out):
         """The text `ork claim approve` printed after its header line."""
         head, text = out.split(":\n\n", 1)
-        return text[:-1]  # print's newline
+        return text[:-1]
 
     def test_duplicate_ref_with_repo_comments_on_that_issue(self):
         self.pending("duplicate", "o/r#12")
@@ -277,7 +277,7 @@ class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue 
         self.assertIn("(a comment on #12)", out)
         self.drive()
         self.assertEqual(self.created(), [])
-        self.assertEqual(self.ghs()["issues"]["12"]["comments"], [self.shown(out)])  # byte for byte
+        self.assertEqual(self.ghs()["issues"]["12"]["comments"], [self.shown(out)])
         self.assertEqual(self.claims()[0][3:6], ("duplicate", "duplicate", "https://github.com/o/r/issues/12"))
 
     def test_approved_new_issue_stays_new_though_a_duplicate_opens(self):
@@ -287,11 +287,11 @@ class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue 
         issues = self.ghs()["issues"]
         issues["13"] = {"title": "parser: DROPS the last line", "body": "", "labels": [], "state": "OPEN",
                         "comments": []}
-        self.gh(n=13, issues=issues)  # find_duplicate would match #13 now
+        self.gh(n=13, issues=issues)
         self.drive()
         [create] = self.created()
-        opt = lambda k: create[create.index(k) + 1]  # noqa: E731
-        self.assertEqual(f"{opt('--title')}\n\n{opt('--body')}", self.shown(out))  # byte for byte
+        opt = lambda k: create[create.index(k) + 1]
+        self.assertEqual(f"{opt('--title')}\n\n{opt('--body')}", self.shown(out))
         self.assertEqual(self.ghs()["issues"]["13"]["comments"], [])
         self.assertEqual(self.claims()[0][3:6], ("filed", "confirmed", "https://github.com/o/r/issues/14"))
 
@@ -305,7 +305,7 @@ class Approval(Claims):  # V-I7b: the post step posts exactly the action, issue 
 
 
 class Proposals(Claims):
-    def test_budget_depth_and_self_repo(self):  # V-I1, V-I6
+    def test_budget_depth_and_self_repo(self):
         self.start()
         self.proposed(*[claim(title=f"issue {i}") for i in range(6)], claim(target="orkestra"))
         self.assertEqual(self.states(), ["proposed"] * 5 + ["over-budget", "refused"])
@@ -316,7 +316,7 @@ class Proposals(Claims):
         self.assertEqual(len(rows), 7)
         self.assertIn("claim 6 (issue for project, over-budget: over loop.claim_budget 5): issue 5", rows[5][0])
 
-    def test_claims_of_a_loop_at_max_depth_are_refused(self):  # V-I6
+    def test_claims_of_a_loop_at_max_depth_are_refused(self):
         self.start()
         self.sql("UPDATE loops SET depth=2 WHERE id=1")
         self.proposed(claim(), claim(kind="task"))
@@ -325,7 +325,7 @@ class Proposals(Claims):
                          [("refused", "not admitted: depth 3 is above loop.claim_depth 2")] * 2)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM tasks"), [(1,)])
 
-    def test_task_claim_proposed_then_approved(self):  # V-I5 (manual approval)
+    def test_task_claim_proposed_then_approved(self):
         self.start()
         self.proposed(claim(kind="task", title="Split the parser"))
         self.assertEqual(self.claims(), [(1, "task", "project", "proposed", None, None, 2)])
@@ -336,7 +336,7 @@ class Proposals(Claims):
         brief = os.path.join(self.d, "brief.md")
         with open(brief, "w") as f:
             f.write("ROLE: implement\nTASK: split it\nEDIT: src/m.txt\nCREATE: none\n")
-        self.ork("claim", "approve", "1", "--brief", brief, code=3)  # no ACCEPT
+        self.ork("claim", "approve", "1", "--brief", brief, code=3)
         out = self.ork("claim", "approve", "1", "--brief", brief, "--accept", "true")
         self.assertIn("j T2 queued as L2", out)
         self.assertEqual(self.sql("SELECT state, accept, brief_text FROM tasks WHERE n=2"),
@@ -357,21 +357,21 @@ class Proposals(Claims):
         self.assertEqual(self.events("claim-refused"), ["claim 1: not now"])
         self.ork("claim", "refuse", "1", code=3)
 
-    def test_claim_verify_counts_in_parallel_and_stops_after_budget(self):  # V-I2, V-B1
+    def test_claim_verify_counts_in_parallel_and_stops_after_budget(self):
         self.ork("config-set", "loop.parallel", "1")
         self.start()
         self.scenario("claim-verify", [{"hang": True}])
-        self.proposed(claim())  # its collect tick started the fetch (drive would wait on the hanging round)
+        self.proposed(claim())
         posts = [r[0] for r in self.sql("SELECT dir FROM loop_units WHERE role='post' AND outcome IS NULL")]
         self.until(lambda: read_file(os.path.join(posts[0], "rc")).endswith("\n"), "the fetch")
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         self.ork("loop", "enqueue", "j", "2")
-        self.tick()  # the claim-verify round starts and fills loop.parallel 1: L2 stays queued
+        self.tick()
         self.assertEqual(self.sql("SELECT role, outcome FROM loop_units WHERE role='claim_verify'"),
                          [("claim_verify", None)])
         self.assertEqual(self.sql("SELECT state FROM loops WHERE id=2"), [("queued",)])
 
-    def test_no_claim_verify_after_a_budget_stop(self):  # V-I2, V-B1
+    def test_no_claim_verify_after_a_budget_stop(self):
         self.ork("config-set", "budget.daily_usd", "0.2")
         self.start()
         self.proposed(claim())
@@ -395,7 +395,7 @@ class GiteaTarget(Claims):
         os.chmod(env, 0o600)
         self.env["ORK_GITEA_ENV"] = env
 
-    def test_filed_with_label(self):  # V-I4 (Gitea)
+    def test_filed_with_label(self):
         self.start()
         self.scenario("claim-verify", [verdict("confirmed")])
         self.proposed(claim())
@@ -409,7 +409,7 @@ class GiteaTarget(Claims):
         self.assertIn("Found by ork loop L1", issue["body"])
         self.assertEqual(self.claims()[0][5], f"{self.gitea.url}/o/r/issues/{n}")
 
-    def test_refused_creates_retry_then_fail_once(self):  # V-I4b
+    def test_refused_creates_retry_then_fail_once(self):
         self.ork("config-set", "notify.cmd", "true")
         self.gitea.refuse_issue_create = True
         self.start()
@@ -434,7 +434,7 @@ class GiteaTarget(Claims):
                  if json.loads(r[0]).get("outbox_failed") == rid]
         self.assertEqual(len(fails), 1)
         posts = [r for r in self.gitea.requests if r[0] == "POST" and r[1].endswith("/labels")]
-        self.assertEqual(len(posts), 1)  # the label is created once, before the first create
+        self.assertEqual(len(posts), 1)
         self.assertEqual(self.states(), ["confirmed"])
 
 
@@ -480,7 +480,7 @@ class Issue84FetchFailed(Claims):
     def fetch_events(self, cid):
         return self.sql("SELECT detail FROM events WHERE detail LIKE ?", f"claim {cid}:%fetch%")
 
-    def test_last_failed_fetch_rejects_and_frees_the_budget(self):  # K1-K5
+    def test_last_failed_fetch_rejects_and_frees_the_budget(self):
         self.gh(refuse_fetch=self.REFUSAL)
         self.start()
         self.proposed(claim())
@@ -511,14 +511,14 @@ class Issue84FetchFailed(Claims):
         self.record(claim(title="another one"))
         self.assertEqual(self.claims()[1][3:5], ("proposed", None))
 
-    def test_verify_rejected_still_counts(self):  # K6
+    def test_verify_rejected_still_counts(self):
         self.start()
         self.add_claim("rejected", "rejected")
         self.record(claim(title="another one"))
         self.assertEqual(self.claims()[1][3], "over-budget")
         self.assertTrue(self.claims()[1][4].startswith("not admitted: "))
 
-    def test_only_a_proposed_claim_is_ended(self):  # K7
+    def test_only_a_proposed_claim_is_ended(self):
         self.start()
         for state, verdict_ in (("held", "confirmed"), ("confirmed", "confirmed"), ("rejected", "rejected"),
                                 ("verifying", None)):
@@ -530,7 +530,7 @@ class Issue84FetchFailed(Claims):
             self.assertEqual(self.fetch_events(cid), [])
             self.assertFalse(self.sql("SELECT 1 FROM dossier WHERE text LIKE ?", f"claim {cid} %fetch%"))
 
-    def test_other_rows_end_no_claim(self):  # K8
+    def test_other_rows_end_no_claim(self):
         self.start()
         cid = self.add_claim("confirmed", "confirmed")
         before = self.claims()
@@ -540,7 +540,7 @@ class Issue84FetchFailed(Claims):
             self.assertEqual(self.sql("SELECT state FROM outbox WHERE id=?", rid), [("failed",)])
         self.assertEqual(self.claims(), before)
 
-    def test_row_failed_does_not_commit(self):  # K9
+    def test_row_failed_does_not_commit(self):
         self.start()
         cid = self.add_claim("proposed")
         rid = self.add_row("forge", {"loop": 1, "claim": cid, "op": "fetch"})

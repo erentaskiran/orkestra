@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "bin")
 ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
 sys.path.insert(0, BIN)
-import fakelib  # noqa: E402
+import fakelib
 
 WAIT = 10
 
@@ -60,7 +60,7 @@ class Sim(unittest.TestCase):
                         GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
                         GIT_COMMITTER_EMAIL="w@w")
         delay = float(os.environ.get("ORK_FAKE_CLAUDE_DELAY") or 0)
-        if delay > 0:  # rounds run under --clearenv, so the fake claude reads it from $HOME/.fake
+        if delay > 0:
             self.put("claude-delay.json", delay)
 
     def tearDown(self):
@@ -112,7 +112,6 @@ class Sim(unittest.TestCase):
         self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
         return p.stdout + p.stderr
 
-    # helpers for the self-tests below
     def sh(self, *a, cwd=None, stdin=""):
         return subprocess.run(a, env=self.env, cwd=cwd or self.d, input=stdin,
                               capture_output=True, text=True, timeout=WAIT * 3)
@@ -231,7 +230,7 @@ class FakeClaude(Sim):
         self.assertEqual(self.claude(role="review").returncode, 5)
         p = self.claude(cwd=self.repo)
         self.assertEqual((p.returncode, p.stdout), (0, "not json at all"))
-        self.assertEqual(json.loads(self.claude().stdout)["subtype"], "success")  # steps exhausted
+        self.assertEqual(json.loads(self.claude().stdout)["subtype"], "success")
         self.assertEqual([(c["role"], c["call"]) for c in self.calls("claude")],
                          [("green", 0), ("review", 0), ("green", 1), ("green", 2)])
 
@@ -475,7 +474,6 @@ class FakeBwrap(Sim):
         self.assertEqual(c["child_env"], {"PATH": "/usr/bin:/bin"})
 
 
-
 def load_ork():
     import importlib.util
     spec = importlib.util.spec_from_file_location("ork_under_test", ORK)
@@ -484,7 +482,6 @@ def load_ork():
     return m
 
 
-# design §3 (plus §14's start refusal), transcribed by hand: drawn (phase, event) pairs; event names as in ork.py
 PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "distill",
           "done"]
 DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
@@ -561,7 +558,6 @@ class PhaseTable(unittest.TestCase):
 
     def test_guards(self):
         B = ["F1"]
-        # phase, event, loop fields, cfg, -> phase, state, blocked_rounds, judged_at_max, park_reason
         cases = [
             ("start", "started", {"state": "queued"}, {}, "contract", "running", 0, 0, None),
             ("start", "start-refused", {}, {}, "start", "parked", 0, 0, "start-refused"),
@@ -637,7 +633,6 @@ class PhaseTable(unittest.TestCase):
                 self.go(loop, f"resume:{p}")
 
 
-# design §13, transcribed by hand: key, default, levels, live
 ROLES = ["contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill"]
 PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
           "claim_verify": "reviewer"}
@@ -665,7 +660,7 @@ TABLE = [
     ("loop.test_globs", "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False),
     ("loop.protected_globs", PROTECTED, "PJT", False),
     ("loop.step_ro_paths", "~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "
-                           "~/.nvm/versions, ~/.pyenv/versions", "P", False),  # design §7.3 (D6)
+                           "~/.nvm/versions, ~/.pyenv/versions", "P", False),
     ("loop.step_path", "~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False),
     ("loop.mutation.cmd", "unset", "PJT", False), ("loop.mutation.min_score", "0.6", "PJT", False),
     ("loop.mutation.score_regex", "unset", "PJT", False),
@@ -721,7 +716,7 @@ class ConfigLevels(LoopJob):
     def test_levels(self):
         keys = [r for r in TABLE if "<" not in r[0]]
         self.assertEqual(self.cfg(), {k: {"value": d, "level": "default"} for k, d, _, _ in keys})
-        for k, _, levels, _ in keys:  # disallowed levels: exit 3, nothing stored
+        for k, _, levels, _ in keys:
             for lv in "JTS":
                 if lv not in levels:
                     with self.subTest(key=k, level=lv):
@@ -809,7 +804,6 @@ class ConfigErrors(LoopJob):
                          "j T1 queued\nj T1 loop.tdd = on\n")
 
 
-# design §2, transcribed by hand
 COLUMNS = {
     "loops": "id job n attempt phase state seq blocked_rounds total_rounds usd tokens depth config red_head "
              "verified_head open_blockers judged_at_max created updated park_reason wait_since wait_kind "
@@ -849,7 +843,6 @@ class Schema(LoopJob):
 
 
 STEMS = ["contract", "red", "green", "review", "acceptance", "judge", "claim-verify", "distill"]
-# a minimal valid result per role (design §5.2)
 VALID = {
     "contract": {"status": "done", "criteria": [{"id": "K1", "text": "t", "proof": "test", "how": "h",
                                                  "generatable": False}], "deps": []},
@@ -888,7 +881,7 @@ class SchemaValidator(unittest.TestCase):
         with self.assertRaises(self.ork.Usage):
             self.ork.load_schema("planner")
 
-    def test_authority_fields_are_invalid(self):  # V-S2
+    def test_authority_fields_are_invalid(self):
         for role in STEMS:
             for field in ("approve", "merge", "state"):
                 with self.subTest(role=role, field=field):
@@ -920,7 +913,7 @@ class SchemaValidator(unittest.TestCase):
                                                       '$.a[0]: "x" does not match pattern ^K'])
         self.assertEqual(self.errs(s, {}), ["$: missing required field 'a'"])
 
-    def test_pattern_is_a_search(self):  # red's run_cmd pattern relies on unanchored search
+    def test_pattern_is_a_search(self):
         red = self.ork.load_schema("red")["properties"]["run_cmd"]
         self.assertEqual(self.errs(red, "pytest -q {paths} --junitxml={junit}"), [])
         self.assertEqual(len(self.errs(red, "pytest -q {paths}")), 1)
@@ -951,7 +944,7 @@ class SchemaValidator(unittest.TestCase):
         self.assertIn("$.notes: expected array, got string", errs)
         self.assertIn("$.findings[0]: expected object, got integer", errs)
 
-    def test_notes_absent_for_roles_with_no_sections(self):  # N198: §9 allows no notes for these roles
+    def test_notes_absent_for_roles_with_no_sections(self):
         for role in ("acceptance", "judge", "claim-verify", "distill"):
             with self.subTest(role=role):
                 schema = self.ork.load_schema(role)
@@ -1021,7 +1014,7 @@ class ResultChecks(unittest.TestCase):
         self.assertIn('$.notes[0].section: judge may not write to "Ruled out"; allowed: none (design §9)', errs)
         self.assertEqual(self.check("green", dict(VALID["green"], notes=[note])), [])
 
-    def test_coverage_required_when_tdd_off(self):  # T9
+    def test_coverage_required_when_tdd_off(self):
         self.assertEqual(self.check("review", VALID["review"], tdd=False),
                          ["$.coverage: required when TDD is off, one entry per criterion (T9)"])
         cov = [{"criterion": "K1", "test_id": "t9"}]
@@ -1044,7 +1037,6 @@ class ResultChecks(unittest.TestCase):
         self.assertIn("$.disputes: expected array, got string", errs)
 
 
-# design §5.1 transcribed by hand: role -> the sections (marker names below) the role's prompt has
 SECTIONS_BY_ROLE = {
     "contract": {"user_note", "request", "brief", "dossier", "lessons", "reviewer"},
     "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer", "hidden_dir"},
@@ -1095,7 +1087,6 @@ def all_inputs(**over):
 
 
 MARKERS = set().union(*SECTIONS_BY_ROLE.values()) - {"checklist"}
-# design §5.1 row order, transcribed by hand: heading -> the markers that show the row
 HEADINGS = ["USER NOTES", "REQUEST", "BRIEF", "CONTRACT", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS",
             "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)", "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS",
             "HIDDEN RESULTS PER TEST", "HIDDEN RESULTS PER CRITERION", "DIFF",
@@ -1158,7 +1149,7 @@ def rounds(n, size=1000):
     return [f"round {i} first line\n" + f"body of round {i} " * (size // 16) for i in range(n)]
 
 
-def tokens(text):  # M5: chars / 3.5, computed here independently of ork
+def tokens(text):
     return len(text) / 3.5
 
 
@@ -1169,7 +1160,7 @@ class ContextBudget(unittest.TestCase):
     def setUpClass(cls):
         cls.ork = load_ork()
 
-    def test_forty_rounds_budget_10k(self):  # V-M5
+    def test_forty_rounds_budget_10k(self):
         rs = rounds(40)
         inputs = {"loop": 1, "unit": 1, "rounds": rs}
         self.assertGreater(tokens("".join(rs)), 10000)
@@ -1182,7 +1173,6 @@ class ContextBudget(unittest.TestCase):
         for i in range(full[0]):
             self.assertIn(f"- round {i} first line\n", p)
             self.assertNotIn(f"body of round {i} ", p)
-        # one more full round would not fit
         self.assertGreater(tokens(p) + tokens(rs[full[0] - 1]), 10000)
 
     def test_rounds_untouched_when_they_fit(self):
@@ -1191,7 +1181,7 @@ class ContextBudget(unittest.TestCase):
         self.assertTrue(all(r in p for r in rs))
         self.assertNotIn("shortened", p)
 
-    def test_big_diff_becomes_stat(self):  # V-M5b
+    def test_big_diff_becomes_stat(self):
         files = [f"src/f{i}.py" for i in range(50)]
         diff = "".join(f"diff --git a/{f} b/{f}\n" + "+x = 1\n" * 1700 for f in files)
         self.assertGreater(len(diff), 500_000)
@@ -1209,7 +1199,7 @@ class ContextBudget(unittest.TestCase):
         p = self.ork.build_prompt("review", {"loop": 1, "unit": 1, "diff": d}, 20000)
         self.assertIn("## DIFF\ndiff --git a/x b/x\n+y\n", p)
 
-    def test_huge_output_keeps_head_and_tail(self):  # V-M5b
+    def test_huge_output_keeps_head_and_tail(self):
         out = "HEAD-OF-OUTPUT\n" + "line of output\n" * 140_000 + "TAIL-OF-OUTPUT\n"
         self.assertGreater(len(out), 2_000_000)
         inputs = {"loop": 1, "unit": 1, "changed_files": {"files": ["a.py"], "output": out}}
@@ -1244,17 +1234,16 @@ class ContextBudget(unittest.TestCase):
         with self.assertRaises(self.ork.Refused):
             self.ork.build_prompt("contract", {"loop": 1, "unit": 1, "request": "r" * 100_000}, 20000)
 
-    def test_brief_over_half_budget_refused(self):  # V-M5b, the enqueue check
-        self.ork.loop_brief_check("b" * 35_000, 20000)  # 10000 tokens: exactly half
+    def test_brief_over_half_budget_refused(self):
+        self.ork.loop_brief_check("b" * 35_000, 20000)
         with self.assertRaises(self.ork.Refused):
             self.ork.loop_brief_check("b" * 35_004, 20000)
 
 
-# design §4, transcribed by hand: the round environment, nothing else
 ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
              "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_TMPDIR", "ORK_ROUND",
              "ORK_ROUND_STATE", "ORK_STATE", "TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"}
-SHELL_ADDS = {"PWD", "OLDPWD", "SHLVL", "_"}  # what the wrapper's own sh exports to its children
+SHELL_ADDS = {"PWD", "OLDPWD", "SHLVL", "_"}
 LEAK = "LEAK-MARKER-5c1e"
 
 
@@ -1279,8 +1268,6 @@ class Rounds(LoopJob):
         with open(self.token, "w") as f:
             f.write("tok-123\n")
         self.ork("plan-set", "j", "--repo", self.repo)
-        # D12: the SIM profile lifts the one-start-per-tick cap and the disk floor (the test machine's /tmp may
-        # be below 20 GB); admission tests set their own values
         for k, v in (("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"), ("admission.reserve_gb", "0")):
             self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
         self.ork("config-set", "loop.auth_token_file", self.token)
@@ -1382,7 +1369,7 @@ class UnitLaunch(Rounds):
     """V-B3 (rounds), V-L2 (launch): systemd-run argv, the wrapper, the exact round environment, D and C."""
 
     def test_contract_round(self):
-        with open("/proc/self/cgroup") as f:  # the SIM wrapper runs in the test's own cgroup
+        with open("/proc/self/cgroup") as f:
             peak_dir = self.env["ORK_CGROUP_ROOT"] + f.read().split(":", 2)[2].strip()
         os.makedirs(peak_dir, exist_ok=True)
         with open(os.path.join(peak_dir, "memory.peak"), "w") as f:
@@ -1407,10 +1394,9 @@ class UnitLaunch(Rounds):
         self.assertEqual(rest[:2], ["sh", "-c"])
         self.assertIn("ulimit -c 0", rest[2])
         self.assertEqual(rest[3:8], ["sh", D, self.repo, self.bin("fake_timeout.py"), str(45 * 60)])
-        # the token file opened on fd 3 below timeout(1), read into the CLI's env inside the sandbox
         self.assertEqual((rest[8:10], rest[11:13]), (["sh", "-c"], ["sh", self.token]))
         self.assertIn('exec 3<"$1"', rest[10])
-        self.assertEqual(rest[13], self.bin("fake_bwrap.py"))  # design §7.6: the CLI runs in the round sandbox
+        self.assertEqual(rest[13], self.bin("fake_bwrap.py"))
         self.assertEqual(self.cli_argv(rest[rest.index("--") + 1:])[0], self.bin("claude"))
         [c] = self.calls("claude")
         self.assertEqual((c["role"], c["violations"], c["cwd"]), ("contract", [], self.repo))
@@ -1430,7 +1416,7 @@ class UnitLaunch(Rounds):
         self.assertTrue(c["prompt"].startswith("RULES: orkestra-loop-v1 · ROLE contract · LOOP L1 · UNIT u1\n"))
         with open(os.path.join(D, "prompt.txt")) as f:
             self.assertEqual(f.read(), c["prompt"])
-        self.tick()  # collects u1 and starts green (tdd auto without suite_junit_cmd: off)
+        self.tick()
         u = self.show()["units"][0]
         self.assertEqual((u["seq"], u["kind"], u["role"], u["model"], u["session"], u["config_dir"], u["peak_bytes"],
                           u["outcome"]), (1, "round", "contract", "opus", c["session"], C, 123456, "ok"))
@@ -1483,11 +1469,11 @@ def stat_mode(p):
 class UnitCollect(Rounds):
     """V-Q3b, V-L2 (rounds), V-L4: collect a finished unit, advance the loop, retry an invalid result once."""
 
-    def test_runner_killed_unit_finishes(self):  # V-Q3b
+    def test_runner_killed_unit_finishes(self):
         self.start(1, "green", "--set", "loop.tdd=off")
         self.scenario("green", [{"sleep": 30, "out": result({"status": "done", "summary": "s", "disputes": []},
                                                             usd=0.5)}])
-        self.tick()  # the runner process exits here: it never waits for the unit
+        self.tick()
         self.active("ork-L1-u1")
         self.until(lambda: self.calls("claude"), "green started")
         self.assertFalse(os.path.exists(os.path.join(self.udir(1, 1), "rc")))
@@ -1500,9 +1486,9 @@ class UnitCollect(Rounds):
         self.assertTrue(os.path.exists(os.path.join(self.udir(1, 1), "out.json")))
         self.assertEqual(run("git", "-C", self.repo, "status", "--porcelain"), "")
         self.tick()
-        self.assertEqual(len(self.calls("systemd_run")), 1)  # verify is a step: no round starts
+        self.assertEqual(len(self.calls("systemd_run")), 1)
 
-    def test_every_round_a_new_session(self):  # V-L2
+    def test_every_round_a_new_session(self):
         self.start(1, None, "--set", "loop.tdd=off")
         self.scenario("contract", [{"out": result({"status": "done", "criteria": [
             {"id": "K1", "text": "t", "proof": "test", "how": "h", "generatable": False}], "deps": []})}])
@@ -1530,7 +1516,7 @@ class UnitCollect(Rounds):
         self.scenario("review", steps)
         self.tick()
 
-    def test_invalid_then_valid(self):  # V-L4
+    def test_invalid_then_valid(self):
         self.review([{"out": result({"status": "done", "findings": [], "gaming_check": []})},
                      {"out": result({"status": "done", "verdict": "pass", "findings": [], "gaming_check": []})}])
         self.round(1, 1)
@@ -1596,7 +1582,7 @@ class Classify(Rounds):
             with self.subTest(out=out, err=err, rc=rc):
                 self.assertEqual(ork.classify_round(out, err, rc)[0], want)
 
-    def test_policy_and_no_sandbox_park(self):  # V-S3
+    def test_policy_and_no_sandbox_park(self):
         cases = [
             ("policy", {"out": {"type": "result", "is_error": True, "safety_stops": ["cyber"]}}),
             ("policy", {"out": {"type": "result", "is_error": True, "stop_reason": "refusal"}}),
@@ -1671,7 +1657,7 @@ class Issue73NoSandboxWording(Rounds):
             with self.subTest(out=out, err=err):
                 self.assertEqual(ork.classify_round(out, err, 1)[0], "failed")
 
-    def test_sandbox_test_failure_is_retried(self):  # K7
+    def test_sandbox_test_failure_is_retried(self):
         lid = self.start()
         self.scenario("contract", [
             {"out": {"type": "result", "is_error": True, "result": "tests/test_sandbox.py::test_x FAILED"}, "rc": 1},
@@ -1696,7 +1682,7 @@ class RunnerRecovery(Rounds):
         self.scenario("green", [{"hang": True}, {"hang": True}])
         self.tick()
         self.active("ork-L1-u1")
-        self.stop("ork-L1-u1")  # unit and runner gone: no rc, scope inactive (Result=signal)
+        self.stop("ork-L1-u1")
         self.advance(16)
         self.tick()
         u1, u2 = self.show()["units"]
@@ -1728,7 +1714,7 @@ class RunnerRecovery(Rounds):
 
     def test_not_yet_visible_is_not_lost(self):
         self.start(1, "green", "--set", "loop.tdd=off")
-        self.env["ORK_SYSTEMD_RUN"] = "true"  # launched, but its scope never shows up
+        self.env["ORK_SYSTEMD_RUN"] = "true"
         self.tick()
         self.env["ORK_SYSTEMD_RUN"] = self.bin("fake_systemd_run.py")
         self.advance(5)
@@ -1740,7 +1726,7 @@ class RunnerRecovery(Rounds):
         self.tick()
         self.assertEqual([u["outcome"] for u in self.show()["units"]], ["lost", None])
 
-    def test_corrupt_config_parks_only_that_loop(self):  # V-Q8
+    def test_corrupt_config_parks_only_that_loop(self):
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         self.start(1)
         self.start(2)
@@ -1768,7 +1754,7 @@ class RunnerRecovery(Rounds):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_database_locked_is_retried_next_tick(self):  # V-Q8
+    def test_database_locked_is_retried_next_tick(self):
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         self.ork("task-add", "j", "3", "--title", "t3", "--accept", "true")
         for n in (1, 2, 3):
@@ -1806,7 +1792,7 @@ class RunnerRecovery(Rounds):
         ork.loop_tick()
         self.assertEqual(self.loop_row()[:3], ("contract", "parked", "loop-error"))
 
-    def test_park_failing_too_does_not_stop_the_runner(self):  # V-Q8: the database stays locked
+    def test_park_failing_too_does_not_stop_the_runner(self):
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         self.scenario("contract", [{"hang": True}])
         self.start(1)
@@ -1828,7 +1814,7 @@ class RunnerRecovery(Rounds):
         patch.start()
         self.addCleanup(patch.stop)
         for _ in range(4):
-            ork.loop_tick()  # the fourth tick parks L1, and that park fails as well
+            ork.loop_tick()
         self.assertEqual(self.loop_row(1)[:2], ("contract", "running"))
         self.assertEqual(self.sql("SELECT loop, seq FROM loop_units"), [(2, 1)])
         patch.stop()

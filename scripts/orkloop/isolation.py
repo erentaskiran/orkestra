@@ -29,8 +29,6 @@ def _base_mounts(home):
 def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit_dir=None, trial2=None,
                     bwrap='bwrap') -> list[str]:
     """Step sandbox argv (design §7.3), ending in `--chdir <dir> -- sh -c`; the caller appends the command."""
-    # The caller creates <dir>/.ork-tmp, <trial>/.pytest_cache and the junit dir first: --bind fails on a
-    # missing source.
     if kind not in STEP_KINDS:
         raise ValueError(f"unknown step kind {kind!r}")
     if kind == "mutation" and not trial2:
@@ -72,7 +70,6 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
 def round_bwrap_argv(role, worktree, *, home, git_common, ro_paths, claude_paths, cache, config_dir,
                      hidden_dir=None, env: dict, bwrap='bwrap') -> list[str]:
     """Round sandbox argv (design §7.6), ending in `--chdir <worktree>`; the caller appends `--` and the CLI argv."""
-    # Only red and green get the worktree read-write; only red gets its hidden dir.
     if role == "red" and not hidden_dir:
         raise ValueError("red round needs hidden_dir")
     argv = _common_head(bwrap) + ["--clearenv"]

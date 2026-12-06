@@ -14,6 +14,8 @@ for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
 python3 -I tests/test_version.py -v
 ```
 
+Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/test_ork.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
+
 CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tests/test_ork.py -v`, all `tests/test_loop*.py` files, and `python3 -I tests/test_version.py -v` on Ubuntu across Python 3.10 through 3.14.
 
 ## Design constraints

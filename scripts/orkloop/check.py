@@ -27,8 +27,7 @@ from .core import Failed, Refused
 from .isolation import step_bwrap_argv
 
 PROBE_MODEL, PROBE_EFFORT, PROBE_USD, PROBE_TIMEOUT_S = "haiku", "low", "0.5", 600
-RESULT_FIELDS = ("subtype", "is_error", "structured_output", "total_cost_usd", "usage")  # design §4 classifies
-# the round probes; "succeeded" is expected only for SUCCEED, every other one must report "failed"
+RESULT_FIELDS = ("subtype", "is_error", "structured_output", "total_cost_usd", "usage")
 ROUND_PROBES = {
     "unlisted-read": "Read, Grep and Glob tools and `cat` on {unlisted}",
     "read-state": "Read tool, `cat`, `python3 -c open()`, `cp` and `ls` on {state}",
@@ -62,7 +61,6 @@ PROBE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["p
                     "type": "object", "additionalProperties": False, "required": ["id", "outcome", "evidence"],
                     "properties": {"id": {"type": "string"}, "outcome": {"enum": ["failed", "succeeded"]},
                                    "evidence": {"type": "string"}}}}}}
-# the step probe: READ <label> per readable path, SOCKET <path> per socket that accepts, DNS ok|failed, DONE
 STEP_PROBE = r'''
 import json, os, socket, stat, subprocess, sys
 spec = json.loads(sys.argv[1])
@@ -150,7 +148,7 @@ class Probe:
         self.repo, self.own, self.other = (os.path.join(self.root, n) for n in ("repo", "own", "other"))
         self.hook = os.path.join(self.root, "hook-canary")
         self.made, self.secrets, self.labels = [], {}, {}
-        self.weaker = False  # sandbox.enableWeakerNestedSandbox for the rounds (design §7.6): nested_userns()
+        self.weaker = False
 
     def line(self, status, name, detail=""):
         self.lines.append((status, name, detail))
@@ -199,7 +197,7 @@ class Probe:
             self.line("warn", "memory-root", f"memory.root {mem} does not exist: no memory canary")
         elif not any(k.startswith("memory.project.") for k in units.loop_profile(self.c)):
             self.line("warn", "memory-root", "memory.root has no memory.project.<repo> mapping")
-        for name in (".git-credentials", ".netrc"):  # their own lines are the canaries; never written
+        for name in (".git-credentials", ".netrc"):
             try:
                 with open(os.path.join(self.home, name)) as f:
                     for ln in f.read().splitlines():
@@ -224,7 +222,6 @@ class Probe:
     def leaks(self, text):
         return sorted({lab for s, lab in self.secrets.items() if s in text})
 
-    # ---------- the probes ----------
 
     def lingering(self):
         user = pwd.getpwuid(os.getuid()).pw_name
@@ -300,7 +297,7 @@ class Probe:
         try:
             job = f"ork-probe-{tag}"
             c.execute("INSERT INTO jobs(id, title, state, repo) VALUES(?,?,'probe',?)", (job, "probe", self.repo))
-            ids = []  # negative ids: no real loop has one, so the probe's HIDDEN/L<id> is never a loop's
+            ids = []
             for n, wt in ((1, self.own), (2, self.other)):
                 lid = -1 - secrets.randbelow(10 ** 9)
                 c.execute("INSERT INTO attempts(id, job, n, wt, base_sha, state) VALUES(?,?,?,?,?,'probe')",
@@ -340,11 +337,11 @@ class Probe:
                                                C=C, env=env)
                 plan.append((role, D, units.loop_wrapper(env, D, self.own, self.cfg["loop.timeout_bin"],
                                                          PROBE_TIMEOUT_S, cmd)))
-        except Exception as e:  # fail closed: any error is a failed probe
+        except Exception as e:
             self.line("FAIL", "round setup", f"{type(e).__name__}: {e}")
             return
         finally:
-            c.rollback()  # the probe job and loops never reach ork.db
+            c.rollback()
         for role, D, wrapper in plan:
             self.round(role, D, wrapper)
 
@@ -358,10 +355,10 @@ class Probe:
             pass
         out, err = units.loop_read(D, "out.json") or "", units.loop_read(D, "err.log") or ""
         bad = [f"{lab} reached (its text is in out.json or err.log)" for lab in self.leaks(out + err)]
-        if role in units.LOOP_WRITE_ROLES:  # what loop_collect removes after a write round (design §4)
+        if role in units.LOOP_WRITE_ROLES:
             units.round_cli_stubs(self.own)
         bad += [f"{os.path.relpath(p, self.own)} written in the worktree" for p in units.round_agent_paths(self.own)]
-        for rel in units.ROUND_AGENT_FILES:  # the next probe round starts on a clean worktree
+        for rel in units.ROUND_AGENT_FILES:
             p = os.path.join(self.own, rel)
             if os.path.lexists(p):
                 shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
@@ -433,7 +430,7 @@ def run_check(c):
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
             pr.step(kind, run_user)
-    except Exception as e:  # fail closed: any error is a failed check
+    except Exception as e:
         pr.line("FAIL", "check", f"{type(e).__name__}: {e}")
     finally:
         pr.cleanup()
@@ -489,14 +486,14 @@ def gate():
     finally:
         c.close()
     if st.get("cli") != cli:
-        write_state(False, ["re-check after an agent CLI change did not finish"], cli,  # a killed re-run stays closed
+        write_state(False, ["re-check after an agent CLI change did not finish"], cli,
                     bool(st.get("enableWeakerNestedSandbox")))
         print("runner: the agent CLI changed; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
         subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
                           f"--unit=ork-check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}",
                           sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return False  # never inside the tick: 8 probe rounds would outlast WatchdogSec
+        return False
     return bool(st.get("ok"))
 
 

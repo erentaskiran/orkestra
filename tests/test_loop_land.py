@@ -9,8 +9,8 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import ORK, fakelib, read_file, result, run  # noqa: E402
-from test_loop_steps import Steps  # noqa: E402
+from test_loop import ORK, fakelib, read_file, result, run
+from test_loop_steps import Steps
 
 DISTILL = {"status": "done", "lessons": ["pin the venv"], "reviewer_patterns": ["look for retries"]}
 
@@ -26,7 +26,7 @@ class Land(Steps):
         super().setUp()
         self.gh_state = os.path.join(self.d, "gh.json")
         gh = os.path.join(self.d, "gh")
-        with open(gh, "w") as f:  # steps run under env -i: the fake's own variables are baked in
+        with open(gh, "w") as f:
             f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
                     f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
         os.chmod(gh, 0o755)
@@ -96,7 +96,7 @@ class Land(Steps):
 
 
 class GitHub(Land):
-    def test_merge_method_squash(self):  # loop.merge_method (user 2026-12-05: squash merges)
+    def test_merge_method_squash(self):
         aid, wt, head = self.approved("src/land.txt", "l\n", "loop.merge_method=squash")
         self.scenario("distill", [{"out": result(DISTILL)}])
         self.drive()
@@ -105,7 +105,7 @@ class GitHub(Land):
         self.assertEqual(run("git", "--git-dir", self.origin, "log", "-1", "--format=%P", "main").count(" "), 0)
         self.assertEqual(self.events("merge-asked"), ["--squash"])
 
-    def test_land_distill_done_and_archive(self):  # V-S1, V-M7 parts, V-B4 loop land
+    def test_land_distill_done_and_archive(self):
         self.env["TMPDIR"] = "/nonexistent"
         aid, wt, head = self.approved()
         self.scenario("distill", [{"out": result(DISTILL)}])
@@ -116,7 +116,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT state, pr FROM attempts"), [("merged", 1)])
         self.assertEqual(self.prs()["1"]["state"], "MERGED")
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-parse", "main^2"), head)
-        [t] = self.trials()  # the trial merge ran the job's suite in the step sandbox, under STATE/trial
+        [t] = self.trials()
         self.assertEqual((t["command"][-1], t["options"][-1]), ("true", ["--chdir", self.trial]))
         self.assertFalse(os.path.exists(self.trial))
         self.assertEqual(len(self.events("landed")), 1)
@@ -131,7 +131,7 @@ class GitHub(Land):
         self.assertIn("## Proposed\n\n- [L1] pin the venv\n", read_file(os.path.join(self.mem, "lessons.md")))
         self.assertEqual(self.notifies(), [])
 
-    def test_auto_merge_waits_until_merged(self):  # V-S1b (gh)
+    def test_auto_merge_waits_until_merged(self):
         self.gh(require_checks=True)
         self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -142,7 +142,7 @@ class GitHub(Land):
         self.assertEqual((kind, backoff), ("merge", 10))
         self.advance(9)
         self.drive()
-        self.assertEqual(len(self.units()), 2)  # the backoff has not passed: no re-run
+        self.assertEqual(len(self.units()), 2)
         self.advance(1)
         self.drive()
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
@@ -156,28 +156,28 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(self.waiting(), (None, None, None))
-        self.assertEqual(len(self.trials()), 1)  # PR head and base unchanged: the re-runs only polled
+        self.assertEqual(len(self.trials()), 1)
 
-    def test_five_identical_refusals_park(self):  # V-S1c
+    def test_five_identical_refusals_park(self):
         self.gh(refuse="GraphQL: something odd (mergePullRequest)")
         self.approved()
         self.drive()
-        for runs, backoff in enumerate((10, 20, 40, 60), 1):  # capped at MERGE_BACKOFF_MAX (60 s)
+        for runs, backoff in enumerate((10, 20, 40, 60), 1):
             self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
             self.assertEqual(self.waiting()[2], backoff)
             self.advance(backoff - 1)
             self.drive()
-            self.assertEqual(len(self.verdicts()), runs)  # not re-run before the backoff
+            self.assertEqual(len(self.verdicts()), runs)
             self.advance(1)
             self.drive()
         self.assertEqual(self.verdicts(), ["merge-pending"] * 4 + ["land-refused"])
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "refused-5-times"))
         self.assertEqual(len(self.events("merge-refused")), 5)
-        self.assertEqual(len(self.trials()), 1)  # one trial-merge suite per (PR head, base sha)
+        self.assertEqual(len(self.trials()), 1)
         self.assertEqual(self.notifies(), ["refused-5-times"])
         self.assertEqual(self.waiting(), (None, None, None))
 
-    def test_conflict_parks(self):  # V-S1
+    def test_conflict_parks(self):
         aid, wt, head = self.approved("a.txt", "mine\n")
         other = os.path.join(self.d, "other")
         run("git", "clone", "-q", self.origin, other)
@@ -191,7 +191,7 @@ class GitHub(Land):
         self.assertEqual(self.prs(), {})
         self.assertEqual(self.notifies(), ["conflict"])
 
-    def test_red_suite_parks(self):  # V-S1
+    def test_red_suite_parks(self):
         self.ork("plan-set", "j", "--suite", "test ! -f src/land.txt")
         self.approved()
         self.drive()
@@ -199,7 +199,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("failed",)])
         self.assertEqual([t["command"][-1] for t in self.trials()], ["test ! -f src/land.txt"])
 
-    def test_merge_wait_max_parks_and_wait_long_notifies(self):  # V-Q7 (f), wait-long for a merge
+    def test_merge_wait_max_parks_and_wait_long_notifies(self):
         self.gh(require_checks=True)
         self.approved()
         self.drive()
@@ -217,7 +217,7 @@ class GitHub(Land):
         self.assertEqual(self.notifies(), ["wait-long", "merge-wait-max"])
         self.assertEqual(self.waiting(), (None, None, None))
 
-    def test_pending_checks_wait_then_merge(self):  # D15: no merge before every check on the head passed
+    def test_pending_checks_wait_then_merge(self):
         self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -240,7 +240,7 @@ class GitHub(Land):
         self.assertEqual(self.prs()["1"]["state"], "MERGED")
         self.assertEqual(len(self.trials()), 1)
 
-    def test_failed_checks_park(self):  # D15: a failed check parks the loop, the PR stays open
+    def test_failed_checks_park(self):
         self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.drive()
@@ -254,7 +254,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
-    def test_failed_checks_at_first_land_park(self):  # D15: through cmd_land on the approved attempt
+    def test_failed_checks_at_first_land_park(self):
         self.gh(checks=[{"name": "CI", "state": "CANCELLED", "bucket": "cancel"}])
         self.approved()
         self.drive()
@@ -262,7 +262,7 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
-    def test_killed_after_the_merge_reruns_to_distill(self):  # V-Q3c (land), Q7 retry once
+    def test_killed_after_the_merge_reruns_to_distill(self):
         self.gh(hang_after_merge=True)
         aid, wt, head = self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -301,7 +301,7 @@ class Gitea(Land):
         self.env["ORK_GITEA_ENV"] = env
         self.ork("plan-set", "j", "--landing", "gitea")
 
-    def test_no_ci_waits_then_merges(self):  # V-S1b (Gitea)
+    def test_no_ci_waits_then_merges(self):
         aid, wt, head = self.approved()
         self.scenario("distill", [{"hang": True}])
         self.drive()
@@ -318,9 +318,9 @@ class Gitea(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertTrue(self.gitea.prs[1]["merged"])
-        self.assertEqual(len(self.trials()), 2)  # the gate state changed: one more trial before the merge
+        self.assertEqual(len(self.trials()), 2)
 
-    def test_failed_ci_parks(self):  # V-S1b (Gitea)
+    def test_failed_ci_parks(self):
         aid, wt, head = self.approved()
         self.drive()
         self.gitea.statuses[head] = [{"context": "CI", "status": "failure"}]
@@ -332,7 +332,7 @@ class Gitea(Land):
 
 
 class RunnerStart(Land):
-    def test_trial_leftovers_removed_at_runner_start(self):  # V-B4
+    def test_trial_leftovers_removed_at_runner_start(self):
         self.approved()
         root = os.path.join(self.state_dir, "trial")
         dead = subprocess.Popen(["true"])
@@ -340,7 +340,7 @@ class RunnerStart(Land):
         for name in ("L1", "L7", f"p{dead.pid}-x", f"p{os.getpid()}-y"):
             os.makedirs(os.path.join(root, name, "src"))
         self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started) VALUES(1, 9, 'step', 'land',"
-                 " 'land', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))  # an open unit of L1
+                 " 'land', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))
         self.seed_check()
         runner = subprocess.Popen([sys.executable, ORK, "loop", "runner"], env=self.env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)

@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Install orkestra as an agent skill by linking this checkout into skill directories.
-#
-#   ./install.sh                 link into ~/.claude/skills (Claude Code, T3 Code)
-#   ./install.sh --all           also ~/.agents/skills and ~/.codex/skills when they exist
-#   ./install.sh --dir <path>    link into a skill directory of your choice (repeatable)
-#   ./install.sh --check         only check requirements, change nothing
-#   ./install.sh --uninstall     remove the links this script made
-#
-# A link, not a copy: `git pull` in this checkout updates the installed skill.
-# An existing real directory named orkestra is never replaced.
 set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Install orkestra as an agent skill by linking this checkout into skill directories.
+
+  ./install.sh                 link into ~/.claude/skills (Claude Code, T3 Code)
+  ./install.sh --all           also ~/.agents/skills and ~/.codex/skills when they exist
+  ./install.sh --dir <path>    link into a skill directory of your choice (repeatable)
+  ./install.sh --check         only check requirements, change nothing
+  ./install.sh --uninstall     remove the links this script made
+
+A link, not a copy: `git pull` in this checkout updates the installed skill.
+An existing real directory named orkestra is never replaced.
+USAGE
+}
 
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 dirs=()
@@ -22,7 +27,7 @@ while [ $# -gt 0 ]; do
     --dir) shift; dirs+=("${1:?--dir needs a path}") ;;
     --check) mode=check ;;
     --uninstall) mode=uninstall ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -30,7 +35,7 @@ done
 [ ${#dirs[@]} -gt 0 ] || dirs=("$HOME/.claude/skills")
 
 fail=0
-need() { # name, command, required?
+need() {
   if eval "$2" >/dev/null 2>&1; then echo "ok    $1"
   elif [ "$3" = yes ]; then echo "MISS  $1 (required)"; fail=1
   else echo "warn  $1 (optional: $4)"; fi
@@ -59,7 +64,7 @@ for d in "${dirs[@]}"; do
   ln -s "$SRC" "$target"
   echo "linked $target -> $SRC"
 done
-for d in "${dirs[@]}"; do  # the setup skill, next to orkestra
+for d in "${dirs[@]}"; do
   target="$d/orkestra-setup"
   if [ "$mode" = uninstall ]; then
     if [ -L "$target" ] && [ "$(readlink "$target")" = "$SRC/orkestra-setup" ]; then rm "$target"; echo "removed $target"; fi

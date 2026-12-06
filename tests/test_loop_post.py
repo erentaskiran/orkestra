@@ -8,8 +8,8 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import Rounds, read_file, result, run  # noqa: E402
-from test_loop_steps import GREEN, Steps  # noqa: E402
+from test_loop import Rounds, read_file, result, run
+from test_loop_steps import GREEN, Steps
 
 SECTIONS = ["Request", "Contract", "Decisions", "Rounds", "Ruled out", "Open questions", "Claims", "Follow-ups"]
 SYNC = """d="$1"
@@ -74,11 +74,11 @@ class Post(Rounds):
 
 
 class Dossier(Post):
-    def test_say_renders_and_post_is_exempt_from_parallel(self):  # V-M2, V-O4 write side, V-Q5 post part
+    def test_say_renders_and_post_is_exempt_from_parallel(self):
         self.ork("config-set", "loop.parallel", "1")
         self.start()
         self.scenario("contract", [{"hang": True}])
-        self.tick()  # u1 contract round: the cap of 1 is full
+        self.tick()
         self.assertEqual(self.ork("loop", "say", "L1", "use the v2 API").strip(), "L1 note 1")
         self.tick()
         post = self.until(lambda: {c["unit"]: c for c in self.calls("systemd_run")}.get("ork-L0-u1"), "the post launch")
@@ -107,7 +107,7 @@ class Dossier(Post):
         self.ork("loop", "say", "L1", "  ", code=2)
         self.assertEqual(self.outbox(), [])
 
-    def test_hand_edit_kept_and_imported_as_external(self):  # V-M4 file side
+    def test_hand_edit_kept_and_imported_as_external(self):
         self.paused()
         self.ork("loop", "say", "L1", "first")
         self.posts()
@@ -126,19 +126,19 @@ class Dossier(Post):
         [(h,)] = self.sql("SELECT hash FROM renders")
         self.assertEqual(h, hashlib.sha256(now.encode()).hexdigest())
         self.assertEqual(len(self.events("render-conflict")), 1)
-        self.posts()  # nothing due: no further copy
+        self.posts()
         self.assertEqual(len(glob.glob(os.path.join(self.mem, "tasks", "*.edited-*"))), 1)
 
 
 class LoopFlow(Steps):
-    def test_post_step_leaves_a_held_round_and_its_commit_alone(self):  # the post unit belongs to no loop
+    def test_post_step_leaves_a_held_round_and_its_commit_alone(self):
         wt = self.started()[1]
         self.sql("UPDATE loops SET phase='green' WHERE id=1")
         self.scenario("green", [{"write": {"src/x.py": "x = 1\n"}, "out": result(GREEN)}])
         self.tick()
         self.ork("loop", "say", "L1", "keep it small")
         self.wait_rc(1, 2)
-        self.tick()  # collects green (held for its commit), starts the post step, then the commit step u3
+        self.tick()
         self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", None)])
         self.wait_rc(0, 1)
         self.step(1, 3)
@@ -155,7 +155,7 @@ class Sync(Post):
         self.ork("config-set", "memory.sync_cmd", self.sync_cmd)
         self.paused()
 
-    def test_failure_recorded_and_retried_on_next_write(self):  # V-M9
+    def test_failure_recorded_and_retried_on_next_write(self):
         self.flag("sync.rc", "1")
         self.ork("loop", "say", "L1", "a")
         self.posts()
@@ -166,12 +166,12 @@ class Sync(Post):
         self.assertEqual(len(self.events("sync-failed")), 1)
         self.assertEqual(self.loop_row()[:3], ("contract", "paused", None))
         self.flag("sync.rc", "0")
-        self.ork("loop", "say", "L1", "b")  # the next write retries the sync at once
+        self.ork("loop", "say", "L1", "b")
         self.posts()
         self.assertEqual(self.lines("sync.log"), ["start", "end", "start", "end"])
         self.assertEqual([r[1:5] for r in self.outbox()][1:], [("sync", None, "done", 2), ("render", 1, "done", 1)])
 
-    def test_five_failures_in_a_row_notify_once(self):  # V-M9
+    def test_five_failures_in_a_row_notify_once(self):
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("sync.rc", "1")
         for i in range(10):
@@ -182,7 +182,7 @@ class Sync(Post):
         [reason] = self.lines("notify.log")
         self.assertTrue(reason.startswith("memory.sync_cmd failed 5 times in a row"), reason)
         self.assertEqual([r[3:5] for r in self.outbox() if r[1] == "sync"], [("failed", 5), ("failed", 5)])
-        self.flag("sync.rc", "0")  # a success ends the run of failures: the next five notify again
+        self.flag("sync.rc", "0")
         self.ork("loop", "say", "L1", "ok")
         self.posts()
         self.flag("sync.rc", "1")
@@ -191,11 +191,11 @@ class Sync(Post):
             self.posts()
         self.assertEqual(len(self.lines("notify.log")), 2)
 
-    def test_backoff_kept_when_a_write_meets_a_due_retry(self):  # design §2 backoff, M9
+    def test_backoff_kept_when_a_write_meets_a_due_retry(self):
         self.flag("sync.rc", "1")
         self.ork("loop", "say", "L1", "a")
         self.posts()
-        self.advance(60)  # the sync retry is due, and a write comes with it
+        self.advance(60)
         self.ork("loop", "say", "L1", "b")
         self.posts()
         self.assertEqual(self.lines("sync.log").count("start"), 2)
@@ -204,7 +204,7 @@ class Sync(Post):
         self.tick()
         self.assertEqual(self.open_posts(), [])
 
-    def test_writes_during_a_slow_sync_make_one_more_run(self):  # V-M9
+    def test_writes_during_a_slow_sync_make_one_more_run(self):
         self.flag("sync.hold", "")
         self.ork("loop", "say", "L1", "first")
         self.tick()
@@ -222,18 +222,18 @@ class Sync(Post):
         self.assertEqual({r[3] for r in self.outbox()}, {"done"})
         self.assertIn("> while syncing 4\n", read_file(self.dossier()))
 
-    def test_hanging_sync_is_killed_by_the_step_timeout(self):  # V-M9
+    def test_hanging_sync_is_killed_by_the_step_timeout(self):
         self.ork("config-set", "loop.step_timeout_min", "1")
         self.flag("sync.hold", "")
         self.ork("loop", "say", "L1", "a")
         self.tick()
         self.until(lambda: "start" in self.lines("sync.log"), "the sync to start")
         t0 = time.time()
-        self.tick()  # the tick does not wait for the hanging sync
+        self.tick()
         self.assertLess(time.time() - t0, 5)
-        self.advance(61)  # past the step timeout, and past the sync row's next try (1 min)
+        self.advance(61)
         self.wait_rc(0, 1)
-        self.tick()  # collects u1 and starts the retry u2
+        self.tick()
         self.assertEqual(self.sql("SELECT seq, outcome FROM loop_units WHERE loop IS NULL ORDER BY seq"),
                          [(1, "timeout"), (2, None)])
         [ev] = self.events("sync-failed")
@@ -248,7 +248,7 @@ class Sync(Post):
 
 
 class NotifyRetry(Post):
-    def test_backoff_then_failed_with_one_notice(self):  # V-I4b outbox retry part, with a notify row
+    def test_backoff_then_failed_with_one_notice(self):
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("notify.rc", "1")
         self.paused()
@@ -272,7 +272,7 @@ class NotifyRetry(Post):
 
 
 class Results(Post):
-    def test_green_notes_to_the_dossier(self):  # V-M3 (allowed sections; disallowed ones fail validation)
+    def test_green_notes_to_the_dossier(self):
         self.start()
         self.sql("UPDATE loops SET phase='green' WHERE id=1")
         self.scenario("green", [{"out": result(dict(GREEN, notes=[{"section": "Ruled out", "text": "tried a cache"},
@@ -289,7 +289,7 @@ class Results(Post):
         self.assertIn(f"## Ruled out\n\n> [green@{model} u1]\n> tried a cache\n> (entry 1)\n", text)
         self.assertIn(f"## Open questions\n\n> [green@{model} u1]\n> v2?\n> (entry 2)\n", text)
 
-    def test_distill_proposes_memory_entries(self):  # V-M7 parts
+    def test_distill_proposes_memory_entries(self):
         self.ork("config-set", "memory.auto_accept", "on")
         self.start()
         self.sql("UPDATE loops SET phase='distill' WHERE id=1")
@@ -320,7 +320,7 @@ class Paths(Post):
         self.ork("memory", "accept", "1")
         self.posts()
 
-    def test_mapped_project(self):  # V-M1
+    def test_mapped_project(self):
         mapped = os.path.join(self.d, "vault", "proj")
         os.makedirs(mapped)
         with open(os.path.join(mapped, "Kurallar.md"), "w") as f:
@@ -332,7 +332,7 @@ class Paths(Post):
         self.assertEqual(read_file(os.path.join(mapped, "Kurallar.md")), "rules\n")
         self.assertFalse(os.path.exists(self.mem))
 
-    def test_root_without_mapping(self):  # V-M1
+    def test_root_without_mapping(self):
         root = os.path.join(self.d, "vault")
         self.ork("config-set", "memory.root", root)
         self.run_paths()
@@ -352,7 +352,7 @@ class Memory(Post):
         with open(os.path.join(self.mem, "lessons.md"), "w") as f:
             f.write("# Lessons\nhuman line\n")
 
-    def test_list_accept_reject_render_and_cap(self):  # V-M7 parts
+    def test_list_accept_reject_render_and_cap(self):
         out = self.ork("memory", "list")
         self.assertIn("1 repo lessons L1 proposed: prefer small diffs", out)
         self.assertIn("3 repo reviewer L1 proposed: check imports", out)
@@ -361,7 +361,7 @@ class Memory(Post):
         self.ork("memory", "reject", "3")
         self.ork("memory", "accept", "1", code=3)
         self.ork("memory", "accept", "99", code=2)
-        self.ork("memory", "reject", "2", "3", code=3)  # all or none: 2 stays proposed
+        self.ork("memory", "reject", "2", "3", code=3)
         self.assertEqual(self.sql("SELECT state FROM memory_entries ORDER BY id"),
                          [("accepted",), ("proposed",), ("rejected",)])
         self.assertEqual(len(self.events("memory-accepted")), 1)
@@ -381,7 +381,7 @@ class Memory(Post):
 
 
 class Compacted(Post):
-    def test_hook_with_its_token_marks_the_round(self):  # V-M6
+    def test_hook_with_its_token_marks_the_round(self):
         self.start()
         self.scenario("contract", [{"sh": HOOK, "out": result({"status": "done", "criteria": [], "deps": []})}])
         self.tick()
@@ -391,7 +391,7 @@ class Compacted(Post):
         self.tick()
         self.assertEqual(self.show()["units"][0]["compacted"], 1)
 
-    def test_wrong_token_or_unit_exits_3(self):  # V-M6
+    def test_wrong_token_or_unit_exits_3(self):
         self.start()
         self.scenario("contract", [{"hang": True}])
         self.tick()

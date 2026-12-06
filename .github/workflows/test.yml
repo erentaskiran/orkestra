@@ -15,7 +15,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs into an integration branch: oldest and newest Python; main and PRs into main: every version
         python: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref != 'main') && '["3.10", "3.14"]' || '["3.10", "3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@v4

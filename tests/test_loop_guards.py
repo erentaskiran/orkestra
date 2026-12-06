@@ -6,7 +6,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-from orkloop import guards  # noqa: E402
+from orkloop import guards
 
 TEST_GLOBS = [g.strip() for g in "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*".split(",")]
 PROTECTED = [g.strip() for g in (
@@ -72,9 +72,9 @@ class Markers(unittest.TestCase):
 
     def test_set_contents(self):
         m = self.m
-        self.assertIn("self.assertEqual(parse(\"a,b\"), ['a', 'b'])", m)  # whitespace collapsed
+        self.assertIn("self.assertEqual(parse(\"a,b\"), ['a', 'b'])", m)
         self.assertIn("def test_secret_edge(self):", m)
-        self.assertNotIn("x = 1", m)  # under 12 chars
+        self.assertNotIn("x = 1", m)
         self.assertIn("hidden/test_k1_hidden.py", m)
         self.assertIn("test_k1_hidden.py", m)
         self.assertIn("hidden.test_k1_hidden.T.test_secret_edge", m)
@@ -116,11 +116,11 @@ class Markers(unittest.TestCase):
         self.assertNotIn("import pytest", m)
         self.assertIn("def test_x(): assert parse('a')", m)
 
-    def test_ansi_colour_codes_do_not_hide_a_marker(self):  # coloured test runner output
+    def test_ansi_colour_codes_do_not_hide_a_marker(self):
         m = {"test_parse", "tests/test_hidden.py"}
         for text in ("\x1b[1mtest_parse\x1b[0m PASSED", "FAILED \x1b[31mtests/test_hidden.py\x1b[0m::x",
                      json.dumps("\x1b[32mtest_parse\x1b[0m ok"),
-                     "\x1b]8;;http://x/a\x07test_parse\x1b]8;;\x07",  # OSC 8 links, BEL or ESC \\ ended
+                     "\x1b]8;;http://x/a\x07test_parse\x1b]8;;\x07",
                      "\x1b]8;;file:///t\x1b\\tests/test_hidden.py\x1b]8;;\x1b\\"):
             with self.subTest(text=text):
                 self.assertTrue(guards.find_markers(text, m))
@@ -220,7 +220,7 @@ class Secrets(unittest.TestCase):
     def test_empty_extra_secret_ignored(self):
         self.assertEqual(guards.secret_hits(self.diff("x = 1"), ["", "  ", None]), [])
 
-    def test_line_breaks_other_than_newline_hide_nothing(self):  # a diff line ends at \n only
+    def test_line_breaks_other_than_newline_hide_nothing(self):
         for sep in ("\r", "\x1c", "\x0b", "\x0c", "\x85", "\u2028"):
             with self.subTest(sep=repr(sep)):
                 d = f"@@ -0,0 +1 @@\n+x = 1{sep}{self.TOKEN}{sep}ghp_" + "D" * 36 + "\n"

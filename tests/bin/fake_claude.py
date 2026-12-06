@@ -55,7 +55,7 @@ def violations(a):
 
 
 def main(a):
-    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
+    start = fakelib.now()
     prompt = sys.stdin.read() if sys.stdin else ""
     m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt) or re.search(r"· ROLE ([\w-]+) ·", prompt)
     role = m.group(1) if m else None

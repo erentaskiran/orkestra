@@ -20,8 +20,8 @@ from .guards import parse_junit, secret_hits
 from .isolation import git_config_hash, git_safe_args, step_bwrap_argv, worktree_pointer_ok
 from .phase import loop_transition
 
-STEP_SLICE = "orksteps.slice"  # supervisors: a sibling of ork.slice (B3)
-STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")  # step verdicts that park (design §3, §11)
+STEP_SLICE = "orksteps.slice"
+STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")
 
 
 def step_git(cwd, *args, check=True):
@@ -72,7 +72,7 @@ def step_launch(c, loop, cfg, kind, retry):
     for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w"):
-        pass  # steps: empty (design §4)
+        pass
     argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
             f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
@@ -94,7 +94,7 @@ def step_due(c, loop):
     failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
     after it (a step that parked the loop is not re-run by a resume); setup before the red round (tdd.setup_due);
     start while the loop is in phase start; verify while it is in phase verify with an attempt."""
-    if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)  # noqa: E701
+    if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed") \
             and not red_refused(last):
@@ -118,7 +118,7 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
     bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox."""
     cfg, u = ctx["cfg"], ctx["unit"]
     Dk = os.path.join(u["dir"], f"c{k}")
-    shutil.rmtree(Dk, ignore_errors=True)  # a re-run after a kill starts this command over
+    shutil.rmtree(Dk, ignore_errors=True)
     os.makedirs(Dk)
     with open(os.path.join(Dk, "prompt.txt"), "w"):
         pass
@@ -171,7 +171,7 @@ def step_start(c, ctx):
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
     if aid and core.get_attempt(c, aid)["state"] == "planned":
-        aid = None  # killed while attempt-new made it (no base yet): make another, as attempt-new does
+        aid = None
     if not aid:
         out = io.StringIO()
         try:
@@ -189,7 +189,7 @@ def step_start(c, ctx):
     if have:
         return {"event": "started", "detail": f"attempt {aid}; baseline already recorded ({have['count']} tests)"}
     repo = core.get_job(c, loop["job"])["repo"]
-    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}")  # one per loop: a re-run drops the last
+    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}")
     junit_dir = os.path.join(u["dir"], "junit")
     junit = os.path.join(junit_dir, "baseline.xml")
 
@@ -200,7 +200,7 @@ def step_start(c, ctx):
             shutil.rmtree(trial, ignore_errors=True)
         step_git(repo, "worktree", "prune", check=False)
 
-    drop_trial()  # left over from a killed run
+    drop_trial()
     with core.locked(repo):
         step_git(repo, "worktree", "add", "-q", "--detach", trial, at["base_sha"])
     try:
@@ -214,7 +214,7 @@ def step_start(c, ctx):
     try:
         with open(junit) as f:
             ids = parse_junit(f.read())
-    except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+    except (OSError, ValueError, SyntaxError) as e:
         _tdd_off(c, loop, ctx["cfg"], f"loop.suite_junit_cmd gave no JUnit report on the base (exit {rc})")
         return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
                                               f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
@@ -250,7 +250,7 @@ def step_commit(c, ctx):
         return bad
     wt, lid = ctx["wt"], loop["id"]
     msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
-    mark = os.path.join(rnd["dir"], "commit.json")  # the round's dir: a retried step is a new unit
+    mark = os.path.join(rnd["dir"], "commit.json")
     repo = core.get_job(c, loop["job"])["repo"]
     red = rnd["role"] == "red"
     with core.locked(repo):
@@ -258,7 +258,7 @@ def step_commit(c, ctx):
         parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
         if (parent and head != parent and step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
                 and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
-            sha = head  # this step committed, then was killed before recording it
+            sha = head
         else:
             if red:
                 stage = tdd.red_stage(c, ctx, rnd)
@@ -266,7 +266,7 @@ def step_commit(c, ctx):
                     step_git(wt, "--literal-pathspecs", "add", "-A", "--", *stage)
             else:
                 step_git(wt, "add", "-A")
-            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")  # binary files too
+            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")
             hits = secret_hits(diff, [units.loop_auth_token(ctx["cfg"])])
             if hits:
                 step_git(wt, "reset", "-q")
@@ -312,8 +312,6 @@ def step_collect(c, ctx):
     return {"event": "pass", "detail": "worktree unchanged"}
 
 
-# kind -> step function(c, ctx) -> {event, detail}; flow.py registers verify, proofs, setup and redcheck and
-# extends collect; land and post come later
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": step_collect}
 
 
@@ -369,14 +367,14 @@ def step_after(c, lid, u, outcome, result):
             chain.append(r["outcome"])
             uid = r["retry_of"]
         if chain.count(outcome) < 2:
-            return  # step_due retries it
+            return
         ev = f"{outcome}-twice"
     else:
         ev = result["event"]
         if ev == "pass":
             rnd = held_round(c, u)
             if u["role"] not in units.round_steps(loop, rnd):
-                return  # a step no round waits for (setup before the red round)
+                return
             out = units.loop_json(units.loop_read(rnd["dir"], "out.json") or "") or {}
             units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"))
             return
@@ -395,7 +393,7 @@ def step_collect_unit(c, lid, u, prof):
         if gone is None:
             return
         outcome, err = gone
-        for k in range(1, 100):  # its command scopes die with it through BindsTo; stop any the double kept
+        for k in range(1, 100):
             if not os.path.isdir(os.path.join(D, f"c{k}")):
                 break
             units.loop_systemctl("stop", f"{u['unit']}-c{k}.scope")

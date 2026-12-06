@@ -4,30 +4,6 @@ from .core import Refused, Usage
 
 LOOP_PHASES = ("start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
                "distill", "done")
-# Events (the outcome a unit or step reports; the caller records open_blockers and resolves
-# loop.tdd=auto into loop["tdd"] before calling):
-#   started            start step done (attempt-new + baseline)
-#   start-refused      attempt-new refused (design §14)
-#   contract-done      contract result accepted
-#   question           contract or green returned status question
-#   red-done           red round and its commit/redcheck steps passed
-#   green-done         green result without disputes
-#   green-disputes     green result disputing open blockers (E2)
-#   green-blocked      green returned status blocked (Q9)
-#   verify-pass / verify-fail
-#   review-pass        clears open_blockers
-#   review-block
-#   acceptance-met / acceptance-not-met / acceptance-cannot-tell
-#   judged             judge rulings applied; open_blockers holds the upheld findings
-#   merged             land: PR merged or local merge done
-#   merge-pending      land: PR open or CI pending -> state waiting:merge
-#   land-conflict / land-suite-red / land-ci-failed / merge-wait-max / land-refused
-#                      land failures that park (land-refused: 5 identical unclassified refusals)
-#   distilled          distill round done
-#   resume, resume:<phase>   ork loop resume [--phase p] on a parked loop
-#   any of LOOP_PARK_ANYWHERE   park from every phase but done
-# Targets: a phase; "B" (blocked round, BLOCKED_EDGES); "park:<reason>"; "wait:merge".
-# Guards (LOOP_GUARDS) are tried in order; None always holds.
 PHASE_EDGES = {
     ("start", "started"): ((None, "contract"),),
     ("start", "start-refused"): ((None, "park:start-refused"),),
@@ -55,9 +31,7 @@ PHASE_EDGES = {
     ("land", "land-refused"): ((None, "park:refused-5-times"),),
     ("distill", "distilled"): ((None, "done"),),
 }
-# B: blocked_rounds += 1, then the first guard that holds (on the incremented counter).
 BLOCKED_EDGES = (("below-max", "green"), ("judge-due", "judge"), (None, "park:max-rounds"))
-# event (also the park_reason) -> the design §3 "anywhere" condition it reports
 LOOP_PARK_ANYWHERE = {
     "max-total-rounds": "total_rounds >= max_total_rounds", "loop-usd": "usd >= budget.loop_usd",
     "invalid-twice": "invalid twice", "lost-twice": "lost twice", "timeout-twice": "timeout twice",

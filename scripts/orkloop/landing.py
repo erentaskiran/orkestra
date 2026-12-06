@@ -20,14 +20,13 @@ import os
 import shutil
 import subprocess
 
-from . import core, flow, post, queue, steps, units  # noqa: F401 (flow: registers the collect step wrapped here)
+from . import core, flow, post, queue, steps, units
 from .isolation import git_safe_args
 
-# ork.py's land path (design §14); ork.py calls bind() once they are defined, each time it is executed
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
 ORK = {}
-REFUSALS = 5  # S1: identical unclassified merge refusals in a row that park the loop
-_collect = steps.STEP_KINDS["collect"]  # flow's collect step, wrapped below for distill
+REFUSALS = 5
+_collect = steps.STEP_KINDS["collect"]
 
 
 def bind(**helpers):
@@ -62,7 +61,7 @@ def loop_trial(ctx, job, head, base):
             shutil.rmtree(path, ignore_errors=True)
         steps.step_git(repo, "worktree", "prune", check=False)
 
-    drop()  # left over from a killed run
+    drop()
     steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
     try:
         p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
@@ -113,10 +112,10 @@ def _trial(c, ctx, gates, seen):
 
 def _cmd_land(c, ctx, at, gates, seen):
     """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed)."""
-    c.commit()  # no open transaction on this connection while cmd_land writes on its own
+    c.commit()
     out = io.StringIO()
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
-        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"  # gitea landing merges with do=merge
+        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
                               trial=_trial(c, ctx, gates, seen))
     try:
@@ -173,7 +172,7 @@ def _github(c, ctx, job, at, seen):
             with core.locked():
                 ORK["move"](c, core.get_attempt(c, at["id"]), "failed", info.splitlines()[0])
                 c.commit()
-            return None  # seen holds the verdict
+            return None
         try:
             with core.locked():
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
@@ -204,7 +203,7 @@ def _land(c, ctx):
     seen = {}
     if at["state"] == "pr_open" and job["landing"] != "gitea":
         v, err, printed = _github(c, ctx, job, at, seen), None, ""
-    else:  # approved, or Gitea's re-entry path (cmd_land merges only once the gates hold)
+    else:
         err, printed = _cmd_land(c, ctx, at, None if at["state"] == "approved" else "green", seen)
         v = None
     if v is not None:

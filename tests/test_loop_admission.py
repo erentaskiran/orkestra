@@ -7,8 +7,8 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-from orkloop import admission as ad  # noqa: E402
-from test_loop import Sim  # noqa: E402
+from orkloop import admission as ad
+from test_loop import Sim
 
 GIB = 1024 ** 3
 
@@ -46,11 +46,11 @@ class ProcReaders(Sim):
 
     def test_step_peak_is_max_of_own_and_command_scopes(self):
         u = os.path.join(self.d, "unit")
-        write(os.path.join(u, "peak"), str(2 * 1024 * 1024))          # supervisor: 2 MB
+        write(os.path.join(u, "peak"), str(2 * 1024 * 1024))
         write(os.path.join(u, "c0", "peak"), str(1 * GIB))
-        write(os.path.join(u, "c1", "peak"), str(3 * GIB))            # suite scope: 3 GB
-        write(os.path.join(u, "c2", "peak"), "")                      # unreadable measurement
-        write(os.path.join(u, "cache", "peak"), str(9 * GIB))         # not a c<k> dir
+        write(os.path.join(u, "c1", "peak"), str(3 * GIB))
+        write(os.path.join(u, "c2", "peak"), "")
+        write(os.path.join(u, "cache", "peak"), str(9 * GIB))
         self.assertEqual(ad.step_peak(u), 3 * GIB)
 
     def test_step_peak_without_files_is_zero(self):
