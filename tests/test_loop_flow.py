@@ -112,7 +112,7 @@ class HappyPath(Flow):
         self.assertEqual(len(proofs), 1)
         self.assertIn(["--ro-bind", trial, trial], proofs[0]["options"])
         self.assertFalse(os.path.exists(trial))
-        self.assertEqual(self.notifies(), [])
+        self.assertEqual([n["reason"] for n in self.notifies()], ["landed"])
 
     def test_acceptance_off_goes_to_land(self):
         self.started("loop.acceptance=off")

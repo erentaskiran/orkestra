@@ -86,15 +86,22 @@ def record_results(c, lid, rounds):
         project = queue.project_name(c, loop["job"])[0]
         auto = profile_cfg(c)["memory.auto_accept"] == "on"
         n = 0
+        waiting = 0
         for file, key in (("lessons", "lessons"), ("reviewer", "reviewer_patterns")):
             for text in out.get(key) or ():
                 state = "accepted" if auto and file == "lessons" else "proposed"
                 c.execute("INSERT INTO memory_entries(project, file, loop, text, state, ts) VALUES(?,?,?,?,?,?)",
                           (project, file, lid, text, state, core.now()))
                 n += 1
+                waiting += state == "proposed"
         if n:
             core.event(c, loop["job"], f"L{lid}", "memory-proposed", f"u{u['seq']}: {n} entries for {project}")
             outbox_add(c, "render", None, {"what": "memory", "project": project})
+        if waiting:
+            outbox_add(c, "notify", lid, {
+                "loop": lid, "reason": "memory-proposed",
+                "text": f"L{lid} {loop['job']} T{loop['n']}: {waiting} memory entries proposed for {project}"
+                        " (ork memory list)"})
 
 
 def collect_recording(collect):

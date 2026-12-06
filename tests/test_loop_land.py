@@ -133,7 +133,7 @@ class GitHub(Land):
         self.assertFalse(os.path.exists(os.path.join(self.mem, "tasks", "j T1 t.md")))
         self.assertEqual(self.events("distilled"), [f"dossier archived to {archived}"])
         self.assertIn("## Proposed\n\n- [L1] pin the venv\n", read_file(os.path.join(self.mem, "lessons.md")))
-        self.assertEqual(self.notifies(), [])
+        self.assertEqual(self.notifies(), ["landed", "memory-proposed"])
 
     def test_auto_merge_waits_until_merged(self):
         self.gh(require_checks=True)
@@ -297,6 +297,51 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-list", "--merges", "--count", "main"), "1")
+
+
+class Issue75LandAndMemoryNotify(Land):
+    def payloads(self):
+        return [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+
+    def test_landed_and_memory_proposed_rows(self):
+        self.approved()
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.posts()
+        landed, memory = self.payloads()
+        self.assertEqual(set(landed), {"loop", "reason", "text"})
+        self.assertEqual((landed["loop"], landed["reason"], landed["text"]),
+                         (1, "landed", "L1 j T1 landed: PR #1 merged"))
+        self.assertEqual(set(memory), {"loop", "reason", "text"})
+        [(project,)] = self.sql("SELECT DISTINCT project FROM memory_entries")
+        self.assertEqual((memory["loop"], memory["reason"], memory["text"]),
+                         (1, "memory-proposed", f"L1 j T1: 2 memory entries proposed for {project} (ork memory list)"))
+        self.assertEqual(self.sql("SELECT loop FROM outbox WHERE kind='notify'"), [(1,), (1,)])
+
+    def test_auto_accepted_entries_send_no_memory_row(self):
+        self.ork("config-set", "memory.auto_accept", "on")
+        self.approved()
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": ["pin the venv"],
+                                                  "reviewer_patterns": []})}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM memory_entries"), [("accepted",)])
+        self.assertEqual(self.notifies(), ["landed"])
+
+    def test_killed_land_rerun_writes_one_landed_row(self):
+        self.gh(hang_after_merge=True)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.tick()
+        self.until(lambda: self.prs().get("1", {}).get("state") == "MERGED", "the fake forge merged")
+        self.active("ork-L1-u2")
+        fakelib.kill_tree(self.state("units.json")["ork-L1-u2"]["pgid"])
+        self.until(lambda: self.state("units.json").get("ork-L1-u2", {}).get("ActiveState") != "active",
+                   "step scope ended")
+        self.gh(hang_after_merge=False)
+        self.advance(20)
+        self.drive(4)
+        self.assertEqual(self.verdicts(), ["merged"])
+        self.assertEqual(self.notifies(), ["landed"])
 
 
 class SyncBase(Land):
