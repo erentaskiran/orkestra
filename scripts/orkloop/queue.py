@@ -96,6 +96,16 @@ def queued_loops(c):
                                        " WHERE l.state='queued' ORDER BY q.prio DESC, l.id")]
 
 
+def deps_waiting(c, job, n):
+    """The --after tasks of task <job> T<n> that are not merged yet (ork.py task_merged: an implement attempt in
+    state merged or cleaned with a head); empty when there are none."""
+    row = c.execute("SELECT after FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    deps = [int(x) for x in (row["after"] or "").split(",") if x] if row else []
+    return [d for d in deps if not c.execute("SELECT 1 FROM attempts WHERE job=? AND n=? AND role='implement'"
+                                             " AND state IN ('merged', 'cleaned') AND head IS NOT NULL",
+                                             (job, d)).fetchone()]
+
+
 def cmd_loop_enqueue(a):
     start = loop_sets(a.set, "S")
     with core.locked():
@@ -256,6 +266,8 @@ def loop_summary(c, loop):
         ([] if loop_tdd(cfg, baseline) else ["tdd:off"])
     if loop["state"] == "waiting:admission":
         flags.append("waiting:admission")
+    if loop["state"] == "queued" and deps_waiting(c, loop["job"], loop["n"]):
+        flags.append("waiting:deps")
     if loop["state"] == "queued" and budget_today(c)["hit"]:
         flags.append("budget-stop")
     if loop["state"] == "queued" and os.path.exists(refused_flag()):

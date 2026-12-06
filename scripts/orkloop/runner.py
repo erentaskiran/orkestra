@@ -12,8 +12,10 @@ import time
 
 from . import admission, check, claimflow, core, post, steps
 from .config import loop_sets
+from .core import Refused
 from .phase import loop_transition
-from .queue import (LIVE_STATES, budget_today, dossier_path, draining, frozen, get_loop, loop_begin, loop_create,
+from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, draining, frozen, get_loop, loop_begin,
+                    loop_create,
                     loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_profile, loop_read, loop_sess, loop_start_next,
@@ -424,6 +426,9 @@ def loop_tick():
         for lid in [] if draining() or stop_new or out.get("refused") else queued_loops(c):
             if full():
                 break
+            blocked = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
+            if blocked and deps_waiting(c, blocked["job"], blocked["n"]):
+                continue
             ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
             if not ok:
                 out["refused"] = True
@@ -466,6 +471,9 @@ def cmd_loop_start(a):
     start = loop_sets(a.set, "S")
     with core.locked():
         c = core.db()
+        waiting = deps_waiting(c, a.job, a.n)
+        if waiting:
+            raise Refused(f"{a.job} T{a.n} comes after {', '.join(f'T{d}' for d in waiting)}, not merged yet")
         lid, _ = loop_create(c, a.job, a.n, start, "running")
         loop_begin(c, lid)
         c.commit()

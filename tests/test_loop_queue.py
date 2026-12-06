@@ -335,6 +335,115 @@ class Issue91GateClosedWithoutCheck(Queue):
             self.assertEqual(f.read(), "{not json")
 
 
+class Issue121QueueAfter(Queue):
+    """Issue #121: a queued loop waits for the --after tasks of its task to merge."""
+
+    def after(self, n, deps="1"):
+        self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true", "--after", deps)
+
+    def merge(self, n, role="implement", state="merged", head="abc123"):
+        self.sql("DELETE FROM attempts WHERE job='j' AND n=?", n)
+        self.sql("INSERT INTO attempts(id, job, n, a, role, state, head) VALUES(?, 'j', ?, 1, ?, ?, ?)",
+                 f"j/T{n}.1", n, role, state, head)
+
+    def flags(self, lid):
+        return [x["flags"] for x in self.loops()["loops"] if x["id"] == lid][0]
+
+    def blocked_scenario(self):
+        self.ork("config-set", "loop.parallel", "1")
+        self.scenario("contract", [{"hang": True}])
+        self.after(2)
+        t2 = self.enqueue(2, "--prio", "5")
+        t4 = self.enqueue(4)
+        self.tick()
+        return t2, t4
+
+    def test_blocked_loop_is_skipped_and_the_next_one_starts(self):
+        t2, t4 = self.blocked_scenario()
+        self.assertEqual(self.unit_loops(), [t4])
+        self.assertEqual(self.events("loop-started"), [(f"L{t4}", "T4")])
+        self.assertEqual(self.loop_row(t4)[1], "running")
+        self.assertEqual(self.loop_row(t2)[:2], ("start", "queued"))
+        self.assertIn(2, [r[0] for r in self.sql("SELECT n FROM loop_queue")])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=?", t2), [(0,)])
+        self.assertEqual(self.sql("SELECT n, prio FROM loop_queue WHERE n=2"), [(2, 5)])
+
+    def test_flag_waiting_deps(self):
+        t2, t4 = self.blocked_scenario()
+        t3 = self.enqueue(3)
+        self.tick()
+        self.assertIn("waiting:deps", self.flags(t2))
+        self.assertNotIn("waiting:deps", self.flags(t3))
+        self.assertNotIn("waiting:deps", self.flags(t4))
+        self.assertTrue([line for line in self.ork("loops").splitlines() if f"L{t2} " in line
+                         and "waiting:deps" in line])
+        self.assertEqual(schema_errors(schema("cli-loops.json"), self.loops()), [])
+
+    def test_start_refuses_unmerged_after(self):
+        self.after(3)
+        out = self.ork("loop", "start", "j", "3", code=3)
+        self.assertIn("j T3 comes after T1, not merged yet", out)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loops WHERE n=3"), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_queue WHERE n=3"), [(0,)])
+
+    def test_start_names_every_unmerged_task(self):
+        self.after(3, "1,2")
+        self.merge(1)
+        out = self.ork("loop", "start", "j", "3", code=3)
+        self.assertIn("j T3 comes after T2, not merged yet", out)
+        self.assertNotIn("T1,", out)
+
+    def test_start_after_merge_and_without_after(self):
+        self.after(3)
+        self.merge(1)
+        self.assertTrue(self.ork("loop", "start", "j", "3").startswith("L"))
+        self.assertTrue(self.ork("loop", "start", "j", "4").startswith("L"))
+        self.assertEqual(self.sql("SELECT state FROM loops ORDER BY id"), [("running",), ("running",)])
+
+    def test_enqueue_accepts_unmerged_after(self):
+        self.after(2)
+        lid = self.enqueue(2, "--prio", "5")
+        self.assertEqual(self.loop_row(lid)[1], "queued")
+        self.assertEqual(self.sql("SELECT n, prio FROM loop_queue WHERE n=2"), [(2, 5)])
+        self.assertEqual(self.events("loop-enqueued"), [(f"L{lid}", "T2 prio 5")])
+
+    def test_next_tick_starts_the_loop_once_merged(self):
+        t2, t4 = self.blocked_scenario()
+        self.scenario("contract", [{"hang": True}])
+        self.ork("loop", "cancel", f"L{t4}")
+        self.advance(16)
+        self.merge(1)
+        self.tick()
+        self.assertIn(t2, self.unit_loops())
+        self.assertEqual(self.loop_row(t2)[1], "running")
+        self.assertIn((f"L{t2}", "T2"), self.events("loop-started"))
+        self.assertNotIn("waiting:deps", self.flags(t2))
+
+    def test_merged_matches_task_merged(self):
+        self.after(2)
+        for role, state, head, waits in (("implement", "merged", "abc", False), ("implement", "cleaned", "abc", False),
+                                         ("implement", "merged", None, True), ("other", "merged", "abc", True),
+                                         ("implement", "open", "abc", True), ("implement", "cancelled", "abc", True)):
+            self.merge(1, role, state, head)
+            lid = self.enqueue(2)
+            self.assertEqual("waiting:deps" in self.flags(lid), waits, (role, state, head))
+            self.ork("loop", "cancel", f"L{lid}")
+        self.sql("DELETE FROM attempts WHERE job='j' AND n=1")
+        lid = self.enqueue(2)
+        self.assertIn("waiting:deps", self.flags(lid))
+        self.ork("loop", "cancel", f"L{lid}")
+        self.after(2, "1,3")
+        self.merge(1)
+        self.assertIn("waiting:deps", self.flags(self.enqueue(2)))
+
+    def test_drain_counts_include_blocked_loops(self):
+        self.after(2)
+        self.enqueue(2)
+        self.enqueue(3)
+        self.assertEqual(self.ork("loop", "drain").strip(), "draining: 2 queued stay queued, 0 running go on")
+        self.assertEqual(self.ork("loop", "drain", "--off").strip(), "drain off: 2 queued start again")
+
+
 class Listing(Queue):
     def test_json_matches_the_schemas(self):
         proc = self.env["ORK_PROC_ROOT"]
