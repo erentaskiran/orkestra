@@ -375,11 +375,9 @@ def forge_post(c, cl):
         if d["action"] == "comment":
             issues = (_read_json(cl["id"], CONTEXT) or {}).get("issues") or []
             if _ref_number(cl["ref"], f["slug"]) == d["number"] and (cl["ref"] or "").startswith("http"):
-                issues = issues + [{"number": d["number"], "url": cl["ref"]}]  # a duplicate found before posting
+                issues = issues + [{"number": d["number"], "url": cl["ref"]}]
             ref, verdict = _comment(f, d["number"], d["text"], issues), "duplicate"
         else:
-            # D6: a duplicate that opened since the approval is not commented on (the user never approved that
-            # text) and is not ignored (I3): nothing is posted and the claim goes back for re-approval.
             issues = _search(f, d["title"])
             hit = claims.find_duplicate(d["title"], issues)
             if hit is not None:
