@@ -544,8 +544,11 @@ def mutation_score(text, regex=None):
 
 def mutation_run(c, ctx, repo, head):
     """T8: loop.mutation.cmd last, in its own fresh trial at head (visible tests only, SETUP first, step sandbox);
-    its score (mutation_score on its stdout, else on its stderr; loop.mutation.score_regex when set) must reach
-    loop.mutation.min_score; no readable score fails verify. Unset: one mutation-off event per loop and no run."""
+    its score (mutation_score on one ordered stream: stderr is folded into stdout inside the sandbox's `sh -c`,
+    so the last score line in write order decides, whichever stream it was on; loop.mutation.score_regex when
+    set) must reach loop.mutation.min_score; no readable score fails verify. Residual: 2>&1 gives write order,
+    not print order, so a block-buffered tool stdout can flush after an unbuffered stderr line.
+    Unset: one mutation-off event per loop and no run."""
     loop, cfg = ctx["loop"], ctx["cfg"]
     lid, cmd = loop["id"], cfg["loop.mutation.cmd"]
     if cmd in ("", "unset"):
@@ -559,13 +562,12 @@ def mutation_run(c, ctx, repo, head):
         err = setup_trial(c, ctx, t)
         if err:
             return [err]
-        k, rc = step_cmd(ctx, "mutation", t, cmd)
+        k, rc = step_cmd(ctx, "mutation", t, "exec 2>&1\n" + cmd)
     Dk = os.path.join(ctx["unit"]["dir"], f"c{k}")
     try:
-        scores = [mutation_score(units.loop_read(Dk, name) or "", regex) for name in ("out.json", "err.log")]
+        score = mutation_score(units.loop_read(Dk, "out.json") or "", regex)
     except ValueError as e:
         return [f"{e} (T8)"]
-    score = scores[0] if scores[0] is not None else scores[1]
     if score is None:
         return [f"loop.mutation.cmd printed no mutation score (exit {rc}): it must print a line `mutation score: "
                 "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"

@@ -692,7 +692,7 @@ class Mutation(Tdd):
         self.scenario("green", [green(), {"hang": True}])
         self.drive(11)
         self.assertIn("mutation score 0.4 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
-        [b] = [b for b in self.calls("bwrap") if b["command"][-1].startswith("echo mutants")]
+        [b] = [b for b in self.calls("bwrap") if "echo mutants" in b["command"][-1]]
         trial_m = os.path.join(self.state_dir, "trial", "L1m")
         self.assertEqual(b["chdir"], trial_m)
         self.assertIn(["--bind", trial_m, trial_m], b["options"])
@@ -738,7 +738,7 @@ class Mutation(Tdd):
                 p("x", bad)
 
     def test_score_on_stderr_does_not_override_the_summary(self):
-        self.begin("loop.mutation.cmd=echo killed 3 of 10; echo mutation score: 1.0 >&2")
+        self.begin("loop.mutation.cmd=echo mutation score: 1.0 >&2; echo killed 3 of 10")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
         self.drive(11)
@@ -746,6 +746,29 @@ class Mutation(Tdd):
 
     def test_score_regex(self):
         self.begin("loop.mutation.cmd=echo mutation score: 1.0; echo Score=40%",
+                   "loop.mutation.score_regex=^Score=([0-9.]+)(%)$")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green(), {"hang": True}])
+        self.drive(11)
+        self.assertIn("mutation score 0.4 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
+
+
+class Issue85MutationStreams(Tdd):
+    def _fails_at_0_3(self, cmd):
+        self.begin(f"loop.mutation.cmd={cmd}")
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green(), {"hang": True}])
+        self.drive(11)
+        self.assertIn("mutation score 0.3 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
+
+    def test_summary_on_stderr_after_a_stdout_score(self):
+        self._fails_at_0_3("echo mutation score: 1.0; echo killed 3 of 10 >&2")
+
+    def test_summary_on_stdout_after_a_stderr_score(self):
+        self._fails_at_0_3("echo mutation score: 1.0 >&2; echo killed 3 of 10")
+
+    def test_score_regex_last_match_on_stderr(self):
+        self.begin("loop.mutation.cmd=echo Score=90%; echo Score=40% >&2",
                    "loop.mutation.score_regex=^Score=([0-9.]+)(%)$")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
