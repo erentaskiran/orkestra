@@ -24,6 +24,8 @@ jobs:
       - name: Shell syntax
         run: bash -n install.sh scripts/snap.sh scripts/overlap.sh
       - name: Tests (one process per test file, in parallel)
+        env:
+          ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
           printf '%s\n' tests/test_ork.py tests/test_version.py tests/test_loop*.py |
@@ -34,3 +36,11 @@ jobs:
             echo "failed: $(tr '\n' ' ' < .test-logs/failed)"
             exit 1
           fi
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.python }}
+          path: .test-logs
+          retention-days: 7
+          if-no-files-found: ignore
