@@ -8,7 +8,9 @@ is success, so a re-run after a kill finds a merge that already happened (Q3). A
 head, the newest base sha or the gate state differ from loops.merge_probe, the probe of the last trial that passed.
 The step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
 a backoff (runner.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
-text; the 5th identical one in a row parks the loop (land-refused).
+text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
+fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
+left as it is and the merge wait re-runs the step.
 
 After an accepted distill round (its memory entries were recorded when the round was collected, post.py), its
 collect step renders the dossier one last time and moves it to the project's ork/archive/ (M7)."""
@@ -26,6 +28,13 @@ from .isolation import git_safe_args, worktree_pointer_ok
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
 ORK = {}
 REFUSALS = 5
+NETWORK = (
+    "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset",
+    "Connection refused", "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
+    "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
+    "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
+    "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+)
 _collect = steps.STEP_KINDS["collect"]
 
 
@@ -162,6 +171,22 @@ def _cmd_land(c, ctx, at, gates, seen):
     return None, out.getvalue()
 
 
+def _network(text):
+    """The first line of text that holds a transient network or forge error pattern (NETWORK), else None."""
+    patterns = [p.lower() for p in NETWORK]
+    for line in text.splitlines():
+        low = line.lower()
+        if any(p in low for p in patterns):
+            return line
+    return None
+
+
+def _network_verdict(text):
+    """The merge-pending verdict for a transient network error in the full error text, else None."""
+    line = _network(text)
+    return None if line is None else {"event": "merge-pending", "detail": f"network: {line}"}
+
+
 def _refusal(c, u, text):
     """S1: a merge refusal ork cannot classify waits like a pending merge, until the REFUSALS-th identical one
     in a row (counted over this loop's earlier land step verdicts) parks the loop."""
@@ -219,7 +244,7 @@ def _github(c, ctx, job, at, seen):
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
                                                else "--merge", before_merge=before_merge, auto=False)
     except core.Failed as e:
-        return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+        return _checks_failed(at, e) or _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
@@ -264,19 +289,42 @@ def _land(c, ctx):
     if err is None and at["state"] == "pr_open":
         return {"event": "merge-pending", "detail": core.tail(printed, 1)}
     if err is None or at["state"] != "pr_open" or seen.get("kind") == "setup":
-        raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
+        exc = err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
+        if seen.get("kind") == "setup":
+            exc.no_network = True
+        raise exc
     if job["landing"] == "gitea":
         pending, failed, missing = ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:]
         if failed:
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
             return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
-    return _checks_failed(at, err) or _refusal(c, u, core.tail(str(err), 1))
+    return _checks_failed(at, err) or _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
+
+
+def _transient(e):
+    """The network merge-pending verdict for an exception out of _land, else None: never for a failed trial merge
+    or an exception _land marked no_network (a SETUP failure)."""
+    if getattr(e, "no_network", False):
+        return None
+    text = str(e)
+    if isinstance(e, subprocess.CalledProcessError):
+        extra = [x.decode("utf-8", "replace") if isinstance(x, bytes) else x for x in (e.output, e.stderr) if x]
+        text = "\n".join([text, *extra])
+    if text.startswith("TRIAL MERGE FAILED"):
+        return None
+    return _network_verdict(text)
 
 
 def step_land(c, ctx):
-    """Design §14: the land step (see the module doc). Any verdict but merge-pending ends the merge wait."""
-    v = _land(c, ctx)
+    """Design §14: the land step (see the module doc). Any verdict but merge-pending ends the merge wait. A
+    transient network error out of the land is a merge-pending verdict (`network: <line>`), anything else is raised."""
+    try:
+        v = _land(c, ctx)
+    except (core.Failed, subprocess.CalledProcessError) as e:
+        v = _transient(e)
+        if v is None:
+            raise
     if v["event"] != "merge-pending":
         with core.locked():
             c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=? AND wait_kind="

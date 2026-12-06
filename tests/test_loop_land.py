@@ -4,7 +4,8 @@ local landing through cmd_land, waiting:merge with backoff, parks on conflict, r
 and 5 identical refusals, a land step killed after the merge, distill and the dossier archive, trial worktrees
 under STATE/trial (V-S1, V-S1b, V-S1c, V-Q3c land part, V-Q7 c/f, V-M7 parts, V-B4).
 Run: python3 -I tests/test_loop_land.py -v"""
-import calendar, fcntl, glob, json, os, shlex, subprocess, sys, time, unittest
+import calendar, fcntl, glob, json, os, shlex, shutil, subprocess, sys, time, unittest
+import unittest.mock
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -776,6 +777,201 @@ class Issue172LandLock(Land):
         self.assertEqual(self.verdicts(), ["merge-pending"])
         self.assertFalse(self.prs()["1"].get("auto"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+
+NET_LINE = "fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com"
+GH_NET = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+PATTERNS = (
+    "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset", "Connection refused",
+    "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
+    "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
+    "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
+    "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+)
+SHIM = """#!/bin/sh
+D=%s
+prev=
+sub=
+for a in "$@"; do
+  if [ "$prev" = "-C" ] || [ "$prev" = "-c" ]; then prev=; continue; fi
+  case "$a" in
+    -C|-c) prev=$a;;
+    -*) ;;
+    *) sub=$a; break;;
+  esac
+done
+if [ "$sub" = fetch ]; then
+  s=$(cat "$D/skip" 2>/dev/null || echo 0)
+  f=$(cat "$D/fail" 2>/dev/null || echo 0)
+  if [ "$s" -gt 0 ]; then
+    echo $((s-1)) > "$D/skip"
+  elif [ "$f" -gt 0 ]; then
+    echo $((f-1)) > "$D/fail"
+    cat "$D/msg" >&2
+    exit 128
+  fi
+fi
+exec %s "$@"
+"""
+
+
+class Issue197NetworkTransient(Land):
+    PENDING = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
+    PASS = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
+
+    def setUp(self):
+        super().setUp()
+        self.shimdir = os.path.join(self.d, "gitshim")
+        os.makedirs(self.shimdir)
+        git = os.path.join(self.shimdir, "git")
+        with open(git, "w") as f:
+            f.write(SHIM % (shlex.quote(self.shimdir), shlex.quote(shutil.which("git"))))
+        os.chmod(git, 0o755)
+        self.ork("config-set", "loop.step_path", f"{self.shimdir}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
+
+    def fetch_fails(self, count, msg=NET_LINE, skip=0):
+        for name, text in (("fail", str(count)), ("skip", str(skip)), ("msg", msg + "\n")):
+            with open(os.path.join(self.shimdir, name), "w") as f:
+                f.write(text)
+
+    def land_outcomes(self):
+        return [r[0] for r in self.sql("SELECT outcome FROM loop_units WHERE role='land' ORDER BY seq")]
+
+    def out(self, seq):
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))
+
+    def land_outs(self):
+        return [self.out(s) for (s,) in self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' "
+                                                 "ORDER BY seq")]
+
+    def assert_never_parked(self):
+        self.assertNotEqual(self.loop_row()[1], "parked")
+        self.assertEqual(self.events("parked"), [])
+        everything = json.dumps(self.sql("SELECT kind, detail FROM events")) + json.dumps(
+            self.sql("SELECT park_reason, state FROM loops"))
+        self.assertNotIn("failed-twice", everything)
+
+    def test_approved_path_waits_then_lands(self):
+        self.approved()
+        self.fetch_fails(1)
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.waiting()[1], "merge")
+        self.assertEqual(self.land_outcomes(), ["ok"])
+        [v] = self.land_outs()
+        self.assertEqual(v["event"], "merge-pending")
+        self.assertTrue(v["detail"].startswith("network: "))
+        self.assertIn("Could not resolve host", v["detail"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        self.advance(10)
+        self.drive(4)
+        self.assertEqual(self.verdicts(), ["merge-pending", "merged"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assert_never_parked()
+
+    def test_pr_open_path_waits_and_doubles_backoff(self):
+        self.gh(checks=self.PENDING)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        since, kind, backoff = self.waiting()
+        self.assertEqual((kind, backoff), ("merge", 10))
+        self.fetch_fails(1)
+        self.advance(10)
+        self.drive()
+        last = self.land_outs()[-1]
+        self.assertEqual(last["event"], "merge-pending")
+        self.assertTrue(last["detail"].startswith("network: "))
+        self.assertEqual(self.waiting(), (since, "merge", 20))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = self.PASS
+        self.gh(prs=s["prs"])
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(self.verdicts()[-1], "merged")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assert_never_parked()
+
+    def test_later_fetch_in_cmd_land_is_network_too(self):
+        self.approved()
+        self.fetch_fails(1, skip=1)
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.land_outcomes(), ["ok"])
+        [v] = self.land_outs()
+        self.assertEqual(v["event"], "merge-pending")
+        self.assertTrue(v["detail"].startswith("network: "))
+        self.assertIn(self.sql("SELECT state FROM attempts")[0][0], ("approved", "pr_open"))
+        self.advance(10)
+        self.drive(4)
+        self.assertEqual(self.verdicts()[-1], "merged")
+        self.assert_never_parked()
+
+    def test_non_network_fetch_failure_still_fails(self):
+        self.approved()
+        self.fetch_fails(1000, msg="fatal: couldn't find remote ref loop-fixes")
+        self.drive()
+        self.assertEqual(self.land_outcomes(), ["failed", "failed"])
+        self.assertEqual(self.loop_row()[1], "parked")
+        self.assertIn("failed-twice", self.loop_row()[2])
+
+    def test_gh_network_error_is_classified_on_the_full_text(self):
+        self.gh(refuse=GH_NET)
+        self.approved()
+        self.drive()
+        for backoff in (10, 20, 40, 60, 60, 60):
+            self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+            self.assertEqual(self.waiting()[2], backoff)
+            self.advance(backoff)
+            self.drive()
+        outs = self.land_outs()
+        self.assertEqual(len(outs), 7)
+        for v in outs:
+            self.assertEqual(v["event"], "merge-pending")
+            self.assertTrue(v["detail"].startswith("network: error connecting to"), v)
+            self.assertNotIn("refusal", v)
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assert_never_parked()
+
+    def test_network_classification(self):
+        from orkloop import landing
+        self.assertEqual(landing.NETWORK, PATTERNS)
+        for p in PATTERNS:
+            for text in (p, p.upper(), p.lower()):
+                line = f"git said: {text} while talking"
+                self.assertEqual(landing._network(f"fatal: ok\n{line}\nnext line"), line)
+        self.assertEqual(landing._network(GH_NET), "error connecting to api.github.com")
+        self.assertEqual(landing._network(NET_LINE), NET_LINE)
+        for text in ("", "fatal: couldn't find remote ref x", "Permission denied (publickey)"):
+            self.assertIsNone(landing._network(text))
+        for code in (401, 403, 404):
+            self.assertIsNone(landing._network(
+                f"fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: {code}"))
+        self.assertEqual(landing._network("x\nThe requested URL returned error: 503\ny"),
+                         "The requested URL returned error: 503")
+
+    def test_step_land_classification(self):
+        from orkloop import landing
+        from orkloop import core
+        failed = core.Failed
+        with unittest.mock.patch.object(landing, "_land", side_effect=failed(NET_LINE)):
+            self.assertEqual(landing.step_land(None, None),
+                             {"event": "merge-pending", "detail": f"network: {NET_LINE}"})
+        trial = failed("TRIAL MERGE FAILED (not the attempt's fault)\nConnection refused")
+        marked = failed("SETUP failed\nConnection refused")
+        marked.no_network = True
+        plain = failed("fatal: couldn't find remote ref x")
+        refused = core.Refused("PR #1 is closed without merge\nConnection refused")
+        for exc in (trial, marked, plain, refused):
+            with unittest.mock.patch.object(landing, "_land", side_effect=exc):
+                with self.assertRaises(type(exc)) as cm:
+                    landing.step_land(None, None)
+                self.assertIs(cm.exception, exc)
 
 
 if __name__ == "__main__":
