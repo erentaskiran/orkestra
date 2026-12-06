@@ -1236,6 +1236,18 @@ def trial_merge(job, head):
     return in_fresh_worktree(job, base, go)
 
 
+def trial_gate(c, job, at, trial=None):
+    """Run the trial merge of the verified head; a failed one is Failed("TRIAL MERGE FAILED ..."). An attempt-blamed
+    failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone."""
+    ok, info, blame = (trial or trial_merge)(job, at["head"])
+    if not ok:
+        if blame == "attempt":
+            move(c, get_attempt(c, at["id"]), "failed", info.splitlines()[0])
+            c.commit()
+        raise Failed("TRIAL MERGE FAILED" + (f" (not the attempt's fault; it stays {at['state']})"
+                                              if blame == "env" else "") + "\n" + info)
+
+
 def cmd_land(a):
     c0 = db()
     job0 = get_job(c0, get_attempt(c0, a.id)["job"])
@@ -1258,13 +1270,7 @@ def cmd_land(a):
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
             api = Gitea(job["repo"])
         def checked_merge():
-            ok, info, blame = (getattr(a, "trial", None) or trial_merge)(job, at["head"])
-            if not ok:
-                if blame == "attempt":
-                    move(c, get_attempt(c, a.id), "failed", info.splitlines()[0])
-                    c.commit()
-                raise Failed("TRIAL MERGE FAILED" + (f" (not the attempt's fault; it stays {at['state']})"
-                                                      if blame == "env" else "") + "\n" + info)
+            trial_gate(c, job, at, getattr(a, "trial", None))
         if reenter:
             gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge)
             return
@@ -1461,10 +1467,11 @@ def pr_checks(job, at):
     return pending, failed
 
 
-def pr_merge(c, job, at, method):
+def pr_merge(c, job, at, method, before_merge=None):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     (pr_checks). Returns (how, pending): "waiting" with the pending check names, "auto" when GitHub only queued the
-    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused."""
+    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
+    before_merge, when given, runs once no check is pending or failed, right before gh pr merge."""
     try:
         pending, failed = pr_checks(job, at)
         if failed:
@@ -1477,6 +1484,8 @@ def pr_merge(c, job, at, method):
         event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
         c.commit()
         return "waiting", pending
+    if before_merge:
+        before_merge()
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
     if code:
@@ -1591,7 +1600,9 @@ def cmd_reconcile(a):
     with locked():
         c = db()
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
-        for job in jobs:
+    for job in jobs:
+        to_merge = []
+        with locked():
             if job["landing"] == "gitea" and job["repo"]:
                 install_credential_helper(job["repo"])
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
@@ -1601,12 +1612,7 @@ def cmd_reconcile(a):
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
                 if state == "pr_open" and job["landing"] != "gitea" and asked:
-                    try:
-                        how, pending = pr_merge(c, job, get_attempt(c, at["id"]), asked["detail"])
-                    except Failed as e:
-                        print(e)
-                        continue
-                    print(f"MERGED {at['id']} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
+                    to_merge.append((at["id"], asked["detail"]))
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state='planned'",
                                 (job["id"],)).fetchall():
                 if at["wt"] and os.path.isdir(at["wt"]):
@@ -1614,10 +1620,23 @@ def cmd_reconcile(a):
                 else:
                     move(c, at, "failed", "crashed before its worktree was made")
                 print(f"{at['id']}: planned -> {get_attempt(c, at['id'])['state']}")
+            c.commit()
+        for aid, method in to_merge:
+            with locked(job["repo"]):
+                at = get_attempt(c, aid)
+                if at["state"] != "pr_open":
+                    continue
+                try:
+                    how, pending = pr_merge(c, job, at, method, before_merge=lambda: trial_gate(c, job, at))
+                except Failed as e:
+                    print(e)
+                    continue
+                print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
+        with locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
                 print(clean_one(c, at, False))
-        c.commit()
+            c.commit()
 
 
 def cmd_discard(a):
