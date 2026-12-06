@@ -1145,6 +1145,54 @@ class PromptSections(unittest.TestCase):
         self.assertNotIn("Coverage rule (TDD is off, T9)", self.prompt("green", tdd=False))
 
 
+class Issue122EditWriteRule(unittest.TestCase):
+    HEAD = "**Write files with Edit and Write.**"
+    PHRASES = (HEAD, "Read-only file system", "is not a reason to report `blocked`")
+    FIRST = {"green": 7, "red": 11}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def split(self, role):
+        t = self.ork.role_text(role)
+        i = t.index(f"\n## {role}\n")
+        return t[:i], t[i:]
+
+    def test_rule_in_role_section_not_in_common(self):
+        for role in ("green", "red"):
+            before, after = self.split(role)
+            for phrase in self.PHRASES:
+                with self.subTest(role=role, phrase=phrase):
+                    self.assertIn(phrase, after)
+                    self.assertNotIn(phrase, before)
+
+    def test_built_prompt_carries_rule(self):
+        for role in ("green", "red"):
+            p = self.ork.build_prompt(role, all_inputs(), 60000)
+            for phrase in self.PHRASES:
+                with self.subTest(role=role, phrase=phrase):
+                    self.assertIn(phrase, p)
+
+    def test_read_only_roles_do_not_get_rule(self):
+        for role in ("review", "acceptance", "judge", "contract", "claim-verify", "distill"):
+            with self.subTest(role=role):
+                p = self.ork.build_prompt(role, all_inputs(), 60000)
+                self.assertNotIn("Write files with Edit and Write", p)
+
+    def test_items_numbered_without_gaps(self):
+        for role, n in self.FIRST.items():
+            _, after = self.split(role)
+            items = [ln for ln in after.splitlines() if ln.split(". ", 1)[0].isdigit() and ". " in ln]
+            nums = [int(ln.split(".", 1)[0]) for ln in items]
+            with self.subTest(role=role):
+                self.assertEqual(nums, list(range(1, len(nums) + 1)))
+                self.assertTrue(items[n - 1].startswith(f"{n}. {self.HEAD}"))
+                self.assertTrue(items[n].startswith(f"{n + 1}. Status"))
+                self.assertTrue(items[n + 1].startswith(f"{n + 2}. notes[]"))
+                self.assertEqual(len(items), n + 2)
+
+
 def rounds(n, size=1000):
     return [f"round {i} first line\n" + f"body of round {i} " * (size // 16) for i in range(n)]
 
