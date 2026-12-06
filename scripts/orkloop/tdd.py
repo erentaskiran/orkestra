@@ -682,8 +682,10 @@ def t12_hits(text, test_globs, names=None):
     sys.modules at import, using a T12_NAMES function or a T12_ATTRS attribute, and a string constant (not a
     docstring) that is a literal path to a test source file: no glob metacharacters, comma or whitespace, a
     T12_SOURCE_EXTS suffix, and loop.test_globs matches it (glob patterns and fixture data are not hits).
-    Names resolve through imports, `from M import *`, plain `x = <name>` aliases and literal-name indirection
-    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's).
+    Names resolve through imports, `from M import *`, plain `x = <name>` aliases (also element-wise in tuple
+    assignments and in walrus) and literal-name indirection (_qualname), per scope: a function or lambda starts
+    from its enclosing scope's table, its parameters shadow, and its own imports and aliases bind only there.
+    A T12_EXECS call on a string constant is scanned as source too (names: the table of the scope it is in).
     Names a call takes (module, attribute, exec source) fold when they are constant sums, constant f-strings or
     module-level names bound once (_const_str); a call that lists a test directory or test-file pattern
     (T12_LISTINGS, pathlib.Path(...).iterdir/glob/rglob) is a hit, and so is a mutating call on builtins'
@@ -691,18 +693,47 @@ def t12_hits(text, test_globs, names=None):
     return _t12_scan(text, test_globs, names, {})
 
 
-def _t12_scan(text, test_globs, names, outer_consts):
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+def _t12_binds(node):
+    """The (name, value expression) pairs a node binds: a plain `x = <expr>`, a tuple or list target against a
+    tuple or list value of the same length (element-wise, nested), and a walrus."""
+    if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+        return [(node.target.id, node.value)]
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
         return []
-    names, hits = dict(names or {}), set()
-    consts = {**outer_consts, **_folded_names(tree)}
-    for node in ast.walk(tree):
+    out, todo = [], [(node.targets[0], node.value)]
+    while todo:
+        target, value = todo.pop()
+        if isinstance(target, ast.Name):
+            out.append((target.id, value))
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
+                and len(target.elts) == len(value.elts) \
+                and not any(isinstance(e, ast.Starred) for e in target.elts + value.elts):
+            todo.extend(zip(target.elts, value.elts))
+    return out
+
+
+def _t12_scope(body, names, params, out):
+    """Append (node, name table) for the nodes of one scope to out, then those of the scopes nested in it
+    (functions and lambdas). The table (names: the enclosing scope's copy, extended in place) loses the scope's
+    parameters and gains its imports, `from M import *` and alias bindings (_t12_binds), with a bounded
+    fixpoint over alias chains. A nested scope starts from a copy of this scope's table."""
+    nodes, inner, todo = [], [], list(body)
+    while todo:
+        n = todo.pop()
+        nodes.append(n)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            inner.append(n)
+            skip = n.body if isinstance(n.body, list) else [n.body]
+            todo.extend(c for c in ast.iter_child_nodes(n) if not any(c is b for b in skip))
+        else:
+            todo.extend(ast.iter_child_nodes(n))
+    for p in params:
+        names.pop(p, None)
+    binds = []
+    for node in nodes:
         if isinstance(node, ast.Import):
             for a in node.names:
                 names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
-            mods = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
                 if a.name == "*":
@@ -710,22 +741,40 @@ def _t12_scan(text, test_globs, names, outer_consts):
                                  if q.rsplit(".", 1)[0] == node.module)
                 else:
                     names[a.asname or a.name] = f"{node.module}.{a.name}"
-            mods = [node.module]
-        else:
-            continue
-        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
-    aliases = [(n.targets[0].id, n.value) for n in ast.walk(tree)
-               if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
-    for _ in range(len(aliases)):
+        binds.extend(_t12_binds(node))
+    for _ in range(len(binds)):
         changed = False
-        for local, value in aliases:
+        for local, value in binds:
             q = _qualname(value, names)
             if q is not None and names.get(local) != q:
                 names[local], changed = q, True
         if not changed:
             break
-    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    out.extend((node, names) for node in nodes)
+    for fn in inner:
+        a = fn.args
+        own = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs] + [x.arg for x in (a.vararg, a.kwarg) if x]
+        _t12_scope(fn.body if isinstance(fn.body, list) else [fn.body], dict(names), own, out)
+
+
+def _t12_scan(text, test_globs, names, outer_consts):
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    hits, scoped, module_names = set(), [], dict(names or {})
+    consts = {**outer_consts, **_folded_names(tree)}
+    _t12_scope(tree.body, module_names, (), scoped)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            mods = [node.module]
+        else:
+            continue
+        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    for node, names in scoped:
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
             hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
@@ -776,7 +825,7 @@ def _t12_scan(text, test_globs, names, outer_consts):
                     target = target or t.value
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES:
             target = node.func.value
-        if target is not None and _qualname(target, names, consts) == "sys.modules":
+        if target is not None and _qualname(target, module_names, consts) == "sys.modules":
             hits.add("patches sys.modules at import")
     return sorted(hits)
 
