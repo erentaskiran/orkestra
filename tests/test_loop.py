@@ -9,8 +9,21 @@ BIN = os.path.join(HERE, "bin")
 ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
 sys.path.insert(0, BIN)
 import fakelib
+from unittest import mock
 
-WAIT = 10
+
+
+def _wait_seconds(text, default=60):
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return default
+    if not 0 < v < float("inf"):
+        return default
+    return int(v) if v == int(v) else v
+
+
+WAIT = _wait_seconds(os.environ.get("ORK_TEST_WAIT"))
 
 
 def run(*a, cwd=None):
@@ -535,6 +548,178 @@ ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "time
             "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
             "failed-twice"}
 EVENTS = sorted({e for _, e in DRAWN} | ANYWHERE | {"resume", "nonsense"} | {f"resume:{p}" for p in PHASES})
+
+
+class Issue175Helpers(unittest.TestCase):
+    """Fake clock and kill recorder for the #175 tests."""
+
+    def fake_clock(self):
+        clock = {"t": 1000.0, "sleeps": 0}
+
+        def sleep(x):
+            clock["sleeps"] += 1
+            clock["t"] += x
+
+        for name, fn in (("time", lambda: clock["t"]), ("sleep", sleep)):
+            p = mock.patch.object(time, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        return clock
+
+    def record_kills(self, tree, fail=()):
+        calls = []
+
+        def kill(pid, sig):
+            calls.append((pid, sig))
+            if (pid, sig) in fail:
+                raise ProcessLookupError(pid)
+
+        for target, name, fn in ((fakelib.os, "kill", kill), (fakelib, "tree", lambda pgid: tree(pgid, calls)),
+                                 (fakelib.time, "sleep", lambda x: None)):
+            p = mock.patch.object(target, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        return calls
+
+    @staticmethod
+    def killed(calls, pid=None):
+        return any(s == signal.SIGKILL and pid in (None, p) for p, s in calls)
+
+    def assert_stopped_before_killed(self, calls, pids):
+        stops = [i for i, (_, s) in enumerate(calls) if s == signal.SIGSTOP]
+        kills = [i for i, (_, s) in enumerate(calls) if s == signal.SIGKILL]
+        self.assertEqual({calls[i][0] for i in stops}, set(pids))
+        self.assertEqual({calls[i][0] for i in kills}, set(pids))
+        self.assertLess(max(stops), min(kills))
+
+
+class Issue175FlakeHarness(Issue175Helpers):
+    """#175: until() waits long enough for a loaded CI box; kill_tree stops a tree atomically."""
+
+    def test_until_waits_longer_than_ten_seconds(self):
+        clock = self.fake_clock()
+        start = clock["t"]
+        self.assertEqual(Sim.until(self, lambda: "v" if clock["t"] >= start + 15 else None, "x"), "v")
+        self.assertGreaterEqual(WAIT, 60)
+
+    def test_kill_tree_stops_every_process_before_killing_any(self):
+        calls = self.record_kills(lambda pgid, c: set() if self.killed(c) else {101, 102, 103})
+        fakelib.kill_tree(4242)
+        self.assert_stopped_before_killed(calls, {101, 102, 103})
+
+    def test_kill_tree_real_parent_cannot_run_after_child(self):
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        marker = os.path.join(d, "marker")
+        p = subprocess.Popen(["sh", "-c", f"sleep 1000; echo x > {marker}"], start_new_session=True)
+        self.addCleanup(p.wait)
+        end = time.time() + WAIT
+        while len(fakelib.tree(p.pid)) < 2 and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(len(fakelib.tree(p.pid)), 2)
+        fakelib.kill_tree(p.pid)
+        self.assertEqual(p.wait(WAIT), -signal.SIGKILL)
+        self.assertFalse(os.path.exists(marker))
+
+
+class Issue175HarnessDetails(Issue175Helpers):
+    """until(), WAIT parsing and kill_tree edge cases."""
+
+    def test_until_returns_at_once_when_true(self):
+        clock = self.fake_clock()
+        self.assertEqual(Sim.until(self, lambda: "v", "x"), "v")
+        self.assertEqual(clock["sleeps"], 0)
+
+    def test_until_times_out_after_wait(self):
+        clock = self.fake_clock()
+        start = clock["t"]
+        with self.assertRaises(AssertionError) as cm:
+            Sim.until(self, lambda: False, "thing")
+        self.assertIn("timed out waiting for thing", str(cm.exception))
+        self.assertGreaterEqual(clock["t"] - start, WAIT)
+        self.assertLess(clock["t"] - start, WAIT + 1)
+
+    def wait_in_fresh_python(self, value):
+        env = {k: v for k, v in os.environ.items() if k != "ORK_TEST_WAIT"}
+        if value is not None:
+            env["ORK_TEST_WAIT"] = value
+        code = "import sys; sys.path.insert(0, %r); import test_loop; print(repr(test_loop.WAIT))" % HERE
+        p = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return eval(p.stdout)
+
+    def test_wait_from_env(self):
+        for text, want in (("120", 120), ("0.5", 0.5), ("7.25", 7.25)):
+            with self.subTest(text):
+                self.assertEqual(self.wait_in_fresh_python(text), want)
+
+    def test_wait_falls_back_on_bad_env(self):
+        for text in (None, "", "abc", "0", "-5", "nan", "inf"):
+            with self.subTest(text):
+                self.assertEqual(self.wait_in_fresh_python(text), 60)
+
+    def test_wait_ignores_ci_variables(self):
+        with mock.patch.dict(os.environ, {"CI": "true", "GITHUB_ACTIONS": "true"}):
+            self.assertEqual(self.wait_in_fresh_python(None), 60)
+
+    def test_kill_tree_stop_phase_repeats_for_new_pids(self):
+        n = []
+
+        def tree(pgid, calls):
+            n.append(1)
+            if self.killed(calls):
+                return set()
+            return {101} if len(n) == 1 else {101, 102}
+
+        calls = self.record_kills(tree)
+        fakelib.kill_tree(4242)
+        self.assert_stopped_before_killed(calls, {101, 102})
+
+    def test_kill_tree_refuses_bad_groups(self):
+        calls = self.record_kills(lambda pgid, c: {101})
+        for pgid in (None, 0, 1, -5, os.getpgid(0)):
+            fakelib.kill_tree(pgid)
+            self.assertEqual(calls, [])
+
+    def test_kill_tree_never_signals_itself(self):
+        me = os.getpid()
+        calls = self.record_kills(lambda pgid, c: set() if self.killed(c, 101) else {me, 101})
+        fakelib.kill_tree(4242)
+        self.assertNotIn(me, [p for p, _ in calls])
+        self.assert_stopped_before_killed(calls, {101})
+
+    def test_kill_tree_ignores_a_process_that_exited(self):
+        calls = self.record_kills(lambda pgid, c: set() if self.killed(c, 103) else {101, 102, 103},
+                                  fail={(102, signal.SIGKILL)})
+        fakelib.kill_tree(4242)
+        self.assertIn((101, signal.SIGKILL), calls)
+        self.assertIn((103, signal.SIGKILL), calls)
+        self.assertIn((101, signal.SIGSTOP), calls)
+        self.assertIn((103, signal.SIGSTOP), calls)
+
+    def test_kill_tree_catches_a_process_forked_during_the_kill(self):
+        def tree(pgid, calls):
+            if not self.killed(calls, 101):
+                return {101}
+            return set() if self.killed(calls, 102) else {102}
+
+        calls = self.record_kills(tree)
+        fakelib.kill_tree(4242)
+        self.assertIn((102, signal.SIGSTOP), calls)
+        self.assertIn((102, signal.SIGKILL), calls)
+
+    def test_kill_tree_gives_up_after_three_passes(self):
+        calls = self.record_kills(lambda pgid, c: {101})
+        fakelib.kill_tree(4242)
+        self.assertEqual(calls.count((101, signal.SIGKILL)), 3)
+
+    def test_kill_tree_other_signal_reaches_all_and_leaves_none_stopped(self):
+        calls = self.record_kills(lambda pgid, c: set() if (101, signal.SIGTERM) in c else {101, 102})
+        fakelib.kill_tree(4242, signal.SIGTERM)
+        for pid in (101, 102):
+            self.assertIn((pid, signal.SIGTERM), calls)
+            if (pid, signal.SIGSTOP) in calls:
+                self.assertIn((pid, signal.SIGCONT), calls[calls.index((pid, signal.SIGTERM)):])
 
 
 class PhaseTable(unittest.TestCase):
