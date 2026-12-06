@@ -113,48 +113,35 @@ class Sim(unittest.TestCase):
         try:
             c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
             try:
-                return c.execute("SELECT unit, session FROM loop_units WHERE kind='round' AND ended IS NULL"
-                                 " AND session IS NOT NULL AND unit IS NOT NULL").fetchall()
+                return c.execute("SELECT unit, dir FROM loop_units WHERE kind='round' AND ended IS NULL"
+                                 " AND unit IS NOT NULL").fetchall()
             finally:
                 c.close()
         except sqlite3.Error:
             return []
 
-    def _launching(self, unit):
-        needle = f"--unit={unit}".encode()
-        mine = f"ORK_STATE={self.env['ORK_STATE']}".encode()
-        for pid in os.listdir("/proc"):
-            if pid.isdigit():
-                try:
-                    with open(f"/proc/{pid}/cmdline", "rb") as f:
-                        if needle not in f.read().split(b"\0"):
-                            continue
-                    with open(f"/proc/{pid}/environ", "rb") as f:
-                        if mine in f.read().split(b"\0"):
-                            return True
-                except OSError:
-                    pass
-        return False
+    def _registered(self, unit, d):
+        if not any(c.get("unit") == unit for c in self.calls("systemd_run")):
+            return False
+        return unit in self.state("units.json") or bool(d and os.path.exists(os.path.join(d, "rc")))
 
-    def _launched_session(self, records, unit, default):
-        mine = [c for c in records if c.get("unit") == unit]
-        if not mine:
-            return None
-        cmd = mine[-1].get("command") or []
-        if "--session-id" not in cmd or cmd.index("--session-id") + 1 >= len(cmd):
-            return default
-        return cmd[cmd.index("--session-id") + 1]
+    def _await_launches(self, before):
+        if self.env.get("ORK_SYSTEMD_RUN") != self.bin("fake_systemd_run.py"):
+            return
+        for unit, d in self._open_rounds():
+            if unit not in before:
+                self.until(lambda: self._registered(unit, d), f"{unit} registered by the fake systemd-run")
+
+    @staticmethod
+    def _session_of(record):
+        cmd = record.get("command") or []
+        i = cmd.index("--session-id") + 1 if "--session-id" in cmd else len(cmd)
+        return cmd[i] if i < len(cmd) else None
 
     def _fake_started(self, unit, session):
-        records = self.calls("systemd_run")
-        session = self._launched_session(records, unit, session) or session
         if any(c.get("session") == session for c in self.calls("claude")):
             return True
-        if not any(c.get("unit") == unit for c in records):
-            return not self._launching(unit)
-        entry = self.state("units.json").get(unit)
-        if entry is None:
-            return False
+        entry = self.state("units.json").get(unit) or {}
         if entry.get("ActiveState") != "active":
             return True
         try:
@@ -166,10 +153,14 @@ class Sim(unittest.TestCase):
         return False
 
     def _settle_fakes(self):
-        if self.env.get("ORK_SYSTEMD_RUN") != self.bin("fake_systemd_run.py"):
-            return
-        for unit, session in self._open_rounds():
-            self.until(lambda: self._fake_started(unit, session), f"fake claude of {unit} to read its start")
+        records = self.calls("systemd_run")
+        for unit, entry in self.state("units.json").items():
+            if entry.get("ActiveState") != "active":
+                continue
+            mine = [c for c in records if c.get("unit") == unit]
+            session = mine and self._session_of(mine[-1])
+            if session:
+                self.until(lambda: self._fake_started(unit, session), f"fake claude of {unit} to read its start")
 
     def set_clock(self, t):
         self._settle_fakes()
@@ -231,8 +222,11 @@ class Sim(unittest.TestCase):
     DIAG_LINE = 300
 
     def _on_timeout(self, what):
+        diagnose = getattr(self, "diagnose", None)
+        if diagnose is None:
+            return
         try:
-            text = self.diagnose(what)
+            text = diagnose(what)
             sys.stderr.write(text if text.endswith("\n") else text + "\n")
             sys.stderr.flush()
         except Exception as e:
@@ -1847,7 +1841,10 @@ finally:
 
     def tick(self):
         self.seed_check()
-        return self.ork("loop", "runner", "--once")
+        before = {unit for unit, _ in self._open_rounds()}
+        out = self.ork("loop", "runner", "--once")
+        self._await_launches(before)
+        return out
 
     def show(self, lid=1):
         return json.loads(self.ork("loop", "show", f"L{lid}", "--json"))
