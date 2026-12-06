@@ -385,6 +385,63 @@ class RedCleanup(Tdd):
         self.assertEqual(self.leaks(run("git", "-C", self.repo, "log", "--all", "-p")), [])
 
 
+class Issue82CacheCleanup(Tdd):
+    def invalid_red(self, sh):
+        return {"sh": sh, "out": result({"status": "done"})}
+
+    def test_failed_red_temp_is_not_seen_by_the_retry(self):
+        self.begin()
+        first = self.invalid_red(f'printf %s {I} > "$TMPDIR/scratch" && printf %s {I} > "$CLAUDE_CODE_TMPDIR/out"')
+        second = self.red()
+        seen = os.path.join(self.d, "seen")
+        second["sh"] = f'if [ -e "$TMPDIR/scratch" ] || [ -e "$CLAUDE_CODE_TMPDIR/out" ]; then echo seen > {seen}; fi'
+        self.scenario("red", [first, second])
+        self.scenario("green", [{"hang": True}])
+        self.drive(9)
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq"),
+                         [("invalid",), ("ok",)])
+        self.assertIn("green", self.roles())
+        self.assertFalse(os.path.exists(seen))
+        self.assertTrue(os.path.isfile(os.path.join(self.hidden, "tests", "test_k2.py")))
+
+    def test_red_temp_is_deleted_when_collected_whatever_the_outcome(self):
+        self.begin()
+        step = {"sh": 'printf %s x > "$TMPDIR/scratch"', "rc": 1}
+        self.scenario("red", [step, step])
+        self.drive()
+        outcomes = self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq")
+        self.assertEqual(len(outcomes), 2)
+        for (o,) in outcomes:
+            self.assertNotIn(o, (None, "ok"))
+        self.assertFalse(os.path.exists(os.path.join(self.hidden, ".tmp")))
+
+    def test_launch_removes_a_stale_red_temp(self):
+        self.begin()
+        stale = os.path.join(self.hidden, ".tmp", "tmp", "stale")
+        os.makedirs(os.path.dirname(stale))
+        with open(stale, "w") as f:
+            f.write("x")
+        seen = os.path.join(self.d, "seen")
+        step = self.red()
+        step["sh"] = f'if [ -e "$TMPDIR/stale" ]; then echo seen > {seen}; fi'
+        self.scenario("red", [step])
+        self.scenario("green", [{"hang": True}])
+        self.drive(8)
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq"), [("ok",)])
+        self.assertIn("green", self.roles())
+        self.assertFalse(os.path.exists(seen))
+
+    def test_compacted_marker_is_handled_before_the_deletion(self):
+        self.begin()
+        first = self.invalid_red('touch "$TMPDIR/../.ork-compacted"')
+        self.scenario("red", [first, {"hang": True}])
+        self.drive(5)
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='red' ORDER BY seq LIMIT 1")
+        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE seq=?", seq), [(1,)])
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='compacted'"), [(f"u{seq} red",)])
+        self.assertFalse(os.path.lexists(os.path.join(self.hidden, ".tmp", ".ork-compacted")))
+
+
 PLAIN = "tampered (T7): the canary tests did not report as expected"
 UNKNOWN = "tampered (T7): loop.canary_template is not a known template (pytest, unittest)"
 
