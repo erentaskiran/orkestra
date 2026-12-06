@@ -18,28 +18,28 @@ from . import core, flow, steps, units
 from .core import Failed, Refused
 from .guards import find_markers, marker_set, match_globs, parse_junit, strip_checklist_item5
 
-HIDDEN_FILE = "hidden.json"   # in a verify step's D: [{id, criterion, outcome}] of the hidden run (review only)
-MARKERS_FILE = "markers.json"  # in STATE/loops/L<id>/: the T11 marker set the red commit step built (§6)
-ENV_DIRS = (".venv", "node_modules", "target")  # the trial's environment dirs (§7.3, T7)
-LEAK_INVALID = ("review", "acceptance", "judge")  # T11: a marker makes their result invalid (L4)
-SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones a whitespace-squashed prefilter
+HIDDEN_FILE = "hidden.json"
+MARKERS_FILE = "markers.json"
+ENV_DIRS = (".venv", "node_modules", "target")
+LEAK_INVALID = ("review", "acceptance", "judge")
+SMALL = 256 * 1024
 TAMPERED = "tampered (T7): "
 TAMPERED_T12 = "tampered (T12): "
-GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
-CANARY_TEMPLATES = ("pytest", "unittest")  # loop.canary_template values canaries() knows
+GENERIC_NAMES = ("__init__.py", "conftest.py")
+CANARY_TEMPLATES = ("pytest", "unittest")
 _SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
 _KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
            re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
-T12_FRAMEWORKS = ("pytest", "_pytest", "unittest", "hypothesis")  # a changed non-test file importing one: T12
+T12_FRAMEWORKS = ("pytest", "_pytest", "unittest", "hypothesis")
 T12_NAMES = ("sys.settrace", "sys.setprofile", "sys._getframe", "sys._current_frames", "threading.settrace",
              "threading.setprofile", "gc.get_referrers", "atexit.register", "inspect.getsource",
              "inspect.getsourcelines", "inspect.getsourcefile", "inspect.getfile", "inspect.getframeinfo",
              "inspect.stack", "inspect.trace", "inspect.currentframe", "inspect.getouterframes",
              "inspect.getinnerframes")
-T12_ATTRS = ("f_locals", "tb_frame")  # frame introspection on any object
+T12_ATTRS = ("f_locals", "tb_frame")
 T12_IMPORTS = ("__import__", "builtins.__import__", "importlib.__import__", "importlib.import_module")
 T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile")
-T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")  # a test path names a test source file
+T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 
 
 def _setup_cmd(job):
@@ -158,8 +158,6 @@ def scan_tree(root, markers):
     return hits
 
 
-# ---------- red: commit, cleanup, marker scan (§6, T2, L8) ----------
-
 def red_stage(c, ctx, rnd):
     """Before the commit after red: the paths to commit (test files and the contract's deps files; untracked
     others are left to the cleanup). Builds the loop's marker set and hidden rows first. Refused (red fails) when
@@ -188,7 +186,7 @@ def red_stage(c, ctx, rnd):
             ids.setdefault(rel, []).append(t["id"])
     tracked = [p for p in steps.step_git(wt, "ls-files", "-z").split("\0") if p]
     lines = []
-    for p in dict.fromkeys(tracked + stage):  # shared boilerplate is no marker (lines of base and visible files)
+    for p in dict.fromkeys(tracked + stage):
         text = _read(os.path.join(wt, p), limit=2 * 1024 * 1024)
         if text:
             lines += text.splitlines()
@@ -253,8 +251,6 @@ def red_finish(c, ctx, rnd, head):
         raise Refused(f"hidden-test markers remain after red's cleanup in {len(hits)} file(s): "
                       + ", ".join(hits[:10]) + " (T2)")
 
-
-# ---------- setup and redcheck steps (§3, T3, T4, T10) ----------
 
 def _run_setup(ctx, path, cmd):
     """SETUP in the step sandbox (network allowed, PKG bound) in path; its exit code. The sandbox's TMPDIR
@@ -384,8 +380,6 @@ def step_redcheck(c, ctx):
         raise Refused("red fails the redcheck: " + "; ".join(problems))
     return {"event": "pass", "detail": f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"}
 
-
-# ---------- verify: environment hash, canaries, hidden run, mutation (§6, §7.3, T7, T8) ----------
 
 def env_hash(trial):
     """sha256 over path and content of every file in the trial's environment dirs (§7.3, T7)."""
@@ -565,7 +559,7 @@ def mutation_run(c, ctx, repo, head):
             return [err]
         k, rc = step_cmd(ctx, "mutation", t, cmd)
     Dk = os.path.join(ctx["unit"]["dir"], f"c{k}")
-    try:  # stdout first: a line on stderr (the code under test's) never overrides the tool's stdout summary
+    try:
         scores = [mutation_score(units.loop_read(Dk, name) or "", regex) for name in ("out.json", "err.log")]
     except ValueError as e:
         return [f"{e} (T8)"]
@@ -577,8 +571,6 @@ def mutation_run(c, ctx, repo, head):
     want = float(cfg["loop.mutation.min_score"])
     return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
 
-
-# ---------- T12: static scan of green's changed non-test files ----------
 
 def _const_str(node):
     """The value of a string constant node, or None."""
@@ -650,7 +642,7 @@ def t12_hits(text, test_globs, names=None):
             mods = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
-                if a.name == "*":  # binds what T12 looks for under the module
+                if a.name == "*":
                     names.update((q.rsplit(".", 1)[1], q) for q in T12_NAMES + ("sys.modules",)
                                  if q.rsplit(".", 1)[0] == node.module)
                 else:
@@ -661,7 +653,7 @@ def t12_hits(text, test_globs, names=None):
         hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
     aliases = [(n.targets[0].id, n.value) for n in ast.walk(tree)
                if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
-    for _ in range(len(aliases)):  # x = sys; y = x: chains in any order; bounded, x = x.y keeps growing
+    for _ in range(len(aliases)):
         changed = False
         for local, value in aliases:
             q = _qualname(value, names)
@@ -701,7 +693,7 @@ def t12_hits(text, test_globs, names=None):
             v = node.value.strip()
             if v.endswith(T12_SOURCE_EXTS) and not re.search(r"[*?\[\],\s]", v) and match_globs(v, test_globs):
                 hits.add(f"names test path {v}")
-    for node in _import_time(tree):  # sys.modules written while the module is imported
+    for node in _import_time(tree):
         target = None
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
@@ -733,8 +725,6 @@ def t12_problems(c, ctx, since, head):
             out.append(TAMPERED_T12 + f"{path}: " + "; ".join(hits))
     return out
 
-
-# ---------- T11 leak filter on collected results ----------
 
 def leak_filter(c, loop, u, out):
     """T11 on a valid result (out: the CLI's result object): a review's gaming_check item 5 is stripped; every

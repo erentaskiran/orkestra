@@ -9,8 +9,7 @@ from .core import Refused, Usage
 from .guards import find_markers
 
 LOOP_REFS = os.path.join(core.SKILL_DIR, "references")
-LOOP_ROLE_STEMS = tuple(r.replace("_", "-") for r in LOOP_ROLES)  # file stems, loop-roles.md and §5.1 spelling
-# The only keywords references/loop-schemas/*.json may use; any other raises, so no rule is ignored silently.
+LOOP_ROLE_STEMS = tuple(r.replace("_", "-") for r in LOOP_ROLES)
 SCHEMA_KEYWORDS = {"type", "properties", "required", "additionalProperties", "items", "enum", "oneOf",
                    "minItems", "minLength", "pattern"}
 JSON_TYPES = {
@@ -22,11 +21,10 @@ JSON_TYPES = {
     "boolean": lambda v: isinstance(v, bool),
     "null": lambda v: v is None,
 }
-# design §9: dossier sections a role's notes[] may write to; roles not listed may write none
 LOOP_NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
                       "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
 CRITERION_ID = re.compile(r"K[1-9][0-9]*")
-LEAK_ROLES = ("review", "acceptance", "judge")  # T11: a hidden-test marker in their result makes it invalid
+LEAK_ROLES = ("review", "acceptance", "judge")
 
 
 def loop_role(role):
@@ -151,7 +149,7 @@ def validate_result(role, result, ctx):
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
     stem = loop_role(role)
     if stem not in LOOP_NOTE_SECTIONS and isinstance(result, dict) and result.get("notes") == []:
-        result = {k: v for k, v in result.items() if k != "notes"}  # §9: no sections; an empty notes[] is no notes
+        result = {k: v for k, v in result.items() if k != "notes"}
     errs = schema_errors(load_schema(stem), result)
     if not isinstance(result, dict):
         return errs
@@ -167,7 +165,6 @@ def validate_result(role, result, ctx):
         for key, field in where:
             for i, item in _dicts(result, key):
                 cid = item.get(field)
-                # a finding's criterion may name a rule instead of a K<i>; only K ids must exist
                 if isinstance(cid, str) and CRITERION_ID.fullmatch(cid) and cid not in crit:
                     errs.append(f"$.{key}[{i}].{field}: {cid} is not a contract criterion; known: "
                                 f"{', '.join(crit) or 'none'}")
@@ -201,29 +198,6 @@ def validate_result(role, result, ctx):
     return errs
 
 
-# ---------- ork loop: round prompts (design §5.1, L3, M5) ----------
-
-# design §5.1, one row per section, in prompt order: (inputs key, heading, roles that get it).
-# inputs keys and their one shape each (a missing or empty key renders "(none)"):
-#   user_notes            [{"text", "external"}]  only notes with external present and false are kept
-#   request, brief        str (request verbatim)
-#   contract              str (the rendered contract)
-#   dossier               {"Decisions": [str], "Ruled out": [str], "Open questions": [str], ...}: only these
-#                         three sections are rendered
-#   rounds                [str], oldest first (the dossier's Rounds entries; M5 shortens the older ones)
-#   lessons, reviewer     [{"text", "state"}]  only state "accepted" is kept
-#   visible_results       [{"id", "outcome"}]
-#   hidden_per_test       [{"id", "criterion", "outcome"}]  only these fields are rendered
-#   hidden_per_criterion  [{"criterion", "failed"}]          only these fields are rendered
-#   diff                  {"base", "text", "stat", "files": [str]}  stat is `git diff --stat` output
-#   changed_files         {"files": [str], "output": str}  output: the contract commands' output
-#   findings              [{"id", "blocks", "criterion", "text", "proof"}]  already T11-filtered by the caller
-#   checklist             no input: ANTI_GAMING_CHECKLIST, plus LOOP_COVERAGE_RULE when inputs["tdd"] is false
-#   dispute               [{"finding", "dispute", "evidence"}]
-#   claim                 {"claim", "evidence", "forge"}
-#   hidden_dir            str: HIDDEN/L<id>, the only place red writes hidden tests (design §6)
-# Other keys: loop (id) and unit (seq) for the header, tdd (bool, default true). Keys a role does not take,
-# and keys no row names, are ignored, so one inputs dict can serve every role.
 PROMPT_SECTIONS = (
     ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance"}),
     ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill"}),
@@ -244,7 +218,6 @@ PROMPT_SECTIONS = (
     ("claim", "CLAIM, EVIDENCE AND FORGE CONTEXT", {"claim-verify"}),
     ("hidden_dir", "HIDDEN DIR", {"red"}),
 )
-# design §8
 ANTI_GAMING_CHECKLIST = """\
 1. Branches on values from visible tests (literals, fixture names): grep the diff for test literals.
 2. Hard-coded return values or lookup tables replacing logic.
@@ -346,7 +319,7 @@ def _render_section(key, inputs, trim):
                            for d in v or ())
     if key == "claim":
         return v and f"CLAIM: {v['claim']}\nEVIDENCE: {v['evidence']}\nFORGE CONTEXT:\n{v['forge']}"
-    return v or ""  # request, brief, contract: text as given
+    return v or ""
 
 
 def build_prompt(role, inputs, budget):
@@ -369,7 +342,7 @@ def build_prompt(role, inputs, budget):
     rounds = (inputs.get("rounds") or []) if "rounds" in keys else []
     trim = {"rounds": len(rounds), "diff_stat": False, "output_chars": None}
 
-    def fit_rounds():  # as many newest rounds in full as fit, the older ones one line each
+    def fit_rounds():
         for full in range(len(rounds), -1, -1):
             trim["rounds"] = full
             text = render(trim)

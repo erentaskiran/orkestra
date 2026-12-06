@@ -43,7 +43,7 @@ def parse(a):
 
 
 def main(a):
-    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
+    start = fakelib.now()
     o, cmd = parse(a)
     unit = o["unit"] or f"run-u{os.getpid()}.scope"
     fakelib.log("systemd_run", ts=start, unit=unit, slice=o["slice"], properties=o["property"],
@@ -77,7 +77,7 @@ def main(a):
     rc = p.returncode
     with fakelib.state("units.json") as units:
         e = units.get(unit)
-        if e and e.get("ActiveState") == "active":  # `systemctl stop` already recorded its own end
+        if e and e.get("ActiveState") == "active":
             if rc == 0:
                 del units[unit]
             else:

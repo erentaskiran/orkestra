@@ -8,8 +8,8 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 sys.path.insert(0, HERE)
-from orkloop import claims  # noqa: E402
-from test_loop import Sim  # noqa: E402,F401  (D3: loop area files share the SIM harness)
+from orkloop import claims
+from test_loop import Sim
 
 ISSUE_RUNNING = {"kind": "issue", "loop_running": True}
 PRIVATE_ENDED = {"kind": "issue", "loop_running": False, "needs_approval": False}
@@ -19,7 +19,7 @@ PUBLIC_ENDED = {"kind": "issue", "loop_running": False, "needs_approval": True}
 class ClaimMachine(unittest.TestCase):
     def test_issue_confirmed_private(self):
         s = claims.claim_next("verifying", "verified-confirmed", ISSUE_RUNNING)
-        self.assertEqual(s, "held")  # V-I4: held while the loop runs
+        self.assertEqual(s, "held")
         s = claims.claim_next(s, "loop-ended", dict(PRIVATE_ENDED, verdict="confirmed"))
         self.assertEqual(s, "confirmed")
         self.assertEqual(claims.claim_next(s, "filed", PRIVATE_ENDED), "filed")
@@ -29,9 +29,9 @@ class ClaimMachine(unittest.TestCase):
         self.assertEqual(s, "held")
         s = claims.claim_next(s, "loop-ended", dict(PRIVATE_ENDED, verdict="duplicate"))
         self.assertEqual(s, "duplicate")
-        self.assertEqual(claims.claim_next(s, "filed", PRIVATE_ENDED), "duplicate")  # V-I3
+        self.assertEqual(claims.claim_next(s, "filed", PRIVATE_ENDED), "duplicate")
 
-    def test_public_confirmed_and_duplicate_wait_for_approval(self):  # V-I7b
+    def test_public_confirmed_and_duplicate_wait_for_approval(self):
         for verdict, end in (("confirmed", "filed"), ("duplicate", "duplicate")):
             s = claims.claim_next("verifying", f"verified-{verdict}", ISSUE_RUNNING)
             s = claims.claim_next(s, "loop-ended", dict(PUBLIC_ENDED, verdict=verdict))
@@ -61,7 +61,7 @@ class ClaimMachine(unittest.TestCase):
         self.assertEqual(claims.claim_next("proposed", "over-budget", {}), "over-budget")
         self.assertEqual(claims.claim_next("proposed", "refused-self", {}), "refused")
 
-    def test_task_approve(self):  # V-I5
+    def test_task_approve(self):
         task = {"kind": "task"}
         with self.assertRaises(ValueError):
             claims.claim_next("proposed", "approve", task)
@@ -112,7 +112,7 @@ def claim(target="project", kind="issue", title="t"):
 
 
 class Admission(unittest.TestCase):
-    def test_budget(self):  # V-I6
+    def test_budget(self):
         cs = [claim(title=str(i)) for i in range(7)]
         out = claims.admit_claims(cs, budget=5, depth=0, max_depth=2, self_repo=None)
         self.assertEqual([c for c, _ in out], cs)
@@ -125,7 +125,7 @@ class Admission(unittest.TestCase):
         self.assertEqual({s for _, s in claims.admit_claims(cs, budget=5, depth=2, max_depth=2, self_repo="o/r")},
                          {"proposed"})
 
-    def test_orkestra_target(self):  # V-I1
+    def test_orkestra_target(self):
         cs = [claim(), claim(kind="task"), claim(target="orkestra")]
         out = claims.admit_claims(cs, budget=5, depth=0, max_depth=2, self_repo=None)
         self.assertEqual([s for _, s in out], ["proposed", "proposed", "refused"])
@@ -167,7 +167,7 @@ class Redaction(unittest.TestCase):
         for leak in ("/home/x", "~/notes", "/srv/mem", TOKEN, FILE_TOKEN, "Acme", "s3cr3tvalue", "abc123"):
             self.assertNotIn(leak, out)
         self.assertIn("Crash in <path> line 4", out)
-        self.assertIn("4f5e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2", out)  # commit shas survive
+        self.assertIn("4f5e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2", out)
         self.assertIn("GITEA_TOKEN=[redacted]", out)
 
     def test_short_note_lines_ignored(self):
@@ -211,7 +211,7 @@ class Duplicates(unittest.TestCase):
     ISSUES = [{"number": 3, "title": "Crash in parser"}, {"number": 7, "title": "Parser: crash in!"},
               {"number": 9, "title": "Something else"}]
 
-    def test_match(self):  # V-I3
+    def test_match(self):
         self.assertEqual(claims.find_duplicate("crash in PARSER", self.ISSUES), 3)
         self.assertEqual(claims.find_duplicate("in parser, crash", self.ISSUES[1:]), 7)
 
@@ -223,7 +223,7 @@ class Duplicates(unittest.TestCase):
 
 
 class ForgePayloads(unittest.TestCase):
-    def test_gh_create(self):  # V-I4
+    def test_gh_create(self):
         self.assertEqual(claims.gh_issue_create_argv("o/r", "T", "B\nL1"),
                          ["issue", "create", "--repo", "o/r", "--title", "T", "--body", "B\nL1",
                           "--label", "ork-found"])

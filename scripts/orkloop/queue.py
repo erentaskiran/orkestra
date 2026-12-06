@@ -14,7 +14,7 @@ from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_prof
                     loop_tdd)
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
-MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"  # M1: no memory.root
+MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
 
 
 def loop_id(text):
@@ -178,7 +178,7 @@ def cmd_loop_cancel(a):
                                               " AND unit IS NOT NULL", (lid,))]
         core.event(c, loop["job"], ref, "cancelled", detail)
         c.commit()
-    for unit in units:  # systemd-run --scope names it U.scope; the bare name reads as U.service (units.loop_scope)
+    for unit in units:
         loop_systemctl("stop", f"{unit}.scope", unit)
     print(f"{ref} cancelled" + (f"; stopped {', '.join(units)}" if units else ""))
 
@@ -256,9 +256,9 @@ def loop_summary(c, loop):
         ([] if loop_tdd(cfg, baseline) else ["tdd:off"])
     if loop["state"] == "waiting:admission":
         flags.append("waiting:admission")
-    if loop["state"] == "queued" and budget_today(c)["hit"]:  # B1: no new loop starts today
+    if loop["state"] == "queued" and budget_today(c)["hit"]:
         flags.append("budget-stop")
-    if loop["state"] == "queued" and os.path.exists(refused_flag()):  # Q5: refused, so it stays queued
+    if loop["state"] == "queued" and os.path.exists(refused_flag()):
         flags.append("waiting:admission")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,

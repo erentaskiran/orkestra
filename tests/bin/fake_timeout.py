@@ -48,7 +48,7 @@ def parse(a):
 
 
 def main(a):
-    start = fakelib.now()  # before anything a test can observe, so an advance is never missed
+    start = fakelib.now()
     try:
         o, rest = parse(a)
         duration, cmd = fakelib.parse_span(rest[0], SPAN), rest[1:]

@@ -5,7 +5,6 @@ from . import core
 from .core import Refused, Usage
 
 LOOP_ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill")
-# A role's model and effort, unset at every level, take the effective value of this key family.
 LOOP_ROLE_PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
                     "claim_verify": "reviewer"}
 PROTECTED_GLOBS = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.py, pyproject.toml, "

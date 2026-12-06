@@ -33,16 +33,15 @@ from . import admission, claims, core, post, queue, units
 from .core import Refused, Usage
 from .prompt import build_prompt, load_schema, validate_result
 
-# ork.py's helpers (forge plumbing and briefs); ork.py calls bind() each time it is executed
 BOUND = ("gh", "Gitea", "is_gitea", "origin_parts", "gitea_env", "brief_file", "brief_paths")
 ORK = {}
 ROLE = "claim_verify"
-ENDED = ("done", "parked", "cancelled")  # I4: a claim's issue or comment waits for one of these loop states
-TRIES = 2  # claim-verify rounds per claim: a failed or invalid one is retried once (L4)
-NOT_ADMITTED = "not admitted: "  # verdict prefix of a claim refused or over budget when it was proposed (I6)
-FETCH_FAILED = "fetch failed: "  # verdict prefix of a claim rejected because its forge fetch row failed (#84)
-CONTEXT = "context.json"   # in the claim's dir: what the fetch found
-APPROVED = "approved.json"  # in the claim's dir: the action, issue number and redacted text approve showed
+ENDED = ("done", "parked", "cancelled")
+TRIES = 2
+NOT_ADMITTED = "not admitted: "
+FETCH_FAILED = "fetch failed: "
+CONTEXT = "context.json"
+APPROVED = "approved.json"
 CITE = re.compile(r"(?<![\w./-])([\w.-][\w./-]*):(\d+)(?:-(\d+))?")
 CITE_MAX, CITE_AROUND, CITE_LINES, SEARCH_LIMIT = 10, 3, 40, 50
 
@@ -102,8 +101,6 @@ def pending_notice(c, lid, text):
     post.outbox_add(c, "notify", lid, {"loop": lid, "reason": "claim-pending", "text": text})
 
 
-# ---------- recording (runner, in the collect transaction) ----------
-
 def record_claims(c, lid, u, out):
     """I1, I6: store a collected round's claims; see the module doc."""
     got = [x for x in out.get("claims") or () if isinstance(x, dict)]
@@ -153,8 +150,6 @@ def record_claims(c, lid, u, out):
 
 post.RESULT_HOOKS.append(record_claims)
 
-
-# ---------- forge calls (post steps) ----------
 
 def _target(c, cl, loop, cfg):
     """The claim's target repo and its forge: target orkestra files on loop.self_repo (a checkout), project on
@@ -408,8 +403,6 @@ def forge_failed(c, r, detail):
 post.OUTBOX_FAILED["forge"] = forge_failed
 
 
-# ---------- state changes after a verdict or a loop's end (runner) ----------
-
 def settle(c, cl, new):
     """Write the claim's new state: held waits for its loop (I4); confirmed-pending notifies (O3); confirmed and
     duplicate get their forge post row."""
@@ -432,8 +425,6 @@ def release(c):
                                                                 "needs_approval": needs_approval(cl["id"]),
                                                                 "verdict": cl["verdict"]}))
 
-
-# ---------- the claim-verify round (runner) ----------
 
 def verify_paths(lid, cid, n):
     """(D, C, CACHE) of try n of claim cid's claim-verify round (design §4, under its loop's directories)."""
@@ -563,10 +554,10 @@ def verify_collect(c, prof):
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
                 "budget-hit": "budget-hit"}.get(outcome, "unit-end")
         _event(c, cl, kind, f"claim-verify {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
-        for d in units.loop_denials(r)[1]:  # D19: an expected guard hit, recorded, never a failure
+        for d in units.loop_denials(r)[1]:
             _event(c, cl, "permission-denied", f"claim-verify {d}")
         if cl["state"] != "verifying":
-            continue  # refused while its round ran
+            continue
         if outcome != "ok":
             if len(_tries(c, cl["id"])) >= TRIES:
                 c.execute("UPDATE claims SET state='rejected', verdict=? WHERE id=?", (f"unverified: {outcome}",
@@ -581,8 +572,6 @@ def verify_collect(c, prof):
         settle(c, cl, claims.claim_next("verifying", f"verified-{verdict}", {
             "kind": "issue", "loop_running": loop["state"] not in ENDED, "needs_approval": needs_approval(cl["id"])}))
 
-
-# ---------- commands ----------
 
 def cmd_claim_list(a):
     c = core.db()

@@ -15,14 +15,12 @@ from .guards import changed_protected, parse_junit
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings
 
-# ork.py's helpers this module shares (design §14: the verify step uses cmd_verify's checks); ork.py calls bind()
-# each time it is executed, as it does core.bind()
 BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope")
 ORK = {}
-VERIFY_FILE = "verify.json"   # in a verify step's D: head, base, visible {id: outcome}, files, stat, problems
-DIFF_FILE = "diff.txt"        # in a verify step's D: git diff base..head
-CHECKS_FILE = "checks.json"   # in a review round's D: {"dismissed": {finding id: why}} (R3)
-OUTPUT_FILE = "contract.txt"  # in a proofs step's D: the contract commands' output (A1)
+VERIFY_FILE = "verify.json"
+DIFF_FILE = "diff.txt"
+CHECKS_FILE = "checks.json"
+OUTPUT_FILE = "contract.txt"
 
 
 def bind(**helpers):
@@ -54,8 +52,7 @@ def _blockers(result):
 
 def _outbox(c, kind, lid, payload):
     c.execute("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts) VALUES(?,?,?,?,?,?,?)",
-              (kind, lid, json.dumps(payload), "pending", 0, units.loop_ts(units.loop_clock()), core.now()))  # next_at on
-    # the unit clock (UTC, ORK_CLOCK-aware), the one post.post_start compares against
+              (kind, lid, json.dumps(payload), "pending", 0, units.loop_ts(units.loop_clock()), core.now()))
 
 
 def dossier_add(c, lid, section, author, text, unit):
@@ -142,7 +139,7 @@ def step_verify(c, ctx):
     foreign = [s for s in steps.step_git(wt, "rev-list", f"{at['base_sha']}..{head}").split() if s not in recorded]
     if foreign:
         problems.append("commit(s) in base..HEAD not made by ork (L8): " + ", ".join(foreign))
-    since = loop["red_head"] or at["base_sha"]  # green's range (design §14)
+    since = loop["red_head"] or at["base_sha"]
     status = steps.step_git(wt, "diff", "--name-status", "-M", f"{since}..{head}")
     changed = sorted({p for line in status.splitlines() for p in line.split("\t")[1:]})
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
@@ -153,7 +150,6 @@ def step_verify(c, ctx):
             text = f.read()
     tests = changed_protected(changed, _globs(cfg["loop.test_globs"]))
     if not units.loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None):
-        # #92: with TDD off no red round writes the tests, so green may change the test files its brief lists
         listed = ORK["brief_paths"](text or "")
         tests = [p for p in tests if not ORK["in_scope"](p, listed)]
     bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
@@ -161,11 +157,11 @@ def step_verify(c, ctx):
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
         problems += ORK["scope_problems"](changed, text)
-    problems += tdd.t12_problems(c, ctx, since, head)  # static, before any of green's code runs
+    problems += tdd.t12_problems(c, ctx, since, head)
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
-    red = tdd.red_result(c, lid) if loop["red_head"] else None  # TDD on: red ran
+    red = tdd.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
-    ran = []  # without suite_junit_cmd: the names of the commands run (ACCEPT, SUITE)
+    ran = []
     if not problems and cmd in ("", "unset"):
         problems += _suite_accept(c, ctx, repo, head, task["accept"], ran)
     elif not problems:
@@ -188,7 +184,7 @@ def step_verify(c, ctx):
             try:
                 with open(junit) as f:
                     visible = parse_junit(f.read())
-            except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+            except (OSError, ValueError, SyntaxError) as e:
                 problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
             else:
                 if red:
@@ -304,8 +300,6 @@ def step_proofs(c, ctx):
     result, dismissed = _structured(rnd), _checks(rnd)
     blockers = _blockers(result)
     reruns = [f for f in blockers if "cmd" in f["proof"] and f["id"] not in dismissed]
-    # a review whose blockers all end up dismissed counts as a pass (#77), so its criteria run too: that is known
-    # now when nothing is re-run, else after the re-runs (one trial serves both)
     def passed():
         return result.get("verdict") == "pass" or all(f["id"] in dismissed for f in blockers)
 
@@ -335,7 +329,7 @@ def step_proofs(c, ctx):
                     rc = steps.step_command(ctx, n, "proofs", t, cmd)
                     outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
     if not passed():
-        bare = []  # a review that still blocks goes back to green, not to acceptance
+        bare = []
     if bare:
         with core.locked():
             for kid in bare:
@@ -362,7 +356,7 @@ def checked(u, result):
     findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
     verdict = result["verdict"]
     if verdict == "block" and not _blockers({"findings": findings}):
-        verdict = "pass"  # #77: every blocker was dismissed, so the review passed; out.json keeps the raw verdict
+        verdict = "pass"
     return dict(result, verdict=verdict, findings=findings)
 
 
@@ -457,10 +451,10 @@ def prompt_inputs(c, loop):
     rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
                      (lid,)).fetchall()
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
-           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]  # M4, V-L3
-                           and not (s == "Decisions" and r["author"] == "user")]  # those are USER NOTES
+           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]
+                           and not (s == "Decisions" and r["author"] == "user")]
                        for s in ("Decisions", "Ruled out", "Open questions")},
-           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows  # #90, D11
+           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows
                           if r["section"] == "Decisions" and r["author"] == "user"]}
     v = last_verify(c, lid)
     if v:
@@ -484,7 +478,7 @@ def prompt_inputs(c, loop):
     out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
                        "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
                       for d in disputes if d["finding_id"] in blockers]
-    if not out["dispute"]:  # judge at max_rounds (e.g. after a verify failure): rule on every open blocker
+    if not out["dispute"]:
         out["dispute"] = [{"finding": render_findings([f]), "dispute": "none: blocked rounds reached loop.max_rounds",
                            "evidence": "(none)"} for f in blockers.values()]
     return out

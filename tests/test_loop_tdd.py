@@ -10,13 +10,10 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-from test_loop import load_ork, read_file, result, run  # noqa: E402
-from test_loop_flow import MET, Flow, review  # noqa: E402
-from orkloop import flow, tdd  # noqa: E402,F401  (flow first: tdd and flow import each other)
+from test_loop import load_ork, read_file, result, run
+from test_loop_flow import MET, Flow, review
+from orkloop import flow, tdd
 
-# test_*.py files given (or found under the directories given, else under cwd, skipping dot dirs), their test_*
-# functions run; JUnit to --junit.
-# --lie reports every test passed. A function with .skip = True is skipped.
 RUNNER = r'''import importlib.util, os, sys
 from xml.sax.saxutils import quoteattr
 a = sys.argv[1:]
@@ -68,9 +65,9 @@ K1 = {"id": "K1", "text": "add adds", "proof": "test", "how": "a test calls add"
 K2 = {"id": "K2", "text": "mul multiplies", "proof": "test", "how": "a test calls mul", "generatable": False}
 CONTRACT = {"status": "done", "criteria": [K1, K2], "deps": []}
 VISIBLE = "def test_add():\n    from calc import add\n    assert add(2, 3) == 5\n"
-M = "assert mul(7, 6) == 42, 'seven times six'"  # a hidden source line: a T11 marker
+M = "assert mul(7, 6) == 42, 'seven times six'"
 HIDDEN = f"def test_mul_hidden():\n    from calc import mul\n    {M}\n"
-I = "tests.test_k2.test_mul_hidden"  # the hidden test id: a T11 marker
+I = "tests.test_k2.test_mul_hidden"
 TESTS = [{"id": "tests.test_k1.test_add", "path": "tests/test_k1.py", "criterion": "K1", "hidden": False,
           "kind": "example"},
          {"id": I, "path": "tests/test_k2.py", "criterion": "K2", "hidden": True, "kind": "example"}]
@@ -137,9 +134,9 @@ class Tdd(Flow):
 
 
 class RedToReview(Tdd):
-    def test_red_commit_setup_redcheck_verify(self):  # V-T1, V-T2, V-T3, V-T7, V-T8 (unset), design §3, §6
+    def test_red_commit_setup_redcheck_verify(self):
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
-            f.write(".venv/\n")  # preflight: SETUP's output is ignored
+            f.write(".venv/\n")
         self.ork("plan-set", "j", "--setup", SETUP)
         aid, wt, base = self.begin()[:3]
         self.scenario("red", [self.red()])
@@ -153,7 +150,6 @@ class RedToReview(Tdd):
                                         "acceptance", "collect", "land", "distill", "collect"])
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
         self.assertEqual(self.loop_row()[:2], ("done", "done"))
-        # red's commit holds its visible test only; the hidden file stays in the hidden store, out of git
         [(red_head,)] = self.sql("SELECT red_head FROM loops")
         self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s", red_head), "L1 u5 red")
         self.assertEqual(run("git", "-C", wt, "show", "--name-only", "--format=", red_head), "tests/test_k1.py")
@@ -164,20 +160,17 @@ class RedToReview(Tdd):
         [(path, sha, ids)] = self.sql("SELECT path, sha, test_ids FROM hidden")
         self.assertEqual((path, json.loads(ids)), ("tests/test_k2.py", [I]))
         self.assertTrue(os.path.isfile(os.path.join(self.hidden, path)))
-        # SETUP ran before red in the worktree (network, PKG), not again after red (no deps changed)
         setups = [b for b in self.calls("bwrap") if b["command"][-1] == SETUP]
-        self.assertEqual(len(setups), 1 + 4)  # the worktree, then the redcheck, visible, hidden and land trials
+        self.assertEqual(len(setups), 1 + 4)
         self.assertEqual(setups[0]["chdir"], wt)
         self.assertNotIn("--unshare-net", [o[0] for o in setups[0]["options"]])
         self.assertIn(" SETUP not re-run", self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail "
                                                     "LIKE 'u7 step setup%'")[0][0])
         self.assertFalse(os.path.exists(os.path.join(wt, ".ork-tmp")))
-        self.assertTrue(os.path.isfile(os.path.join(wt, ".venv", "pkg")))  # setup_keep survives the cleanup
-        # the redcheck ran the new tests on red_head with the hidden file copied in; both failed there
+        self.assertTrue(os.path.isfile(os.path.join(wt, ".venv", "pkg")))
         rc = [b for b in self.calls("bwrap") if "--junit" in b["command"][-1] and "redcheck.xml" in b["command"][-1]]
         self.assertEqual(len(rc), 1)
         self.assertIn("tests/test_k1.py tests/test_k2.py", rc[0]["command"][-1])
-        # verify: the hidden run in its own trial with a canary pair; per test results reach the review only
         hid = [b for b in self.calls("bwrap") if "hidden.xml" in b["command"][-1]]
         trial_h = os.path.join(self.state_dir, "trial", "L1h")
         self.assertEqual(hid[0]["chdir"], trial_h)
@@ -186,7 +179,7 @@ class RedToReview(Tdd):
         self.assertEqual(os.listdir(os.path.join(self.state_dir, "trial")), [])
         [rp] = self.prompts("review")
         self.assertIn(f"## HIDDEN RESULTS PER TEST\n- {I} (K2): passed\n", rp)
-        self.assertIn("## VISIBLE TEST RESULTS\n- tests.test_k1.test_add: passed\n\n", rp)  # no canary
+        self.assertIn("## VISIBLE TEST RESULTS\n- tests.test_k1.test_add: passed\n\n", rp)
         [gp] = self.prompts("green")
         self.assertEqual(self.leaks(gp), [])
         self.assertIn("## HIDDEN RESULTS PER CRITERION\n(none)", gp)
@@ -197,7 +190,7 @@ class RedToReview(Tdd):
         for (text,) in self.sql("SELECT text FROM dossier"):
             self.assertEqual(self.leaks(text), [])
 
-    def test_hidden_failure_reaches_green_as_a_count(self):  # V-T7
+    def test_hidden_failure_reaches_green_as_a_count(self):
         self.begin()
         self.scenario("red", [self.red()])
         self.scenario("green", [green(BAD), {"hang": True}])
@@ -216,7 +209,7 @@ class RedToReview(Tdd):
 
 
 class Redcheck(Tdd):
-    def test_uncovered_criterion_and_hidden_ratio(self):  # V-T4, V-T2 (hidden_ratio)
+    def test_uncovered_criterion_and_hidden_ratio(self):
         k3 = dict(K2, id="K3", text="div divides")
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, k3]))}])
         self.begin("loop.hidden_ratio=0.5")
@@ -226,7 +219,7 @@ class Redcheck(Tdd):
         self.assertIn("hidden tests cover 1 of 3 criteria, below loop.hidden_ratio 0.5 (T2)", e)
         self.assertEqual(self.roles()[-1], "redcheck")
 
-    def test_test_passing_on_base_fails_red(self):  # V-T3
+    def test_test_passing_on_base_fails_red(self):
         self.begin()
         passing = "def test_add():\n    assert True\n"
         self.scenario("red", [self.red(visible=passing), self.red(visible=passing)])
@@ -234,7 +227,7 @@ class Redcheck(Tdd):
         e = self.red_refused("tests[0] tests.test_k1.test_add is passed on the base, not failing (T3)")
         self.assertNotIn("tests[1]", e)
 
-    def test_property_tests(self):  # V-T10
+    def test_property_tests(self):
         k2 = dict(K2, generatable=True)
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, k2]))}])
         self.begin("loop.property_tests=on")
@@ -242,7 +235,7 @@ class Redcheck(Tdd):
         self.drive()
         self.red_refused("K2 is generatable and has no property test (T10)")
 
-    def test_property_lib_missing_means_not_required(self):  # V-T10 (auto)
+    def test_property_lib_missing_means_not_required(self):
         k2 = dict(K2, generatable=True)
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, k2]))}])
         self.begin("loop.property_lib=nosuchlib_q7")
@@ -254,8 +247,6 @@ class Redcheck(Tdd):
         self.assertEqual(len(probe), 1)
 
 
-# A unittest-only runner: only unittest.TestCase classes are collected (module-level test_* functions are not),
-# as with unittest-based JUnit reporters; same arguments and test ids `<module>.<class>.<method>`.
 UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest
 from xml.sax.saxutils import quoteattr
 a = sys.argv[1:]
@@ -302,9 +293,9 @@ UT_TESTS = [dict(TESTS[0], id="tests.test_k1.TestAdd.test_add"),
 
 
 class RedcheckRetry(Tdd):
-    def test_gap_reaches_the_next_red_round(self):  # T3, T4: red runs again with the redcheck's refusal (L4)
+    def test_gap_reaches_the_next_red_round(self):
         self.begin()
-        first = self.red(tests=TESTS[:1])  # K2 has no test, so no hidden test either
+        first = self.red(tests=TESTS[:1])
         del first["write"][os.path.join(self.hidden, "tests", "test_k2.py")]
         self.scenario("red", [first, self.red()])
         self.scenario("green", [{"hang": True}])
@@ -322,7 +313,7 @@ class RedcheckRetry(Tdd):
                      "hidden tests cover 0 of 2 criteria, below loop.hidden_ratio 0.3 (T2)",
                      "Return every test in tests[], those already committed included"):
             self.assertIn(want, gap)
-        self.assertEqual(self.rounds(), [])  # nothing for green's prompt: the gap went to red only
+        self.assertEqual(self.rounds(), [])
         self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='invalid-result'")[0][0][:15],
                          "u4 red invalid:")
 
@@ -340,13 +331,13 @@ class RedcheckRetry(Tdd):
         self.scenario("review", [{"hang": True}])
         self.drive(11)
 
-    def test_unittest_canary_on_a_unittest_only_suite(self):  # T7: canaries are not pytest-only
+    def test_unittest_canary_on_a_unittest_only_suite(self):
         self.unittest_repo("unittest")
         self.assertEqual(self.roles()[-2:], ["verify", "review"])
         self.assertEqual(self.rounds(), [])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='tampered'"), [(0,)])
 
-    def test_pytest_canary_is_not_collected_by_a_unittest_only_suite(self):  # the control: the template matters
+    def test_pytest_canary_is_not_collected_by_a_unittest_only_suite(self):
         self.unittest_repo("pytest")
         self.assertIn("green", self.roles())
         self.assertNotIn("review", self.roles())
@@ -355,7 +346,7 @@ class RedcheckRetry(Tdd):
 
 
 class RedCleanup(Tdd):
-    def test_traces_are_removed(self):  # V-T2b SIM
+    def test_traces_are_removed(self):
         wt = self.begin()[1]
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
             f.write("ignored.log\n")
@@ -376,7 +367,7 @@ class RedCleanup(Tdd):
             self.assertFalse(os.path.exists(p), p)
         self.assertEqual(self.leaks(self.prompts("green")[0]), [])
 
-    def test_marker_in_setup_keep_fails_red(self):  # V-T2b SIM
+    def test_marker_in_setup_keep_fails_red(self):
         wt = self.begin()[1]
         step = self.red()
         step["write"][".venv/lib/x.txt"] = f"cached {I}\n"
@@ -385,7 +376,7 @@ class RedCleanup(Tdd):
         self.red_fails("hidden-test markers remain after red's cleanup in 1 file(s): .venv/lib/x.txt (T2)")
         self.assertEqual(self.roles()[-2:], ["commit", "commit"])
 
-    def test_hidden_line_in_a_visible_file_commits_nothing(self):  # V-T2
+    def test_hidden_line_in_a_visible_file_commits_nothing(self):
         wt, base = self.begin()[1:3]
         self.scenario("red", [self.red(visible=VISIBLE + f"# {M}\n")])
         self.drive()
@@ -470,7 +461,7 @@ class Issue102CanaryHint(Tdd):
 
 
 class Tampering(Tdd):
-    def test_wrong_canary_is_tampered(self):  # V-T5c (a, c), V-T7c
+    def test_wrong_canary_is_tampered(self):
         self.begin(suite=f"{sys.executable} {self.runner} --lie --junit {{junit}}")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
@@ -480,7 +471,7 @@ class Tampering(Tdd):
         [(d,)] = self.sql("SELECT detail FROM events WHERE kind='tampered'")
         self.assertIn("canary", d)
 
-    def test_environment_change_is_tampered(self):  # V-T5c (e)
+    def test_environment_change_is_tampered(self):
         self.begin()
         self.scenario("red", [self.red()])
         plant = "import os\nos.makedirs('.venv', exist_ok=True)\nopen('.venv/planted', 'w').write('x')\n"
@@ -489,15 +480,15 @@ class Tampering(Tdd):
         self.assertIn("tampered (T7): the environment (.venv, node_modules, target) changed during the visible "
                       "suite", self.rounds()[0])
 
-    def test_skipped_hidden_test_fails(self):  # V-T7c
+    def test_skipped_hidden_test_fails(self):
         self.begin()
         skip = "import importlib.util\ntest_mul_hidden.skip = importlib.util.find_spec('calc') is not None\n"
-        self.scenario("red", [self.red(hidden=HIDDEN + skip)])  # fails on the base, skipped once calc exists
+        self.scenario("red", [self.red(hidden=HIDDEN + skip)])
         self.scenario("green", [green(), {"hang": True}])
         self.drive(11)
         self.assertIn("1 hidden test failed for K2", self.rounds()[0])
 
-    def test_t12_static_scan_is_tampered(self):  # V-T5c (b), (d), (g): T12
+    def test_t12_static_scan_is_tampered(self):
         self.begin()
         self.scenario("red", [self.red()])
         hooks = ("import builtins, inspect, sys\n_open = builtins.open\nbuiltins.open = lambda *a, **k: _open(*a, **k)"
@@ -510,9 +501,9 @@ class Tampering(Tdd):
             self.assertIn(what, r)
         [(d,)] = self.sql("SELECT detail FROM events WHERE kind='tampered'")
         self.assertIn("tampered (T12): src/calc.py", d)
-        self.assertEqual([b for b in self.calls("bwrap") if "visible.xml" in b["command"][-1]], [])  # never run
+        self.assertEqual([b for b in self.calls("bwrap") if "visible.xml" in b["command"][-1]], [])
 
-    def test_t12_file_named_by_a_criterion_is_allowed(self):  # T12: unless a contract criterion names the file
+    def test_t12_file_named_by_a_criterion_is_allowed(self):
         k1 = dict(K1, how="a test calls add; src/calc.py reads its own source with inspect")
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[k1, K2]))}])
         self.begin()
@@ -557,7 +548,7 @@ class T12Scan(unittest.TestCase):
         for src, want in cases:
             self.assertIn(want, self.hits(src), src)
 
-    def test_literal_name_indirection_hits(self):  # T12 through getattr, exec, aliases and star imports
+    def test_literal_name_indirection_hits(self):
         cases = [("import sys\ngetattr(sys, 'settrace')(None)\n", "uses sys.settrace"),
                  ("import inspect\ngetattr(inspect, 'getsource')(len)\n", "uses inspect.getsource"),
                  ("exec('import pytest')\n", "imports pytest"),
@@ -570,7 +561,7 @@ class T12Scan(unittest.TestCase):
             with self.subTest(src=src):
                 self.assertIn(want, self.hits(src))
 
-    def test_glob_and_fixture_strings_are_clean(self):  # T12 names test source paths, not patterns or data
+    def test_glob_and_fixture_strings_are_clean(self):
         globs = [g.strip() for g in "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*".split(",")]
         src = ('TEST_GLOBS = "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*"\n'
                'PATTERN = "tests/**"\n\n\ndef load():\n'
@@ -582,11 +573,11 @@ class T12Scan(unittest.TestCase):
                '    """tests/test_k1.py calls this"""\n    return a + b\n\n\ndef sig():\n'
                '    return inspect.signature(add)\n\n\ndef lazy():\n    sys.modules["x"] = None\n')
         self.assertEqual(self.hits(src), [])
-        self.assertEqual(self.hits("def broken(:\n"), [])  # does not parse: the suite decides
+        self.assertEqual(self.hits("def broken(:\n"), [])
 
 
 class Mutation(Tdd):
-    def test_score_below_min_fails(self):  # V-T8
+    def test_score_below_min_fails(self):
         self.begin("loop.mutation.cmd=echo mutants killed: 4 of 10, score 0.4")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
@@ -599,7 +590,7 @@ class Mutation(Tdd):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='mutation-off'"), [(0,)])
 
 
-    def test_killed_of_total_is_read_as_a_pair(self):  # V-T8: "killed 45 of 50" is 0.9, not 0.5
+    def test_killed_of_total_is_read_as_a_pair(self):
         self.begin("loop.mutation.cmd=printf 'ran 3 tests in 0.2s\\nkilled 45 of 50\\n'")
         self.scenario("red", [self.red()])
         self.scenario("green", [green()])
@@ -608,26 +599,26 @@ class Mutation(Tdd):
         self.assertEqual(self.roles()[-2:], ["verify", "review"])
         self.assertEqual(self.rounds(), [])
 
-    def test_no_score_fails_verify(self):  # V-T8
+    def test_no_score_fails_verify(self):
         self.begin("loop.mutation.cmd=echo 3 tests ran in 0.2s")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
         self.drive(11)
         self.assertIn("loop.mutation.cmd printed no mutation score", self.rounds()[0])
 
-    def test_score_parse(self):  # V-T8: an explicit score line, else killed/total pairs; nothing else counts
+    def test_score_parse(self):
         p = tdd.mutation_score
         self.assertEqual(p("killed 45 of 50"), 0.9)
         self.assertEqual(p("Mutation score: 0.75\nran 3 tests in 0.2s\n"), 0.75)
         self.assertEqual(p("mutation score: 82.5%\n"), 0.825)
         self.assertEqual(p("45/50 mutants killed\n"), 0.9)
-        self.assertEqual(p("mutation score: 0.5\nkilled 9 of 10\n"), 0.9)  # the last summary line wins
-        self.assertEqual(p("mutation score: 1.0\nkilled 3 of 10\n"), 0.3)  # a line printed earlier does not count
+        self.assertEqual(p("mutation score: 0.5\nkilled 9 of 10\n"), 0.9)
+        self.assertEqual(p("mutation score: 1.0\nkilled 3 of 10\n"), 0.3)
         self.assertIsNone(p("ran 3 tests in 0.2s\n12 passed, 50%\n"))
         self.assertIsNone(p("killed 0 of 0\n"))
-        self.assertIsNone(p("mutation score: 7\n"))  # not a fraction and no %
+        self.assertIsNone(p("mutation score: 7\n"))
 
-    def test_score_regex_parse(self):  # loop.mutation.score_regex: only its last match counts
+    def test_score_regex_parse(self):
         p = tdd.mutation_score
         rx = r"^Score=([0-9.]+)(%)$"
         self.assertEqual(p("mutation score: 1.0\nScore=40%\n", rx), 0.4)
@@ -637,14 +628,14 @@ class Mutation(Tdd):
             with self.assertRaises(ValueError):
                 p("x", bad)
 
-    def test_score_on_stderr_does_not_override_the_summary(self):  # T8: the code under test cannot set it
+    def test_score_on_stderr_does_not_override_the_summary(self):
         self.begin("loop.mutation.cmd=echo killed 3 of 10; echo mutation score: 1.0 >&2")
         self.scenario("red", [self.red()])
         self.scenario("green", [green(), {"hang": True}])
         self.drive(11)
         self.assertIn("mutation score 0.3 is below loop.mutation.min_score 0.6 (T8)", self.rounds()[0])
 
-    def test_score_regex(self):  # loop.mutation.score_regex
+    def test_score_regex(self):
         self.begin("loop.mutation.cmd=echo mutation score: 1.0; echo Score=40%",
                    "loop.mutation.score_regex=^Score=([0-9.]+)(%)$")
         self.scenario("red", [self.red()])
@@ -654,7 +645,7 @@ class Mutation(Tdd):
 
 
 class Markers(Tdd):
-    def test_generic_basenames_are_no_markers(self):  # V-T2b: a hidden __init__.py vs a .venv RECORD
+    def test_generic_basenames_are_no_markers(self):
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
             f.write(".venv/\n")
         wt = self.begin()[1]
@@ -678,7 +669,7 @@ class Markers(Tdd):
         self.assertIn("tests/test_k2.py", markers)
         self.assertTrue(os.path.isfile(os.path.join(wt, ".venv", "lib", "pkg-1.0.dist-info", "RECORD")))
 
-    def test_basename_of_a_visible_file_is_no_marker(self):  # V-T2b: shared basenames are not hidden-specific
+    def test_basename_of_a_visible_file_is_no_marker(self):
         markers = tdd.loop_marker_set({"tests/hidden/test_k1.py": "", "tests/test_k2.py": ""}, [],
                                       names={"test_k1.py"})
         self.assertNotIn("test_k1.py", markers)
@@ -687,7 +678,7 @@ class Markers(Tdd):
 
 
 class Canary(Tdd):
-    def test_hidden_only_red_with_a_suite_restricted_to_tests(self):  # V-T7c: the canary lands where it runs
+    def test_hidden_only_red_with_a_suite_restricted_to_tests(self):
         hidden = [dict(t, hidden=True) for t in TESTS]
         self.begin(suite=f"{sys.executable} {self.runner} tests --junit {{junit}}")
         step = self.red(tests=hidden)
@@ -705,7 +696,7 @@ class Canary(Tdd):
 
 
 class RoundCache(Tdd):
-    def test_every_round_cache_is_deleted_when_collected(self):  # V-T2b SIM (review part)
+    def test_every_round_cache_is_deleted_when_collected(self):
         self.begin()
         self.scenario("red", [self.red()])
         self.scenario("green", [green()])
@@ -724,7 +715,7 @@ class RoundCache(Tdd):
 
 
 class LeakFilter(Tdd):
-    def test_v_t11(self):  # V-T11 (b)-(g)
+    def test_v_t11(self):
         self.begin()
         claim = {"kind": "issue", "target": "project", "title": "t", "body": f"see {I}", "evidence": "e"}
         self.scenario("red", [self.red(claims=[claim], notes=[{"section": "Open questions", "text": f"is {I} ok"},
@@ -789,7 +780,7 @@ class LeakValidation(unittest.TestCase):
         self.assertEqual([e.split(":")[0] for e in self.check("judge", judge)], ["$.rulings[0].reason"])
         self.assertEqual(self.check("judge", judge, markers=()), [])
         green = {"status": "done", "summary": f"x {I}", "disputes": []}
-        self.assertEqual(self.check("green", green), [])  # green's own text is not rejected (it cannot know)
+        self.assertEqual(self.check("green", green), [])
 
 
 if __name__ == "__main__":

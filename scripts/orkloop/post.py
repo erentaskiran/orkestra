@@ -29,18 +29,13 @@ from .config import LOOP_KEYS
 from .core import Refused, Usage
 from .dossier import SECTIONS, note_allowed, render_dossier, update_memory_file, write_render
 
-MAX_ATTEMPTS = 5  # design §2
-# fn(c, lid, unit, structured_output) run for each round collected as ok (claimflow records its claims[] here)
+MAX_ATTEMPTS = 5
 RESULT_HOOKS = []
-# outbox kind -> fn(c, row) -> (detail, after(c) or None), run by the post step outside the lock; after(c) runs in
-# the transaction that marks the row done (claimflow registers forge)
 OUTBOX_KINDS = {}
-# outbox kind -> fn(c, row, detail), run by row_failed in the caller's transaction when a row of that kind fails for
-# the last time (claimflow registers forge: a failed fetch ends its claim)
 OUTBOX_FAILED = {}
 MEMORY_FILES = ("lessons", "reviewer")
-USER_SECTION = "Decisions"  # where `ork loop say` notes and imported hand edits go (author user)
-_FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")  # an entry's footer line in a render (dossier._quote)
+USER_SECTION = "Decisions"
+_FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")
 
 
 def clock():
@@ -114,8 +109,6 @@ def collect_recording(collect):
     return run
 
 
-# ---------- the runner side: start and collect post steps ----------
-
 def post_open(c):
     return c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND role='post' AND outcome IS NULL").fetchall()
 
@@ -177,10 +170,10 @@ def row_failed(c, r, detail):
         prev = c.execute("SELECT state FROM outbox WHERE kind='sync' AND id<? ORDER BY id DESC LIMIT 1",
                          (r["id"],)).fetchone()
         if prev is not None and prev["state"] == "failed":
-            return  # the same run of failures as the row before: notified once already
+            return
         reason = f"memory.sync_cmd failed {MAX_ATTEMPTS} times in a row: {core.tail(detail, 3)}"
     elif json.loads(r["payload"] or "{}").get("outbox_failed"):
-        return  # an outbox-failed notice that failed itself: no notice about the notice
+        return
     else:
         reason = f"outbox-failed: row {r['id']} ({r['kind']}) failed {MAX_ATTEMPTS} times: {core.tail(detail, 3)}"
     outbox_add(c, "notify", r["loop"], {"reason": reason, "outbox_failed": r["id"]})
@@ -216,8 +209,6 @@ def post_collect(c, prof):
             if r is not None and r["state"] == "pending" and str(i) not in handled:
                 row_failed(c, r, f"post step u{u['seq']} {outcome}: {err}")
 
-
-# ---------- the step side: `ORK loop step L0 post --unit <seq>` ----------
 
 def _handled(u, ids):
     with open(os.path.join(u["dir"], "handled"), "a") as f:
@@ -295,7 +286,7 @@ def render_memory(c, project, cfg):
         moved = update_memory_file(paths[name], [line[r["id"]] for r in mine["proposed"]],
                                    [line[r["id"]] for r in mine["accepted"]], max_lines=int(cfg["memory.max_lines"]),
                                    archive_dir=paths["archive"], lock_path=paths["lock"])
-        left = mine["accepted"] + mine["proposed"]  # the order update_memory_file moves them in
+        left = mine["accepted"] + mine["proposed"]
         for t in moved:
             r = next(r for r in left if line[r["id"]] == t)
             left.remove(r)
@@ -345,14 +336,14 @@ def step_post(c, ctx):
     for (what, ref), rs in targets.items():
         try:
             done.append(render_memory(c, ref, cfg) if what == "memory" else render_loop(c, ref))
-        except Exception as e:  # one target's failure is that target's rows' failure, never the others'
+        except Exception as e:
             _finish(c, u, rs, err=f"{type(e).__name__}: {e}")
             continue
         _finish(c, u, rs, after=(lambda c: sync_request(c, handed)) if sync_cmd else None)
     for r in (r for r in rows if r["kind"] in OUTBOX_KINDS):
         try:
             detail, after = OUTBOX_KINDS[r["kind"]](c, r)
-        except Exception as e:  # a forge failure is this row's attempt (backoff, then failed with one notice)
+        except Exception as e:
             _finish(c, u, [r], err=f"{type(e).__name__}: {e}")
             done.append(f"{r['kind']} {r['id']} failed")
             continue
@@ -367,13 +358,13 @@ def step_post(c, ctx):
         rc, out = run_shell(notify_cmd, dict(os.environ, ORK_NOTIFY_REASON=reason))
         _finish(c, u, [r], err=None if rc == 0 else f"notify.cmd exit {rc}; {core.tail(out, 3)}")
         done.append(f"notify {r['id']}" + ("" if rc == 0 else f" exit {rc}"))
-    with core.locked():  # the sync rows handed over, plus the one the renders above made due
+    with core.locked():
         syncs = [r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
                  if r["id"] in handed or r["next_at"] <= clock()]
         claim(c, [r["id"] for r in syncs if r["id"] not in handed])
         c.commit()
     if syncs:
-        with open(os.path.join(u["dir"], "rows.json"), "w") as f:  # the collector fails them if the step dies
+        with open(os.path.join(u["dir"], "rows.json"), "w") as f:
             json.dump(sorted({r["id"] for r in rows} | {r["id"] for r in syncs}), f)
         if not sync_cmd:
             _finish(c, u, syncs)
@@ -407,8 +398,6 @@ def cmd_step(a):
         raise Usage(f"no post step u{a.unit}")
     print(json.dumps(steps.STEP_KINDS["post"](c, {"unit": u, "cfg": profile_cfg(c)})))
 
-
-# ---------- commands ----------
 
 def cmd_loop_say(a):
     """O4: a user note in the loop's dossier (non-external), for the next round whose role takes user notes."""

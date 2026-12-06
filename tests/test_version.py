@@ -80,10 +80,10 @@ class Version(unittest.TestCase):
     def test_base_moved_after_merge_renumbers(self):
         self.write("### Added\n\n- a command.\n")
         base = os.path.join(self.d, "base.md")
-        with open(base, "w") as f:  # main after another PR released 0.2.0 first
+        with open(base, "w") as f:
             f.write(CHANGELOG.format(unreleased="").replace(
                 "## [0.1.0]", "## [0.2.0] - 2026-12-02\n\n### Added\n\n- theirs.\n\n## [0.1.0]"))
-        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")  # 0.2.0, ours
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")
         self.run_("apply", "--base", "0.2.0", "--base-changelog", base, "--date", "2026-12-03")
         self.assertEqual(self.read("VERSION"), "0.3.0\n")
         log = self.read("CHANGELOG.md")

@@ -48,22 +48,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I does not add it
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# The loop code lives in scripts/orkloop/; it reaches ork's helpers through orkloop.core (bound below).
-# Loop names are re-exported here, so ork.<name> keeps working for them.
-from orkloop import claimflow, core, flow, landing, runner  # noqa: E402
-from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets  # noqa: E402
-from orkloop.core import Failed, Refused, Usage  # noqa: E402
-from orkloop.steps import STEP_KINDS, cmd_loop_step  # noqa: E402
-from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_transition  # noqa: E402
-from orkloop.prompt import (LOOP_NOTE_SECTIONS, build_prompt, load_schema, loop_brief_check, role_text,  # noqa: E402
+from orkloop import claimflow, core, flow, landing, runner
+from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets
+from orkloop.core import Failed, Refused, Usage
+from orkloop.steps import STEP_KINDS, cmd_loop_step
+from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_transition
+from orkloop.prompt import (LOOP_NOTE_SECTIONS, build_prompt, load_schema, loop_brief_check, role_text,
                             schema_errors, validate_result)
-from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_tick  # noqa: E402
-from orkloop.units import classify_round, loop_start_next  # noqa: E402
-from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,  # noqa: E402
+from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_tick
+from orkloop.units import classify_round, loop_start_next
+from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,
                            cmd_loop_resume, cmd_loops)
-from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_memory_list,  # noqa: E402
+from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_memory_list,
                           cmd_memory_reject, cmd_step)
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
@@ -76,7 +74,6 @@ TIME = "%Y-%m-%d %H:%M"
 GH = os.environ.get("ORK_GH", "gh")
 GITEA_ENV = os.path.expanduser(os.environ.get("ORK_GITEA_ENV", "~/.config/orkestra/gitea.env"))
 
-# attempt state -> states it may move to
 FLOW = {
     "planned": {"live", "failed"},
     "live": {"verified", "failed", "superseded", "discarded", "kept"},
@@ -92,14 +89,11 @@ FLOW = {
     "cleaned": set(),
 }
 OPEN_STATES = {"planned", "live", "verified", "review_block", "approved", "pr_open"}
-# states only ork's own commands set; attempt-set --state may not
 OWNED_STATES = {"planned": "attempt-new", "live": "attempt-new", "verified": "verify",
                 "review_block": "review", "approved": "review", "pr_open": "land",
                 "merged": "land or reconcile", "superseded": "attempt-new", "cleaned": "clean"}
 LIMIT_DEFAULTS = {"limit.collapse_lines": 40, "limit.fix_lines": 10, "watchdog.stale_minutes": 15}
 
-
-# ---------- helpers ----------
 
 def now():
     return os.environ.get("ORK_NOW") or time.strftime(TIME)
@@ -366,8 +360,6 @@ def gh(*args, repo=None, check=True):
     return sh([GH, *args], cwd=repo, check=check)
 
 
-# ---------- Gitea (REST API, stdlib only; the token never leaves the header) ----------
-
 def gitea_env():
     """KEY=VALUE pairs of the Gitea token file, {} when there is none.
     Refused unless the file is mode 0600 and owned by this user."""
@@ -394,7 +386,7 @@ def origin_parts(repo):
         u = urllib.parse.urlsplit(url)
         host, path = u.hostname, u.path
     else:
-        m = re.match(r"^(?:[^@/]+@)?([^/:]+):(.+)$", url)  # scp-like git@host:owner/name.git
+        m = re.match(r"^(?:[^@/]+@)?([^/:]+):(.+)$", url)
         if not m:
             return None
         host, path = m.groups()
@@ -421,7 +413,7 @@ def http_json(method, url, token=None, data=None, timeout=30):
     if data is not None:
         req.add_header("Content-Type", "application/json")
     if token:
-        req.add_unredirected_header("Authorization", f"token {token}")  # not copied onto redirects
+        req.add_unredirected_header("Authorization", f"token {token}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
@@ -560,8 +552,6 @@ def gate_problem(pending, failed, missing):
             ([f"waiting for a review from {', '.join(missing)} on the verified head"] if missing else [])
     return "; ".join(parts)
 
-
-# ---------- jobs and tasks ----------
 
 LIVE_JOBS = ("next", "open")
 NOTE_KINDS = ["ruled-out", "followup", "question", "context", "pitfall"]
@@ -794,8 +784,6 @@ def cmd_plan_show(a):
     print("\n".join(out))
 
 
-# ---------- runs (a mode session: night, full send, ...) ----------
-
 def current_run(c):
     return c.execute("SELECT * FROM runs WHERE ended IS NULL ORDER BY id DESC LIMIT 1").fetchone()
 
@@ -982,8 +970,6 @@ def cmd_ready(a):
             print(f"{j} T{t['n']} | {t['title']} | {t['role']} | {t['model']}")
 
 
-# ---------- attempts ----------
-
 def cmd_attempt_new(a):
     with locked(get_job(db(), a.job)["repo"] or "state"):
         c = db()
@@ -1019,12 +1005,11 @@ def cmd_attempt_new(a):
         aid = f"{a.job}/T{a.n}.{n_a}"
         branch = f"ork/{a.job}/T{a.n}.{n_a}"
         wt = os.path.join(WT_ROOT, os.path.basename(job["repo"]), a.job, f"T{a.n}.{n_a}")
-        # record before acting
         c.execute("INSERT INTO attempts(id, job, n, a, role, wt, branch, state, created, updated, collapsed)"
                   " VALUES(?,?,?,?,?,?,?,'planned',?,?,?)",
                   (aid, a.job, a.n, n_a, "implement", wt, branch, now(), now(),
                    "loop" if a.collapse == "loop" else "1" if a.collapse else "0"))
-        if getattr(a, "loop", None):  # a loop's start step: the attempt is that loop's from the first commit
+        if getattr(a, "loop", None):
             c.execute("UPDATE loops SET attempt=? WHERE id=?", (aid, a.loop))
         c.commit()
         base = fresh_base(job)
@@ -1206,8 +1191,6 @@ def cmd_review(a):
     print(msg)
 
 
-# ---------- landing ----------
-
 def in_fresh_worktree(job, base, fn):
     """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP. It lives under STATE/trial/
     (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone."""
@@ -1266,7 +1249,6 @@ def cmd_land(a):
             raise Refused(f"{a.id} is {at['state']}; only an approved attempt lands")
         if git(at["wt"], "rev-parse", "HEAD") != at["head"]:
             raise Refused("the worktree head moved after verification; run ork verify and review again")
-        # collapsed is NULL for attempts made before ork recorded dispatches: those are not checked
         if at["collapsed"] == "0" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'",
                                                  (a.id,)).fetchone():
             raise Refused(f"no worker was dispatched for {a.id} (ork dispatch {a.id}); a small change you make "
@@ -1274,8 +1256,8 @@ def cmd_land(a):
         if job["landing"] == "gitea":
             if a.squash:
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
-            api = Gitea(job["repo"])  # reads the token file before anything is pushed
-        def checked_merge():  # a.trial: the loop land step's trial in the step sandbox (orkloop.landing)
+            api = Gitea(job["repo"])
+        def checked_merge():
             ok, info, blame = (getattr(a, "trial", None) or trial_merge)(job, at["head"])
             if not ok:
                 if blame == "attempt":
@@ -1283,8 +1265,7 @@ def cmd_land(a):
                     c.commit()
                 raise Failed("TRIAL MERGE FAILED" + (f" (not the attempt's fault; it stays {at['state']})"
                                                       if blame == "env" else "") + "\n" + info)
-        if reenter:  # PR already open on the verified head: no push, no second PR; once the gates
-            # hold, the trial merge runs again on the newest base before the merge (siblings may have landed)
+        if reenter:
             gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge)
             return
         checked_merge()
@@ -1313,7 +1294,7 @@ def cmd_land(a):
             if not m:
                 raise Failed("gh pr create gave no PR url:\n" + out)
             c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(m.group(1)), a.id))
-            c.commit()  # recorded even when the move below is refused: the next land reuses the PR
+            c.commit()
             at = get_attempt(c, a.id)
         move(c, at, "pr_open", f"pr #{at['pr']}")
         c.commit()
@@ -1321,7 +1302,7 @@ def cmd_land(a):
             print(f"PR #{at['pr']} open, not merged (--no-merge)")
             return
         method = "--squash" if a.squash else "--merge"
-        event(c, job["id"], a.id, "merge-asked", method)  # ork reconcile merges only these, with this method
+        event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
         how, pending = pr_merge(c, job, at, method)
         if how != "merged":
@@ -1339,7 +1320,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None):
         if status != 201 or not isinstance(pr, dict) or not pr.get("number"):
             raise Failed(f"Gitea gave no PR (HTTP {status}): {message(pr)}")
         c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(pr["number"]), at["id"]))
-        c.commit()  # recorded even when the move below is refused: the next land reuses the PR
+        c.commit()
         at = get_attempt(c, at["id"])
     move(c, at, "pr_open", f"pr #{at['pr']}")
     c.commit()
@@ -1525,8 +1506,6 @@ claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts,
                brief_file=brief_file, brief_paths=brief_paths)
 
 
-# ---------- cleanup ----------
-
 def removable(c, at):
     """(yes/no, why). The only place that decides what may be deleted."""
     s = at["state"]
@@ -1549,7 +1528,7 @@ def clean_one(c, at, dry):
     steps = []
     def keep(why):
         if not dry:
-            if at["state"] == "merged":  # its work is merged; only the leftovers stay
+            if at["state"] == "merged":
                 c.execute("UPDATE attempts SET note=?, updated=? WHERE id=?", (f"leftover kept: {why}", now(), at["id"]))
             else:
                 move(c, at, "kept", why)
@@ -1563,7 +1542,6 @@ def clean_one(c, at, dry):
     if local:
         if at["state"] == "merged" and sh(["git", "-C", repo, "merge-base", "--is-ancestor", local,
                                            base_ref(job)], check=False)[0] == 0:
-            # proven merged into the base above; -d would compare with the parent's HEAD instead
             steps.append(("branch", ["git", "-C", repo, "branch", "-D", at["branch"]]))
         elif local == at["head"]:
             steps.append(("branch", ["git", "-C", repo, "branch", "-D", at["branch"]]))
@@ -1615,15 +1593,15 @@ def cmd_reconcile(a):
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
         for job in jobs:
             if job["landing"] == "gitea" and job["repo"]:
-                install_credential_helper(job["repo"])  # repairs the helper path if ork.py moved
+                install_credential_helper(job["repo"])
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
                                 "('pr_open','approved')", (job["id"],)).fetchall():
                 state = settle_pr(c, job, at)
                 print(f"{at['id']}: {at['state']} -> {state}")
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
-                if state == "pr_open" and job["landing"] != "gitea" and asked:  # D15: merged once every check
-                    try:  # passed, only when ork land asked for a merge (not --no-merge), the way it asked
+                if state == "pr_open" and job["landing"] != "gitea" and asked:
+                    try:
                         how, pending = pr_merge(c, job, get_attempt(c, at["id"]), asked["detail"])
                     except Failed as e:
                         print(e)
@@ -1686,8 +1664,6 @@ def cmd_cleanup(a):
                 print(clean_one(c, at, False))
             c.commit()
 
-
-# ---------- closing, status, render ----------
 
 def cmd_close(a):
     with locked():
@@ -1845,8 +1821,6 @@ def cmd_log(a):
         print(f"{e['ts']} {e['ref']} {e['kind']} {e['detail']}")
 
 
-# ---------- programs: decisions and notes that bind several jobs ----------
-
 def cmd_program_new(a):
     with locked():
         c = db()
@@ -1913,8 +1887,6 @@ def cmd_followups(a):
         c.commit()
     print(f"{len(fus)} follow-ups moved to draft {a.promote}")
 
-
-# ---------- checks before work: preflight (job) and brief-check (task) ----------
 
 def check_passed(c, job, n, kind, key=None):
     """The newest check of this kind (and key) passed."""
@@ -2100,8 +2072,6 @@ def cmd_brief_check(a):
            f"BRIEF CHECK FAILED {a.job} T{a.n}")
 
 
-# ---------- dispatch: the exact text a worker starts with ----------
-
 def rules_line():
     return (f"Read {os.path.join(SKILL_DIR, 'references', 'worker-rules.md')} completely before anything else. "
             "It is binding. A report that breaks it is rejected unread. A claim without a source is not accepted.")
@@ -2170,8 +2140,6 @@ def cmd_dispatch(a):
     print(out, end="")
 
 
-# ---------- watchdog and handoff: surviving a dead session and a compaction ----------
-
 def stall_report(c, stale):
     """(lines, stalled) for the current run: end time, minutes since the last ork event, open
     attempts that have not moved for a long time."""
@@ -2216,7 +2184,7 @@ def cmd_watchdog(a):
               "# then: systemctl --user daemon-reload && systemctl --user enable --now orkestra-watchdog.timer")
         return
     wake_cmd, woke = None, None
-    with locked():  # decide and record under the lock; the wake command may itself run ork
+    with locked():
         c = db()
         stale = a.stale or limit(c, "watchdog.stale_minutes")
         lines, stalled = stall_report(c, stale)
@@ -2290,10 +2258,6 @@ def cmd_handoff(a):
     print("\n".join(out))
 
 
-# ---------- CLI ----------
-
-# S2: what an agent round may run against the state dir it was started from: read-only views, and its hook's
-# `loop event <unit> compacted` (cmd_loop_event checks the round's token). Everything else is refused, exit 3.
 ROUND_READ_ONLY = {"plans", "plan-show", "program-show", "run-show", "attempt-show", "uses", "ready", "status",
                    "log", "config-show", "handoff", "loops", "loop show", "loop config", "loop event",
                    "memory list"}

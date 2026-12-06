@@ -77,7 +77,7 @@ def level(base, label, text, base_text=None):
     if label in LEVELS:
         return label
     pending = body(text, "Unreleased") or ""
-    for n, _, b, e in ours(text, base, base_text):  # a section this PR already added counts too
+    for n, _, b, e in ours(text, base, base_text):
         pending += "\n" + text[b:e]
     return "minor" if re.search(r"^### (Added|Changed|Removed)\b", pending, re.M) else "patch"
 
@@ -87,7 +87,7 @@ def apply(base, label, date, base_text=None, path="CHANGELOG.md", vpath="VERSION
         text = f.read()
     new = bump(base, level(base, label, text, base_text))
     mine = ours(text, base, base_text)
-    if mine:  # this PR already has a version section: give it the right number
+    if mine:
         name, start, b, _ = mine[0]
         text = text[:start] + f"## [{new}] - {date}" + text[b:]
         if base_text is None or f"\n[{name}]: " not in base_text:

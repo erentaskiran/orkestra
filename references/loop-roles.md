@@ -34,6 +34,8 @@ worktree. No earlier session, no conversation and no orchestrator stand behind y
    sections your role's section names. Your role may have none.
 10. **Hidden tests exist.** Only the red round writes them. No other round may search for, guess or name
     them, unless its role's section says so.
+11. **Write no comments.** Code and tests you write or change carry no comment lines and no trailing
+    comments. A shebang is not a comment.
 
 ## contract
 

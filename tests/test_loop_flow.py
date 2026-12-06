@@ -8,8 +8,8 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import result, run  # noqa: E402
-from test_loop_steps import JUNIT, Steps  # noqa: E402
+from test_loop import result, run
+from test_loop_steps import JUNIT, Steps
 
 K1 = {"id": "K1", "text": "x is set", "proof": "cmd", "how": "run `cat src/x.py` and see x", "generatable": False}
 K2 = {"id": "K2", "text": "looks right", "proof": "manual", "how": "read src/x.py", "generatable": False}
@@ -70,7 +70,7 @@ class Flow(Steps):
 
 
 class HappyPath(Flow):
-    def test_tdd_off_reaches_land(self):  # V-R1, V-A1, V-L5, design §14
+    def test_tdd_off_reaches_land(self):
         aid, wt, base = self.started()[:3]
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass", finding("N1", blocks=False))])
@@ -84,7 +84,7 @@ class HappyPath(Flow):
         head = run("git", "-C", wt, "rev-parse", "HEAD")
         self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(head,)])
         self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("merged", head)])
-        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)  # landed: local merge
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)
         self.assertEqual(self.sql("SELECT kind FROM events WHERE ref=? AND kind IN ('verified', 'approved') "
                                   "ORDER BY rowid", aid), [("verified",), ("approved",)])
         self.assertEqual(self.sql("SELECT role, round, head FROM dispatches ORDER BY id"),
@@ -95,11 +95,9 @@ class HappyPath(Flow):
                          [("followup", "L1", "text of N1 (L1 u7 review N1)")])
         sessions = {c["role"]: c["session"] for c in self.calls("claude")}
         self.assertEqual(len(set(sessions.values())), 5)
-        # V-L5: the contract is in the dossier, with a render row, before green starts
         [(ctext, cunit)] = self.sql("SELECT text, unit FROM dossier WHERE section='Contract'")
         self.assertIn("K1 [cmd] x is set", ctext)
         self.assertEqual(json.loads(self.sql("SELECT payload FROM outbox WHERE kind='render'")[0][0]), {"loop": 1})
-        # the review sees the diff; acceptance sees changed files and the contract command's output, no brief
         [rp] = self.prompts("review")
         self.assertIn("+x = 1", rp)
         [ap] = self.prompts("acceptance")
@@ -114,7 +112,7 @@ class HappyPath(Flow):
         self.assertFalse(os.path.exists(trial))
         self.assertEqual(self.notifies(), [])
 
-    def test_acceptance_off_goes_to_land(self):  # V-A4
+    def test_acceptance_off_goes_to_land(self):
         self.started("loop.acceptance=off")
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
@@ -127,7 +125,7 @@ class HappyPath(Flow):
 
 
 class Verify(Flow):
-    def test_commit_not_made_by_ork_fails(self):  # V-L8
+    def test_commit_not_made_by_ork_fails(self):
         wt = self.started()[1]
         sneak = "git add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky && echo y > src/y.py"
         self.scenario("green", [dict(green(1), sh=sneak), {"hang": True}])
@@ -138,7 +136,7 @@ class Verify(Flow):
         self.assertIn(f"not made by ork (L8): {sneaky}", self.rounds()[0])
         self.assertIn(sneaky, self.prompts("green")[1])
 
-    def test_protected_and_test_files_fail(self):  # V-T5, V-T5b
+    def test_protected_and_test_files_fail(self):
         self.started()
         self.scenario("green", [{"write": {"src/x.py": "x\n", "tests/test_x.py": "t\n", "pyproject.toml": "p\n",
                                            "src/x.pth": "p\n", "AGENTS.md": "a\n"},
@@ -151,7 +149,7 @@ class Verify(Flow):
         self.assertNotIn("src/x.py,", r)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
-    def test_tdd_off_allows_brief_listed_test_files(self):  # #92
+    def test_tdd_off_allows_brief_listed_test_files(self):
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1",
                  "EDIT: src/x.py, tests/test_x.py, pyproject.toml\nCREATE: none\n")
@@ -161,16 +159,16 @@ class Verify(Flow):
         [r] = self.rounds()
         self.assertIn("(T5): pyproject.toml", r)
         self.assertNotIn("tests/test_x.py", r)
-        self.assertIn("TDD IS OFF in this loop", self.prompts("green")[0])  # the green prompt says so (#92)
+        self.assertIn("TDD IS OFF in this loop", self.prompts("green")[0])
 
-    def test_scope_from_the_brief(self):  # design §14: cmd_verify's scope check
+    def test_scope_from_the_brief(self):
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
         self.scenario("green", [dict(green(1), write={"src/x.py": "x\n", "a.txt": "b\n"}), {"hang": True}])
         self.drive(7)
         self.assertIn("files outside EDIT/CREATE: a.txt", self.rounds()[0])
 
-    def test_visible_report_against_baseline(self):  # V-T7c visible part, V-T9
+    def test_visible_report_against_baseline(self):
         suite = (f"if [ -e src/x.py ] && grep -q drop src/x.py; then printf '<testsuite><testcase classname=\"t\" "
                  f"name=\"a\"/></testsuite>' > {{junit}}; else {JUNIT}; fi")
         self.started("loop.tdd=off", f"loop.suite_junit_cmd={suite}")
@@ -252,7 +250,7 @@ class VerifyNoJunit(Flow):
 
 
 class Review(Flow):
-    def test_blockers_proofs_followups(self):  # V-R3, V-R4, V-R6
+    def test_blockers_proofs_followups(self):
         self.started()
         f1 = finding("F1")
         f2 = finding("F2", path="src/x.py", line=1, quote="not there")
@@ -287,7 +285,7 @@ class Review(Flow):
             self.assertIn(["--ro-bind", trial, trial], b["options"])
             self.assertIn("--unshare-net", [o[0] for o in b["options"]])
 
-    def test_dispute_goes_to_judge_before_verify(self):  # V-E2
+    def test_dispute_goes_to_judge_before_verify(self):
         self.started()
         self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "it is fine"}])])
         self.scenario("review", [review("block", finding("F1")), review("pass")])
@@ -304,7 +302,7 @@ class Review(Flow):
         self.assertIn("EVIDENCE: it is fine", jp)
         self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
 
-    def test_dispute_upheld_returns_to_green(self):  # V-E2 second scenario
+    def test_dispute_upheld_returns_to_green(self):
         self.started()
         self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "no"}]),
                                 {"hang": True}])
@@ -316,7 +314,7 @@ class Review(Flow):
         self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "green")])
         self.assertIn("F1 upheld: real", self.rounds()[-1])
 
-    def test_escalation_then_judge_upholds_at_max(self):  # V-E1, V-E3, V-L7 (a)
+    def test_escalation_then_judge_upholds_at_max(self):
         self.started()
         self.scenario("green", [green(i) for i in range(1, 4)])
         self.scenario("review", [review("block", finding("F1"))] * 3)
@@ -335,7 +333,7 @@ class Review(Flow):
 
 
 class Acceptance(Flow):
-    def test_not_met_then_cannot_tell(self):  # V-A2
+    def test_not_met_then_cannot_tell(self):
         self.started()
         self.scenario("green", [green(1), green(2)])
         self.scenario("review", [review("pass")] * 2)
@@ -350,12 +348,12 @@ class Acceptance(Flow):
         [n] = self.notifies()
         self.assertEqual(n["reason"], "cannot-tell")
         ap = self.prompts("acceptance")
-        self.assertNotIn("the request wants y", ap[1])  # acceptance gets no dossier Rounds
+        self.assertNotIn("the request wants y", ap[1])
         reviews = {c["session"] for c in self.calls("claude") if c["role"] == "review"}
         self.assertFalse(reviews & {c["session"] for c in self.calls("claude") if c["role"] == "acceptance"})
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
 
-    def test_always_not_met_parks_without_judge(self):  # V-A3
+    def test_always_not_met_parks_without_judge(self):
         self.started()
         self.scenario("green", [green(i) for i in range(1, 4)])
         self.scenario("review", [review("pass")] * 3)
@@ -368,7 +366,7 @@ class Acceptance(Flow):
 
 
 class Limits(Flow):
-    def test_loop_usd_parks_before_the_next_round(self):  # V-L7 (c)
+    def test_loop_usd_parks_before_the_next_round(self):
         self.started("budget.loop_usd=2")
         self.scenario("contract", [{"out": result(CONTRACT, usd=1)}])
         self.scenario("green", [dict(green(1), out=result({"status": "done", "summary": "s", "disputes": []},
@@ -378,7 +376,7 @@ class Limits(Flow):
         self.assertEqual(self.roles()[-1], "verify")
         self.assertEqual(self.notifies()[0]["reason"], "loop-usd")
 
-    def test_max_total_rounds_counts_rounds_only(self):  # V-L7 (b)
+    def test_max_total_rounds_counts_rounds_only(self):
         self.started("loop.max_total_rounds=3")
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
@@ -386,7 +384,7 @@ class Limits(Flow):
         self.assertEqual(self.loop_row()[:4], ("acceptance", "parked", "max-total-rounds", 3))
         self.assertEqual(len(self.units()), 9)
 
-    def test_failed_twice_parks_through_the_table(self):  # D8
+    def test_failed_twice_parks_through_the_table(self):
         self.started()
         self.scenario("green", [{"out": "not json"}, {"out": "not json"}])
         self.drive()
@@ -396,7 +394,7 @@ class Limits(Flow):
 
 
 class Resume(Flow):
-    def test_resume_after_a_step_park_starts_a_round(self):  # a parking step is not re-run
+    def test_resume_after_a_step_park_starts_a_round(self):
         self.started()
         self.scenario("green", [dict(green(1), write={"src/x.py": "TOKEN = 'tok-123'\n"}), {"hang": True}])
         self.drive()
@@ -407,7 +405,7 @@ class Resume(Flow):
 
 
 class Questions(Flow):
-    def test_green_question_and_blocked(self):  # V-Q9 (c), (d)
+    def test_green_question_and_blocked(self):
         self.started()
         self.scenario("green", [{"out": result({"status": "blocked", "summary": "stuck on y", "disputes": []})},
                                 {"out": result({"status": "question", "summary": "s", "disputes": [],
@@ -420,7 +418,7 @@ class Questions(Flow):
         self.assertEqual([n["reason"] for n in self.notifies()], ["question"])
         self.assertIn("u4 green blocked: stuck on y", self.prompts("green")[1])
 
-    def test_review_question_is_invalid(self):  # V-Q9 (e)
+    def test_review_question_is_invalid(self):
         self.started()
         self.scenario("green", [green(1)])
         self.scenario("review", [{"out": result({"status": "question", "verdict": "pass", "findings": [],
@@ -438,7 +436,7 @@ class Issue77DismissedBlockers(Flow):
         self.scenario("green", [green(1), green(2), {"hang": True}])
         self.scenario("review", [review("block", self.F2, self.F3, finding("N1", blocks=False)), {"hang": True}])
 
-    def test_all_dismissed_goes_to_acceptance(self):  # K1-K6, K9
+    def test_all_dismissed_goes_to_acceptance(self):
         self.started()
         self.scenario_all_dismissed()
         self.scenario("acceptance", [{"hang": True}])
@@ -461,7 +459,7 @@ class Issue77DismissedBlockers(Flow):
         self.assertIn("K1 $ cat src/x.py\nx = 1\nexit: 0", ap)
         trial = os.path.join(self.state_dir, "trial", "L1")
         runs = [b for b in self.calls("bwrap") if b["command"][-1] == "cat src/x.py"]
-        self.assertEqual(len(runs), 2)  # the F3 re-run and the K1 criterion, in one trial worktree
+        self.assertEqual(len(runs), 2)
         for b in runs:
             self.assertIn(["--ro-bind", trial, trial], b["options"])
         with open(os.path.join(self.udir(1, 7), "out.json")) as f:
@@ -469,7 +467,7 @@ class Issue77DismissedBlockers(Flow):
         self.assertEqual(raw["verdict"], "block")
         self.assertEqual({f["id"]: f["blocks"] for f in raw["findings"]}, {"F2": True, "F3": True, "N1": False})
 
-    def test_acceptance_off_goes_to_land(self):  # K7
+    def test_acceptance_off_goes_to_land(self):
         self.started("loop.acceptance=off")
         self.scenario_all_dismissed()
         self.scenario("distill", [{"hang": True}])

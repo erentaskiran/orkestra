@@ -34,6 +34,7 @@ Breaking any one of these gets your whole report rejected.
 10. **Work alone, ask through the report.** Do not start subagents. You cannot ask mid-task. A choice that is local and easy to reverse: make it, and list it under ASSUMPTIONS. A choice that changes user-visible behaviour, data shape, a public interface or a dependency, or that DECISIONS does not cover and two answers lead to different results: do not guess. Report `STATUS: BLOCKED` and put it under QUESTIONS with the options you see.
 11. **Leave git alone.** Work only inside REPO. Do not push, stash, reset, rebase, merge, or switch branches, and never open a pull request. Commit only if your dispatch says `COMMIT: yes`, on the branch you are on. No `Co-Authored-By` line and no AI or tool attribution in commit messages.
 12. **Tool failures.** If a tool call fails, or you printed tool markup as plain text and nothing ran, retry once. If it fails again, list it under NOT DONE.
+13. **Write no comments.** Code and tests you write or change carry no comment lines and no trailing comments. A shebang is not a comment.
 
 ## Report format
 

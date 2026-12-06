@@ -7,8 +7,8 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import result  # noqa: E402
-from test_loop_flow import CONTRACT, K1, MET, Flow, green, review  # noqa: E402
+from test_loop import result
+from test_loop_flow import CONTRACT, K1, MET, Flow, green, review
 
 SCHEMAS = sorted(glob.glob(os.path.join(os.path.dirname(HERE), "references", "loop-schemas", "*.json")))
 
@@ -29,7 +29,7 @@ class NoEmptyEnum(unittest.TestCase):
     def test_schemas_found(self):
         self.assertIn("acceptance.json", [os.path.basename(p) for p in SCHEMAS])
 
-    def test_no_schema_has_an_empty_enum(self):  # the CLI: "enum must NOT have fewer than 1 items"
+    def test_no_schema_has_an_empty_enum(self):
         for path in SCHEMAS:
             with self.subTest(schema=os.path.basename(path)):
                 with open(path) as f:
@@ -41,7 +41,7 @@ class NoEmptyEnum(unittest.TestCase):
 
 
 class BareCmdCriterion(Flow):
-    def test_cmd_without_backticks_is_reported(self):  # D10: counts as manual, never silently
+    def test_cmd_without_backticks_is_reported(self):
         bare = dict(K1, id="K3", how="run cat src/x.py and see x")
         self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=CONTRACT["criteria"] + [bare]))}])
         self.started()

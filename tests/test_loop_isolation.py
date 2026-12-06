@@ -8,9 +8,9 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 sys.path.insert(0, HERE)
-from orkloop import isolation  # noqa: E402
-from test_loop import Sim, result  # noqa: E402
-import test_loop_claimflow, test_loop_sandbox  # noqa: E402
+from orkloop import isolation
+from test_loop import Sim, result
+import test_loop_claimflow, test_loop_sandbox
 
 H = "/home/u"
 RO = ["~/.local/bin", "/opt/tools"]
@@ -55,7 +55,7 @@ class StepArgv(unittest.TestCase):
             self.assertIn(("/repo/.git", "/repo/.git"), triples(a, "--ro-bind"), kind)
             self.assertEqual(a[-3:], ["--", "sh", "-c"], kind)
 
-    def test_unshare_net_except_setup(self):  # V-S6 UNIT
+    def test_unshare_net_except_setup(self):
         for kind in ("suite", "hidden", "mutation", "proofs"):
             self.assertIn("--unshare-net", step(kind), kind)
         self.assertNotIn("--unshare-net", step("setup"))
@@ -188,7 +188,7 @@ class GitHardening(Sim):
         self.assertEqual(isolation.git_safe_args(),
                          ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
 
-    def test_hash_stable_and_branch_keys_ignored(self):  # V-S4b: branch.* only -> no park
+    def test_hash_stable_and_branch_keys_ignored(self):
         before = self.h()
         self.assertEqual(before, self.h())
         self.git("config", "branch.loop.remote", "origin")
@@ -226,7 +226,7 @@ class GitHardening(Sim):
     def test_pointer_ok_real_worktree(self):
         self.assertTrue(isolation.worktree_pointer_ok(self.wt, self.common))
 
-    def test_pointer_rewritten(self):  # V-S4b pointer rewrite
+    def test_pointer_rewritten(self):
         other = os.path.join(self.d, "other")
         self.git("init", "-q", other)
         dotgit = os.path.join(self.wt, ".git")
@@ -258,7 +258,7 @@ class GitHardening(Sim):
         self.assertFalse(isolation.worktree_pointer_ok(self.wt, self.common))
 
 
-SHELL_VARS = ("PWD", "SHLVL", "_")  # set by sh itself, not passed in
+SHELL_VARS = ("PWD", "SHLVL", "_")
 
 
 def bwrap_works():
@@ -406,7 +406,6 @@ class RealBwrap(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(hidden, "h")))
 
 
-
 class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
     """The agent token never reaches an argv (ps, the systemd unit's ExecStart, the journal): a loop round, a
     claim-verify round and every `runner --check` probe round open the token file on fd 3 below timeout(1) and
@@ -425,11 +424,11 @@ class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
                 self.assertNotIn(self.SECRET, json.dumps(call), name)
         calls = self.calls("claude")
         self.assertEqual(len(calls), n_claude)
-        for call in calls:  # the positive control: the CLI got the token, and only in its environment
+        for call in calls:
             self.assertEqual(call["env"]["CLAUDE_CODE_OAUTH_TOKEN"], self.SECRET)
             self.assertNotIn(self.SECRET, json.dumps({k: v for k, v in call.items() if k != "env"}))
             self.assertEqual(call["violations"], [])
-        for name in ("timeout", "bwrap"):  # steps (collect, post) run through them too
+        for name in ("timeout", "bwrap"):
             self.assertGreaterEqual(len(self.calls(name)), n_claude, name)
 
     def test_loop_and_claim_verify_rounds(self):

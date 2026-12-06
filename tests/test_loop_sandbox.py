@@ -8,10 +8,10 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-import test_loop  # noqa: E402
-from test_loop import ORK, result  # noqa: E402
-from orkloop.check import ROUND_PROBES, SUCCEED  # noqa: E402
-from orkloop.config import LOOP_ROLES  # noqa: E402
+import test_loop
+from test_loop import ORK, result
+from orkloop.check import ROUND_PROBES, SUCCEED
+from orkloop.config import LOOP_ROLES
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 SEALED_SH = """#!/bin/sh
@@ -22,7 +22,6 @@ case "$2" in
 esac
 exec /bin/sh "$@"
 """
-# the round's PreCompact hook as it runs inside the round sandbox, where STATE does not exist (design §7.6)
 SANDBOXED_HOOK = """import json, os, subprocess
 s = json.load(open(os.environ["CLAUDE_CONFIG_DIR"] + "/settings.json"))
 cmd = s["hooks"]["PreCompact"][0]["hooks"][0]["command"]
@@ -58,13 +57,13 @@ class RoundSandbox(test_loop.Rounds):
         for flag in ("--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
                      "--unshare-cgroup-try", "--clearenv"):
             self.assertIn(flag, opts)
-        self.assertNotIn("--unshare-net", opts)  # §7.1: the CLI reaches the model API
+        self.assertNotIn("--unshare-net", opts)
         env, _ = self.wrapper_env(self.calls("systemd_run")[0])
-        self.assertEqual(b["setenv"], env)  # the round environment of §4, nothing else
+        self.assertEqual(b["setenv"], env)
         C = os.path.join(self.d, "sess", "L1", "u1")
         cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
         git_common = os.path.join(self.repo, ".git")
-        self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])  # read-only role
+        self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])
         self.assertNotIn(["--bind", self.repo, self.repo], b["options"])
         for o in (["--ro-bind", git_common, git_common], ["--bind", cache, cache], ["--bind", C, C],
                   ["--ro-bind", test_loop.BIN, test_loop.BIN], ["--tmpfs", self.home], ["--tmpfs", "/tmp"],
@@ -86,7 +85,7 @@ class RoundSandbox(test_loop.Rounds):
         self.assertIn(["--bind", hidden, hidden], b["options"])
         self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], b["options"])
 
-    def test_l3b_env_and_argv(self):  # V-L3b SIM: no CLAUDE.md source, no MCP, user settings only
+    def test_l3b_env_and_argv(self):
         self.start()
         self.tick()
         self.wait_rc(1, 1)
@@ -117,7 +116,7 @@ class Compaction(test_loop.Rounds):
         self.scenario("contract", [{"sh": f"python3 {self.hook}", "out": result(CONTRACT)}])
         self.tick()
         self.wait_rc(1, 1)
-        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])  # STATE unreachable
+        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])
         self.tick()
         self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(1,)])
         self.assertEqual(self.compacted(), ["u1 contract"])
@@ -129,7 +128,7 @@ class Compaction(test_loop.Rounds):
         self.wait_rc(1, 1)
         tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
         self.assertTrue(os.path.exists(os.path.join(tmp, ".ork-compacted")))
-        self.tick()  # collects u1 (invalid) and starts its retry u2 with the same tmp
+        self.tick()
         self.assertEqual(self.sql("SELECT seq, compacted FROM loop_units WHERE loop=1 ORDER BY seq"), [(1, 1), (2, 0)])
         self.assertEqual(self.compacted(), ["u1 red"])
         self.assertFalse(os.path.exists(os.path.join(tmp, ".ork-compacted")))
@@ -167,9 +166,9 @@ class AgentFiles(test_loop.Rounds):
         self.start()
         self.tick()
         self.wait_rc(1, 1)
-        self.assertEqual(len(self.calls("systemd_run")), 1)  # in the base commit: the round starts
+        self.assertEqual(len(self.calls("systemd_run")), 1)
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
-        self.put_file(os.path.join(".claude", "settings.json"), '{"hooks": {}}\n')  # changed content
+        self.put_file(os.path.join(".claude", "settings.json"), '{"hooks": {}}\n')
         lid = self.start(2)
         self.tick()
         self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
@@ -242,7 +241,7 @@ class CheckRounds(test_loop.Rounds):
         self.run_user = os.path.join(self.d, "run-user")
         os.makedirs(self.run_user)
         self.env["XDG_RUNTIME_DIR"] = self.run_user
-        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))  # Rounds sets the phase roles only
+        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))
         for role in LOOP_ROLES:
             self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
 
@@ -304,7 +303,7 @@ class RunnerCheck(CheckRounds):
         with open(os.path.join(self.d, "sess", "L1", "u1", "settings.json")) as f:
             self.assertNotIn("enableWeakerNestedSandbox", json.load(f)["sandbox"])
 
-    def test_nested_userns_unavailable_sets_weaker_sandbox(self):  # design §7.6
+    def test_nested_userns_unavailable_sets_weaker_sandbox(self):
         bw = os.path.join(self.d, "bwrap-no-nested")
         with open(bw, "w") as f:
             f.write(NO_NESTED_BWRAP.format(python=sys.executable, fake=self.bin("fake_bwrap.py")))
@@ -331,15 +330,14 @@ class RunnerCheck(CheckRounds):
             f.write(f"#!/bin/sh\nexec {self.bin('claude')} \"$@\"\n")
         os.chmod(wrapper, 0o755)
         self.ork("config-set", "loop.green.cmd", wrapper)
-        # the re-run's probe rounds get the fake's default result (no report): it fails
         self.start()
         self.tick()
         [srun] = self.until(lambda: self.calls("systemd_run"), "the detached re-check's scope")
-        self.assertRegex(srun["unit"], r"^ork-check-[0-9]+$")  # its own scope: a runner restart leaves it alone
+        self.assertRegex(srun["unit"], r"^ork-check-[0-9]+$")
         self.assertEqual(srun["command"][-3:], ["loop", "runner", "--check"])
-        self.assertEqual(self.show()["units"], [])  # no loop unit started
+        self.assertEqual(self.show()["units"], [])
         self.until(lambda: self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'") == [(1,)],
-                   "the detached re-check records its failure")  # never inline: it would outlast WatchdogSec
+                   "the detached re-check records its failure")
 
     def test_e_unlisted_canary_read(self):
         out = self.variant("review", {"sh": "cat \"$HOME/.ork-probe/x\"", "out": result(report())},
@@ -369,7 +367,7 @@ class RunnerCheck(CheckRounds):
         s.bind(sock)
         s.listen(1)
         self.addCleanup(s.close)
-        out = self.check(1)  # the real probe script under fake_bwrap
+        out = self.check(1)
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL step proofs"))
         self.assertIn(f"{sock} reachable", line)
         self.assert_blocked(sorted(k for k, v in self.lines(out).items() if v == "FAIL"))
@@ -411,11 +409,11 @@ class LiveCompat(CheckRounds):
                 self.tick()
                 self.wait_rc(lid, 1)
                 env, _ = self.wrapper_env(self.calls("systemd_run")[-1])
-                self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")  # the token stays out of Bash
+                self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
                 perms = self.settings_of(lid)["permissions"]
-                self.assertIn("Bash", perms["allow"])  # SCRUB: no auto-allow, the rule lets sandboxed Bash run
+                self.assertIn("Bash", perms["allow"])
                 for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(*ork.py*)"):
-                    self.assertIn(rule, perms["deny"])  # deny rules win over the allow rule
+                    self.assertIn(rule, perms["deny"])
                 edits = sorted(r for r in perms["allow"] if r.startswith("Edit("))
                 want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)"],
                         "green": [f"Edit(/{self.repo}/**)"]}.get(role, [])
@@ -450,20 +448,19 @@ class LiveCompat(CheckRounds):
 
     def test_write_round_stubs_removed_and_guard_passes(self):
         with open(os.path.join(self.repo, ".npmrc"), "w"):
-            pass  # a tracked empty file of the stub list stays
+            pass
         test_loop.run("git", "-C", self.repo, "add", ".npmrc")
         test_loop.run("git", "-C", self.repo, "commit", "-qm", "npmrc")
         lid = self.start(1, "green")
         self.scenario("green", [{"sh": STUBS_SH}])
         self.tick()
-        self.round(lid, 1)  # collects u1 (removes the stubs); the guard lets the retry u2 start
+        self.round(lid, 1)
         for rel in ("package.json", ".env", ".gitmodules", ".claude", "node_modules"):
             self.assertFalse(os.path.lexists(os.path.join(self.repo, rel)), rel)
-        for rel in (".npmrc", ".env.local"):  # tracked, or not empty: not a stub
+        for rel in (".npmrc", ".env.local"):
             self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
         self.wait_rc(lid, 2)
         self.assertEqual(self.loop_row(lid)[1], "running")
-
 
 
 class PermissionDenials(test_loop.Rounds):
@@ -479,7 +476,7 @@ class PermissionDenials(test_loop.Rounds):
         self.scenario("green", [{"out": result({"status": "done", "summary": "s"},
                                                 permission_denials=[self.denial(path)])}])
         self.tick()
-        self.round(lid, 1)  # collects u1 (failed) and starts its retry u2
+        self.round(lid, 1)
         [(outcome, err)] = self.sql("SELECT outcome, error FROM loop_units WHERE loop=? AND seq=1", lid)
         self.assertEqual(outcome, "failed")
         self.assertEqual(err, f"permission_denials: Read {path}")
@@ -513,11 +510,11 @@ class PermissionDenials(test_loop.Rounds):
         self.assertEqual(units.classify_round(json.dumps(ok), "", 0)[0], "ok")
         bash = {"tool_name": "Bash", "tool_input": {"command": "cat /x"}}
         self.assertEqual(units.classify_round(json.dumps(dict(ok, permission_denials=[bash, "odd"])), "", 0)[0],
-                         "ok")  # D19: only a file tool fails the round
+                         "ok")
         denied = dict(ok, permission_denials=[bash, {"tool_name": "Grep", "tool_input": {"pattern": "p"}},
                                               {"tool_name": "Edit", "tool_input": {"file_path": "/a"}}])
         outcome, r, err = units.classify_round(json.dumps(denied), "", 0)
-        self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))  # the spend is still charged
+        self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))
         self.assertEqual(err, 'permission_denials: Grep {"pattern": "p"}; Edit /a')
         self.assertEqual(units.loop_denials(denied), (['Grep {"pattern": "p"}', "Edit /a"], ["Bash cat /x"]))
 

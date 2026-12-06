@@ -1,8 +1,5 @@
 name: release
 
-# A merge to main whose VERSION has no tag yet publishes that version: tests, release
-# notes from its CHANGELOG.md section, a source archive, the v<VERSION> tag and the
-# GitHub release. Pull requests bump VERSION (version.yml), so every merged PR releases.
 
 on:
   push:
