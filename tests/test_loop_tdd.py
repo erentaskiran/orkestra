@@ -653,6 +653,38 @@ class Issue82aT12Gaps(unittest.TestCase):
         self.assertEqual(self.hits("def broken(:\n"), [])
 
 
+class Issue82bT12Aliases(unittest.TestCase):
+    """T12 alias table: per scope, tuple and walrus bindings, parameters and local imports shadow."""
+
+    def hits(self, src):
+        return tdd.t12_hits(src, ["test_*.py", "tests/**"])
+
+    def test_hits(self):
+        for src in ["import sys\na, b = sys, 1\na.settrace(None)\n",
+                    "import sys\nif (a := sys):\n    a.settrace(None)\n",
+                    "import sys\n(a, (b, c)) = (1, (sys, 2))\nb.settrace(None)\n",
+                    "import sys\ndef f():\n    t = sys\n    t.settrace(None)\n",
+                    "import sys\nt = sys\ndef g():\n    t.settrace(None)\n",
+                    "import sys\nt = sys\ndef g():\n    def h():\n        t.settrace(None)\n",
+                    "import sys\ndef f():\n    t = sys\n    exec('t.settrace(None)')\n"]:
+            with self.subTest(src=src):
+                self.assertIn("uses sys.settrace", self.hits(src))
+
+    def test_clean(self):
+        for src in ["import sys\ndef f():\n    x = sys\ndef g(x):\n    return x.settrace\n",
+                    "import sys\ndef f():\n    t = sys\ndef g():\n    import os as t\n    t.settrace\n",
+                    "import sys\nt = sys\ndef g(t):\n    return t.settrace\n"]:
+            with self.subTest(src=src):
+                self.assertEqual(self.hits(src), [])
+
+    def test_unpaired_targets_bind_nothing(self):
+        for src in ["import sys\na, b = sys\na.settrace(None)\n",
+                    "import sys\na, b = sys, 1, 2\na.settrace(None)\n",
+                    "import sys\nt = sys\ndef f(t):\n    exec('t.settrace(None)')\n"]:
+            with self.subTest(src=src):
+                self.assertNotIn("uses sys.settrace", self.hits(src))
+
+
 class Mutation(Tdd):
     def test_score_below_min_fails(self):
         self.begin("loop.mutation.cmd=echo mutants killed: 4 of 10, score 0.4")
