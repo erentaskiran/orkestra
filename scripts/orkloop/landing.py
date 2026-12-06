@@ -43,9 +43,11 @@ def land_due(c, loop):
     return "land", None
 
 
-def _output(u, k):
+def _failure(u, k, what, rc, cmd):
+    """what (exit rc): the failing test ids, the command and flow.failure_excerpt of step command k's output."""
     d = os.path.join(u["dir"], f"c{k}")
-    return core.tail((units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or ""))
+    out = (units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or "")
+    return flow.failure_text(what, rc, cmd, out)
 
 
 def loop_trial(ctx, job, head, base):
@@ -82,13 +84,11 @@ def loop_trial(ctx, job, head, base):
         if cmd:
             rc = steps.step_command(ctx, 1, "setup", path, cmd)
             if rc != 0:
-                return (False, f"SETUP failed in the trial worktree (exit {rc}):\n$ {cmd}\n{_output(u, 1)}", "env",
-                        "setup")
+                return (False, _failure(u, 1, "SETUP failed in the trial worktree", rc, cmd), "env", "setup")
         if job["suite"]:
             rc = steps.step_command(ctx, 2, "suite", path, job["suite"])
             if rc != 0:
-                return (False, f"suite fails on the newest base (exit {rc}):\n$ {job['suite']}\n{_output(u, 2)}",
-                        "sync", "suite")
+                return (False, _failure(u, 2, "suite fails on the newest base", rc, job["suite"]), "sync", "suite")
         return True, base, None, None
     finally:
         with core.locked(repo):
