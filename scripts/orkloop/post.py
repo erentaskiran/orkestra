@@ -345,7 +345,7 @@ def step_post(c, ctx):
             detail, after = OUTBOX_KINDS[r["kind"]](c, r)
         except Exception as e:
             _finish(c, u, [r], err=f"{type(e).__name__}: {e}")
-            done.append(f"{r['kind']} {r['id']} failed")
+            done.append(f"{r['kind']} {r['id']} failed: {core.tail(str(e), 3)}")
             continue
         _finish(c, u, [r], after=after)
         done.append(detail)

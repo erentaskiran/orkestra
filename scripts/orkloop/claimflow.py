@@ -124,6 +124,11 @@ def record_claims(c, lid, u, out):
         elif claim["kind"] == "task" and claim["target"] == "orkestra" and not c.execute(
                 "SELECT 1 FROM jobs WHERE id=?", (self_job,)).fetchone():
             state, why = "refused", f"target orkestra and loop.self_job {self_job} names no job"
+        elif claim["kind"] == "issue":
+            repo = os.path.expanduser(cfg["loop.self_repo"]) if claim["target"] == "orkestra" else \
+                core.get_job(c, loop["job"])["repo"]
+            if not (ORK["origin_parts"](repo) if repo else None):
+                state, why = "refused", "origin names no forge"
         cid = c.execute("INSERT INTO claims(loop, kind, target, title, body, evidence, state, verdict, ts)"
                         " VALUES(?,?,?,?,?,?,?,?,?)",
                         (lid, claim["kind"], claim["target"], claim["title"], claim["body"], claim["evidence"],
