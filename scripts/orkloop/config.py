@@ -40,6 +40,7 @@ def _loop_keys():
         "loop.escalate_after": ("2", "PJTS", False, "blocked rounds before green uses escalate_model"),
         "loop.escalate_model": ("opus", "PJTS", False, "green model once escalate_after is reached"),
         "loop.max_rounds": ("3", "PJTS", False, "blocked rounds before judge or park"),
+        "loop.max_syncs": ("2", "PJTS", False, "base syncs after a land conflict before the loop parks"),
         "loop.max_total_rounds": ("12", "PJTS", False, "agent rounds before the loop parks"),
         "loop.round_timeout_min": ("45", "PJTS", False, "minutes per agent round"),
         "loop.step_timeout_min": ("30", "PJTS", False, "minutes per step"),

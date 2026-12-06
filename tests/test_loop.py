@@ -521,8 +521,8 @@ def load_ork():
     return m
 
 
-PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "distill",
-          "done"]
+PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "sync",
+          "distill", "done"]
 DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
          ("contract", "question"), ("red", "red-done"), ("green", "green-done"), ("green", "green-disputes"),
          ("green", "green-blocked"), ("green", "question"), ("verify", "verify-pass"), ("verify", "verify-fail"),
@@ -530,7 +530,7 @@ DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contrac
          ("acceptance", "acceptance-not-met"), ("acceptance", "acceptance-cannot-tell"), ("judge", "judged"),
          ("land", "merged"), ("land", "merge-pending"), ("land", "land-conflict"), ("land", "land-suite-red"),
          ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
-         ("distill", "distilled")}
+         ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled")}
 ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
             "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
             "failed-twice"}
@@ -638,8 +638,16 @@ class PhaseTable(unittest.TestCase):
             ("land", "merged", {"state": "waiting:merge"}, {}, "distill", "running", 0, 0, None),
             ("land", "merge-pending", {}, {}, "land", "waiting:merge", 0, 0, None),
             ("land", "merge-pending", {"state": "waiting:merge"}, {}, "land", "waiting:merge", 0, 0, None),
-            ("land", "land-conflict", {}, {}, "land", "parked", 0, 0, "conflict"),
-            ("land", "land-suite-red", {}, {}, "land", "parked", 0, 0, "red-suite"),
+            ("land", "land-conflict", {}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-conflict", {"syncs": 1}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-conflict", {"syncs": 2}, {}, "land", "parked", 0, 0, "conflict"),
+            ("land", "land-conflict", {}, {"loop.max_syncs": "0"}, "land", "parked", 0, 0, "conflict"),
+            ("land", "land-conflict", {"syncs": 3}, {"loop.max_syncs": "4"}, "sync", "running", 0, 0, None),
+            ("land", "land-suite-red", {}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-suite-red", {"syncs": 2}, {}, "land", "parked", 0, 0, "red-suite"),
+            ("land", "land-suite-red", {}, {"loop.max_syncs": "0"}, "land", "parked", 0, 0, "red-suite"),
+            ("sync", "synced", {}, {}, "verify", "running", 0, 0, None),
+            ("sync", "sync-conflict", {}, {}, "sync", "parked", 0, 0, "conflict"),
             ("land", "land-ci-failed", {}, {}, "land", "parked", 0, 0, "failed-ci"),
             ("land", "merge-wait-max", {}, {}, "land", "parked", 0, 0, "merge-wait-max"),
             ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
@@ -689,7 +697,8 @@ TABLE = [
                                                                                        else "high"), "PJTS", False)
      for r in ROLES for f in ("model", "effort")] + [(f"loop.{r}.cmd", "claude", "PJ", False) for r in ROLES] + [
     ("loop.escalate_after", "2", "PJTS", False), ("loop.escalate_model", "opus", "PJTS", False),
-    ("loop.max_rounds", "3", "PJTS", False), ("loop.max_total_rounds", "12", "PJTS", False),
+    ("loop.max_rounds", "3", "PJTS", False), ("loop.max_syncs", "2", "PJTS", False),
+    ("loop.max_total_rounds", "12", "PJTS", False),
     ("loop.round_timeout_min", "45", "PJTS", False), ("loop.step_timeout_min", "30", "PJTS", False),
     ("loop.provider_wait_max_h", "6", "PJT", False), ("loop.merge_wait_max_h", "24", "PJT", False),
     ("loop.timeout_bin", "/usr/bin/timeout", "P", False), ("loop.tdd", "auto", "PJTS", False),
