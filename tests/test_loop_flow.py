@@ -332,6 +332,28 @@ class Review(Flow):
         self.assertIn("F1", n["text"])
 
 
+class Issue78JudgeAtMaxAfterVerifyFail(Flow):
+    def test_verify_fail_at_max_shows_judge_every_open_blocker(self):
+        self.started("loop.max_rounds=2")
+        self.scenario("green", [green(1), dict(green(2), write={"src/x.py": "x = 2\n", "pyproject.toml": "p\n"})])
+        self.scenario("review", [review("block", finding("F1"), finding("F2"))])
+        self.scenario("judge", [{"out": result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "upheld", "reason": "real"},
+            {"finding_id": "F2", "ruling": "upheld", "reason": "real"}]})}])
+        self.drive()
+        roles = self.roles()
+        i = roles.index("judge")
+        self.assertEqual(roles[i - 1:i + 1], ["verify", "judge"])
+        self.assertEqual(roles.count("review"), 1)
+        self.assertEqual(roles.count("green"), 2)
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(2,)])
+        self.assertTrue(any("pyproject.toml" in r for r in self.rounds()), self.rounds())
+        [jp] = self.prompts("judge")
+        self.assertIn('FINDING: - {"id": "F1"', jp)
+        self.assertIn('FINDING: - {"id": "F2"', jp)
+        self.assertEqual(jp.count("DISPUTE: none: blocked rounds reached loop.max_rounds"), 2)
+
+
 class Acceptance(Flow):
     def test_not_met_then_cannot_tell(self):
         self.started()

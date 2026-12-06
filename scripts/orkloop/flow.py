@@ -446,7 +446,8 @@ def prompt_inputs(c, loop):
     the last verify report's visible results, its hidden results per test (review) and the count failed per
     criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
-    when the last round was a review (the judge-due path of design §3), every open blocker."""
+    when that round named no dispute of an open blocker (e.g. after a verify failure at loop.max_rounds, or
+    a review block at max), every open blocker."""
     lid = loop["id"]
     rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
                      (lid,)).fetchall()
