@@ -119,10 +119,12 @@ files.
    (`sed -i`, `cat >`, `touch`, `open(..., "w")`). Bash may see parts of the worktree as a Read-only file system
    while Edit and Write can change them. A Bash EROFS on a path inside the worktree
    is not a reason to report `blocked`: make the change with Edit or Write.
-8. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
+8. When a RESOLVE section is present, resolving those conflicts comes first and is the round's whole job,
+   unless FINDINGS TO ADDRESS also lists findings.
+9. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
    blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
    each question in `questions[]` (the loop parks).
-9. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
+10. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review
 

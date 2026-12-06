@@ -383,6 +383,27 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             "hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": hook}]}]}}
 
 
+def resolve_text(c, loop):
+    """The RESOLVE section of a green prompt: the files a sync step left in conflict, while the loop's last step is
+    that sync step and no green round has completed since; "" otherwise."""
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
+    if last is None or last["role"] != "sync" or last["outcome"] != "ok":
+        return ""
+    out = loop_json(loop_read(last["dir"], "out.json") or "") or {}
+    files = out.get("files") or []
+    if out.get("event") != "sync-conflict" or not files:
+        return ""
+    if c.execute("SELECT 1 FROM loop_units WHERE loop=? AND role='green' AND outcome='ok' AND seq>?",
+                 (loop["id"], last["seq"])).fetchone():
+        return ""
+    base = core.get_attempt(c, loop["attempt"])["base_sha"]
+    return (f"ork merged the newest base {base} into this worktree and git left conflict markers (<<<<<<<, =======, "
+            f">>>>>>>) in these files:\n{chr(10).join('- ' + f for f in files)}\n"
+            "Resolve every hunk so the base's change and this task's change both survive, remove every marker, and "
+            "keep the task's ACCEPT passing. Do not run git; ork commits the merge.")
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far; a retry of an invalid result appends its validation
     errors (L4)."""
@@ -395,6 +416,8 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
         inputs["brief"] += ("\n\nTDD IS OFF in this loop (no red round): green rule 2 does not cover the test "
                             "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
                             "verify accepts them. Every other protected file stays off limits.")
+    if role == "green":
+        inputs["resolve"] = resolve_text(c, loop)
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "

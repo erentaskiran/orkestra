@@ -27,7 +27,7 @@ PHASE_EDGES = {
     ("land", "land-conflict"): (("below-max-syncs", "sync"), (None, "park:conflict")),
     ("land", "land-suite-red"): (("below-max-syncs", "sync"), (None, "park:red-suite")),
     ("sync", "synced"): ((None, "verify"),),
-    ("sync", "sync-conflict"): ((None, "park:conflict"),),
+    ("sync", "sync-conflict"): ((None, "green"),),
     ("land", "land-ci-failed"): ((None, "park:failed-ci"),),
     ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
     ("land", "land-refused"): ((None, "park:refused-5-times"),),

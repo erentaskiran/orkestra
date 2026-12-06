@@ -272,7 +272,8 @@ def step_commit(c, ctx):
             if hits:
                 step_git(wt, "reset", "-q")
                 return {"event": "secret-in-diff", "detail": "; ".join(hits)}
-            if not diff.strip():
+            merging = step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+            if not diff.strip() and not merging:
                 sha = None
             else:
                 with open(mark, "w") as f:

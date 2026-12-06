@@ -118,6 +118,47 @@ def visible_problems(visible, base, new=()):
     return out
 
 
+def has_conflict_marker(data):
+    """True when a text file's bytes hold a line that starts with `<<<<<<< ` or `>>>>>>> ` or is `=======`;
+    a binary file (a NUL byte) has none."""
+    if b"\0" in data:
+        return False
+    return any(ln.startswith((b"<<<<<<< ", b">>>>>>> ")) or ln.rstrip(b"\r") == b"=======" for ln in data.split(b"\n"))
+
+
+def conflict_marker_files(wt, names):
+    """The sorted names among the worktree files names that exist, are regular files and hold a conflict marker."""
+    out = []
+    for name in sorted(set(names)):
+        p = os.path.join(wt, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if has_conflict_marker(data):
+            out.append(name)
+    return out
+
+
+def diff_names(wt, a, b):
+    """Every path `git diff --name-status -M a..b` names, both sides of a rename."""
+    status = steps.step_git(wt, "diff", "--name-status", "-M", f"{a}..{b}")
+    return {p for line in status.splitlines() for p in line.split("\t")[1:]}
+
+
+def base_only_files(wt, since, base, head):
+    """The files a merged base brought in that head left as the base has them: changed in
+    merge-base(since, base)..base and the same at base and head. Empty when base is an ancestor of since (no
+    base merged after since)."""
+    fork = steps.step_git(wt, "merge-base", since, base, check=False).strip()
+    if not fork or fork == base:
+        return set()
+    return diff_names(wt, fork, base) - diff_names(wt, base, head)
+
+
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
@@ -140,8 +181,8 @@ def step_verify(c, ctx):
     if foreign:
         problems.append("commit(s) in base..HEAD not made by ork (L8): " + ", ".join(foreign))
     since = loop["red_head"] or at["base_sha"]
-    status = steps.step_git(wt, "diff", "--name-status", "-M", f"{since}..{head}")
-    changed = sorted({p for line in status.splitlines() for p in line.split("\t")[1:]})
+    drop = base_only_files(wt, since, at["base_sha"], head)
+    changed = sorted(diff_names(wt, since, head) - drop)
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
                      (loop["job"], loop["n"])).fetchone()
     text = task["brief_text"]
@@ -157,7 +198,11 @@ def step_verify(c, ctx):
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
         problems += ORK["scope_problems"](changed, text)
-    problems += tdd.t12_problems(c, ctx, since, head)
+    problems += [p for p in tdd.t12_problems(c, ctx, since, head)
+                 if not any(p.startswith(f"{tdd.TAMPERED_T12}{d}: ") for d in drop)]
+    marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
+    if marked:
+        problems.append("conflict markers left in: " + ", ".join(marked))
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = tdd.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
