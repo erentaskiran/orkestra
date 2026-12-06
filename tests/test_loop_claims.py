@@ -79,6 +79,17 @@ class ClaimMachine(unittest.TestCase):
         with self.assertRaises(ValueError):
             claims.claim_next("approved", "filed", task)
 
+    def test_duplicate_found_sends_an_approved_issue_claim_back_to_pending(self):
+        self.assertEqual(claims.claim_next("approved", "duplicate-found", {"kind": "issue"}), "confirmed-pending")
+        with self.assertRaises(ValueError):
+            claims.claim_next("approved", "duplicate-found", {"kind": "task"})
+        for state in claims.STATES:
+            if state != "approved":
+                with self.assertRaises(ValueError) as cm:
+                    claims.claim_next(state, "duplicate-found", {"kind": "issue"})
+                self.assertIn(repr(state), str(cm.exception))
+                self.assertIn("'duplicate-found'", str(cm.exception))
+
     def test_issue_cannot_be_approved_unverified(self):
         with self.assertRaises(ValueError):
             claims.claim_next("proposed", "approve", {"kind": "issue", "brief_ok": True})

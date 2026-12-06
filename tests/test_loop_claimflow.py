@@ -280,7 +280,7 @@ class Approval(Claims):
         self.assertEqual(self.ghs()["issues"]["12"]["comments"], [self.shown(out)])
         self.assertEqual(self.claims()[0][3:6], ("duplicate", "duplicate", "https://github.com/o/r/issues/12"))
 
-    def test_approved_new_issue_stays_new_though_a_duplicate_opens(self):
+    def test_approved_new_issue_goes_back_for_reapproval_when_a_duplicate_opens(self):
         self.pending("confirmed")
         out = self.ork("claim", "approve", "1")
         self.assertIn("(a new issue)", out)
@@ -289,11 +289,16 @@ class Approval(Claims):
                         "comments": []}
         self.gh(n=13, issues=issues)
         self.drive()
-        [create] = self.created()
-        opt = lambda k: create[create.index(k) + 1]
-        self.assertEqual(f"{opt('--title')}\n\n{opt('--body')}", self.shown(out))
-        self.assertEqual(self.ghs()["issues"]["13"]["comments"], [])
-        self.assertEqual(self.claims()[0][3:6], ("filed", "confirmed", "https://github.com/o/r/issues/14"))
+        self.assertEqual(self.created(), [])
+        self.assertEqual([self.ghs()["issues"][n]["comments"] for n in ("12", "13")], [[], []])
+        url = "https://github.com/o/r/issues/13"
+        self.assertEqual(self.claims()[0][3:6], ("confirmed-pending", "duplicate", url))
+        out = self.ork("claim", "approve", "1")
+        self.assertIn("(a comment on #13)", out)
+        self.drive()
+        self.assertEqual(self.ghs()["issues"]["13"]["comments"], [self.shown(out)])
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.claims()[0][3:6], ("duplicate", "duplicate", url))
 
     def test_duplicate_ref_naming_no_issue_of_the_target_is_refused(self):
         self.pending("duplicate", "o/x#12")
@@ -302,6 +307,102 @@ class Approval(Claims):
         self.assertEqual(self.states(), ["confirmed-pending"])
         self.assertEqual(self.created(), [])
         self.assertEqual(self.ghs()["issues"]["12"]["comments"], [])
+
+
+class Issue95FreshSearchBeforePost(Claims):
+    """#95: an approved new-issue claim is posted only after a fresh duplicate search; a hit posts nothing and sends
+    the claim back to confirmed-pending for re-approval (D6)."""
+    pending = Approval.pending
+    shown = staticmethod(Approval.shown)
+    URL = "https://github.com/o/r/issues/13"
+
+    def open_duplicate(self):
+        issues = self.ghs()["issues"]
+        issues["13"] = {"title": "parser: DROPS the last line", "body": "", "labels": [], "state": "OPEN",
+                        "comments": []}
+        self.gh(n=13, issues=issues)
+
+    def notifies(self):
+        return len(self.sql("SELECT id FROM outbox WHERE kind='notify' AND loop=1"))
+
+    def no_comments(self):
+        self.assertEqual([i["comments"] for i in self.ghs()["issues"].values()], [[]] * len(self.ghs()["issues"]))
+
+    def hit(self):
+        """pending, approved, a duplicate opened, one drive: returns what approve showed."""
+        self.pending("confirmed")
+        out = self.ork("claim", "approve", "1")
+        self.open_duplicate()
+        self.drive()
+        return out
+
+    def test_search_runs_after_approve_and_before_create(self):
+        self.pending("confirmed")
+        self.ork("claim", "approve", "1")
+        before = len(self.ghs().get("issue_log", []))
+        self.drive()
+        log = self.ghs()["issue_log"][before:]
+        kinds = [a[:2] for a in log]
+        self.assertIn(["issue", "list"], kinds)
+        self.assertLess(kinds.index(["issue", "list"]), kinds.index(["issue", "create"]))
+        search = log[kinds.index(["issue", "list"])]
+        self.assertEqual(search[search.index("--search") + 1], TITLE)
+
+    def test_hit_posts_nothing_and_goes_back_to_confirmed_pending(self):
+        self.pending("confirmed")
+        self.ork("claim", "approve", "1")
+        self.open_duplicate()
+        notes = self.notifies()
+        self.drive()
+        self.assertEqual(self.created(), [])
+        self.no_comments()
+        self.assertEqual(self.claims()[0][3:6], ("confirmed-pending", "duplicate", self.URL))
+        self.assertTrue([e for e in self.events("claim-duplicate") if self.URL in e and "claim 1" in e])
+        rows = [r[0] for r in self.sql("SELECT text FROM dossier WHERE section='Claims'")]
+        self.assertTrue([r for r in rows if "claim 1" in r and self.URL in r], rows)
+        outs = [read_file(os.path.join(r[0], "out.json")) for r in self.sql("SELECT dir FROM loop_units")]
+        self.assertTrue([o for o in outs if "found before posting; back to confirmed-pending" in o and self.URL in o])
+        self.assertEqual(self.notifies(), notes + 1)
+        text = json.loads(self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id DESC")[0][0])["text"]
+        self.assertIn("ork claim approve 1", text)
+
+    def test_stale_approval_cannot_be_replayed(self):
+        self.hit()
+        path = os.path.join(self.d, "state", "claims", "c1", "approved.json")
+        self.assertFalse(os.path.exists(path) and "create" in read_file(path))
+        self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts) VALUES('forge', 1, ?,"
+                 " 'pending', 0, '2000-01-01T00:00:00Z', 'x')", json.dumps({"loop": 1, "claim": 1, "op": "post"}))
+        self.drive()
+        self.assertEqual(self.created(), [])
+        self.no_comments()
+        self.assertEqual(self.states(), ["confirmed-pending"])
+
+    def test_reapproval_comments_on_the_duplicate_byte_for_byte(self):
+        self.hit()
+        out = self.ork("claim", "approve", "1")
+        self.assertIn("(a comment on #13)", out)
+        self.drive()
+        self.assertEqual(self.ghs()["issues"]["13"]["comments"], [self.shown(out)])
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.claims()[0][3:6], ("duplicate", "duplicate", self.URL))
+
+    def test_no_hit_posts_the_approved_text_exactly(self):
+        self.pending("confirmed")
+        out = self.ork("claim", "approve", "1")
+        self.drive()
+        [create] = self.created()
+        opt = lambda k: create[create.index(k) + 1]
+        self.assertEqual(f"{opt('--title')}\n\n{opt('--body')}", self.shown(out))
+        self.assertEqual(self.claims()[0][3:6], ("filed", "confirmed", "https://github.com/o/r/issues/13"))
+
+    def test_failed_search_posts_nothing_and_keeps_the_claim_approved(self):
+        self.pending("confirmed")
+        self.ork("claim", "approve", "1")
+        self.gh(refuse_fetch="gh: HTTP 502 fake search refused")
+        self.tick()
+        self.assertEqual(self.created(), [])
+        self.no_comments()
+        self.assertEqual(self.states(), ["approved"])
 
 
 class Proposals(Claims):

@@ -7,7 +7,7 @@ import re
 STATES = ("proposed", "verifying", "confirmed", "held", "confirmed-pending", "rejected", "duplicate",
           "filed", "over-budget", "refused", "approved")
 EVENTS = ("verified-confirmed", "verified-rejected", "verified-duplicate", "loop-ended", "approve",
-          "refuse", "filed", "over-budget", "refused-self")
+          "refuse", "filed", "over-budget", "refused-self", "duplicate-found")
 LABEL = "ork-found"
 
 EDGES = {
@@ -27,6 +27,7 @@ EDGES = {
     ("confirmed", "filed"): ("filed", "duplicate"),
     ("duplicate", "filed"): ("duplicate", "filed"),
     ("approved", "filed"): ("filed", "duplicate"),
+    ("approved", "duplicate-found"): ("confirmed-pending",),
 }
 
 
@@ -55,7 +56,8 @@ def claim_next(state, event, ctx):
     if state not in STATES or event not in EVENTS or (state, event) not in EDGES:
         raise ValueError(f"claim: no edge from {state!r} on {event!r}")
     kind = ctx.get("kind", "issue")
-    if event in ("verified-confirmed", "verified-rejected", "verified-duplicate", "filed") and kind != "issue":
+    if event in ("verified-confirmed", "verified-rejected", "verified-duplicate", "filed",
+                 "duplicate-found") and kind != "issue":
         raise ValueError(f"claim: no edge from {state!r} on {event!r} for a {kind} claim")
     if event == "verified-rejected":
         return "rejected"
