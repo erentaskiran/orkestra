@@ -130,21 +130,65 @@ def cmd_loop_pause(a):
     print(f"L{loop['id']} paused")
 
 
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min")
+
+
+def resume_sets(pairs):
+    """The --set pairs of `ork loop resume`, all checked before any is used: unknown key or a value that is
+    not a number above 0 -> Usage, a known key that is not a time limit -> Refused."""
+    sets = loop_sets(pairs, "S")
+    for key, value in sets.items():
+        if key not in RESUME_SET_KEYS:
+            raise Refused(f"{key} cannot be set by resume; only {' and '.join(RESUME_SET_KEYS)}")
+        try:
+            number = float(value)
+        except ValueError:
+            number = 0.0
+        if not 0 < number < float("inf"):
+            raise Usage(f"{key} needs a number above 0, got {value!r}")
+    return sets
+
+
+def apply_sets(config, sets):
+    """Write the checked time limits into a loop's frozen config at level resume; returns 'key old -> new'."""
+    changed = []
+    for key, value in sets.items():
+        changed.append(f"{key} {config[key]['value']} -> {value}")
+        config[key] = {"value": value, "level": "resume"}
+    return changed
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
     for one more round)."""
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
+    sets = resume_sets(a.set)
     with core.locked():
         c = core.db()
         loop = get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
+        if sets and loop["state"] in LIVE_STATES:
+            if a.phase or a.add_rounds is not None:
+                raise Refused(f"{ref} is {loop['state']}; --set alone changes its time limits, not --phase or"
+                              " --add-rounds")
+            config = json.loads(loop["config"])
+            changed = apply_sets(config, sets)
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+            core.event(c, loop["job"], ref, "loop-config", "; ".join(changed))
+            c.commit()
+            for key, value in sets.items():
+                print(f"{ref} {key} = {value}")
+            return
         if loop["state"] not in ("paused", "parked"):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
         config, raised = json.loads(loop["config"]), []
+        raised += apply_sets(config, sets)
+        if sets:
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
         if loop["state"] == "parked" or a.add_rounds is not None:
             for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
                 old = int(config[key]["value"])
@@ -162,6 +206,8 @@ def cmd_loop_resume(a):
                                                 else "resume", cfg))
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
         c.commit()
+    for key, value in sets.items():
+        print(f"{ref} {key} = {value}")
     print(f"{ref} resumed")
 
 

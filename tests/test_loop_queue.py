@@ -293,6 +293,132 @@ class Lifecycle(Queue):
         self.ork("loop", "resume", "L1", code=3)
 
 
+class Issue117Timeouts(Queue):
+    """Issue #117: the default time limits are 120 and 60 minutes, and `ork loop resume --set` raises them."""
+
+    def raw_config(self):
+        return self.sql("SELECT config FROM loops WHERE id=1")
+
+    def units(self):
+        return self.sql("SELECT * FROM loop_units ORDER BY id")
+
+    def snapshot(self):
+        return (self.raw_config(), self.sql("SELECT * FROM loops WHERE id=1"), self.units())
+
+    def test_defaults(self):
+        self.start(1, "green")
+        cfg = json.loads(self.ork("loop", "config", "j", "1", "--json"))
+        self.assertEqual(cfg["loop.round_timeout_min"]["value"], "120")
+        self.assertEqual(cfg["loop.round_timeout_min"]["level"], "default")
+        self.assertEqual(cfg["loop.step_timeout_min"]["value"], "60")
+        self.assertEqual(cfg["loop.step_timeout_min"]["level"], "default")
+
+    def test_parked_loop_resumes_with_a_new_limit(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', park_reason='max-rounds', blocked_rounds=3, total_rounds=3 "
+                 "WHERE id=1")
+        out = self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=90")
+        self.assertIn("L1 loop.step_timeout_min = 90", out)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.show()["config"]["loop.step_timeout_min"], {"value": "90", "level": "resume"})
+        [(ref, detail)] = self.events("resumed")
+        self.assertIn("loop.step_timeout_min 60 -> 90", detail)
+
+    def test_paused_loop_resumes_with_a_new_limit(self):
+        self.start(1, "green")
+        self.ork("loop", "pause", "L1")
+        self.assertEqual(self.loop_row()[1], "paused")
+        self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=150")
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.show()["config"]["loop.round_timeout_min"], {"value": "150", "level": "resume"})
+
+    def test_running_loop_changes_only_its_limit(self):
+        self.start(1, "green")
+        before = self.sql("SELECT phase, state, park_reason, blocked_rounds, total_rounds FROM loops")
+        units = self.units()
+        out = self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=200")
+        self.assertIn("L1 loop.round_timeout_min = 200", out)
+        self.assertEqual(self.sql("SELECT phase, state, park_reason, blocked_rounds, total_rounds "
+                                  "FROM loops"), before)
+        self.assertEqual(self.units(), units)
+        self.assertEqual(self.show()["config"]["loop.round_timeout_min"], {"value": "200", "level": "resume"})
+        [(ref, detail)] = self.events("loop-config")
+        self.assertIn("loop.round_timeout_min 120 -> 200", detail)
+        self.assertEqual(self.events("resumed"), [])
+
+    def test_waiting_loop_changes_only_its_limit(self):
+        self.start(1, "green")
+        self.sql("UPDATE loops SET state='waiting:merge' WHERE id=1")
+        before = self.sql("SELECT phase, state, park_reason, blocked_rounds, total_rounds FROM loops")
+        self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=75")
+        self.assertEqual(self.sql("SELECT phase, state, park_reason, blocked_rounds, total_rounds FROM loops"),
+                         before)
+        self.assertEqual(self.loop_row()[:2], ("green", "waiting:merge"))
+        self.assertEqual(self.show()["config"]["loop.step_timeout_min"], {"value": "75", "level": "resume"})
+
+    def test_next_round_uses_the_new_limit(self):
+        self.start(1, "contract")
+        self.scenario("contract", [{"hang": True}])
+        self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=200")
+        self.tick()
+        self.active("ork-L1-u1")
+        [s] = self.calls("systemd_run")
+        self.assertEqual(s["argv"][5], f"RuntimeMaxSec={200 * 60 + 60}")
+        _, rest = self.wrapper_env(s)
+        self.assertEqual(rest[7], str(200 * 60))
+
+    def test_two_sets_in_one_call(self):
+        self.start(1, "green")
+        out = self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=200", "--set",
+                       "loop.step_timeout_min=90")
+        self.assertIn("L1 loop.round_timeout_min = 200", out)
+        self.assertIn("L1 loop.step_timeout_min = 90", out)
+        cfg = self.show()["config"]
+        self.assertEqual((cfg["loop.round_timeout_min"], cfg["loop.step_timeout_min"]),
+                         ({"value": "200", "level": "resume"}, {"value": "90", "level": "resume"}))
+
+    def test_bad_pairs_write_nothing(self):
+        self.start(1, "green")
+        before = self.snapshot()
+        for args, code in ((["loop.max_rounds=9"], 3), (["nope=1"], 2), (["loop.step_timeout_min=0"], 2),
+                           (["loop.step_timeout_min=-5"], 2), (["loop.step_timeout_min=abc"], 2),
+                           (["loop.step_timeout_min="], 2), (["loop.step_timeout_min=nan"], 2),
+                           (["loop.step_timeout_min"], 2),
+                           (["loop.round_timeout_min=200", "loop.step_timeout_min=0"], 2),
+                           (["loop.round_timeout_min=200", "loop.max_rounds=9"], 3)):
+            argv = []
+            for pair in args:
+                argv += ["--set", pair]
+            self.ork("loop", "resume", "L1", *argv, code=code)
+            self.assertEqual(self.snapshot(), before, args)
+        self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=90", "--set",
+                 "loop.step_timeout_min=0", code=2)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_running_loop_needs_set_alone(self):
+        self.start(1, "green")
+        before = self.snapshot()
+        self.ork("loop", "resume", "L1", code=3)
+        self.ork("loop", "resume", "L1", "--add-rounds", "2", code=3)
+        self.ork("loop", "resume", "L1", "--phase", "contract", "--set", "loop.step_timeout_min=90", code=3)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_queued_done_and_cancelled_loops_are_refused(self):
+        self.enqueue(1)
+        self.assertEqual(self.loop_row()[1], "queued")
+        for state in ("queued", "done", "cancelled"):
+            self.sql("UPDATE loops SET state=? WHERE id=1", state)
+            before = self.raw_config()
+            self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=90", code=3)
+            self.assertEqual(self.raw_config(), before, state)
+
+    def test_help_names_the_keys(self):
+        out = self.ork("loop", "resume", "--help")
+        self.assertIn("--set K=V", out)
+        self.assertIn("loop.round_timeout_min", out)
+        self.assertIn("loop.step_timeout_min", out)
+
+
 class Issue91GateClosedWithoutCheck(Queue):
     """Issue #91 (design §7.5): with no runner check recorded the tick starts no unit and says why."""
 

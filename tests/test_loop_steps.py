@@ -80,7 +80,7 @@ class StartStep(Steps):
         calls = {c["unit"]: c for c in self.calls("systemd_run")}
         self.assertEqual(sorted(calls), ["ork-L1-u1", "ork-L1-u1-c1"])
         sup, cmd = calls["ork-L1-u1"], calls["ork-L1-u1-c1"]
-        self.assertEqual((sup["slice"], sup["properties"]), ("orksteps.slice", {"RuntimeMaxSec": str(30 * 60 + 60)}))
+        self.assertEqual((sup["slice"], sup["properties"]), ("orksteps.slice", {"RuntimeMaxSec": str(60 * 60 + 60)}))
         env, rest = self.wrapper_env(sup)
         self.assertFalse([k for k in env if k.startswith(("CLAUDE_", "ORK_ROUND"))], env)
         tmp = os.path.join(self.state_dir, "tmp", "L1")
@@ -92,7 +92,7 @@ class StartStep(Steps):
         self.assertEqual(rest[6], self.bin("fake_timeout.py"))
         self.assertEqual(rest[-6:], ["loop", "step", "L1", "start", "--unit", "1"])
         self.assertEqual((cmd["slice"], cmd["properties"]["BindsTo"], cmd["properties"]["RuntimeMaxSec"]),
-                         ("ork.slice", "ork-L1-u1.scope", str(30 * 60 + 60)))
+                         ("ork.slice", "ork-L1-u1.scope", str(60 * 60 + 60)))
         cenv, crest = self.wrapper_env(cmd)
         self.assertIn("ulimit -c 0", crest[2])
         self.assertEqual(crest[6], self.bin("fake_timeout.py"))
