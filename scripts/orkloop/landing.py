@@ -49,9 +49,11 @@ def _output(u, k):
 
 
 def loop_trial(ctx, job, head, base):
-    """ork.py's trial_merge for a loop (B4, design §14), the caller holding locked(repo): head merged onto base in
-    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. Returns (ok, info,
-    blame, kind): blame "sync" (kind conflict or suite: the attempt is kept, the loop syncs the base) or "env" (kind setup)."""
+    """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
+    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. The repo lock is taken
+    here around the git operations only (worktree add, the merge, worktree remove); SETUP and the suite run unlocked.
+    Returns (ok, info, blame, kind): blame "sync" (kind conflict or suite: the attempt is kept, the loop syncs the
+    base) or "env" (kind setup)."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -61,12 +63,17 @@ def loop_trial(ctx, job, head, base):
             shutil.rmtree(path, ignore_errors=True)
         steps.step_git(repo, "worktree", "prune", check=False)
 
-    drop()
-    steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
+    with core.locked(repo):
+        drop()
+        steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
+        try:
+            p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
+                                "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head],
+                               capture_output=True, encoding="utf-8", errors="replace")
+        except BaseException:
+            drop()
+            raise
     try:
-        p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
-                            "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head], capture_output=True,
-                           encoding="utf-8", errors="replace")
         if p.returncode:
             return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "sync", "conflict"
         for d in (".ork-tmp", ".pytest_cache"):
@@ -84,30 +91,59 @@ def loop_trial(ctx, job, head, base):
                         "sync", "suite")
         return True, base, None, None
     finally:
-        drop()
+        with core.locked(repo):
+            drop()
 
 
-def _trial(c, ctx, gates, seen):
-    """The trial hook handed to cmd_land: loop_trial, run only when (head, newest base, gates) differ from
+def _newest(c, ctx, job, head, gates):
+    """(newest base, probe of head on it, the stored probe): the base is read under the repo lock (it fetches)."""
+    with core.locked(job["repo"]):
+        base = ORK["fresh_base"](job)
+    probe = json.dumps({"head": head, "base": base, "gates": gates})
+    return base, probe, c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()[0]
+
+
+def _moved(c, ctx, job, head, gates, base):
+    """None when the probe of head on base is the stored one, else "base moved since the trial: <old> -> <new>"."""
+    probe = json.dumps({"head": head, "base": base, "gates": gates})
+    stored = c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()[0]
+    if stored == probe:
+        return None
+    old = (json.loads(stored) if stored else {}).get("base") or ""
+    return f"base moved since the trial: {old[:12]} -> {base[:12]}"
+
+
+def _pretrial(c, ctx, job, head, gates, seen):
+    """The loop's trial, with no lock held: loop_trial, run only when (head, newest base, gates) differ from
     loops.merge_probe; a passed trial records its probe (merge-probe event). seen gets kind and info."""
     lid = ctx["loop"]["id"]
+    base, probe, stored = _newest(c, ctx, job, head, gates)
+    if stored == probe:
+        seen["probe"] = "unchanged"
+        return True, base, None
+    ok, info, blame, kind = loop_trial(ctx, job, head, base)
+    seen.update(kind=kind, info=info)
+    with core.locked():
+        if ok:
+            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (probe, lid))
+        core.event(c, job["id"], f"L{lid}", "merge-probe",
+                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
+        c.commit()
+    return ok, info, blame
 
-    def trial(job, head):
+
+def _check(c, ctx, gates, seen):
+    """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
+    newest base and compares the probe the pre-trial recorded. A moved base is seen kind base-moved."""
+    def check(job, head):
         base = ORK["fresh_base"](job)
-        probe = json.dumps({"head": head, "base": base, "gates": gates})
-        if c.execute("SELECT merge_probe FROM loops WHERE id=?", (lid,)).fetchone()[0] == probe:
+        why = _moved(c, ctx, job, head, gates, base)
+        if why is None:
             seen["probe"] = "unchanged"
             return True, base, None
-        ok, info, blame, kind = loop_trial(ctx, job, head, base)
-        seen.update(kind=kind, info=info)
-        with core.locked():
-            if ok:
-                c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (probe, lid))
-            core.event(c, job["id"], f"L{lid}", "merge-probe",
-                       f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
-            c.commit()
-        return ok, info, blame
-    return trial
+        seen.update(kind="base-moved", info=why)
+        return False, why, "env"
+    return check
 
 
 def _cmd_land(c, ctx, at, gates, seen):
@@ -117,7 +153,7 @@ def _cmd_land(c, ctx, at, gates, seen):
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
-                              trial=_trial(c, ctx, gates, seen))
+                              trial=_check(c, ctx, gates, seen), auto=False)
     try:
         with contextlib.redirect_stdout(out):
             ORK["cmd_land"](args)
@@ -162,20 +198,25 @@ def _checks_failed(at, err):
 
 
 def _github(c, ctx, job, at, seen):
-    """design §14, GitHub pr_open (settled, still open): a trial merge if the probe changed, then pr_merge again
-    (D15: merged only once every check on the verified head passed)."""
-    with core.locked(job["repo"]):
-        ok, info, blame = _trial(c, ctx, None, seen)(job, at["head"])
-        if not ok:
-            if seen.get("kind") in ("conflict", "suite"):
-                return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
-            raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays pr_open)\n{info}")
-        try:
+    """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
+    verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
+    since the pre-trial leaves the PR open (merge-pending) and the next step re-trials."""
+    def before_merge():
+        base = ORK["fresh_base"](job)
+        why = _moved(c, ctx, job, at["head"], None, base)
+        if why:
+            seen.update(kind="base-moved", info=why)
+        return why
+
+    try:
+        with core.locked(job["repo"]):
             with core.locked():
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
-                                               else "--merge")
-        except core.Failed as e:
-            return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+                                               else "--merge", before_merge=before_merge, auto=False)
+    except core.Failed as e:
+        return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+    if seen.get("kind") == "base-moved":
+        return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
     if how == "waiting":
@@ -198,15 +239,20 @@ def _land(c, ctx):
     elif at["state"] != "approved":
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
     seen = {}
-    if at["state"] == "pr_open" and job["landing"] != "gitea":
-        v, err, printed = _github(c, ctx, job, at, seen), None, ""
-    else:
-        err, printed = _cmd_land(c, ctx, at, None if at["state"] == "approved" else "green", seen)
-        v = None
-    if v is not None:
-        return v
-    if seen.get("kind") in ("conflict", "suite"):
-        return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": seen["info"]}
+    github = at["state"] == "pr_open" and job["landing"] != "gitea"
+    gates = None if github or at["state"] == "approved" else "green"
+    gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
+        ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:])
+    ok, info, blame = (True, None, None) if gated else _pretrial(c, ctx, job, at["head"], gates, seen)
+    if not ok:
+        if seen.get("kind") in ("conflict", "suite"):
+            return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
+        raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays {at['state']})\n{info}")
+    if github:
+        return _github(c, ctx, job, at, seen)
+    err, printed = _cmd_land(c, ctx, at, gates, seen)
+    if seen.get("kind") == "base-moved":
+        return {"event": "merge-pending", "detail": seen["info"]}
     at = core.get_attempt(c, at["id"])
     if at["state"] == "merged":
         return _merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")

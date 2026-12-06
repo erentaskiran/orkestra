@@ -12,6 +12,7 @@ named CI; an empty list answers like gh does with no checks ("no checks reported
 Issues (ork's claims, design §10) live in the same state file: "issues" {n: {title, body, labels, state, comments}},
 "labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text; "refuse_fetch": every `repo view` and
 `issue list` (a claim's fetch) fails with that text.
+"push_base_on_checks": the first `pr checks` call adds an empty-change commit on the PR's base branch in the origin and clears the knob.
 Every issue and label call is logged to "issue_log" as its argv."""
 import json, os, subprocess, sys, tempfile, time
 
@@ -104,6 +105,15 @@ def main(a):
         return 0
     if a[:2] == ["pr", "checks"]:
         pr = s["prs"][a[2]]
+        if s.get("push_base_on_checks"):
+            git = lambda *g: subprocess.run(["git", "--git-dir", ORIGIN, *g], check=True, capture_output=True,
+                                            text=True).stdout.strip()
+            tip = head_of(pr["base"])
+            new = git("-c", "user.name=gh", "-c", "user.email=gh@x", "commit-tree", f"{tip}^{{tree}}", "-p", tip,
+                      "-m", "base moved")
+            git("update-ref", f"refs/heads/{pr['base']}", new)
+            s["push_base_on_checks"] = False
+            save(s)
         checks = pr.get("checks", s.get("checks", [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]))
         if not checks:
             print(f"no checks reported on the '{pr['head']}' branch", file=sys.stderr)
