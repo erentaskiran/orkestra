@@ -132,10 +132,21 @@ class Sim(unittest.TestCase):
                     pass
         return False
 
+    def _launched_session(self, records, unit, default):
+        mine = [c for c in records if c.get("unit") == unit]
+        if not mine:
+            return None
+        cmd = mine[-1].get("command") or []
+        if "--session-id" not in cmd or cmd.index("--session-id") + 1 >= len(cmd):
+            return default
+        return cmd[cmd.index("--session-id") + 1]
+
     def _fake_started(self, unit, session):
+        records = self.calls("systemd_run")
+        session = self._launched_session(records, unit, session) or session
         if any(c.get("session") == session for c in self.calls("claude")):
             return True
-        if not any(c.get("unit") == unit for c in self.calls("systemd_run")):
+        if not any(c.get("unit") == unit for c in records):
             return not self._launching(unit)
         entry = self.state("units.json").get(unit)
         if entry is None:
