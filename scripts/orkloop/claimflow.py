@@ -339,6 +339,29 @@ def forge_fetch(c, cl):
             f"{len(ctx['files'])} cited file(s)"), after
 
 
+def _duplicate_found(cl, f, num, issues):
+    """D6: (detail, after(c)) for an approved new-issue claim whose fresh search found open issue `num`: nothing is
+    posted; the claim goes back to confirmed-pending as a duplicate of it (verdict duplicate, ref its URL), the
+    stale approval is removed so it cannot be replayed, and the user is told to re-approve."""
+    ref = next((x["url"] for x in issues if x["number"] == num and x["url"]), f"#{num}")
+
+    def after(c):
+        cur = _claim(c, cl["id"])
+        new = claims.claim_next(cur["state"], "duplicate-found", {"kind": "issue"})
+        c.execute("UPDATE claims SET state=?, verdict='duplicate', ref=? WHERE id=?", (new, ref, cl["id"]))
+        try:
+            os.remove(os.path.join(claim_dir(cl["id"]), APPROVED))
+        except FileNotFoundError:
+            pass
+        _event(c, cur, "claim-duplicate", f"duplicate of {ref} (#{num}) found before posting ({f['slug']}); {new}")
+        post.dossier_add(c, cl["loop"], "Claims", "ork", f"claim {cl['id']} duplicate of {ref} found before "
+                         f"posting; back to {new}")
+        post.outbox_add(c, "notify", cl["loop"], {"loop": cl["loop"], "reason": "claim-duplicate", "text":
+                        f"L{cl['loop']}: claim {cl['id']} is a duplicate of {ref}, found before posting;"
+                        f" `ork claim approve {cl['id']}` shows the comment and needs your re-approval"})
+    return f"claim {cl['id']}: duplicate of {ref} found before posting; back to confirmed-pending", after
+
+
 def forge_post(c, cl):
     """I3, I4: comment on the open issue the claim duplicates (ork's own search, or the verdict's ref), else
     create the issue with label ork-found; an approved claim posts exactly what `ork claim approve` showed."""
@@ -351,8 +374,14 @@ def forge_post(c, cl):
             raise core.Failed(f"claim {cl['id']} is approved but its {APPROVED} is missing")
         if d["action"] == "comment":
             issues = (_read_json(cl["id"], CONTEXT) or {}).get("issues") or []
+            if _ref_number(cl["ref"], f["slug"]) == d["number"] and (cl["ref"] or "").startswith("http"):
+                issues = issues + [{"number": d["number"], "url": cl["ref"]}]
             ref, verdict = _comment(f, d["number"], d["text"], issues), "duplicate"
         else:
+            issues = _search(f, d["title"])
+            hit = claims.find_duplicate(d["title"], issues)
+            if hit is not None:
+                return _duplicate_found(cl, f, hit, issues)
             ref, verdict = _create(f, d["title"], d["body"]), "confirmed"
     else:
         t = texts(c, cl, loop, cfg)
