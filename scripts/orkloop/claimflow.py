@@ -465,7 +465,7 @@ def verify_paths(lid, cid, n):
     name = f"claim{cid}-{n}"
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", name),
             os.path.join(units.loop_sess(), f"L{lid}", name),
-            os.path.expanduser(f"~/.cache/orkestra/agent/L{lid}/{name}"))
+            os.path.join(units.loop_cache_root(), f"L{lid}", name))
 
 
 def _tries(c, cid):

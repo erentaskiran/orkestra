@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import hashlib, json, os, socket, subprocess, sys, unittest
+import hashlib, json, os, shutil, socket, subprocess, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,7 +26,7 @@ SANDBOXED_HOOK = """import json, os, subprocess
 s = json.load(open(os.environ["CLAUDE_CONFIG_DIR"] + "/settings.json"))
 cmd = s["hooks"]["PreCompact"][0]["hooks"][0]["command"]
 state = os.environ["ORK_STATE"]
-subprocess.run(cmd.replace(state, os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
+subprocess.run(cmd.replace("ORK_STATE=" + state, "ORK_STATE=" + os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
 """
 NO_NESTED_BWRAP = """#!/bin/sh
 # bwrap that cannot create a user namespace when it runs inside another bwrap
@@ -61,7 +61,7 @@ class RoundSandbox(test_loop.Rounds):
         env, _ = self.wrapper_env(self.calls("systemd_run")[0])
         self.assertEqual(b["setenv"], env)
         C = os.path.join(self.d, "sess", "L1", "u1")
-        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
+        cache = os.path.join(self.cache_root(), "L1", "u1")
         git_common = os.path.join(self.repo, ".git")
         self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])
         self.assertNotIn(["--bind", self.repo, self.repo], b["options"])
@@ -80,7 +80,7 @@ class RoundSandbox(test_loop.Rounds):
         self.tick()
         self.wait_rc(1, 1)
         b = self.bwrap_call()
-        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1")
+        hidden = os.path.join(self.hidden_root(), "L1")
         self.assertIn(["--bind", self.repo, self.repo], b["options"])
         self.assertIn(["--bind", hidden, hidden], b["options"])
         self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], b["options"])
@@ -126,7 +126,7 @@ class Compaction(test_loop.Rounds):
         self.scenario("red", [{"sh": f"python3 {self.hook}", "out": result({"status": "done"})}, {"hang": True}])
         self.tick()
         self.wait_rc(1, 1)
-        tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
+        tmp = os.path.join(self.hidden_root(), "L1", ".tmp")
         self.assertTrue(os.path.exists(os.path.join(tmp, ".ork-compacted")))
         self.tick()
         self.assertEqual(self.sql("SELECT seq, compacted FROM loop_units WHERE loop=1 ORDER BY seq"), [(1, 1), (2, 0)])
@@ -400,7 +400,7 @@ class LiveCompat(CheckRounds):
             return json.load(f)
 
     def test_every_role_allows_bash_and_keeps_the_token_scrub(self):
-        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden")
+        hidden = self.hidden_root()
         for n, role in enumerate(("contract", "red", "green", "review", "acceptance", "judge", "distill"), start=1):
             with self.subTest(role=role):
                 if n > 1:
@@ -517,6 +517,169 @@ class PermissionDenials(test_loop.Rounds):
         self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))
         self.assertEqual(err, 'permission_denials: Grep {"pattern": "p"}; Edit /a')
         self.assertEqual(units.loop_denials(denied), (['Grep {"pattern": "p"}', "Edit /a"], ["Bash cat /x"]))
+
+
+class Issue93InstancePaths(test_loop.Rounds):
+    """#93: the memory root, HIDDEN and the round CACHE follow a non-default ORK_STATE; ORK_HIDDEN and
+    ORK_AGENT_CACHE win; unit names stay."""
+
+    def launch(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        C = os.path.join(self.d, "sess", f"L{lid}", "u1")
+        [b] = [x for x in self.calls("bwrap") if (self.cli_argv(x["command"]) or [])[:1] == [self.bin("claude")]
+               and x["setenv"]["CLAUDE_CONFIG_DIR"] == C]
+        return lid, b["options"]
+
+    def settings_of(self, lid):
+        with open(os.path.join(self.d, "sess", f"L{lid}", "u1", "settings.json")) as f:
+            return json.load(f)
+
+    def home_path(self, *p):
+        return os.path.join(self.home, *p)
+
+    def assertNoHomeStores(self):
+        for p in ((".local", "share", "orkestra-hidden"), (".cache", "orkestra"),
+                  (".local", "share", "orkestra", "memory")):
+            self.assertFalse(os.path.exists(self.home_path(*p)), p)
+
+    def test_cache_follows_state(self):
+        lid, opts = self.launch(1, "contract")
+        cache = os.path.join(self.d, "state-cache", "agent", "L1", "u1")
+        self.assertTrue(os.path.isdir(cache))
+        self.assertIn(["--bind", cache, cache], opts)
+        self.assertNoHomeStores()
+
+    def test_hidden_follows_state(self):
+        lid, opts = self.launch(1, "red")
+        hidden = os.path.join(self.d, "state-hidden", "L1")
+        self.assertTrue(os.path.isdir(hidden))
+        self.assertIn(["--bind", hidden, hidden], opts)
+        self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], opts)
+        s = self.settings_of(lid)
+        fs = s["sandbox"]["filesystem"]
+        self.assertIn(hidden, fs["allowRead"])
+        self.assertIn(hidden, fs["allowWrite"])
+        self.assertIn(f"Edit(/{hidden}/**)", s["permissions"]["allow"])
+        self.assertIn(os.path.join(self.d, "state-hidden"), fs["denyRead"])
+        self.assertNoHomeStores()
+
+    def test_other_loops_hidden_denied_to_red(self):
+        self.launch(1, "red")
+        lid, _ = self.launch(2, "red")
+        s = self.settings_of(lid)
+        other = os.path.join(self.d, "state-hidden", "L1")
+        self.assertIn(f"Read(/{other}/**)", s["permissions"]["deny"])
+        self.assertNotIn(f"Read(/{os.path.join(self.d, 'state-hidden', 'L2')}/**)", s["permissions"]["deny"])
+        self.assertIn(os.path.join(self.d, "state-hidden", "L2"), s["sandbox"]["filesystem"]["allowRead"])
+
+    def test_non_red_round_denies_hidden_root(self):
+        lid, _ = self.launch(1, "review")
+        deny = self.settings_of(lid)["sandbox"]["filesystem"]["denyRead"]
+        self.assertIn(os.path.join(self.d, "state-hidden"), deny)
+        self.assertIn(f"Read(/{os.path.join(self.d, 'state-hidden')}/**)", self.settings_of(lid)["permissions"]["deny"])
+
+    def test_memory_follows_state(self):
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(os.path.join(self.d, "state", "memory") + os.sep), dossier)
+        self.tick()
+        self.assertNoHomeStores()
+
+    def test_explicit_memory_root_wins(self):
+        root = self.home_path("mem")
+        self.ork("config-set", "memory.root", root)
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(root + os.sep), dossier)
+        self.assertFalse(dossier.startswith(os.path.join(self.d, "state", "memory")))
+
+    def test_explicit_memory_project_wins(self):
+        proj = self.home_path("proj-mem")
+        self.ork("config-set", "memory.project.repo", proj)
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(proj + os.sep), dossier)
+
+    def test_default_state_spelled_out_keeps_home_paths(self):
+        default = self.home_path(".local", "state", "orkestra")
+        os.makedirs(os.path.dirname(default))
+        shutil.move(self.env["ORK_STATE"], default)
+        self.env["ORK_STATE"] = default + os.sep
+        lid, opts = self.launch(1, "red")
+        hidden = self.home_path(".local", "share", "orkestra-hidden", "L1")
+        self.assertIn(["--bind", hidden, hidden], opts)
+        self.assertTrue(self.show()["dossier_path"].startswith(
+            self.home_path(".local", "share", "orkestra", "memory") + os.sep))
+        lid, opts = self.launch(2, "review")
+        cache = self.home_path(".cache", "orkestra", "agent", "L2", "u1")
+        self.assertIn(["--bind", cache, cache], opts)
+        for suffix in ("-hidden", "-cache"):
+            self.assertFalse(os.path.exists(self.home_path(".local", "state", "orkestra" + suffix)))
+
+    def test_env_overrides_win(self):
+        self.env["ORK_HIDDEN"] = self.home_path("h")
+        self.env["ORK_AGENT_CACHE"] = self.home_path("c")
+        lid, opts = self.launch(1, "red")
+        hidden = self.home_path("h", "L1")
+        self.assertIn(["--bind", hidden, hidden], opts)
+        lid, opts = self.launch(2, "review")
+        cache = self.home_path("c", "L2", "u1")
+        self.assertIn(["--bind", cache, cache], opts)
+        for p in ("state-hidden", "state-cache"):
+            self.assertFalse(os.path.exists(os.path.join(self.d, p)), p)
+
+    def test_hidden_outside_home_refused(self):
+        outside = os.path.join(self.d, "outside")
+        link = self.home_path("link")
+        os.makedirs(outside)
+        os.symlink(outside, link)
+        for value in (outside, os.path.join(link, "h")):
+            with self.subTest(value=value):
+                self.env["ORK_HIDDEN"] = value
+                p = self.sh(sys.executable, ORK, "loop", "runner", "--units")
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertIn("ORK_HIDDEN", p.stderr)
+                self.assertEqual(os.listdir(outside), [])
+
+    def test_hidden_outside_home_creates_no_hidden_dir(self):
+        outside = os.path.join(self.d, "outside")
+        self.env["ORK_HIDDEN"] = outside
+        self.start(1, "red", "--set", "loop.tdd=on")
+        self.tick()
+        self.assertFalse(os.path.exists(os.path.join(outside, "L1")))
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_runner_units_carry_overrides(self):
+        out = self.ork("loop", "runner", "--units")
+        self.assertNotIn("ORK_HIDDEN", out)
+        self.assertNotIn("ORK_AGENT_CACHE", out)
+        self.env["ORK_HIDDEN"] = self.home_path("h")
+        self.env["ORK_AGENT_CACHE"] = self.home_path("c")
+        out = self.ork("loop", "runner", "--units")
+        self.assertIn(f"\nEnvironment=ORK_HIDDEN={self.home_path('h')}\n", out)
+        self.assertIn(f"\nEnvironment=ORK_AGENT_CACHE={self.home_path('c')}\n", out)
+
+    def verify_cache(self, env):
+        from unittest import mock
+        with mock.patch.dict(os.environ, env):
+            test_loop.load_ork()
+            return sys.modules["orkloop.claimflow"].verify_paths(1, 2, 3)[2]
+
+    def test_claim_verify_cache_follows_the_same_root(self):
+        env = {"HOME": self.home, "ORK_STATE": os.path.join(self.d, "state")}
+        self.assertEqual(self.verify_cache(env), os.path.join(self.d, "state-cache", "agent", "L1", "claim2-3"))
+        self.assertEqual(self.verify_cache(dict(env, ORK_AGENT_CACHE=self.home_path("c"))),
+                         self.home_path("c", "L1", "claim2-3"))
+        env["ORK_STATE"] = self.home_path(".local", "state", "orkestra")
+        self.assertEqual(self.verify_cache(env), self.home_path(".cache", "orkestra", "agent", "L1", "claim2-3"))
+
+    def test_unit_names_unchanged(self):
+        self.launch(1, "contract")
+        self.assertIn("--unit=ork-L1-u1", self.calls("systemd_run")[0]["argv"])
 
 
 if __name__ == "__main__":

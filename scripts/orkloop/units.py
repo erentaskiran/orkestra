@@ -70,15 +70,51 @@ def loop_sess():
     return os.path.expanduser(os.environ.get("ORK_SESSIONS", "~/.local/share/orkestra-sessions"))
 
 
+DEFAULT_STATE = "~/.local/state/orkestra"
+
+
+def state_is_default():
+    return os.path.abspath(core.STATE) == os.path.abspath(os.path.expanduser(DEFAULT_STATE))
+
+
+def loop_hidden_root():
+    """The directory holding every loop's HIDDEN dir: ORK_HIDDEN (refused unless its realpath is under $HOME, so the
+    hidden store stays inside the round sandbox's denied home), else <STATE>-hidden for a non-default STATE, else
+    ~/.local/share/orkestra-hidden."""
+    env = os.environ.get("ORK_HIDDEN")
+    if env:
+        root = os.path.abspath(os.path.expanduser(env))
+        home = os.path.realpath(os.path.expanduser("~"))
+        real = os.path.realpath(root)
+        if real == home or not real.startswith(home.rstrip(os.sep) + os.sep):
+            raise Usage(f"ORK_HIDDEN {env!r} must be under $HOME ({home}); the hidden tests must stay inside the "
+                        "sandbox's unreadable home")
+        return root
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-hidden"
+    return os.path.expanduser("~/.local/share/orkestra-hidden")
+
+
+def loop_cache_root():
+    """The directory holding L<id>/u<seq> round caches: ORK_AGENT_CACHE, else <STATE>-cache/agent for a non-default
+    STATE, else ~/.cache/orkestra/agent."""
+    env = os.environ.get("ORK_AGENT_CACHE")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-cache/agent"
+    return os.path.expanduser("~/.cache/orkestra/agent")
+
+
 def loop_hidden(lid):
-    return os.path.join(os.path.expanduser("~/.local/share/orkestra-hidden"), f"L{lid}")
+    return os.path.join(loop_hidden_root(), f"L{lid}")
 
 
 def loop_unit_paths(lid, seq):
     """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
             os.path.join(loop_sess(), f"L{lid}", f"u{seq}"),
-            os.path.expanduser(f"~/.cache/orkestra/agent/L{lid}/u{seq}"))
+            os.path.join(loop_cache_root(), f"L{lid}", f"u{seq}"))
 
 
 def loop_read(d, name):
@@ -368,10 +404,12 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
+    home = os.path.realpath(os.path.expanduser("~"))
+    outside = [] if os.path.realpath(hidden_root).startswith(home.rstrip(os.sep) + os.sep) else [hidden_root]
     sandbox = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                "autoAllowBashIfSandboxed": True,
                "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
-               "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state],
+               "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state, *outside],
                               "allowRead": allow_read, "allowWrite": allow_write,
                               "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
                                             f"{wt}/.mcp.json"]}}

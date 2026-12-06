@@ -35,7 +35,7 @@ class Land(Steps):
                     f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
         os.chmod(gh, 0o755)
         self.env["ORK_GH"] = gh
-        self.mem = os.path.join(self.home, ".local", "share", "orkestra", "memory", "repo", "ork")
+        self.mem = os.path.join(self.memory_root(), "repo", "ork")
         self.trial = os.path.join(self.state_dir, "trial", "L1")
         self.ork("plan-set", "j", "--landing", self.landing)
 

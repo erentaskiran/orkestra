@@ -11,7 +11,7 @@ from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
 from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state, loop_systemctl,
-                    loop_tdd)
+                    loop_tdd, state_is_default)
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
@@ -339,7 +339,8 @@ def project_paths(cfg, name, repo):
                and k[len("memory.project."):] in (name, repo)}
     root = cfg.get("memory.root", "unset")
     return memory_paths(name, memory_root=None if root in ("", "unset") else root, mapping=mapping,
-                        default_root=MEMORY_DEFAULT_ROOT)
+                        default_root=MEMORY_DEFAULT_ROOT if state_is_default()
+                        else os.path.join(os.path.abspath(core.STATE), "memory"))
 
 
 def dossier_path(c, loop):
