@@ -87,7 +87,7 @@ class Tdd(Flow):
         self.runner = os.path.join(self.d, "run_tests.py")
         with open(self.runner, "w") as f:
             f.write(RUNNER)
-        self.hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1")
+        self.hidden = os.path.join(self.hidden_root(), "L1")
         self.suite = f"{sys.executable} {self.runner} --junit {{junit}}"
         self.scenario("contract", [{"out": result(CONTRACT)}])
 
@@ -841,7 +841,7 @@ class RoundCache(Tdd):
         self.assertIn("acceptance", self.roles())
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
         rounds = [u[0] for u in self.units() if u[1] == "round"]
-        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1")
+        cache = os.path.join(self.cache_root(), "L1")
         for seq in rounds:
             self.assertFalse(os.path.exists(os.path.join(cache, f"u{seq}")), f"u{seq}")
 

@@ -230,8 +230,7 @@ class Lifecycle(Queue):
         self.sql("INSERT INTO attempts(id, job, n, a, wt, state) VALUES('j-T1-a1', 'j', 1, 1, ?, 'live')", wt)
         self.sql("UPDATE loops SET attempt='j-T1-a1'")
         dossier = self.show()["dossier_path"]
-        self.assertEqual(dossier, os.path.join(self.home, ".local", "share", "orkestra", "memory", "repo", "ork",
-                                               "tasks", "j T1 t.md"))
+        self.assertEqual(dossier, os.path.join(self.memory_root(), "repo", "ork", "tasks", "j T1 t.md"))
         os.makedirs(os.path.dirname(dossier))
         with open(dossier, "w") as f:
             f.write("# j T1 t\n")

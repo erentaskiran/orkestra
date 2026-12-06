@@ -85,6 +85,15 @@ class Sim(unittest.TestCase):
     def bin(self, name):
         return os.path.join(BIN, name)
 
+    def hidden_root(self):
+        return self.env["ORK_STATE"] + "-hidden"
+
+    def cache_root(self):
+        return self.env["ORK_STATE"] + "-cache/agent"
+
+    def memory_root(self):
+        return os.path.join(self.env["ORK_STATE"], "memory")
+
     def state(self, name):
         try:
             with open(os.path.join(self.fake, name)) as f:
@@ -1680,7 +1689,7 @@ class UnitLaunch(Rounds):
         env, rest = self.wrapper_env(s)
         self.assertEqual(set(env), ROUND_ENV)
         D, C = self.udir(1, 1), os.path.join(self.d, "sess", "L1", "u1")
-        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
+        cache = os.path.join(self.cache_root(), "L1", "u1")
         self.assertEqual((env["HOME"], env["CLAUDE_CONFIG_DIR"]), (self.home, C))
         self.assertEqual((env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
                           env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"]), ("1", "1", "1"))
@@ -1723,7 +1732,7 @@ class UnitLaunch(Rounds):
         self.wait_rc(1, 1)
         env, _ = self.wrapper_env(self.calls("systemd_run")[0])
         self.assertEqual(set(env), ROUND_ENV)
-        tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
+        tmp = os.path.join(self.hidden_root(), "L1", ".tmp")
         for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache", "CLAUDE_CODE_TMPDIR"):
             self.assertTrue(env[k].startswith(tmp + os.sep), (k, env[k]))
         a = self.calls("claude")[0]["argv"]

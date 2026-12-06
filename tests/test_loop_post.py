@@ -31,7 +31,7 @@ HOOK = ("python3 -c 'import json, os, subprocess; s = json.load(open(os.environ[
 class Post(Rounds):
     def setUp(self):
         super().setUp()
-        self.mem = os.path.join(self.home, ".local", "share", "orkestra", "memory", "repo", "ork")
+        self.mem = os.path.join(self.memory_root(), "repo", "ork")
         for name, body in (("sync.sh", SYNC), ("notify.sh", NOTIFY)):
             with open(os.path.join(self.d, name), "w") as f:
                 f.write(body)
