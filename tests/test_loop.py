@@ -122,11 +122,15 @@ class Sim(unittest.TestCase):
 
     def _launching(self, unit):
         needle = f"--unit={unit}".encode()
+        mine = f"ORK_STATE={self.env['ORK_STATE']}".encode()
         for pid in os.listdir("/proc"):
             if pid.isdigit():
                 try:
                     with open(f"/proc/{pid}/cmdline", "rb") as f:
-                        if needle in f.read().split(b"\0"):
+                        if needle not in f.read().split(b"\0"):
+                            continue
+                    with open(f"/proc/{pid}/environ", "rb") as f:
+                        if mine in f.read().split(b"\0"):
                             return True
                 except OSError:
                     pass
