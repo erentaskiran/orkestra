@@ -101,11 +101,7 @@ class Sim(unittest.TestCase):
         self.put("claude.json", cfg)
 
     def calls(self, name):
-        try:
-            with open(os.path.join(self.fake, "log", f"{name}.jsonl")) as f:
-                return [json.loads(line) for line in f if line.strip()]
-        except FileNotFoundError:
-            return []
+        return fakelib.read_records(os.path.join(self.fake, "log", f"{name}.jsonl"))
 
     def ork(self, *a, code=0):
         p = subprocess.run([sys.executable, ORK, *a], env=self.env, capture_output=True, text=True)
@@ -254,6 +250,49 @@ class FakeClaude(Sim):
                            capture_output=True, text=True, cwd=self.d, timeout=WAIT * 3)
         self.assertEqual((p.returncode, json.loads(p.stdout)), (0, {"ok": 1}), p.stderr)
         self.assertEqual(self.calls("claude")[0]["env"], {"HOME": self.home, "PATH": f"{BIN}:/usr/bin:/bin"})
+
+
+class Issue113PartialLogLine(Sim):
+    def setUp(self):
+        super().setUp()
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = self.home
+        self.addCleanup(lambda: os.environ.__setitem__("HOME", old) if old is not None
+                        else os.environ.pop("HOME", None))
+        self.log_path = os.path.join(self.fake, "log", "x.jsonl")
+
+    def append(self, text):
+        with open(self.log_path, "a") as f:
+            f.write(text)
+
+    def both(self, name="x"):
+        a, b = self.calls(name), fakelib.read_log(name)
+        self.assertEqual(a, b)
+        return a
+
+    def test_unterminated_tail_is_skipped_until_completed(self):
+        first, second = {"argv": ["a"], "n": 1}, {"argv": ["b", "c"], "n": 2}
+        self.append(json.dumps(first) + "\n" + '{"argv": [')
+        self.assertEqual(self.both(), [first])
+        line = json.dumps(second)
+        self.append(line[len('{"argv": ['):] + "\n")
+        self.assertEqual(self.both(), [first, second])
+
+    def test_complete_non_json_line_raises(self):
+        self.append("not json\n")
+        with self.assertRaises(ValueError):
+            self.calls("x")
+        with self.assertRaises(ValueError):
+            fakelib.read_log("x")
+
+    def test_blank_lines_and_missing_file(self):
+        self.append('{"n": 1}\n\n{"n": 2}\n')
+        self.assertEqual(self.both(), [{"n": 1}, {"n": 2}])
+        self.assertEqual(self.both("missing"), [])
+
+    def test_record_over_64k_reads_back_whole(self):
+        entry = fakelib.log("big", prompt="x" * (70 * 1024))
+        self.assertEqual(self.both("big"), [entry])
 
 
 class FakeSystemdRun(Sim):
