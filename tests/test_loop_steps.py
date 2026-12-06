@@ -411,5 +411,29 @@ class CollectStep(Steps):
         self.assertEqual(read_file(os.path.join(self.udir(1, 1), "githash")), "")
 
 
+class Issue74LostStepCommandScopes(Steps):
+    def test_lost_step_command_scope_is_stopped(self):
+        marker = os.path.join(self.d, "hang")
+        open(marker, "w").close()
+        self.preflight()
+        self.ork("plan-set", "j", "--loop", f"loop.suite_junit_cmd=[ -e {marker} ] && sleep 600; {JUNIT}")
+        self.start(1, "start")
+        self.tick()
+        self.active("ork-L1-u1-c1")
+        pgid = self.state("units.json")["ork-L1-u1-c1"]["pgid"]
+        self.assertTrue(fakelib.tree(pgid))
+        fakelib.kill_tree(self.state("units.json")["ork-L1-u1"]["pgid"])
+        self.until(lambda: self.state("units.json").get("ork-L1-u1", {}).get("ActiveState") != "active",
+                   "step scope ended")
+        os.remove(marker)
+        self.advance(20)
+        self.collect()
+        self.assertEqual(self.units(), [(1, "step", "start", "lost")])
+        self.assertNotEqual(self.state("units.json")["ork-L1-u1-c1"]["ActiveState"], "active")
+        self.until(lambda: not fakelib.tree(pgid), "command scope process tree gone")
+        stops = [c for c in self.calls("systemctl") if c["command"] == ["stop"]]
+        self.assertTrue(any("ork-L1-u1-c1.scope" in c["args"] for c in stops), stops)
+
+
 if __name__ == "__main__":
     unittest.main()
