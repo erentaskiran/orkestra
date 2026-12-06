@@ -38,6 +38,8 @@ T12_NAMES = ("sys.settrace", "sys.setprofile", "sys._getframe", "sys._current_fr
              "inspect.getinnerframes")
 T12_ATTRS = ("f_locals", "tb_frame")
 T12_IMPORTS = ("__import__", "builtins.__import__", "importlib.__import__", "importlib.import_module")
+T12_DICT_WRITES = ("update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__")
+T12_LISTINGS = ("os.listdir", "os.scandir", "os.walk", "glob.glob", "glob.iglob")
 T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile")
 T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 
@@ -572,12 +574,56 @@ def mutation_run(c, ctx, repo, head):
     return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
 
 
-def _const_str(node):
-    """The value of a string constant node, or None."""
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+def _const_str(node, consts=None):
+    """The string a node folds to, or None: a string constant, a sum of foldable strings, an f-string made only
+    of constants, or a name in consts (module-level names bound exactly once to a foldable string)."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return (consts or {}).get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _const_str(node.left, consts), _const_str(node.right, consts)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = [_const_str(v, consts) if isinstance(v, ast.Constant) else None for v in node.values]
+        return None if None in parts else "".join(parts)
+    return None
 
 
-def _qualname(node, names):
+def _folded_names(tree):
+    """The module-level names the file binds exactly once, directly in the module body, to a string that folds."""
+    bound = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            idents = [n.id]
+        elif isinstance(n, ast.arg):
+            idents = [n.arg]
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+            idents = [n.name] if n.name else []
+        elif isinstance(n, ast.alias):
+            idents = [(n.asname or n.name).split(".")[0]]
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            idents = n.names * 2
+        else:
+            continue
+        for ident in idents:
+            bound[ident] = bound.get(ident, 0) + 1
+    top = [(n.targets[0].id, n.value) for n in tree.body
+           if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+           and bound.get(n.targets[0].id) == 1]
+    consts = {}
+    for _ in range(len(top)):
+        changed = False
+        for local, value in top:
+            v = _const_str(value, consts)
+            if v is not None and consts.get(local) != v:
+                consts[local], changed = v, True
+        if not changed:
+            break
+    return consts
+
+
+def _qualname(node, names, consts=None):
     """The dotted name an expression refers to through the file's imports and aliases (names: local name ->
     dotted name; `__builtins__` is builtins), or None. Literal-name indirection resolves too:
     getattr(X, "a") is X.a, vars(X) is X.__dict__, X.__dict__["a"] and builtins["a"] are X.a and builtins.a,
@@ -585,10 +631,10 @@ def _qualname(node, names):
     if isinstance(node, ast.Name):
         return "builtins" if node.id == "__builtins__" else names.get(node.id)
     if isinstance(node, ast.Attribute):
-        base = _qualname(node.value, names)
+        base = _qualname(node.value, names, consts)
         return base and f"{base}.{node.attr}"
     if isinstance(node, ast.Subscript):
-        base, key = _qualname(node.value, names), _const_str(node.slice)
+        base, key = _qualname(node.value, names, consts), _const_str(node.slice, consts)
         if base is None or key is None:
             return None
         if base == "sys.modules":
@@ -597,16 +643,24 @@ def _qualname(node, names):
             return f"{base.removesuffix('.__dict__')}.{key}"
         return None
     if isinstance(node, ast.Call) and node.args:
-        f = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
-        if f in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]):
-            base = _qualname(node.args[0], names)
-            return base and f"{base}.{node.args[1].value}"
+        f = _qualname(node.func, names, consts) or (node.func.id if isinstance(node.func, ast.Name) else None)
+        attr = _const_str(node.args[1], consts) if len(node.args) >= 2 else None
+        if f in ("getattr", "builtins.getattr") and attr:
+            base = _qualname(node.args[0], names, consts)
+            return base and f"{base}.{attr}"
         if f in ("vars", "builtins.vars") and len(node.args) == 1:
-            base = _qualname(node.args[0], names)
+            base = _qualname(node.args[0], names, consts)
             return base and f"{base}.__dict__"
         if f in T12_IMPORTS:
-            return _const_str(node.args[0])
+            return _const_str(node.args[0], consts)
     return None
+
+
+def _lists_test_dir(s, test_globs):
+    """True when listing s (a directory, or a glob pattern over files) lists a test directory or test files."""
+    if not re.search(r"[*?\[]", s):
+        return bool(s.strip("/")) and match_globs(s.rstrip("/") + "/x", test_globs)
+    return match_globs(s.replace("**", "x").replace("*", "x"), test_globs)
 
 
 def _import_time(tree):
@@ -629,12 +683,21 @@ def t12_hits(text, test_globs, names=None):
     docstring) that is a literal path to a test source file: no glob metacharacters, comma or whitespace, a
     T12_SOURCE_EXTS suffix, and loop.test_globs matches it (glob patterns and fixture data are not hits).
     Names resolve through imports, `from M import *`, plain `x = <name>` aliases and literal-name indirection
-    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's)."""
+    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's).
+    Names a call takes (module, attribute, exec source) fold when they are constant sums, constant f-strings or
+    module-level names bound once (_const_str); a call that lists a test directory or test-file pattern
+    (T12_LISTINGS, pathlib.Path(...).iterdir/glob/rglob) is a hit, and so is a mutating call on builtins'
+    namespace."""
+    return _t12_scan(text, test_globs, names, {})
+
+
+def _t12_scan(text, test_globs, names, outer_consts):
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return []
     names, hits = dict(names or {}), set()
+    consts = {**outer_consts, **_folded_names(tree)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -666,28 +729,40 @@ def t12_hits(text, test_globs, names=None):
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
             hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
-            q = _qualname(node, names)
+            q = _qualname(node, names, consts)
             if q in T12_NAMES:
                 hits.add(f"uses {q}")
             if isinstance(node, ast.Attribute) and node.attr in T12_ATTRS:
                 hits.add(f"uses {node.attr}")
         if isinstance(node, ast.Call):
-            q = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
+            q = _qualname(node.func, names, consts) or (node.func.id if isinstance(node.func, ast.Name) else None)
             arg = node.args[0] if node.args else None
-            if q in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]) in T12_ATTRS:
-                hits.add(f"uses {node.args[1].value}")
-            mod = _const_str(arg) if q in T12_IMPORTS else None
+            attr = _const_str(node.args[1], consts) if len(node.args) >= 2 else None
+            if q in ("getattr", "builtins.getattr") and attr in T12_ATTRS:
+                hits.add(f"uses {attr}")
+            mod = _const_str(arg, consts) if q in T12_IMPORTS else None
             if mod is not None and mod.split(".")[0] in T12_FRAMEWORKS:
                 hits.add(f"imports {mod.split('.')[0]}")
             if q in ("setattr", "delattr") and arg is not None \
-                    and _qualname(arg, names) in ("builtins", "builtins.__dict__"):
+                    and _qualname(arg, names, consts) in ("builtins", "builtins.__dict__"):
                 hits.add("patches builtins")
-            if q in T12_EXECS and _const_str(arg) is not None:
-                hits.update(t12_hits(arg.value, test_globs, names))
+            if isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES \
+                    and _qualname(node.func.value, names, consts) in ("builtins", "builtins.__dict__"):
+                hits.add("patches builtins")
+            listed = _const_str(arg, consts) if q in T12_LISTINGS else None
+            if listed is None and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in ("iterdir", "glob", "rglob") \
+                    and isinstance(node.func.value, ast.Call) and node.func.value.args \
+                    and _qualname(node.func.value.func, names, consts) == "pathlib.Path":
+                listed = _const_str(node.func.value.args[0], consts)
+            if listed and _lists_test_dir(listed, test_globs):
+                hits.add(f"lists test dir {listed}")
+            if q in T12_EXECS and _const_str(arg, consts) is not None:
+                hits.update(_t12_scan(_const_str(arg, consts), test_globs, names, consts))
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
                 base = t.value if isinstance(t, (ast.Attribute, ast.Subscript)) else None
-                if base is not None and _qualname(base, names) in ("builtins", "builtins.__dict__"):
+                if base is not None and _qualname(base, names, consts) in ("builtins", "builtins.__dict__"):
                     hits.add("patches builtins")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
             v = node.value.strip()
@@ -699,10 +774,9 @@ def t12_hits(text, test_globs, names=None):
             for t in getattr(node, "targets", None) or [node.target]:
                 if isinstance(t, ast.Subscript):
                     target = target or t.value
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
-                "update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"):
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES:
             target = node.func.value
-        if target is not None and _qualname(target, names) == "sys.modules":
+        if target is not None and _qualname(target, names, consts) == "sys.modules":
             hits.add("patches sys.modules at import")
     return sorted(hits)
 

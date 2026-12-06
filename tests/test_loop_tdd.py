@@ -576,6 +576,83 @@ class T12Scan(unittest.TestCase):
         self.assertEqual(self.hits("def broken(:\n"), [])
 
 
+class Issue82aT12Gaps(unittest.TestCase):
+    """T12 gaps: mutating calls on builtins, folded names, and listings of test directories."""
+
+    def hits(self, src):
+        return tdd.t12_hits(src, ["test_*.py", "tests/**"])
+
+    def assert_all(self, cases):
+        for src, want in cases:
+            with self.subTest(src=src):
+                self.assertIn(want, self.hits(src))
+
+    def test_builtins_dict_writes(self):
+        self.assert_all([
+            ("import builtins\nvars(builtins).update(open=None)\n", "patches builtins"),
+            ("import builtins\nbuiltins.__dict__.update(open=None)\n", "patches builtins"),
+            ("import builtins\nbuiltins.__dict__.setdefault('x', 1)\n", "patches builtins"),
+            ("import builtins\nbuiltins.__dict__.pop('open')\n", "patches builtins"),
+            ("import builtins as b\ndef f():\n    vars(b).clear()\n", "patches builtins"),
+            ("vars(__builtins__).update(open=None)\n", "patches builtins")])
+
+    def test_folded_import_names(self):
+        self.assert_all([
+            ("__import__('py' + 'test')\n", "imports pytest"),
+            ("import importlib\nimportlib.import_module('unit' + 'test')\n", "imports unittest"),
+            ("import importlib\nm = 'py' + 'test'\nimportlib.import_module(m)\n", "imports pytest"),
+            ("__import__(f'py' f'test')\n", "imports pytest")])
+
+    def test_folded_attribute_names(self):
+        self.assert_all([
+            ("import sys\ngetattr(sys, 'set' + 'trace')(None)\n", "uses sys.settrace"),
+            ("import sys\nn = 'settrace'\ngetattr(sys, n)(None)\n", "uses sys.settrace"),
+            ("def f(e):\n    return getattr(e, 'tb_' + 'frame')\n", "uses tb_frame")])
+
+    def test_unfolded_names_are_clean(self):
+        for src in ["import importlib\ndef load(name):\n    return importlib.import_module(name)\n",
+                    "def get(obj, attr):\n    return getattr(obj, attr)\n",
+                    "import sys\nx = 'settrace'\nx = 'y'\ngetattr(sys, x)\n",
+                    "import sys\ndef f():\n    n = 'settrace'\n    return getattr(sys, n)\n",
+                    "import sys\nn = 'settrace'\ndef f(n):\n    return getattr(sys, n)\n"]:
+            with self.subTest(src=src):
+                self.assertEqual(self.hits(src), [])
+
+    def test_listings_of_test_dirs(self):
+        self.assert_all([
+            ("import os\nos.listdir('tests')\n", "lists test dir tests"),
+            ("import os\nos.scandir('tests')\n", "lists test dir tests"),
+            ("import os\nfor r in os.walk('tests'):\n    pass\n", "lists test dir tests"),
+            ("import glob\nglob.glob('tests/*.py')\n", "lists test dir tests/*.py"),
+            ("import glob\nglob.iglob('test_*.py')\n", "lists test dir test_*.py"),
+            ("import pathlib\npathlib.Path('tests').iterdir()\n", "lists test dir tests"),
+            ("from pathlib import Path\nPath('tests').rglob('*')\n", "lists test dir tests"),
+            ("from os import listdir as ls\nls('tests/')\n", "lists test dir tests/"),
+            ("import os\nos.listdir('te' + 'sts')\n", "lists test dir tests")])
+
+    def test_other_listings_are_clean(self):
+        for src in ["import os\nos.listdir('src')\n", "import glob\nglob.glob('src/*.py')\n",
+                    "import pathlib\npathlib.Path('src').iterdir()\n",
+                    "import os\ndef ls(path):\n    return os.listdir(path)\n",
+                    "PATTERN = 'tests/**'\nGLOBS = 'test_*.py'\n"]:
+            with self.subTest(src=src):
+                self.assertEqual(self.hits(src), [])
+
+    def test_exec_strings_use_the_same_scan(self):
+        self.assert_all([
+            ("exec('import builtins\\nbuiltins.__dict__.update(open=None)')\n", "patches builtins"),
+            ("import sys\nexec(\"getattr(sys, 'set' + 'trace')(None)\")\n", "uses sys.settrace"),
+            ("import os\nexec(\"os.listdir('tests')\")\n", "lists test dir tests")])
+
+    def test_signature_and_order(self):
+        src = "import os, sys\nos.listdir('tests')\ngetattr(sys, 'set' + 'trace')\n"
+        globs = ["test_*.py", "tests/**"]
+        got = tdd.t12_hits(src, globs)
+        self.assertEqual(got, tdd.t12_hits(src, globs, None))
+        self.assertEqual(got, ["lists test dir tests", "uses sys.settrace"])
+        self.assertEqual(self.hits("def broken(:\n"), [])
+
+
 class Mutation(Tdd):
     def test_score_below_min_fails(self):
         self.begin("loop.mutation.cmd=echo mutants killed: 4 of 10, score 0.4")
