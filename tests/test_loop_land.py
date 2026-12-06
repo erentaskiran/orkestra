@@ -10,7 +10,11 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_loop import ORK, fakelib, read_file, result, run
-from test_loop_steps import Steps
+from test_loop_steps import SCRIPTS, Steps
+
+sys.path.insert(0, SCRIPTS)
+import ork
+from orkloop import flow
 
 DISTILL = {"status": "done", "lessons": ["pin the venv"], "reviewer_patterns": ["look for retries"]}
 
@@ -177,7 +181,7 @@ class GitHub(Land):
         self.assertEqual(self.notifies(), ["refused-5-times"])
         self.assertEqual(self.waiting(), (None, None, None))
 
-    def test_conflict_parks(self):
+    def test_conflict_goes_to_green(self):
         aid, wt, head = self.approved("a.txt", "mine\n")
         other = os.path.join(self.d, "other")
         run("git", "clone", "-q", self.origin, other)
@@ -185,11 +189,12 @@ class GitHub(Land):
             f.write("theirs\n")
         subprocess.run(["git", "-C", other, "commit", "-qam", "theirs"], env=self.env, check=True)
         run("git", "-C", other, "push", "-q", "origin", "main")
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "conflict"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
         self.assertEqual(self.prs(), {})
-        self.assertEqual(self.notifies(), ["conflict"])
+        self.assertEqual(self.notifies(), [])
 
     def test_red_suite_syncs_then_fails_verify(self):
         self.ork("plan-set", "j", "--suite", "test ! -f src/land.txt")
@@ -294,11 +299,12 @@ class GitHub(Land):
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-list", "--merges", "--count", "main"), "1")
 
 
-class Issue164LandSync(Land):
+class SyncBase(Land):
     def push_other(self, path, text):
         other = os.path.join(self.d, "other")
         if not os.path.exists(other):
             run("git", "clone", "-q", self.origin, other)
+        os.makedirs(os.path.dirname(os.path.join(other, path)), exist_ok=True)
         with open(os.path.join(other, path), "w") as f:
             f.write(text)
         subprocess.run(["git", "-C", other, "add", "-A"], env=self.env, check=True)
@@ -315,20 +321,23 @@ class Issue164LandSync(Land):
     def sync_verdict(self, seq):
         return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))["event"]
 
-    def test_conflict_parks_in_sync(self):
+
+class Issue164LandSync(SyncBase):
+    def test_conflict_leaves_the_merge_for_green(self):
         aid, wt, head = self.approved("a.txt", "mine\n")
-        self.push_other("a.txt", "theirs\n")
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "conflict"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        base = self.push_other("a.txt", "theirs\n")
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state, base_sha FROM attempts"), [("live", base)])
         self.assertEqual(self.sync_roles(), [("land", "ok"), ("sync", "ok")])
         self.assertEqual(self.sync_verdict(3), "sync-conflict")
         gitdir = run("git", "-C", wt, "rev-parse", "--absolute-git-dir")
-        self.assertFalse(os.path.exists(os.path.join(gitdir, "MERGE_HEAD")))
-        self.assertEqual(run("git", "-C", wt, "status", "--porcelain"), "")
+        self.assertTrue(os.path.exists(os.path.join(gitdir, "MERGE_HEAD")))
+        self.assertIn("<<<<<<< ", read_file(os.path.join(wt, "a.txt")))
         self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), head)
         self.assertEqual(self.prs(), {})
-        self.assertEqual(self.notifies(), ["conflict"])
+        self.assertEqual(self.notifies(), [])
 
     def test_clean_sync_merges_and_verifies(self):
         aid, wt, head = self.approved("src/land.txt")
@@ -383,7 +392,7 @@ class Issue164LandSync(Land):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
         self.assertEqual(self.notifies(), ["conflict"])
 
-    def test_pr_open_conflict_parks_in_sync(self):
+    def test_pr_open_conflict_goes_to_green(self):
         self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved("a.txt", "mine\n")
         self.drive()
@@ -391,9 +400,10 @@ class Issue164LandSync(Land):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
         self.push_other("a.txt", "theirs\n")
         self.advance(10)
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "conflict"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.scenario("green", [{"hang": True}])
+        self.drive(5)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
         self.assertEqual(self.sync_roles(), [("land", "ok"), ("land", "ok"), ("sync", "ok")])
 
@@ -421,18 +431,6 @@ class Issue164LandSync(Land):
         self.assertEqual(self.sql("SELECT state, pr FROM attempts"), [("pr_open", 1)])
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
-    def test_resume_retries_the_sync(self):
-        aid, wt, head = self.approved("a.txt", "mine\n")
-        self.push_other("a.txt", "theirs\n")
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "conflict"))
-        self.ork("loop", "resume", "L1")
-        self.assertEqual(self.loop_row()[:2], ("sync", "running"))
-        self.drive()
-        self.assertEqual(self.sync_roles(), [("land", "ok"), ("sync", "ok"), ("sync", "ok")])
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "conflict"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
-
     def test_resume_phase_sync_after_max_syncs(self):
         self.approved("a.txt", "mine\n", "loop.max_syncs=0")
         self.push_other("a.txt", "theirs\n")
@@ -443,6 +441,131 @@ class Issue164LandSync(Land):
                  " 'step', 'sync', 'sync', 'x', 'x', '2100-01-01T00:00:00Z', 'ok')")
         self.ork("loop", "resume", "L1", "--phase", "sync")
         self.assertEqual(self.loop_row()[:2], ("sync", "running"))
+
+
+RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
+MARKED = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin\n"
+
+
+class Issue164Resolve(SyncBase):
+    def prompt(self, seq):
+        return read_file(os.path.join(self.udir(1, seq), "prompt.txt"))
+
+    def gitdir(self, wt):
+        return run("git", "-C", wt, "rev-parse", "--absolute-git-dir")
+
+    def conflicted(self, *plan_loop):
+        aid, wt, head = self.approved("a.txt", "mine\n", *plan_loop)
+        base = self.push_other("a.txt", "theirs\n")
+        return aid, wt, head, base
+
+    def resolved(self, text="mine\ntheirs\n", extra=None, reviews=True):
+        aid, wt, head, base = self.conflicted()
+        self.record(head)
+        if extra:
+            for path in extra:
+                base = self.push_other(path, "o\n")
+            self.sql("UPDATE attempts SET base_sha=? WHERE id=?", base, aid)
+        self.scenario("green", [{"write": {"a.txt": text}, "out": result({"status": "done", "summary": "s",
+                                                                         "disputes": []})}])
+        self.scenario("review", [{"hang": True}])
+        return aid, wt, head, base
+
+    def verify_out(self):
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='verify' ORDER BY seq DESC LIMIT 1")
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))
+
+    def test_conflict_leaves_the_merge_and_prompts_green(self):
+        aid, wt, head, base = self.conflicted()
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state, base_sha FROM attempts"), [("live", base)])
+        self.assertTrue(os.path.exists(os.path.join(self.gitdir(wt), "MERGE_HEAD")))
+        self.assertIn("<<<<<<< ", read_file(os.path.join(wt, "a.txt")))
+        out = json.loads(read_file(os.path.join(self.udir(1, 3), "out.json")))
+        self.assertEqual((out["event"], out["files"], out["detail"]), ("sync-conflict", ["a.txt"], "conflict in a.txt"))
+        self.assertEqual(self.events("sync-conflict"), [f"u3 {base[:12]}: conflict in a.txt"])
+        self.assertEqual(self.notifies(), [])
+        p = self.prompt(4)
+        for want in (RESOLVE_HEAD, "- a.txt", base, "Do not run git", "ork commits the merge"):
+            self.assertIn(want, p)
+        self.assertLess(p.index("## " + RESOLVE_HEAD), p.index("## FINDINGS TO ADDRESS"))
+
+    def test_resolved_merge_is_committed_and_verified(self):
+        aid, wt, head, base = self.resolved()
+        self.drive(7)
+        self.assertEqual(self.units()[3:], [(4, "round", "green", "ok"), (5, "step", "commit", "ok"),
+                                            (6, "step", "verify", "ok"), (7, "round", "review", None)])
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(run("git", "-C", wt, "rev-list", "--parents", "-n1", "HEAD").split(), [new, head, base])
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u4 green")
+        self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE sha=?", new), [("green",)])
+        self.assertFalse(os.path.exists(os.path.join(self.gitdir(wt), "MERGE_HEAD")))
+        self.assertEqual(run("git", "-C", wt, "status", "--porcelain"), "")
+        self.assertEqual(read_file(os.path.join(wt, "a.txt")), "mine\ntheirs\n")
+        self.assertEqual(self.verify_out()["event"], "verify-pass")
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("verified", base, new)])
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(new,)])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+        self.assertIn(RESOLVE_HEAD, self.prompt(4))
+        self.assertNotIn("RESOLVE:", self.prompt(7))
+
+    def test_markers_left_fail_verify_and_go_back_to_green(self):
+        aid, wt, head, base = self.resolved(MARKED)
+        self.scenario("green", [{"write": {"a.txt": MARKED}, "out": result({"status": "done", "summary": "s",
+                                                                          "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("conflict markers left in: a.txt", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(1,)])
+        [(text,)] = self.sql("SELECT text FROM dossier WHERE section='Rounds' AND author='ork'")
+        self.assertIn("conflict markers left in: a.txt", text)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        self.assertNotIn("RESOLVE:", self.prompt(7))
+
+    def test_base_only_files_are_not_green_changes_with_red_head(self):
+        aid, wt, head, base = self.resolved(extra=["other.txt", "tests/test_o.py"])
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-pass", out)
+        self.assertNotIn("test_o.py", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(self.sql("SELECT red_head FROM loops"), [(new,)])
+
+    def test_wrong_git_pointer_parks_without_a_green_round(self):
+        aid, wt, head = self.approved("a.txt", "mine\n")
+        self.push_other("a.txt", "theirs\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: /nonexistent\n")
+        self.drive()
+        self.assertEqual(self.loop_row()[1], "parked")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='green'"), [(0,)])
+
+    def test_marker_lines(self):
+        for line, hit in (("<<<<<<< HEAD", True), (">>>>>>> x", True), ("=======", True), ("=======\r", True),
+                          ("==== ", False), ("x<<<<<<< ", False), ("<<<<<<<", False), ("======= x", False),
+                          ("  =======", False), ("", False)):
+            with self.subTest(line=line):
+                self.assertEqual(flow.has_conflict_marker(f"a\n{line}\nb\n".encode()), hit)
+        self.assertFalse(flow.has_conflict_marker(b"\0\n=======\n"))
+        self.assertTrue(flow.has_conflict_marker(b"=======\nx"))
+
+    def test_marker_files_skip_missing_and_binary(self):
+        d = os.path.join(self.d, "mf")
+        os.makedirs(d)
+        for name, data in (("b.txt", MARKED.encode()), ("a.txt", b"=======\n"), ("ok.txt", b"x\n"),
+                           ("bin.dat", b"\0" + MARKED.encode())):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        self.assertEqual(flow.conflict_marker_files(d, ["b.txt", "gone.txt", "a.txt", "ok.txt", "bin.dat", ""]),
+                         ["a.txt", "b.txt"])
 
 
 class Gitea(Land):

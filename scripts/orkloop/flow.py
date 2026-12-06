@@ -118,6 +118,31 @@ def visible_problems(visible, base, new=()):
     return out
 
 
+def has_conflict_marker(data):
+    """True when a text file's bytes hold a line that starts with `<<<<<<< ` or `>>>>>>> ` or is `=======`;
+    a binary file (a NUL byte) has none."""
+    if b"\0" in data:
+        return False
+    return any(ln.startswith((b"<<<<<<< ", b">>>>>>> ")) or ln.rstrip(b"\r") == b"=======" for ln in data.split(b"\n"))
+
+
+def conflict_marker_files(wt, names):
+    """The sorted names among the worktree files names that exist, are regular files and hold a conflict marker."""
+    out = []
+    for name in sorted(set(names)):
+        p = os.path.join(wt, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if has_conflict_marker(data):
+            out.append(name)
+    return out
+
+
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
@@ -158,6 +183,9 @@ def step_verify(c, ctx):
     if text:
         problems += ORK["scope_problems"](changed, text)
     problems += tdd.t12_problems(c, ctx, since, head)
+    marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{since}..{head}").split("\0"))
+    if marked:
+        problems.append("conflict markers left in: " + ", ".join(marked))
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = tdd.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]

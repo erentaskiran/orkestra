@@ -647,7 +647,7 @@ class PhaseTable(unittest.TestCase):
             ("land", "land-suite-red", {"syncs": 2}, {}, "land", "parked", 0, 0, "red-suite"),
             ("land", "land-suite-red", {}, {"loop.max_syncs": "0"}, "land", "parked", 0, 0, "red-suite"),
             ("sync", "synced", {}, {}, "verify", "running", 0, 0, None),
-            ("sync", "sync-conflict", {}, {}, "sync", "parked", 0, 0, "conflict"),
+            ("sync", "sync-conflict", {}, {}, "green", "running", 0, 0, None),
             ("land", "land-ci-failed", {}, {}, "land", "parked", 0, 0, "failed-ci"),
             ("land", "merge-wait-max", {}, {}, "land", "parked", 0, 0, "merge-wait-max"),
             ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
@@ -1089,7 +1089,7 @@ SECTIONS_BY_ROLE = {
     "contract": {"user_note", "request", "brief", "dossier", "lessons", "reviewer"},
     "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer", "hidden_dir"},
     "green": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "visible",
-              "hidden_crit", "findings"},
+              "hidden_crit", "resolve", "findings"},
     "review": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "reviewer", "visible",
                "hidden_test", "diff", "checklist"},
     "acceptance": {"user_note", "request", "contract", "visible", "hidden_crit", "changed", "output"},
@@ -1124,6 +1124,7 @@ def all_inputs(**over):
         "hidden_per_criterion": [{"criterion": mk("hidden_crit"), "failed": 2, "source": mk("hidden_source")}],
         "diff": {"base": "abc", "text": mk("diff"), "stat": "", "files": []},
         "changed_files": {"files": [mk("changed")], "output": mk("output")},
+        "resolve": mk("resolve"),
         "findings": [{"id": "F1", "blocks": True, "criterion": "K1", "text": mk("findings"),
                       "hidden": mk("hidden_source")}],
         "dispute": [{"finding": "F1", "dispute": mk("dispute"), "evidence": "e"}],
@@ -1138,12 +1139,14 @@ MARKERS = set().union(*SECTIONS_BY_ROLE.values()) - {"checklist"}
 HEADINGS = ["USER NOTES", "REQUEST", "BRIEF", "CONTRACT", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS",
             "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)", "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS",
             "HIDDEN RESULTS PER TEST", "HIDDEN RESULTS PER CRITERION", "DIFF",
-            "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
+            "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE",
+            "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
             "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT", "HIDDEN DIR"]
 HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"request"}, {"brief"}, {"contract"}, {"dossier"}, {"rounds"},
                                       {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"}, {"hidden_crit"},
-                                      {"diff"}, {"changed", "output"}, {"findings"}, {"checklist"}, {"dispute"},
-                                      {"claim", "forge"}, {"hidden_dir"}]))
+                                      {"diff"}, {"changed", "output"}, {"resolve"}, {"findings"}, {"checklist"},
+                                      {"dispute"}, {"claim", "forge"}, {"hidden_dir"}]))
+RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
 CHECKLIST_LINE = "9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`)."
 
 
@@ -1187,6 +1190,16 @@ class PromptSections(unittest.TestCase):
         p = self.ork.build_prompt("judge", {"loop": 1, "unit": 1}, 60000)
         self.assertIn("## CONTRACT\n(none)\n\n## FINDING, DISPUTE AND EVIDENCE\n(none)", p)
 
+    def test_resolve_only_for_green_with_something_to_resolve(self):
+        self.assertIn(RESOLVE_HEAD, self.prompt("green"))
+        for empty in (None, ""):
+            self.assertNotIn("RESOLVE:", self.prompt("green", resolve=empty))
+        self.assertNotIn("RESOLVE:", self.ork.build_prompt("green", {"loop": 1, "unit": 1}, 60000))
+        for role in STEMS:
+            if role != "green":
+                with self.subTest(role=role):
+                    self.assertNotIn("RESOLVE:", self.prompt(role))
+
     def test_coverage_rule_only_when_tdd_off(self):
         self.assertNotIn("Coverage rule (TDD is off, T9)", self.prompt("review"))
         self.assertIn("Coverage rule (TDD is off, T9)", self.prompt("review", tdd=False))
@@ -1197,6 +1210,7 @@ class Issue122EditWriteRule(unittest.TestCase):
     HEAD = "**Write files with Edit and Write.**"
     PHRASES = (HEAD, "Read-only file system", "is not a reason to report `blocked`")
     FIRST = {"green": 7, "red": 11}
+    EXTRA = {"green": 1}
 
     @classmethod
     def setUpClass(cls):
@@ -1236,9 +1250,10 @@ class Issue122EditWriteRule(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertEqual(nums, list(range(1, len(nums) + 1)))
                 self.assertTrue(items[n - 1].startswith(f"{n}. {self.HEAD}"))
-                self.assertTrue(items[n].startswith(f"{n + 1}. Status"))
-                self.assertTrue(items[n + 1].startswith(f"{n + 2}. notes[]"))
-                self.assertEqual(len(items), n + 2)
+                k = n + self.EXTRA.get(role, 0)
+                self.assertTrue(items[k].startswith(f"{k + 1}. Status"))
+                self.assertTrue(items[k + 1].startswith(f"{k + 2}. notes[]"))
+                self.assertEqual(len(items), k + 2)
 
 
 def rounds(n, size=1000):

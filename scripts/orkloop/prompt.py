@@ -212,6 +212,7 @@ PROMPT_SECTIONS = (
     ("hidden_per_criterion", "HIDDEN RESULTS PER CRITERION", {"green", "acceptance"}),
     ("diff", "DIFF", {"review"}),
     ("changed_files", "CHANGED FILES AND CONTRACT COMMAND OUTPUT", {"acceptance"}),
+    ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
     ("findings", "FINDINGS TO ADDRESS", {"green"}),
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),
     ("dispute", "FINDING, DISPUTE AND EVIDENCE", {"judge"}),
@@ -329,7 +330,7 @@ def build_prompt(role, inputs, budget):
     contract command output to head and tail with a marker. Still over budget: Refused."""
     stem = loop_role(role)
     head = f"RULES: orkestra-loop-v1 · ROLE {stem} · LOOP L{inputs['loop']} · UNIT u{inputs['unit']}"
-    rows = [(k, h) for k, h, roles in PROMPT_SECTIONS if stem in roles]
+    rows = [(k, h) for k, h, roles in PROMPT_SECTIONS if stem in roles and (k != "resolve" or inputs.get(k))]
     fixed = head + "\n\n" + role_text(stem)
 
     def render(trim):

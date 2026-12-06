@@ -272,7 +272,8 @@ def step_commit(c, ctx):
             if hits:
                 step_git(wt, "reset", "-q")
                 return {"event": "secret-in-diff", "detail": "; ".join(hits)}
-            if not diff.strip():
+            merging = step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+            if not diff.strip() and not merging:
                 sha = None
             else:
                 with open(mark, "w") as f:
@@ -286,6 +287,9 @@ def step_commit(c, ctx):
     with core.locked():
         c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
                   (lid, rnd["id"], sha, rnd["role"]))
+        if (rnd["role"] == "green" and loop["red_head"]
+                and len(step_git(wt, "rev-list", "--parents", "-n1", sha).split()) > 2):
+            c.execute("UPDATE loops SET red_head=? WHERE id=?", (sha, lid))
         if rnd["role"] == "green" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'"
                                                     " AND head=?", (loop["attempt"], sha)).fetchone():
             c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",

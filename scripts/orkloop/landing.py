@@ -294,8 +294,9 @@ def _synced(c, ctx, at, base, sha, detail):
 
 def step_sync(c, ctx):
     """Merge the newest base into the attempt worktree (a --no-ff merge commit, recorded as an ork commit): the
-    attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict aborts the merge
-    and gives sync-conflict, leaving the attempt as it was."""
+    attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict leaves the merge
+    in progress in the worktree: the attempt goes live with the new base_sha and sync-conflict sends the loop to a
+    green round that resolves the markers."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
     lid = loop["id"]
     at = core.get_attempt(c, loop["attempt"])
@@ -303,7 +304,7 @@ def step_sync(c, ctx):
     with core.locked(job["repo"]):
         base = ORK["fresh_base"](job)
         if not worktree_pointer_ok(wt, ctx["common"]):
-            return {"event": "sync-conflict", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
+            return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
         head = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
         if head != at["head"]:
             parents = _sync_git(wt, "rev-list", "--parents", "-n1", "HEAD").stdout.split()
@@ -315,9 +316,18 @@ def step_sync(c, ctx):
         p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "-m", f"L{lid} u{u['seq']} sync {base[:12]}", base)
         if p.returncode:
             files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            _sync_git(wt, "merge", "--abort")
-            return {"event": "sync-conflict",
-                    "detail": "conflict in " + (", ".join(files) if files else core.tail(p.stdout + p.stderr, 3))}
+            if not files:
+                _sync_git(wt, "merge", "--abort")
+                return {"event": "sync-conflict", "detail": "conflict in " + core.tail(p.stdout + p.stderr, 3)}
+            with core.locked():
+                c.execute("UPDATE attempts SET base_sha=? WHERE id=?", (base, at["id"]))
+                if at["state"] != "live":
+                    ORK["move"](c, core.get_attempt(c, at["id"]), "live",
+                                f"sync conflict on {base[:12]} (L{lid} u{u['seq']})")
+                core.event(c, loop["job"], f"L{lid}", "sync-conflict",
+                           f"u{u['seq']} {base[:12]}: conflict in {', '.join(files)}")
+                c.commit()
+            return {"event": "sync-conflict", "detail": "conflict in " + ", ".join(files), "files": files}
         sha = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
     return _synced(c, ctx, at, base, sha, f"merged {base[:12]} into {head[:12]}: {sha}")
 
