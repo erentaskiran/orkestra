@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the ork loop: the SIM harness (`Sim`) and the recording test doubles in tests/bin.
 Run: python3 -I tests/test_loop.py -v"""
-import json, os, shutil, signal, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,7 +148,164 @@ class Sim(unittest.TestCase):
             if v:
                 return v
             time.sleep(0.02)
+        Sim._on_timeout(self, what)
         self.fail(f"timed out waiting for {what}")
+
+    DIAG_MAX_LINES = 296
+    DIAG_LINE = 300
+
+    def _on_timeout(self, what):
+        try:
+            text = self.diagnose(what)
+            sys.stderr.write(text if text.endswith("\n") else text + "\n")
+            sys.stderr.flush()
+        except Exception as e:
+            with contextlib.suppress(Exception):
+                sys.stderr.write(f"ork test diagnostics failed: {type(e).__name__}: {e}\n")
+        try:
+            self.keep(what)
+        except Exception:
+            pass
+
+    def diagnose(self, what):
+        sections = []
+
+        def section(title, fn):
+            body = []
+            try:
+                body = [str(x)[:self.DIAG_LINE] for x in fn()]
+            except Exception as e:
+                body = [f"(unavailable: {type(e).__name__}: {e})"[:self.DIAG_LINE]]
+            sections.append([f"--- {title} ---", body])
+
+        logdir = os.path.join(self.fake, "log")
+        try:
+            names = sorted(n for n in os.listdir(logdir) if n.endswith(".jsonl"))
+        except OSError:
+            names = []
+        for n in names:
+            section(f"fake log {n[:-len('.jsonl')]}", lambda n=n: self._diag_log(os.path.join(logdir, n)))
+        section("fake units", self._diag_units)
+        loops = os.path.join(self.env["ORK_STATE"], "loops")
+        for ud in self._diag_unit_dirs(loops):
+            section(f"unit dir {ud}", lambda ud=ud: self._diag_unit_dir(ud))
+        section("processes", self._diag_processes)
+        section("events", self._diag_events)
+        total = lambda: sum(len(b) + 1 for _, b in sections)
+        while total() > self.DIAG_MAX_LINES:
+            longest = max(sections, key=lambda s: len(s[1]))
+            if not longest[1]:
+                break
+            del longest[1][0]
+        lines = [f"=== ork test diagnostics: {what} ==="]
+        for header, body in sections:
+            lines.append(header)
+            lines.extend(body)
+        lines.append("=== end ork test diagnostics ===")
+        return "\n".join(lines)
+
+    def _diag_log(self, p):
+        with open(p, "rb") as f:
+            raw = f.read().decode("utf-8", "replace")
+        rows = [ln for ln in raw.split("\n") if ln.strip()][-20:]
+        out = []
+        for ln in rows:
+            try:
+                r = json.loads(ln)
+                parts = [str(r.get("ts"))]
+                if "role" in r:
+                    parts.append(f"role={r['role']}")
+                parts.append(json.dumps(r.get("argv")))
+                out.append(" ".join(parts))
+            except Exception:
+                out.append("(unparseable record)")
+        return out
+
+    def _diag_units(self):
+        units = self.state("units.json")
+        return [f"{k}: {json.dumps(v, sort_keys=True)}" for k, v in sorted(units.items())]
+
+    def _diag_unit_dirs(self, loops):
+        found = []
+        try:
+            for lid in sorted(os.listdir(loops)):
+                ld = os.path.join(loops, lid)
+                if not os.path.isdir(ld):
+                    continue
+                for u in sorted(os.listdir(ld)):
+                    if os.path.isdir(os.path.join(ld, u)):
+                        found.append(os.path.join(ld, u))
+        except OSError:
+            pass
+        return found
+
+    def _diag_unit_dir(self, ud):
+        out = []
+        for name in sorted(os.listdir(ud)):
+            p = os.path.join(ud, name)
+            if name == "prompt.txt" or "token" in name.lower():
+                out.append(f"{name}: (not shown)")
+                continue
+            try:
+                st = os.lstat(p)
+                if not stat.S_ISREG(st.st_mode):
+                    out.append(f"{name}/" if stat.S_ISDIR(st.st_mode) else f"{name}: (not a file)")
+                elif st.st_size >= 4096:
+                    out.append(f"{name}: {st.st_size} bytes (not shown)")
+                else:
+                    with open(p, "rb") as f:
+                        tail = f.read().decode("utf-8", "replace").splitlines()[-30:]
+                    out.append(f"{name}: {len(tail)} line(s)")
+                    out.extend(f"  {ln}" for ln in tail)
+            except OSError as e:
+                out.append(f"{name}: ({type(e).__name__})")
+        return out
+
+    def _diag_processes(self):
+        try:
+            p = subprocess.run(["ps", "-eo", "pid,ppid,pgid,sid,stat,wchan:32,args"], capture_output=True,
+                               text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            return [f"ps unavailable: {type(e).__name__}"]
+        if p.returncode != 0:
+            return [f"ps failed with exit {p.returncode}"]
+        rows = p.stdout.splitlines()
+        if not rows:
+            return ["ps printed nothing"]
+        keep = [ln for ln in rows[1:] if self.d in ln or BIN in ln]
+        return [rows[0]] + keep[:40]
+
+    def _diag_events(self):
+        db = os.path.join(self.env["ORK_STATE"], "ork.db")
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+        try:
+            rows = c.execute("SELECT ts, job, ref, kind, detail FROM events ORDER BY rowid DESC LIMIT 20").fetchall()
+        finally:
+            c.close()
+        return [" | ".join(str(x) for x in r) for r in reversed(rows)]
+
+    def keep(self, what):
+        root = os.environ.get("ORK_TEST_KEEP")
+        if not root:
+            return
+        dest = os.path.join(root, re.sub(r"[^A-Za-z0-9_.-]", "_", self.id()))
+
+        def ignore(d, names):
+            skip = []
+            for n in names:
+                try:
+                    m = os.lstat(os.path.join(d, n)).st_mode
+                except OSError:
+                    skip.append(n)
+                    continue
+                if not (stat.S_ISREG(m) or stat.S_ISDIR(m) or stat.S_ISLNK(m)):
+                    skip.append(n)
+            return skip
+
+        for src, name in ((self.fake, "fake"), (os.path.join(self.env["ORK_STATE"], "loops"), "loops")):
+            with contextlib.suppress(Exception):
+                shutil.copytree(src, os.path.join(dest, name), symlinks=True, ignore=ignore,
+                                ignore_dangling_symlinks=True, dirs_exist_ok=True)
 
     def alive(self, pgid):
         return bool(fakelib.tree(pgid))
@@ -1659,6 +1816,74 @@ finally:
         self.assertEqual(cmd[:2], ["env", "-i"])
         end = cmd.index("sh")
         return dict(x.split("=", 1) for x in cmd[2:end]), cmd[end:]
+
+
+class Issue175TimeoutDiagnostics(Rounds):
+    """#175 step 1: an until() timeout writes one bounded diagnostic block to stderr, and copies the fake and
+    loop state to ORK_TEST_KEEP, before it fails as before."""
+
+    def hanging_timeout(self, keep=None):
+        env = {"ORK_TEST_KEEP": keep} if keep else {}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        if not keep:
+            os.environ.pop("ORK_TEST_KEEP", None)
+        self.start(1, None, "--set", "loop.tdd=off")
+        self.scenario("contract", [{"hang": True}])
+        self.tick()
+        self.active("ork-L1-u1")
+        err = io.StringIO()
+        with mock.patch.object(sys.modules[Sim.__module__], "WAIT", 0.3), contextlib.redirect_stderr(err):
+            with self.assertRaises(AssertionError) as cm:
+                self.wait_rc(1, 1)
+        return str(cm.exception), err.getvalue()
+
+    def test_timeout_writes_one_bounded_block(self):
+        msg, text = self.hanging_timeout()
+        self.assertIn("timed out waiting for L1 u1 rc", msg)
+        lines = text.splitlines()
+        start, end = "=== ork test diagnostics: L1 u1 rc ===", "=== end ork test diagnostics ==="
+        self.assertEqual(lines.count(start), 1)
+        self.assertEqual(lines.count(end), 1)
+        self.assertLess(lines.index(start), lines.index(end))
+        self.assertIn("--- fake log systemd_run ---", lines)
+        self.assertIn("--- fake units ---", lines)
+        [unit_dir] = [ln for ln in lines if ln.startswith("--- unit dir ")]
+        self.assertIn("L1/u1", unit_dir)
+        i = lines.index("--- processes ---")
+        self.assertTrue("PGID" in lines[i + 1] and "SID" in lines[i + 1], lines[i + 1])
+        self.assertIn("--- events ---", lines)
+        self.assertLessEqual(len(lines), 300)
+        self.assertNotIn("tok-123", text)
+
+    def test_keep_copies_fake_and_loop_state(self):
+        keep = tempfile.mkdtemp(prefix="ork-keep-test-")
+        self.addCleanup(shutil.rmtree, keep, ignore_errors=True)
+        msg, _ = self.hanging_timeout(keep)
+        self.assertIn("timed out waiting for L1 u1 rc", msg)
+        [sub] = os.listdir(keep)
+        self.assertRegex(sub, r"^[A-Za-z0-9_.-]+$")
+        self.assertTrue(os.path.isfile(os.path.join(keep, sub, "fake", "log", "systemd_run.jsonl")))
+        self.assertTrue(os.path.isdir(os.path.join(keep, sub, "loops", "L1", "u1")))
+
+    def test_no_copy_without_keep(self):
+        with mock.patch.object(shutil, "copytree") as copy:
+            self.hanging_timeout()
+        copy.assert_not_called()
+
+    def test_diagnose_failure_does_not_replace_the_failure(self):
+        with mock.patch.object(Sim, "diagnose", side_effect=RuntimeError("boom")):
+            msg, text = self.hanging_timeout()
+        self.assertIn("timed out waiting for L1 u1 rc", msg)
+        self.assertIn("RuntimeError", text)
+
+    def test_success_path_writes_nothing(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(Sim, "diagnose") as d:
+            self.assertEqual(self.until(lambda: 7, "x"), 7)
+        d.assert_not_called()
+        self.assertEqual(err.getvalue(), "")
 
 
 class UnitLaunch(Rounds):
