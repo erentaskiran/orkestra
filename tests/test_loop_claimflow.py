@@ -551,6 +551,96 @@ class Issue84FetchFailed(Claims):
         self.assertEqual(self.sql("SELECT state FROM claims WHERE id=?", cid), [("rejected",)])
 
 
+class Issue94NoForgeOrigin(Claims):
+    """#94: an issue claim whose target repo origin names no forge is refused at record time."""
+    WHY = "origin names no forge"
+
+    def setUp(self):
+        super().setUp()
+        run("git", "-C", self.repo, "remote", "set-url", "origin", self.origin)  # back to a local path
+
+    def forge_rows(self):
+        return self.sql("SELECT COUNT(*) FROM outbox WHERE kind='forge'")[0][0]
+
+    def assert_refused(self, n=1):
+        self.assertEqual(self.states(), ["refused"] * n)
+        self.assertEqual(self.forge_rows(), 0)
+        self.assertEqual(self.verify_calls(), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role LIKE 'claim%verify'")[0][0], 0)
+
+    def test_local_origin_refuses_issue_claim_and_not_task_claim(self):  # K1-K5
+        self.start()
+        self.proposed(claim(kind="issue", target="project"))
+        self.drive()
+        self.assert_refused()
+        verdict_ = self.claims()[0][4]
+        self.assertTrue(verdict_.startswith(self.py_const("NOT_ADMITTED")), verdict_)
+        self.assertIn(self.WHY, verdict_)
+        [ev] = self.events("claim-refused")
+        self.assertIn(self.WHY, ev)
+        self.assertIn(self.WHY, self.ork("claim", "list", "--loop", "L1"))
+        lines = [t for (t,) in self.sql("SELECT text FROM dossier WHERE section='Claims' ORDER BY id")
+                 if t.startswith("claim 1 ")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("refused", lines[0])
+        self.assertIn(self.WHY, lines[0])
+
+    def test_task_claim_on_local_origin_stays_proposed(self):  # K5
+        self.start()
+        self.proposed(claim(kind="issue"), claim(kind="task", title="a task"))
+        self.drive()
+        self.assertEqual(self.states(), ["refused", "proposed"])
+        self.assertIsNotNone(self.claims()[1][6])
+        self.assertEqual(self.forge_rows(), 0)
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_no_origin_remote_refuses_issue_claim(self):  # K6
+        run("git", "-C", self.repo, "remote", "remove", "origin")
+        self.start()
+        self.proposed(claim())
+        self.drive()
+        self.assert_refused()
+        self.assertIn(self.WHY, self.claims()[0][4])
+
+    def test_orkestra_target_uses_self_repo(self):  # K7
+        own = os.path.join(self.d, "orkestra")
+        run("git", "init", "-q", "-b", "main", own)
+        run("git", "-C", own, "remote", "add", "origin", self.origin)
+        self.ork("config-set", "loop.self_repo", own)
+        self.start()
+        self.proposed(claim(target="orkestra"))
+        self.drive()
+        self.assert_refused()
+        self.assertIn(self.WHY, self.claims()[0][4])
+
+    def test_earlier_refusals_keep_their_reason(self):  # K9
+        self.start()
+        self.proposed(claim(target="orkestra"))
+        self.assertEqual(self.claims()[0][4], "not admitted: target orkestra and loop.self_repo is unset")
+
+    def test_failed_forge_row_says_why(self):  # K10
+        self.start()
+        self.gh(refuse_fetch="gh: HTTP 502 fake fetch refused")
+        run("git", "-C", self.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+        self.proposed(claim())
+        self.drive()
+        [(rid,)] = self.sql("SELECT id FROM outbox WHERE kind='forge'")
+        details = []
+        for (d,) in self.sql("SELECT dir FROM loop_units WHERE role='post'"):
+            out = json.loads(read_file(os.path.join(d, "out.json")) or "{}")
+            details.append(out.get("detail", ""))
+        mine = [d for d in details if f"forge {rid} failed" in d]
+        self.assertTrue(mine, details)
+        self.assertIn(f"forge {rid} failed: ", mine[0])
+        self.assertIn("fake fetch refused", mine[0])
+
+    def py_const(self, name):
+        p = run_py(f"import sys\nsys.path.insert(0, sys.argv[1])\nfrom orkloop import claimflow\n"
+                   f"print(claimflow.{name}, end='')", self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+
 def run_py(code, env):
     import subprocess
     return subprocess.run([sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(HERE), "scripts")],
