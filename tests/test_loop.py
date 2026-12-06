@@ -105,7 +105,59 @@ class Sim(unittest.TestCase):
         fakelib.write_text(os.path.join(self.fake, name),
                            data if isinstance(data, str) else json.dumps(data))
 
+    def _open_rounds(self):
+        state = self.env.get("ORK_STATE")
+        db = state and os.path.join(state, "ork.db")
+        if not db or not os.path.exists(db):
+            return []
+        try:
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            try:
+                return c.execute("SELECT unit, session FROM loop_units WHERE kind='round' AND ended IS NULL"
+                                 " AND session IS NOT NULL AND unit IS NOT NULL").fetchall()
+            finally:
+                c.close()
+        except sqlite3.Error:
+            return []
+
+    def _launching(self, unit):
+        needle = f"--unit={unit}".encode()
+        for pid in os.listdir("/proc"):
+            if pid.isdigit():
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        if needle in f.read().split(b"\0"):
+                            return True
+                except OSError:
+                    pass
+        return False
+
+    def _fake_started(self, unit, session):
+        if any(c.get("session") == session for c in self.calls("claude")):
+            return True
+        if not any(c.get("unit") == unit for c in self.calls("systemd_run")):
+            return not self._launching(unit)
+        entry = self.state("units.json").get(unit)
+        if entry is None:
+            return False
+        if entry.get("ActiveState") != "active":
+            return True
+        try:
+            os.killpg(entry["pgid"], 0)
+        except ProcessLookupError:
+            return True
+        except (KeyError, TypeError, PermissionError):
+            return False
+        return False
+
+    def _settle_fakes(self):
+        if self.env.get("ORK_SYSTEMD_RUN") != self.bin("fake_systemd_run.py"):
+            return
+        for unit, session in self._open_rounds():
+            self.until(lambda: self._fake_started(unit, session), f"fake claude of {unit} to read its start")
+
     def set_clock(self, t):
+        self._settle_fakes()
         self.put("clock", repr(float(t)))
 
     def advance(self, s):
@@ -1893,6 +1945,57 @@ class Issue175TimeoutDiagnostics(Rounds):
             self.assertEqual(self.until(lambda: 7, "x"), 7)
         d.assert_not_called()
         self.assertEqual(err.getvalue(), "")
+
+
+class Issue175StartRace(Rounds):
+    """#175 step 2: advance() and set_clock() wait until the fake claude of every active round unit has read
+    its start time, so a scenario sleep measured from that start is always reached by a later advance."""
+
+    CONTRACT = {"status": "done", "criteria": [], "deps": []}
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(sys.modules[Sim.__module__], "WAIT", 8)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def session_of(self, unit):
+        last = [c for c in self.calls("systemd_run") if c.get("unit") == unit][-1]
+        cmd = last["command"]
+        return cmd[cmd.index("--session-id") + 1]
+
+    def test_advance_waits_for_a_slow_fake_to_read_its_start(self):
+        self.start(1, None, "--set", "loop.tdd=off")
+        self.put("claude-predelay.json", 1.0)
+        self.scenario("contract", [{"sleep": 30, "out": result(self.CONTRACT)}])
+        self.tick()
+        self.advance(30)
+        [call] = [c for c in self.calls("claude") if c.get("role") == "contract"]
+        self.assertEqual(call["session"], self.session_of("ork-L1-u1"))
+        self.round(1, 1)
+        self.assertEqual(self.show()["units"][0]["outcome"], "ok")
+
+    def test_a_dead_unit_does_not_block_advance(self):
+        self.start(1, None, "--set", "loop.tdd=off")
+        self.put("claude-predelay.json", 5.0)
+        self.scenario("contract", [{"sleep": 30, "out": result(self.CONTRACT)}])
+        self.tick()
+        self.active("ork-L1-u1")
+        pgid = self.state("units.json")["ork-L1-u1"]["pgid"]
+        os.killpg(pgid, signal.SIGKILL)
+
+        def gone():
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        self.until(gone, "the unit process group to be gone")
+        t0 = time.time()
+        self.advance(30)
+        self.assertLess(time.time() - t0, 4)
+        self.assertEqual(self.calls("claude"), [])
 
 
 class UnitLaunch(Rounds):

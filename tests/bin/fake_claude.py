@@ -8,7 +8,10 @@ then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...
 A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n}.
 ORK_FAKE_CLAUDE_DELAY=<seconds> in a SIM test's environment (rounds run under --clearenv, so the Sim puts it
 in $HOME/.fake/claude-delay.json) sleeps that long in real time before the call is logged, to reproduce a test
-reading the call log too early; unset or 0 means no delay."""
+reading the call log too early; unset or 0 means no delay.
+$HOME/.fake/claude-predelay.json (a number of seconds) sleeps that long in real time BEFORE the fake clock is
+read for the start time, to reproduce a test moving the clock before this process started; absent or 0 means
+no delay."""
 import json, os, re, subprocess, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -55,6 +58,9 @@ def violations(a):
 
 
 def main(a):
+    predelay = float(fakelib.load("claude-predelay.json", 0) or 0)
+    if predelay > 0:
+        time.sleep(predelay)
     start = fakelib.now()
     prompt = sys.stdin.read() if sys.stdin else ""
     m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt) or re.search(r"· ROLE ([\w-]+) ·", prompt)
