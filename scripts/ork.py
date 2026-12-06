@@ -1480,10 +1480,11 @@ def pr_checks(job, at):
     return pending, failed
 
 
-def pr_merge(c, job, at, method):
+def pr_merge(c, job, at, method, before_merge=None):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     (pr_checks). Returns (how, pending): "waiting" with the pending check names, "auto" when GitHub only queued the
-    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused."""
+    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
+    before_merge, when given, runs once the checks passed and right before `gh pr merge` (it may raise Failed)."""
     try:
         pending, failed = pr_checks(job, at)
         if failed:
@@ -1496,6 +1497,8 @@ def pr_merge(c, job, at, method):
         event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
         c.commit()
         return "waiting", pending
+    if before_merge:
+        before_merge()
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
     if code:
@@ -1609,26 +1612,47 @@ def cmd_clean(a):
         c.commit()
 
 
+def reconcile_merge(c, job, at, method):
+    """Merge a pr_open GitHub PR as ork land asked, with the state lock released: pr_merge runs a fresh trial merge
+    of the verified head on the newest base (as ork land does) under the repo lock, once its checks passed and
+    right before `gh pr merge`. A conflict or red suite fails the attempt; a SETUP failure leaves its state."""
+    def checked_merge():
+        ok, info, blame = trial_merge(job, at["head"])
+        if not ok:
+            if blame == "attempt":
+                move(c, get_attempt(c, at["id"]), "failed", info.splitlines()[0])
+                c.commit()
+            raise Failed("TRIAL MERGE FAILED" + (f" (not the attempt's fault; it stays {at['state']})"
+                                                  if blame == "env" else "") + "\n" + info)
+    with locked(job["repo"]):
+        return pr_merge(c, job, get_attempt(c, at["id"]), method, before_merge=checked_merge)
+
+
 def cmd_reconcile(a):
     with locked():
         c = db()
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
-        for job in jobs:
+    for job in jobs:
+        with locked():
             if job["landing"] == "gitea" and job["repo"]:
                 install_credential_helper(job["repo"])  # repairs the helper path if ork.py moved
-            for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
-                                "('pr_open','approved')", (job["id"],)).fetchall():
+            rows = c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
+                             "('pr_open','approved')", (job["id"],)).fetchall()
+        for at in rows:
+            with locked():
                 state = settle_pr(c, job, at)
                 print(f"{at['id']}: {at['state']} -> {state}")
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
-                if state == "pr_open" and job["landing"] != "gitea" and asked:  # D15: merged once every check
-                    try:  # passed, only when ork land asked for a merge (not --no-merge), the way it asked
-                        how, pending = pr_merge(c, job, get_attempt(c, at["id"]), asked["detail"])
-                    except Failed as e:
-                        print(e)
-                        continue
-                    print(f"MERGED {at['id']} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
+                c.commit()
+            if state == "pr_open" and job["landing"] != "gitea" and asked:  # D15: merged once every check
+                try:  # passed, only when ork land asked for a merge (not --no-merge), the way it asked
+                    how, pending = reconcile_merge(c, job, at, asked["detail"])
+                except Failed as e:
+                    print(e)
+                    continue
+                print(f"MERGED {at['id']} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
+        with locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state='planned'",
                                 (job["id"],)).fetchall():
                 if at["wt"] and os.path.isdir(at["wt"]):
@@ -1639,7 +1663,7 @@ def cmd_reconcile(a):
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
                 print(clean_one(c, at, False))
-        c.commit()
+            c.commit()
 
 
 def cmd_discard(a):

@@ -374,6 +374,182 @@ class LandChecks(Base):
         self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
 
 
+class Issue86ReconcileTrial(Base):
+    """#86: ork reconcile merges an open GitHub PR only after a fresh trial merge of the verified head on the
+    newest base (no conflict, SETUP and the suite green); a failed trial leaves the PR open."""
+    PENDING = LandChecks.PENDING
+    PASS = LandChecks.PASS
+    gh = LandChecks.gh
+    state = LandChecks.state
+
+    def setUp(self):
+        super().setUp()
+        self.counter = os.path.join(self.d, "count")  # one line per suite run, outside every worktree
+        self.suite(f"test -f a.txt && echo x >> {self.counter}")
+        self.ork("preflight", "j")
+
+    def suite(self, cmd):
+        self.ork("plan-set", "j", "--suite", cmd)
+
+    def count(self):
+        try:
+            with open(self.counter) as f:
+                return len(f.read().splitlines())
+        except FileNotFoundError:
+            return 0
+
+    def reviewed(self, n, *files):
+        at = self.start(n)
+        for name, text in files:
+            self.work(at["wt"], name, text)
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--round", "1", "--verdict", "pass")
+        return at
+
+    def push_main(self, name, text):
+        other = tempfile.mkdtemp(dir=self.d)
+        run("git", "clone", "-q", self.origin, other)
+        with open(os.path.join(other, *name.split("/")), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", other, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", other, "commit", "-qm", f"main edit {name}"], env=self.env, check=True)
+        run("git", "-C", other, "push", "-q", "origin", "main")
+
+    def pr_state(self, n=1):
+        return self.gh()["prs"][str(n)]["state"]
+
+    def head_in_main(self, aid):
+        head = json.loads(self.ork("attempt-show", aid))["head"]
+        return subprocess.run(["git", "--git-dir", self.origin, "merge-base", "--is-ancestor", head, "main"]
+                              ).returncode == 0
+
+    def pending_land(self, *files, flag="--squash"):
+        self.gh(checks=[self.PENDING, self.PASS])
+        self.task(1)
+        at = self.reviewed(1, *files)
+        self.assertIn("PR #1 open, waiting for checks: CI", self.ork("land", at["attempt"], flag))
+        self.assertEqual(self.state(at["attempt"]), "pr_open")
+        return at["attempt"]
+
+    def test_conflict_on_the_newest_base_fails_the_attempt(self):
+        aid = self.pending_land(("src/m.txt", "from t1\n"), ("src/t1.txt", "x\n"))
+        self.push_main("src/m.txt", "from main\n")
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("conflict with the newest base", out)
+        self.assertNotIn("MERGED", out)
+        self.assertEqual(self.pr_state(), "OPEN")
+        self.assertFalse(self.head_in_main(aid))
+        self.assertEqual(self.state(aid), "failed")
+        self.assertIn("conflict with the newest base", json.loads(self.ork("attempt-show", aid))["note"])
+
+    def test_red_suite_on_the_newest_base_fails_the_attempt(self):
+        aid = self.pending_land(("src/t1.txt", "x\n"))
+        self.push_main("broken.txt", "b\n")
+        self.suite(f"test -f a.txt && echo x >> {self.counter} && ! test -f broken.txt")
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("suite fails on the newest base", out)
+        self.assertIn("! test -f broken.txt", out)
+        self.assertNotIn("not the attempt's fault", out)
+        self.assertEqual(self.pr_state(), "OPEN")
+        self.assertFalse(self.head_in_main(aid))
+        self.assertEqual(self.state(aid), "failed")
+
+    def test_setup_failure_is_not_the_attempts_fault(self):
+        aid = self.pending_land(("src/t1.txt", "x\n"))
+        self.ork("plan-set", "j", "--setup", "false")
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("not the attempt's fault", out)
+        self.assertIn("SETUP failed", out)
+        self.assertEqual(self.pr_state(), "OPEN")
+        self.assertFalse(self.head_in_main(aid))
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_green_trial_merges_after_one_fresh_trial(self):
+        aid = self.pending_land(("src/t1.txt", "x\n"))
+        self.push_main("src/other.txt", "o\n")  # the base moved, no conflict
+        self.gh(1, checks=[self.PASS])
+        before = self.count()
+        out = self.ork("reconcile", "j")
+        self.assertIn("MERGED j/T1.1 as PR #1", out)
+        self.assertNotIn("TRIAL MERGE FAILED", out)
+        self.assertEqual(self.count() - before, 1)
+        self.assertEqual(self.pr_state(), "MERGED")
+        self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
+        self.assertIn(f"remove {aid}", out)
+
+    def test_no_trial_while_the_merge_is_not_due(self):
+        aid = self.pending_land(("src/t1.txt", "x\n"))
+        before = self.count()
+        self.assertIn("waiting for checks: CI", self.ork("reconcile", "j"))
+        self.gh(1, checks=[{"name": "CI", "state": "FAILURE", "bucket": "fail"}, self.PASS])
+        self.assertIn("checks failed", self.ork("reconcile", "j"))
+        self.gh(1, checks=[self.PASS])
+        wt = json.loads(self.ork("attempt-show", aid))["wt"]
+        moved = self.work(wt, "src/t1.txt", "after review\n")
+        run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/" + self.gh()["prs"]["1"]["head"])
+        self.assertIn(f"PR head {moved[:12]} is not the verified head", self.ork("reconcile", "j"))
+        self.assertEqual(self.count(), before)
+        self.assertEqual(self.pr_state(), "OPEN")
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_a_failed_trial_does_not_stop_reconcile(self):
+        self.gh(checks=[self.PENDING, self.PASS])
+        self.task(1); self.task(2)
+        a1 = self.reviewed(1, ("src/m.txt", "from t1\n"), ("src/t1.txt", "x\n"))
+        a2 = self.reviewed(2, ("src/t2.txt", "x\n"))
+        self.assertIn("waiting for checks", self.ork("land", a1["attempt"]))
+        self.assertIn("waiting for checks", self.ork("land", a2["attempt"]))
+        self.push_main("src/m.txt", "from main\n")  # conflicts with T1 only
+        self.gh(1, checks=[self.PASS])
+        self.gh(2, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("MERGED j/T2.1 as PR #2", out)
+        self.assertEqual(self.state(a1["attempt"]), "failed")
+        self.assertEqual(self.pr_state(1), "OPEN")
+        self.assertEqual(self.pr_state(2), "MERGED")
+
+    def test_trial_runs_without_the_state_lock_and_under_the_repo_lock(self):
+        flag, ran = os.path.join(self.d, "check-locks"), os.path.join(self.d, "locks-checked")
+        script = os.path.join(self.d, "locks.py")
+        with open(script, "w") as f:
+            f.write("import fcntl, os, re, sys\n"
+                    "state, repo, flag, ran = sys.argv[1:5]\n"
+                    "if not os.path.exists(flag):\n    sys.exit(0)\n"
+                    "def free(path):\n"
+                    "    f = open(path, 'w')\n"
+                    "    try:\n        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                    "    except BlockingIOError:\n        return False\n"
+                    "    return True\n"
+                    "name = 'repo-' + re.sub(r'[^A-Za-z0-9]+', '_', repo)[-80:] + '.lock'\n"
+                    "if not free(os.path.join(state, 'ork.lock')):\n    sys.exit(3)\n"
+                    "if free(os.path.join(state, name)):\n    sys.exit(4)\n"
+                    "open(ran, 'w').close()\n")
+        self.pending_land(("src/t1.txt", "x\n"))
+        self.suite(f"test -f a.txt && {sys.executable} {script} {self.env['ORK_STATE']} "
+                   f"{os.path.abspath(self.repo)} {flag} {ran}")
+        self.gh(1, checks=[self.PASS])
+        open(flag, "w").close()
+        out = self.ork("reconcile", "j")
+        self.assertIn("MERGED j/T1.1 as PR #1", out)
+        self.assertTrue(os.path.exists(ran), "the suite did not run under the lock check")
+
+    def test_land_still_runs_exactly_one_trial(self):
+        self.gh(checks=[self.PASS])
+        self.task(1)
+        at = self.reviewed(1, ("src/t1.txt", "x\n"))
+        before = self.count()
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("land", at["attempt"]))
+        self.assertEqual(self.count() - before, 1)
+        self.assertEqual(self.state(at["attempt"]), "merged")
+
+
 class GiteaBase(Base):
     """A fake Gitea API in a thread, git through a local bare repo."""
     landing = "gitea"
