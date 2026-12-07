@@ -28,7 +28,7 @@ import subprocess
 import urllib.parse
 import uuid
 
-from . import admission, claims, core, post, queue, units
+from . import admission, claims, core, post, queue, tdd, units
 from .core import Refused, Usage
 from .prompt import build_prompt, load_schema, validate_result
 
@@ -100,6 +100,96 @@ def pending_notice(c, lid, text):
     post.outbox_add(c, "notify", lid, {"loop": lid, "reason": "claim-pending", "text": text})
 
 
+def _round_name(u):
+    """The round in claim events: uN for a loop unit, claim<cid>-<try> for a claim-verify round."""
+    if "role" in u.keys() and u["role"] == ROLE:
+        return u["unit"].split("-", 2)[-1]
+    return f"u{u['seq']}"
+
+
+PLACEHOLDERS = ("{title}", "{body}", "{evidence}")
+NO_RULE = ("", "none", "unset")
+
+
+def _template(raw):
+    """The brief template loop.auto_approve names: (text, EDIT/CREATE entries, ACCEPT command), or ValueError
+    with the reason it cannot be used."""
+    path = os.path.expanduser(raw)
+    if not os.path.isabs(path):
+        raise ValueError(f"loop.auto_approve {raw!r} is not an absolute path")
+    try:
+        with open(path) as f:
+            text = f.read()
+    except (OSError, UnicodeError) as e:
+        raise ValueError(f"template {path} is unreadable: {getattr(e, 'strerror', None) or e}")
+    lines = text.splitlines()
+    fields = [x for x in lines if re.match(r"^(EDIT|CREATE|ACCEPT):", x)]
+    if any(p in x for x in fields for p in PLACEHOLDERS):
+        raise ValueError(f"template {path} has {{title}}, {{body}} or {{evidence}} in an EDIT, CREATE or ACCEPT line")
+    entries = ORK["brief_paths"](text)
+    if not entries:
+        raise ValueError(f"template {path} has no EDIT or CREATE entries")
+    accepts = [x for x in lines if x.startswith("ACCEPT:")]
+    if len(accepts) != 1:
+        raise ValueError(f"template {path} needs exactly one ACCEPT line, has {len(accepts)}")
+    accept = accepts[0][len("ACCEPT:"):].strip().strip("`").strip()
+    if not accept:
+        raise ValueError(f"template {path} has an empty ACCEPT line")
+    return text, entries, accept
+
+
+def _fill(text, claim):
+    def indent(v):
+        return "\n".join("  " + x for x in str(v).splitlines())
+    vals = {k: indent(claim[k]) for k in ("title", "body", "evidence")}
+    return re.sub(r"\{(title|body|evidence)\}", lambda m: vals[m.group(1)], text)
+
+
+def _auto_approve(c, cl, loop, cfg, job, n, claim):
+    """Loop.auto_approve (job decision 14): queue the proposed task claim from the brief template, within
+    loop.max_auto_tasks_per_day; otherwise it stays proposed with a claim-auto-skipped event naming why. Never
+    raises and never commits: it runs inside the collect transaction."""
+    raw = (cfg["loop.auto_approve"] or "").strip()
+    if raw in NO_RULE:
+        return
+    try:
+        template, entries, accept = _template(raw)
+        filled = _fill(template, claim)
+        if ORK["brief_paths"](filled) != entries:
+            raise ValueError("the filled brief's EDIT/CREATE entries differ from the template's")
+        try:
+            cap = int(cfg["loop.max_auto_tasks_per_day"])
+        except (TypeError, ValueError):
+            raise ValueError(f"loop.max_auto_tasks_per_day {cfg['loop.max_auto_tasks_per_day']!r} is not a number")
+        today = c.execute("SELECT COUNT(*) FROM events WHERE kind='claim-approved' AND detail LIKE 'claim %: auto:%'"
+                          " AND ts LIKE ?", (core.now()[:10] + "%",)).fetchone()[0]
+        new = claims.claim_next("proposed", "approve", {"kind": "task", "auto": True, "template": raw,
+                                                        "auto_today": today, "max_auto": cap})
+        if new == "proposed":
+            raise ValueError(f"loop.max_auto_tasks_per_day {cap} reached ({today} auto approvals today)")
+        path = ORK["brief_file"](job, n, filled)
+    except (OSError, ValueError) as e:
+        _event(c, cl, "claim-auto-skipped", f"loop.auto_approve left it proposed: {e}")
+        return
+    _queue_task(c, cl, loop, job, n, filled, accept, path, new, "auto: ")
+
+
+def _queue_task(c, cl, loop, job, n, brief, accept, path, new, how=""):
+    """The queueing tail of approving a task claim, shared by `ork claim approve` and loop.auto_approve."""
+    c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=?, state='queued' WHERE job=? AND n=?",
+              (brief, path, accept, job, n))
+    core.event(c, job, f"T{n}", "task-queued", f"claim {cl['id']} approved")
+    lid, _ = queue.loop_create(c, job, n, {}, "queued")
+    depth = (loop["depth"] or 0) + 1
+    c.execute("UPDATE loops SET depth=? WHERE id=?", (depth, lid))
+    c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job, n, core.now()))
+    core.event(c, job, f"L{lid}", "loop-enqueued", f"T{n} prio 0 (claim {cl['id']} of L{loop['id']}, depth "
+               f"{depth})")
+    c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
+    _event(c, cl, "claim-approved", f"{how}{job} T{n} queued as L{lid}")
+    return lid
+
+
 def record_claims(c, lid, u, out):
     """I1, I6: store a collected round's claims; see the module doc."""
     got = [x for x in out.get("claims") or () if isinstance(x, dict)]
@@ -134,7 +224,7 @@ def record_claims(c, lid, u, out):
                          state, why and NOT_ADMITTED + why, core.now())).lastrowid
         cl = _claim(c, cid)
         _event(c, cl, "claim-refused" if state == "refused" else "claim-proposed",
-               f"u{u['seq']} {claim['kind']} for {claim['target']}, {state}" + (f" ({why})" if why else ""))
+               f"{_round_name(u)} {claim['kind']} for {claim['target']}, {state}" + (f" ({why})" if why else ""))
         post.dossier_add(c, lid, "Claims", "ork", f"claim {cid} ({claim['kind']} for {claim['target']}, {state}"
                          + (f": {why}" if why else "") + f"): {claim['title']}")
         if state != "proposed":
@@ -150,6 +240,7 @@ def record_claims(c, lid, u, out):
         core.event(c, job, f"T{n}", "task", f"proposed by claim {cid} of L{lid}: {claim['title']}")
         pending_notice(c, lid, f"L{lid}: claim {cid} proposes {job} T{n}; `ork claim approve {cid} --brief <file>"
                        " --accept <cmd>` queues it")
+        _auto_approve(c, cl, loop, cfg, job, n, claim)
 
 
 post.RESULT_HOOKS.append(record_claims)
@@ -585,6 +676,8 @@ def verify_collect(c, prof):
         _event(c, cl, kind, f"claim-verify {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
         for d in units.loop_denials(r)[1]:
             _event(c, cl, "permission-denied", f"claim-verify {d}")
+        if outcome == "ok":
+            record_claims(c, loop["id"], u, tdd.leak_filter(c, loop, u, r))
         if cl["state"] != "verifying":
             continue
         if outcome != "ok":
@@ -670,17 +763,7 @@ def cmd_claim_approve(a):
         except ValueError as e:
             raise Refused(f"claim {cl['id']}: {e}: give --brief <file with EDIT/CREATE lines> and --accept <cmd>")
         path = ORK["brief_file"](job, n, brief) if a.brief else task["brief"]
-        c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=?, state='queued' WHERE job=? AND n=?",
-                  (brief, path, accept, job, n))
-        core.event(c, job, f"T{n}", "task-queued", f"claim {cl['id']} approved")
-        lid, _ = queue.loop_create(c, job, n, {}, "queued")
-        depth = (loop["depth"] or 0) + 1
-        c.execute("UPDATE loops SET depth=? WHERE id=?", (depth, lid))
-        c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job, n, core.now()))
-        core.event(c, job, f"L{lid}", "loop-enqueued", f"T{n} prio 0 (claim {cl['id']} of L{loop['id']}, depth "
-                   f"{depth})")
-        c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
-        _event(c, cl, "claim-approved", f"{job} T{n} queued as L{lid}")
+        lid = _queue_task(c, cl, loop, job, n, brief, accept, path, new)
         c.commit()
     print(f"claim {cl['id']} approved: {job} T{n} queued as L{lid}")
 
