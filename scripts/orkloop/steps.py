@@ -67,7 +67,7 @@ def step_launch(c, loop, cfg, kind, retry):
     then launch the supervisor detached in orksteps.slice."""
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
     D = units.loop_unit_paths(lid, seq)[0]
-    unit, t = f"ork-L{lid}-u{seq}", step_timeout(cfg)
+    unit, t = units.unit_name(f"L{lid}-u{seq}"), step_timeout(cfg)
     env = step_env(cfg, lid)
     for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
         os.makedirs(p, exist_ok=True)
