@@ -1321,7 +1321,7 @@ class Issue190ProtectedEdit(BriefCheck):
 
     def test_task_override_replaces_the_defaults(self):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
-        self.ork("loop", "config", "j", "1", "--set", "loop.protected_globs=src/**")
+        self.ork("task-set", "j", "1", "--loop", "loop.protected_globs=src/**")
         out = self.ork("brief-check", "j", "1")
         self.assertIn("warning: EDIT src/m.txt matches loop.protected_globs (src/**)", out)
         self.assertIn("CREATE src/t1.txt matches loop.protected_globs (src/**)", out)
