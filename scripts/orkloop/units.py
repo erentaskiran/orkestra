@@ -164,8 +164,9 @@ def loop_state(c, loop, cfg):
     return d
 
 
-def loop_apply(c, loop, new):
-    """Write a loop_transition result back to the loops row, with its phase and parked events."""
+def loop_apply(c, loop, new, detail=None):
+    """Write a loop_transition result back to the loops row, with its phase and parked events. A detail is
+    appended to the parked event's text; park_reason itself stays the bare reason."""
     c.execute("UPDATE loops SET phase=?, state=?, blocked_rounds=?, judged_at_max=?, open_blockers=?, park_reason=?,"
               " updated=? WHERE id=?", (new["phase"], new["state"], new.get("blocked_rounds") or 0,
                                         new.get("judged_at_max") or 0, json.dumps(new["open_blockers"]),
@@ -174,7 +175,8 @@ def loop_apply(c, loop, new):
     if new["phase"] != loop["phase"]:
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
     if new["state"] == "parked" and loop["state"] != "parked":
-        core.event(c, loop["job"], ref, "parked", new.get("park_reason") or "")
+        reason = new.get("park_reason") or ""
+        core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
     flow.applied(c, loop, new)
 
 
@@ -192,6 +194,41 @@ def loop_systemctl(*args):
     p = subprocess.run([os.environ.get("ORK_SYSTEMCTL", "systemctl"), "--user", *args], capture_output=True,
                        text=True, timeout=10)
     return p.returncode, p.stdout
+
+
+def loop_spawn(srun, D):
+    """Popen systemd-run with stdout and stderr appended to D/systemd-run.err, so a start that never happens
+    leaves its reason behind; the parent closes its descriptor at once."""
+    with open(os.path.join(D, "systemd-run.err"), "a") as f:
+        subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+
+
+def loop_waiting_job(unit):
+    """The id of a start job for U.scope (or U) that systemd lists as waiting, else None (a failing or empty
+    list-jobs means no job)."""
+    try:
+        rc, out = loop_systemctl("list-jobs", "--no-legend", "--no-pager")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[1] in (f"{unit}.scope", unit) and f[2] == "start" and f[3] == "waiting":
+            return f[0]
+    return None
+
+
+def loop_lost_error(u):
+    """The error of a lost unit: today's text, the waiting start job when systemd lists one, and the last 3
+    lines of the unit's systemd-run.err when it has any."""
+    err = "no rc and the scope is gone"
+    job = loop_waiting_job(u["unit"])
+    if job:
+        err = (f"no rc; systemd start job {job} for {u['unit']}.scope is still waiting (the user manager is not "
+               "running jobs; try systemctl --user daemon-reexec)")
+    spawn = core.tail(loop_read(u["dir"], "systemd-run.err") or "", 3)
+    return f"{err}\n{spawn}" if spawn else err
 
 
 def loop_scope(unit):
@@ -638,8 +675,7 @@ def loop_launch(c, loop, cfg, role, retry):
         core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
     core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} {role} {model} session {session}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    loop_spawn(srun, D)
 
 
 def round_steps(loop, u):
@@ -683,6 +719,7 @@ def loop_after(c, lid, u, outcome, result):
         return
     cfg = loop_cfg(c, loop)
     st = loop_state(c, loop, cfg)
+    detail = None
     if outcome == "ok":
         result = flow.checked(u, result)
         ev = loop_result_event(u["role"], result, st)
@@ -699,7 +736,8 @@ def loop_after(c, lid, u, outcome, result):
         if chain.count(outcome) < 2:
             return
         ev = f"{outcome}-twice"
-    loop_apply(c, loop, loop_transition(st, ev, cfg))
+        detail = f"u{u['seq']} {u['role']}: {core.tail(u['error'] or '', 3)}"
+    loop_apply(c, loop, loop_transition(st, ev, cfg), detail)
 
 
 def loop_unit_gone(u, prof):
@@ -713,8 +751,9 @@ def loop_unit_gone(u, prof):
     if timed_out:
         for name in (f"{u['unit']}.scope", u["unit"]):
             loop_systemctl("reset-failed", name)
-    return ("timeout" if timed_out else "lost"), "no rc and the scope is " + (
-        "failed with Result=timeout" if timed_out else "gone")
+    if timed_out:
+        return "timeout", "no rc and the scope is failed with Result=timeout"
+    return "lost", loop_lost_error(u)
 
 
 def loop_collect(c, lid, prof):

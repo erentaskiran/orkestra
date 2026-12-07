@@ -6,7 +6,9 @@ $HOME/.fake/log/systemctl.jsonl. State: $HOME/.fake/units.json and $HOME/.fake/s
                                           ActiveState=inactive, LoadState=not-found
   set-property <unit|slice> K=V...        updates slices.json, or a unit's props
   stop <unit>...                          marks Result=signal, ActiveState=inactive, kills its pgid
-  reset-failed [unit]                     removes failed units"""
+  reset-failed [unit]                     removes failed units
+  list-jobs [flags]                       one `<id> <unit> <type> <state>` line per job in
+                                          $HOME/.fake/jobs.json (missing file = no jobs)"""
 import os, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -97,6 +99,12 @@ def reset_failed(names):
     return 0
 
 
+def list_jobs():
+    for jid, j in fakelib.load("jobs.json").items():
+        print(jid, j.get("unit", ""), j.get("type", ""), j.get("state", ""))
+    return 0
+
+
 def main(a):
     props, flags, words = parse(a)
     fakelib.log("systemctl", command=words[:1], args=words[1:], props=props)
@@ -111,6 +119,8 @@ def main(a):
         return stop(rest)
     if cmd == "reset-failed":
         return reset_failed(rest)
+    if cmd == "list-jobs":
+        return list_jobs()
     print(f"fake systemctl: unsupported command {cmd}", file=sys.stderr)
     return 1
 
