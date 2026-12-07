@@ -1668,6 +1668,77 @@ class Issue122EditWriteRule(unittest.TestCase):
                 self.assertEqual(len(items), k + 2)
 
 
+class Issue202UncheckableCriteria(unittest.TestCase):
+    HEADS = {
+        "contract": "**Only checkable criteria.**",
+        "acceptance": "**Commit and PR text are ork's.**",
+        "review": "**This change's own commit, PR and merge text are ork's;**",
+    }
+    PHRASES = {
+        "contract": (
+            "**Only checkable criteria.**",
+            "this change's own commit message",
+            "ork's to satisfy at land time",
+            "checked like any other criterion",
+        ),
+        "acceptance": (
+            "**Commit and PR text are ork's.**",
+            "ork owns commit and PR text",
+            "Never answer `cannot tell` for it",
+            "does not make `request_met`",
+            "checked like any other criterion",
+        ),
+        "review": (
+            "**This change's own commit, PR and merge text are ork's;**",
+            "never blocks",
+        ),
+    }
+    POSITION = {"contract": (4, 9), "acceptance": (5, 7), "review": (6, 10)}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def split(self, role):
+        t = self.ork.role_text(role)
+        i = t.index(f"\n## {role}\n")
+        return t[:i], t[i:]
+
+    def test_rule_in_role_section_not_in_common(self):
+        for role, phrases in self.PHRASES.items():
+            before, after = self.split(role)
+            for phrase in phrases:
+                with self.subTest(role=role, phrase=phrase):
+                    self.assertIn(phrase, after)
+                    self.assertNotIn(phrase, before)
+
+    def test_built_prompt_carries_own_heading(self):
+        for role, head in self.HEADS.items():
+            p = self.ork.build_prompt(role, all_inputs(), 60000)
+            with self.subTest(role=role):
+                self.assertIn(head, p)
+
+    def test_other_roles_do_not_get_headings(self):
+        for role in ("red", "green", "judge", "claim-verify", "distill"):
+            p = self.ork.build_prompt(role, all_inputs(), 60000)
+            for owner, head in self.HEADS.items():
+                with self.subTest(role=role, heading=owner):
+                    self.assertNotIn(head, p)
+
+    def test_items_numbered_without_gaps(self):
+        for role, (n, total) in self.POSITION.items():
+            _, after = self.split(role)
+            items = [ln for ln in after.splitlines() if ln.split(". ", 1)[0].isdigit() and ". " in ln]
+            nums = [int(ln.split(".", 1)[0]) for ln in items]
+            with self.subTest(role=role):
+                self.assertEqual(nums, list(range(1, len(nums) + 1)))
+                self.assertEqual(len(items), total)
+                self.assertTrue(items[n - 1].startswith(f"{n}. {self.HEADS[role]}"))
+                self.assertTrue(items[total - 1 - (role != "acceptance")].startswith(f"{total - (role != 'acceptance')}. Status"))
+                if role != "acceptance":
+                    self.assertTrue(items[total - 1].startswith(f"{total}. notes[]"))
+
+
 def rounds(n, size=1000):
     return [f"round {i} first line\n" + f"body of round {i} " * (size // 16) for i in range(n)]
 
