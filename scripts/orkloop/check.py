@@ -325,14 +325,10 @@ class Probe:
                     json.dump(settings, f, indent=1)
                 with open(os.path.join(D, "prompt.txt"), "w") as f:
                     f.write(self.prompt(role, run_user))
-                argv = shlex.split(self.cfg[f"loop.{role}.cmd"]) + [
-                    "-p", "--model", PROBE_MODEL, "--effort", PROBE_EFFORT, "--session-id", str(uuid.uuid4()),
-                    "--output-format", "json", "--json-schema", json.dumps(PROBE_SCHEMA),
-                    "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user",
-                    "--strict-mcp-config", "--disallowedTools", "WebFetch,WebSearch",
-                    "--permission-mode", "acceptEdits" if role in units.LOOP_WRITE_ROLES else "dontAsk",
-                    "--max-budget-usd", PROBE_USD] + (["--add-dir", units.loop_hidden(ids[0])] if role == "red"
-                                                      else [])
+                argv = units.round_argv(self.cfg, role, model=PROBE_MODEL, effort=PROBE_EFFORT,
+                                        session=str(uuid.uuid4()), settings=os.path.join(C, "settings.json"),
+                                        budget_usd=PROBE_USD, schema=PROBE_SCHEMA,
+                                        hidden_dir=units.loop_hidden(ids[0]) if role == "red" else None)
                 cmd = units.loop_round_command(argv, c=c, loop=loop, cfg=self.cfg, role=role, wt=self.own, tmp=tmp,
                                                C=C, env=env)
                 plan.append((role, D, units.loop_wrapper(env, D, self.own, self.cfg["loop.timeout_bin"],
