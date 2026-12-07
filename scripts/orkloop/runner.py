@@ -18,7 +18,7 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
                     loop_create,
                     loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
-                    loop_epoch, loop_live, loop_park, loop_profile, loop_read, loop_sess, loop_start_next,
+                    loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_hidden_root, loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
@@ -332,8 +332,18 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     the loop in waiting:admission (one admission-wait event when it starts waiting); an admitted start clears
     the wait. out["refused"] is set on a refusal."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    if loop["state"] not in ("running", "waiting:admission") or not unit_due(c, loop):
+    if loop["state"] not in ("running", "waiting:admission"):
         return
+    due = unit_due(c, loop)
+    if not due:
+        return
+    if due[0] == "round":
+        cfg = loop_cfg(c, loop)
+        park = loop_park_due(loop, cfg)
+        if park:
+            loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
+            c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL WHERE id=?", (lid,))
+            return
     ok, reason = admit_unit(c, prof, meas, starts)
     if not ok:
         out["refused"] = True

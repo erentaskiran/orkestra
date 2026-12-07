@@ -300,6 +300,85 @@ class Issue79AdmissionMeasureFails(Admit):
         self.assertEqual(len(self.sql("SELECT 1 FROM loop_units WHERE role='claim_verify'")), 1)
 
 
+class Issue80ParkBeforeAdmission(Admit):
+    def over_rounds(self, lid):
+        self.sql("UPDATE loops SET total_rounds=12 WHERE id=?", lid)
+
+    def over_usd(self, lid):
+        self.sql("UPDATE loops SET usd=20 WHERE id=?", lid)
+
+    def test_running_round_loop_at_round_limit_parks_under_pressure(self):
+        self.scenario("contract", [{"hang": True}])
+        self.mem(4)
+        self.start(1)
+        self.over_rounds(1)
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "max-total-rounds"))
+        self.assertEqual(self.events("admission-wait"), [])
+        self.assertEqual(self.units(1), [])
+        self.assertEqual([r for r, _ in self.events("parked")], ["L1"])
+
+    def test_waiting_admission_loop_at_usd_limit_parks(self):
+        self.scenario("contract", [{"hang": True}])
+        self.mem(4)
+        self.start(1)
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:2], ("contract", "waiting:admission"))
+        self.assertEqual(len(self.events("admission-wait")), 1)
+        self.over_usd(1)
+        self.tick()
+        self.assertEqual(self.sql("SELECT state, park_reason, wait_since, wait_kind FROM loops WHERE id=1"),
+                         [("parked", "loop-usd", None, None)])
+        self.assertEqual(self.units(1), [])
+        self.assertEqual(len(self.events("admission-wait")), 1)
+
+    def test_step_loop_over_limit_still_waits_for_admission(self):
+        for over in (self.over_rounds, self.over_usd):
+            self.sql("DELETE FROM loops")
+            self.sql("DELETE FROM events")
+            self.mem(4)
+            self.start(1, "start")
+            over(1)
+            self.tick()
+            self.assertEqual(self.loop_row(1)[1], "waiting:admission")
+            self.assertEqual(self.sql("SELECT park_reason FROM loops WHERE id=1"), [(None,)])
+            self.assertEqual(len(self.events("admission-wait")), 1)
+            self.assertEqual(self.units(1), [])
+
+    def test_park_is_not_a_start_and_next_loop_gets_its_turn(self):
+        self.prof(admission_max_starts_per_tick=1)
+        self.scenario("contract", [{"hang": True}] * 2)
+        self.mem(24)
+        self.start(1)
+        self.start(2)
+        self.over_rounds(1)
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "max-total-rounds"))
+        self.assertEqual(self.units(), [(2, 1)])
+
+    def test_park_is_not_a_start_under_pressure(self):
+        self.prof(admission_max_starts_per_tick=1)
+        self.scenario("contract", [{"hang": True}] * 2)
+        self.mem(4)
+        self.start(1)
+        self.start(2)
+        self.over_rounds(1)
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "max-total-rounds"))
+        self.assertEqual(self.loop_row(2)[1], "waiting:admission")
+        self.assertEqual(self.events("admission-wait")[0][0], "L2")
+        self.assertEqual(len(self.events("admission-wait")), 1)
+
+    def test_admitted_loop_at_limit_parks_without_unit(self):
+        self.scenario("contract", [{"hang": True}])
+        self.mem(24)
+        self.start(1)
+        self.over_rounds(1)
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "max-total-rounds"))
+        self.assertEqual(self.units(1), [])
+
+
 class Budget(Admit):
     def three_rounds(self, key, limit, out):
         """V-B1: L1 and L3 distill, L2 contract then green; three rounds at once reach the limit; L4 is enqueued

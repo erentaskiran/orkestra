@@ -832,6 +832,12 @@ def loop_collect(c, lid, prof):
         loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
 
 
+def loop_park_due(loop, cfg):
+    """The park reason a loop has reached before its next round (max-total-rounds, then loop-usd), else None."""
+    return ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
+            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)
+
+
 def loop_start_next(c, lid, prof):
     """Start the next unit of a running loop that has no open unit: the step it needs (steps.step_due), else, in
     a round phase, a retry of the last round when its outcome is retryable (new session, retry_of set), else a
@@ -848,8 +854,7 @@ def loop_start_next(c, lid, prof):
     role = LOOP_PHASE_ROLE.get(loop["phase"])
     if role is None:
         return
-    park = ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
-            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)
+    park = loop_park_due(loop, cfg)
     if park:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
         return
