@@ -117,7 +117,8 @@ class Enqueue(Queue):
             self.enqueue(n)
         for _ in range(3):
             self.tick()
-            self.assertEqual(self.unit_loops(), [1, 2])
+            self.assertEqual(self.unit_loops(), [1, 2], self.sql(
+                "SELECT ref, kind, detail FROM events WHERE kind IN ('unit-end','unit-lost','timeout') ORDER BY rowid"))
         self.assertEqual([r[0] for r in self.sql("SELECT state FROM loops ORDER BY id")],
                          ["running", "running", "queued", "queued"])
 
