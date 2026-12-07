@@ -974,5 +974,94 @@ class Issue197NetworkTransient(Land):
                 self.assertIs(cm.exception, exc)
 
 
+class Issue83MergeClock(Land):
+    def set_mem(self, gb):
+        with open(os.path.join(self.d, "proc", "meminfo"), "w") as f:
+            f.write(f"MemTotal:       32000000 kB\nMemFree:        16000000 kB\n"
+                    f"MemAvailable:   {int(gb * 1024 * 1024)} kB\n")
+
+    def admission_waits(self):
+        return self.sql("SELECT ref FROM events WHERE kind='admission-wait' ORDER BY rowid")
+
+    def pending(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        since, kind, _ = self.waiting()
+        self.assertEqual(kind, "merge")
+        return since
+
+    def refuse(self, since, offset=30):
+        self.set_mem(4)
+        self.set_clock(since + offset)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+
+    def test_clock_survives_admission_refusal_and_admitted_rerun(self):
+        since = self.pending()
+        self.refuse(since)
+        self.assertEqual(self.waiting()[:2], (since, "merge"))
+        self.set_mem(24)
+        self.set_clock(since + 60)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.waiting()[:2], (since, "merge"))
+
+    def test_refusal_keeps_wait_fields_and_writes_one_event(self):
+        since = self.pending()
+        self.refuse(since)
+        held = self.waiting()
+        self.assertEqual(held[:2], (since, "merge"))
+        self.assertEqual(self.admission_waits(), [("L1",)])
+        for n in range(3):
+            self.set_clock(since + 40 + n * 10)
+            self.drive()
+            self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+            self.assertEqual(self.waiting(), held)
+        self.assertEqual(self.admission_waits(), [("L1",)])
+
+    def test_merge_wait_max_parks_while_admission_refuses(self):
+        since = self.pending()
+        self.set_mem(4)
+        self.set_clock(since + 24 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.set_clock(since + 24 * 3600 + 1)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "merge-wait-max"))
+        self.assertEqual(self.waiting(), (None, None, None))
+        self.assertIn("merge-wait-max", self.notifies())
+
+    def test_merge_wait_max_honours_configured_hours(self):
+        self.sql("INSERT OR REPLACE INTO config VALUES('loop.merge_wait_max_h','5','test')")
+        since = self.pending()
+        self.set_mem(4)
+        self.set_clock(since + 5 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.set_clock(since + 5 * 3600 + 1)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "merge-wait-max"))
+
+    def test_wait_long_is_one_merge_notice_across_admission_bounces(self):
+        since = self.pending()
+        self.refuse(since)
+        self.set_clock(since + 3 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.assertEqual(self.notifies().count("wait-long"), 1)
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='wait-long'"),
+                         [(f"merge wait since {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}",)])
+        self.set_mem(24)
+        self.set_clock(since + 3 * 3600 + 60)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.set_clock(since + 4 * 3600)
+        self.drive()
+        self.assertEqual(self.notifies().count("wait-long"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
