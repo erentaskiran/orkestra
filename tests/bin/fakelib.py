@@ -148,36 +148,39 @@ def tree(pgid):
 
 
 def kill_tree(pgid, sig=signal.SIGKILL):
-    """Kill group `pgid` and every descendant the way systemd kills a cgroup: for SIGKILL, first
-    SIGSTOP every process (repeating until no new pid appears), then SIGKILL them all, so no parent
-    runs between its child's death and its own. Other signals go to every process directly.
-    Refuses pgid <= 1 and the caller's own group."""
+    """Kill group `pgid` and every descendant the way systemd kills a cgroup: first SIGSTOP every
+    process (repeating until no new pid appears), then send `sig` to them all, so no parent runs
+    between its child's death and its own. For a signal other than SIGKILL every stopped process
+    then gets SIGCONT, so the pending signal is delivered (default action or handler) once nothing
+    is stopped any more. Refuses pgid <= 1 and the caller's own group."""
     if not isinstance(pgid, int) or pgid <= 1 or pgid == os.getpgid(0):
         return
     me = os.getpid()
     for _ in range(3):
         stopped = set()
-        if sig == signal.SIGKILL:
-            for _ in range(50):
-                new = tree(pgid) - {me} - stopped
-                if not new:
-                    break
-                for p in new:
-                    try:
-                        os.kill(p, signal.SIGSTOP)
-                    except OSError:
-                        pass
-                stopped |= new
-            pids = stopped
-        else:
-            pids = tree(pgid) - {me}
-        if not pids:
+        for _ in range(50):
+            new = tree(pgid) - {me} - stopped
+            if not new:
+                break
+            for p in new:
+                try:
+                    os.kill(p, signal.SIGSTOP)
+                except OSError:
+                    pass
+            stopped |= new
+        if not stopped:
             return
-        for p in pids:
+        for p in stopped:
             try:
                 os.kill(p, sig)
             except OSError:
                 pass
+        if sig not in (signal.SIGKILL, signal.SIGCONT):
+            for p in stopped:
+                try:
+                    os.kill(p, signal.SIGCONT)
+                except OSError:
+                    pass
         time.sleep(POLL)
 
 

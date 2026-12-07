@@ -236,7 +236,9 @@ class Sync(Post):
         self.tick()
         self.assertEqual(self.sql("SELECT seq, outcome FROM loop_units WHERE loop IS NULL ORDER BY seq"),
                          [(1, "timeout"), (2, None)])
-        [ev] = self.events("sync-failed")
+        evs = self.events("sync-failed")
+        self.assertEqual(len(evs), 1, evs)
+        [ev] = evs
         self.assertIn("attempt 1: post step u1 timeout", ev)
         self.assertEqual([r[1:5] for r in self.outbox()], [("render", 1, "done", 1), ("sync", None, "pending", 2)])
         os.remove(os.path.join(self.d, "sync.hold"))

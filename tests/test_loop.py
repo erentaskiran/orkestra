@@ -949,6 +949,75 @@ class Issue175HarnessDetails(Issue175Helpers):
                 self.assertIn((pid, signal.SIGCONT), calls[calls.index((pid, signal.SIGTERM)):])
 
 
+class Issue175FlakeFamilies(Issue175Helpers):
+    """#175: kill_tree stops the tree around a non-KILL signal; check.git reports git's stderr."""
+
+    def indexes(self, calls, sig):
+        return [i for i, (_, s) in enumerate(calls) if s == sig]
+
+    def assert_stop_signal_continue(self, calls, pids):
+        stops, terms, conts = (self.indexes(calls, s) for s in (signal.SIGSTOP, signal.SIGTERM, signal.SIGCONT))
+        for idx in (stops, terms, conts):
+            self.assertEqual({calls[i][0] for i in idx}, set(pids))
+        self.assertLess(max(stops), min(terms))
+        self.assertLess(max(terms), min(conts))
+
+    def test_kill_tree_stops_then_signals_then_continues(self):
+        calls = self.record_kills(lambda pgid, c: set() if (101, signal.SIGTERM) in c else {101, 102})
+        fakelib.kill_tree(4242, signal.SIGTERM)
+        self.assert_stop_signal_continue(calls, {101, 102})
+
+    def test_kill_tree_stop_phase_repeats_for_new_pids(self):
+        seen = []
+
+        def tree(pgid, c):
+            seen.append(1)
+            if (101, signal.SIGTERM) in c:
+                return set()
+            return {101} if len(seen) == 1 else {101, 102}
+
+        calls = self.record_kills(tree)
+        fakelib.kill_tree(4242, signal.SIGTERM)
+        self.assert_stop_signal_continue(calls, {101, 102})
+
+    def test_kill_tree_sigterm_on_real_tree_leaves_nothing(self):
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        marker = os.path.join(d, "marker")
+        p = subprocess.Popen(["sh", "-c", f"sleep 1000; echo x > {marker}"], start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(fakelib.kill_tree, p.pid)
+        end = time.time() + WAIT
+        while len(fakelib.tree(p.pid)) < 2 and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(len(fakelib.tree(p.pid)), 2)
+        fakelib.kill_tree(p.pid, signal.SIGTERM)
+        self.assertEqual(p.wait(WAIT), -signal.SIGTERM)
+        self.assertFalse(os.path.exists(marker))
+        end = time.time() + WAIT
+        while fakelib.tree(p.pid) and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(fakelib.tree(p.pid), set())
+
+    def test_kill_tree_sigkill_sends_no_sigcont(self):
+        calls = self.record_kills(lambda pgid, c: set() if (101, signal.SIGKILL) in c else {101, 102})
+        fakelib.kill_tree(4242)
+        self.assertEqual(self.indexes(calls, signal.SIGCONT), [])
+        self.assert_stopped_before_killed(calls, {101, 102})
+
+    def test_check_git_failure_carries_exit_code_and_stderr(self):
+        load_ork()
+        check = sys.modules["orkloop.check"]
+        failed = sys.modules["orkloop.core"].Failed
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with self.assertRaises(failed) as cm:
+            check.git("-C", os.path.join(d, "missing"), "status")
+        self.assertIn("exit 128", str(cm.exception))
+        self.assertIn("cannot change to", str(cm.exception))
+        self.assertIsNone(check.git("init", "-q", os.path.join(d, "repo")))
+
+
 class PhaseTable(unittest.TestCase):
     """V-L1: every (phase, event) pair; exactly the edges of design §3 succeed, the rest are Refused
     (exit 3) and leave the loop unchanged."""
@@ -2395,7 +2464,7 @@ class Issue73NoSandboxWording(Rounds):
         self.assertEqual(self.show(lid)["units"][0]["outcome"], "failed")
         self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
         self.round(lid, 2)
-        self.assertEqual(len(self.calls("claude")), 2)
+        self.assertEqual(len([c for c in self.calls("claude") if c.get("role") == "contract"]), 2)
         self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
 
 

@@ -172,7 +172,10 @@ def cli_identity(cfg):
 
 
 def git(*a):
-    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True)
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *a], capture_output=True)
+    if p.returncode:
+        text = p.stderr.decode("utf-8", "replace").strip() or p.stdout.decode("utf-8", "replace").strip()
+        raise core.Failed(f"git {' '.join(a)} exit {p.returncode}: {core.tail(text, 3)}")
 
 
 def env_probe_script(nonce, out):
