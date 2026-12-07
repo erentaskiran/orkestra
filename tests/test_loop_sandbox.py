@@ -897,5 +897,44 @@ class Issue93InstancePaths(test_loop.Rounds):
         self.assertIn("--unit=ork-L1-u1", self.calls("systemd_run")[0]["argv"])
 
 
+class Issue96TmpWorktreeReadable(CheckRounds):
+    """#96: the blanket Read deny of /tmp, /var/tmp and /dev/shm is dropped for the dir that holds a path the round
+    may read, and kept for every other dir."""
+
+    ALL = ["Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)"]
+
+    def test_helper_keeps_all_three_outside_the_dirs(self):
+        from orkloop.units import tmp_denies
+        self.assertEqual(tmp_denies(["/srv/wt", "/tmpfoo/wt", "/var/tmpx/c", "/dev/shmem/x"]), self.ALL)
+        self.assertEqual(tmp_denies([]), self.ALL)
+
+    def test_helper_drops_the_rule_of_the_containing_dir(self):
+        from orkloop.units import tmp_denies
+        self.assertEqual(tmp_denies(["/tmp/x/wt"]), ["Read(//var/tmp/**)", "Read(//dev/shm/**)"])
+        self.assertEqual(tmp_denies(["/var/tmp/c"]), ["Read(//tmp/**)", "Read(//dev/shm/**)"])
+        self.assertEqual(tmp_denies(["/dev/shm/a"]), ["Read(//tmp/**)", "Read(//var/tmp/**)"])
+        self.assertNotIn("Read(//tmp/**)", tmp_denies(["/tmp"]))
+        self.assertEqual(tmp_denies(["/srv/wt", "/tmp/x/wt", "/var/tmp/c"]), ["Read(//dev/shm/**)"])
+
+    def test_round_settings_do_not_deny_the_worktree(self):
+        lid = self.start(1, "green")
+        self.tick()
+        self.wait_rc(lid, 1)
+        with open(os.path.join(self.d, "sess", f"L{lid}", "u1", "settings.json")) as f:
+            settings = json.load(f)
+        deny = settings["permissions"]["deny"]
+        wt = os.path.realpath(self.repo)
+        for rule in deny:
+            m = re.fullmatch(r"Read\((/.*)/\*\*\)", rule)
+            if m:
+                prefix = os.path.realpath(m.group(1)[1:] if m.group(1).startswith("//") else m.group(1))
+                self.assertFalse(wt == prefix or wt.startswith(prefix.rstrip(os.sep) + os.sep), rule)
+        self.assertIn(f"Read(/{os.path.abspath(self.env['ORK_STATE'])}/**)", deny)
+        denied = settings["sandbox"]["filesystem"]["denyRead"]
+        for d in ("/tmp", "/var/tmp", "/dev/shm"):
+            self.assertIn(d, denied)
+        self.ork("loop", "cancel", f"L{lid}")
+
+
 if __name__ == "__main__":
     unittest.main()
