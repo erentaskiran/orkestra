@@ -425,11 +425,19 @@ def cmd_loop_event(a):
         u = c.execute("SELECT * FROM loop_units WHERE unit=? AND kind='round'", (a.unit,)).fetchone()
         if u is None or not hmac.compare_digest((u["token"] or "").encode(), a.token.encode()):
             raise Refused(f"no round {a.unit} with that token")
+        claim_round = u["loop"] is None and u["role"] == "claim_verify"
+        lid = u["loop"]
+        if claim_round:
+            cl = c.execute("SELECT loop FROM claims WHERE id=?", (u["seq"],)).fetchone()
+            if cl is None:
+                raise Refused(f"no claim {u['seq']} for round {a.unit}")
+            lid = cl["loop"]
         c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
-        job = c.execute("SELECT job FROM loops WHERE id=?", (u["loop"],)).fetchone()["job"]
-        core.event(c, job, f"L{u['loop']}", "compacted", f"u{u['seq']} {u['role']}")
+        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+        what = f"claim{u['seq']} claim_verify" if claim_round else f"u{u['seq']} {u['role']}"
+        core.event(c, job, f"L{lid}", "compacted", what)
         c.commit()
-    print(f"L{u['loop']} u{u['seq']} compacted")
+    print(f"L{lid} {what.split()[0]} compacted")
 
 
 def cmd_memory_list(a):
