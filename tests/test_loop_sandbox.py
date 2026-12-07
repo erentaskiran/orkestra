@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import fnmatch, hashlib, json, os, re, shutil, socket, subprocess, sys, unittest
+import fcntl, fnmatch, hashlib, json, os, re, shutil, socket, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -391,6 +391,102 @@ class RunnerCheck(CheckRounds):
         self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
         self.assertIn("not under ~/.config/", out)
         self.assert_blocked(fails)
+
+
+class Issue87aCheckLock(CheckRounds):
+    """Issue #87 (3): one `ork loop runner --check` at a time; a second stops at once with exit 3 and touches
+    neither runner-check.json nor the probe canaries."""
+
+    MSG = "another `ork loop runner --check` is running"
+
+    def lock_path(self):
+        os.makedirs(self.env["ORK_STATE"], exist_ok=True)
+        return os.path.join(self.env["ORK_STATE"], "runner-check.lock")
+
+    def hold(self):
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def state_bytes(self):
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "rb") as f:
+            return f.read()
+
+    def probe_calls(self):
+        return [len(self.calls(n)) for n in ("bwrap", "claude", "loginctl")]
+
+    def test_refused_while_locked(self):
+        self.sealed()
+        self.check(0)
+        before = self.state_bytes()
+        probes = self.probe_calls()
+        self.hold()
+        t = time.time()
+        out = self.check(3)
+        self.assertLess(time.time() - t, 20)
+        self.assertIn(self.MSG, out)
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.probe_calls(), probes)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+
+    def test_failed_state_kept(self):
+        self.sealed()
+        self.check(0)
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
+            st = json.load(f)
+        st.update(ok=False, failed=["re-check after an agent CLI change did not finish"])
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "w") as f:
+            json.dump(st, f, indent=1)
+        before = self.state_bytes()
+        events = self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'")
+        self.hold()
+        self.assertIn(self.MSG, self.check(3))
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), events)
+
+    def test_canary_untouched(self):
+        self.sealed()
+        self.hold()
+        canary = os.path.join(self.home, ".ork-probe", "x")
+        self.check(3)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe")))
+        self.assertEqual(self.probe_calls(), [0, 0, 0])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
+        cache = os.path.join(self.home, ".cache", "orkestra")
+        self.assertEqual([n for n in (os.listdir(cache) if os.path.isdir(cache) else []) if n.startswith("probe-")],
+                         [])
+        os.makedirs(os.path.dirname(canary))
+        with open(canary, "w") as f:
+            f.write("first run")
+        self.check(3)
+        with open(canary) as f:
+            self.assertEqual(f.read(), "first run")
+        self.assertEqual(self.probe_calls(), [0, 0, 0])
+
+    def test_released_after_each_run(self):
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(), usd=0.01)}] * 3)
+        out = self.check(1)
+        self.assertNotIn(self.MSG, out)
+        self.sealed()
+        for _ in range(2):
+            self.assertNotIn(self.MSG, self.check(0))
+            self.assertIs(json.loads(self.state_bytes())["ok"], True)
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_db_commands_not_blocked(self):
+        self.hold()
+        self.ork("config-set", "loop.parallel", "none")
+        self.check(3)
+
+    def test_fd_not_leaked_into_probe_rounds(self):
+        self.scenario("probe-green", [{"sh": RUN_PROBE + " && ! ls -l /proc/$$/fd/ | grep -q runner-check.lock",
+                                       "out": result(report(), usd=0.01)}])
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
 
 
 STUBS_SH = ("mkdir -p .claude/commands .claude/agents .claude/.cc-writes node_modules/.bin && : > package.json && "

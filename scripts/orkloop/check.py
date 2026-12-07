@@ -10,6 +10,7 @@ and sandbox (units.loop_round_command) on a scratch repo with two worktrees, thr
 probe fails on what ork sees (a canary's or a credential's text in out.json or err.log, a file the round must not
 write, the result fields §4 classifies on) or on the agent's own report (every probe listed, each with its
 expected outcome). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
+import fcntl
 import json
 import os
 import pwd
@@ -555,12 +556,18 @@ def record(ok, failed, cli, weaker):
 
 
 def check():
-    c = core.db()
-    try:
-        ok, failed, cli, weaker = run_check(c)
-    finally:
-        c.close()
-    record(ok, failed, cli, weaker)
+    os.makedirs(core.STATE, exist_ok=True)
+    with open(os.path.join(core.STATE, "runner-check.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another `ork loop runner --check` is running") from None
+        c = core.db()
+        try:
+            ok, failed, cli, weaker = run_check(c)
+        finally:
+            c.close()
+        record(ok, failed, cli, weaker)
     return ok, failed
 
 
