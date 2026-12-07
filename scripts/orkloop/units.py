@@ -602,6 +602,7 @@ def loop_launch(c, loop, cfg, role, retry):
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
     if role == "red":
         os.makedirs(loop_hidden(lid), mode=0o700, exist_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w") as f:
@@ -752,7 +753,9 @@ def loop_collect(c, lid, prof):
                 c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
                 core.event(c, job, f"L{lid}", "compacted", f"u{u['seq']} {u['role']}")
         shutil.rmtree(cache, ignore_errors=True)
-        peak = (loop_read(D, "peak") or "").strip()
+        if u["role"] == "red":
+            shutil.rmtree(os.path.join(loop_hidden(lid), ".tmp"), ignore_errors=True)
+        peak =(loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
                    u["id"]))

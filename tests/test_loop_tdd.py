@@ -385,6 +385,36 @@ class RedCleanup(Tdd):
         self.assertEqual(self.leaks(run("git", "-C", self.repo, "log", "--all", "-p")), [])
 
 
+class Issue82CacheCleanup(Tdd):
+    """#82 (T7b): a red round that is collected with any outcome leaves no temp dir for the next red round."""
+
+    WRITE = f'printf %s {I} > "$TMPDIR/scratch" && printf %s {I} > "$CLAUDE_CODE_TMPDIR/out"'
+
+    def test_failed_red_temp_is_not_seen_by_the_retry(self):
+        self.begin()
+        first = {"sh": self.WRITE, "out": result({"status": "done"})}
+        second = self.red()
+        second["sh"] = (f'if [ -e "$TMPDIR/scratch" ] || [ -e "$CLAUDE_CODE_TMPDIR/out" ]; then '
+                        f'echo seen > {os.path.join(self.d, "seen")}; fi')
+        self.scenario("red", [first, second])
+        self.scenario("green", [{"hang": True}])
+        self.drive(9)
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq"),
+                         [("invalid",), ("ok",)])
+        self.assertIn("green", self.roles())
+        self.assertFalse(os.path.exists(os.path.join(self.d, "seen")))
+
+    def test_red_temp_is_deleted_when_collected_whatever_the_outcome(self):
+        self.begin()
+        self.scenario("red", [{"sh": self.WRITE, "out": result({"status": "done"})}, {"hang": True}])
+        self.drive(5)
+        [(outcome,)] = self.sql("SELECT outcome FROM loop_units WHERE role='red' AND seq=4")
+        self.assertEqual(outcome, "invalid")
+        self.assertTrue(os.path.isdir(self.hidden))
+        self.assertFalse(os.path.exists(os.path.join(self.hidden, ".tmp", "tmp", "scratch")))
+        self.assertFalse(os.path.exists(os.path.join(self.hidden, ".tmp", "cli", "out")))
+
+
 PLAIN = "tampered (T7): the canary tests did not report as expected"
 UNKNOWN = "tampered (T7): loop.canary_template is not a known template (pytest, unittest)"
 
