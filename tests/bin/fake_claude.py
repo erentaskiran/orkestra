@@ -4,12 +4,13 @@
 Reads the prompt from stdin, takes the role from its "ROLE: <role>" line or from ork's header
 "RULES: orkestra-loop-v1 · ROLE <role> · ...", logs
 {argv, env, cwd, ts, session, role, prompt, violations, call} to $HOME/.fake/log/claude.jsonl,
-then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool}.
+then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool, "scrub": bool}.
 A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n, "bypass": true}.
 A --json-schema holding an `enum` with no values is rejected like claude 2.1.335 does (stderr error, exit 1, no
 stdout) after the call is logged.
-With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 in its env the fake ignores --permission-mode (stderr "Permission mode
-forced to default"): an `sh` step runs only if the --settings file's permissions.allow has a Bash rule, a `write`
+With "scrub": true in $HOME/.fake/claude.json (opt-in through the fake's own config; the ambient
+CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is never read) the fake emulates that env scrub: it ignores --permission-mode
+(stderr "Permission mode forced to default"): an `sh` step runs only if the --settings file's permissions.allow has a Bash rule, a `write`
 only if an Edit/Write allow rule (`Edit(//<abs>/**)`) covers the absolute path and no absolute deny rule does;
 a step that is not allowed is skipped and listed in the dict result's permission_denials. "bypass": true
 performs the step unchecked.
@@ -121,7 +122,7 @@ def main(a):
         sys.stderr.write("Error: --json-schema is not a valid JSON Schema: data/properties/notes/items/properties/"
                          "section/enum must NOT have fewer than 1 items\n")
         return 1
-    scrub = os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") == "1"
+    scrub = cfg.get("scrub") is True
     settings = {}
     if scrub:
         sys.stderr.write("Permission mode forced to default\n")

@@ -33,9 +33,12 @@ class Issue98FakeClaudeStrict(Sim):
         with open(self.settings, "w") as f:
             json.dump({"permissions": {"allow": list(allow), "deny": list(deny)}}, f)
 
-    def claude(self, scrub=True, role="green", argv=None):
+    def claude(self, scrub=True, role="green", argv=None, ambient=False):
+        cfg = self.state("claude.json")
+        cfg["scrub"] = scrub
+        self.put("claude.json", cfg)
         saved = self.env
-        self.env = dict(saved, **SCRUB) if scrub else {k: v for k, v in saved.items() if k not in SCRUB}
+        self.env = dict(saved, **SCRUB) if ambient else {k: v for k, v in saved.items() if k not in SCRUB}
         try:
             return self.sh(self.bin("claude"), *(argv or claude_argv(self.settings)), cwd=self.wt,
                            stdin=PROMPT.format(role=role))
@@ -148,6 +151,24 @@ class Issue98FakeClaudeStrict(Sim):
         self.scenario("green", [{"sh": f"touch {target}", "out": "plain text"}])
         p = self.claude()
         self.assertEqual(p.stdout, "plain text")
+        self.assertFalse(os.path.exists(target))
+
+    def test_ambient_scrub_env_is_never_read(self):
+        outside = os.path.join(self.d, "outside.txt")
+        target = os.path.join(self.d, "touched")
+        self.scenario("green", [{"write": {outside: "x"}, "sh": f"touch {target}"}])
+        p = self.claude(scrub=False, ambient=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn(FORCED, p.stderr)
+        self.assertTrue(os.path.exists(outside))
+        self.assertTrue(os.path.exists(target))
+        self.assertNotIn("permission_denials", json.loads(p.stdout))
+
+    def test_scrub_config_applies_without_ambient_env(self):
+        target = os.path.join(self.d, "touched")
+        self.scenario("green", [{"sh": f"touch {target}"}])
+        p = self.claude(scrub=True, ambient=False)
+        self.assertIn(FORCED, p.stderr)
         self.assertFalse(os.path.exists(target))
 
     def test_without_scrub_nothing_is_checked(self):
