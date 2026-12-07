@@ -4,7 +4,7 @@ local landing through cmd_land, waiting:merge with backoff, parks on conflict, r
 and 5 identical refusals, a land step killed after the merge, distill and the dossier archive, trial worktrees
 under STATE/trial (V-S1, V-S1b, V-S1c, V-Q3c land part, V-Q7 c/f, V-M7 parts, V-B4).
 Run: python3 -I tests/test_loop_land.py -v"""
-import calendar, fcntl, glob, json, os, shlex, shutil, subprocess, sys, time, unittest
+import calendar, fcntl, glob, json, os, shlex, shutil, sqlite3, subprocess, sys, time, unittest
 import unittest.mock
 sys.dont_write_bytecode = True
 
@@ -15,7 +15,7 @@ from test_loop_steps import SCRIPTS, Steps
 
 sys.path.insert(0, SCRIPTS)
 import ork
-from orkloop import flow
+from orkloop import flow, landing
 
 DISTILL = {"status": "done", "lessons": ["pin the venv"], "reviewer_patterns": ["look for retries"]}
 
@@ -298,6 +298,208 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-list", "--merges", "--count", "main"), "1")
+
+
+def _link(run, job):
+    return f"https://github.com/o/r/actions/runs/{run}/job/{job}"
+
+
+RED = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail", "link": _link(77, 1)},
+       {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 2)}]
+GREEN = [{"name": "test (3.14)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 3)},
+         {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 4)}]
+PENDING = [{"name": "test (3.14)", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 1)},
+           {"name": "test (3.10)", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 2)}]
+RED_AGAIN = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail", "link": _link(77, 3)},
+             {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 2)}]
+RED_RUNNING = RED + [{"name": "lint", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 5)}]
+RED_NO_LINK = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail"}]
+HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
+
+
+class Issue214FlakeRerun(Land):
+    def setUp(self):
+        super().setUp()
+        self.patched = None
+
+    def tearDown(self):
+        if self.patched is not None:
+            self.patched.stop()
+        super().tearDown()
+
+    def set_checks(self, checks, **knobs):
+        s = json.loads(read_file(self.gh_state))
+        for pr in s["prs"].values():
+            pr["checks"] = checks
+        s.update(knobs)
+        with open(self.gh_state, "w") as f:
+            json.dump(s, f)
+
+    def gh_state_now(self):
+        return json.loads(read_file(self.gh_state))
+
+    def reruns(self):
+        return self.gh_state_now().get("reruns", [])
+
+    def last(self):
+        [(s,)] = self.sql("SELECT MAX(seq) FROM loop_units WHERE role='land' AND outcome='ok'")
+        return json.loads(read_file(os.path.join(self.udir(1, s), "out.json")))
+
+    def parked(self):
+        return self.sql("SELECT 1 FROM events WHERE kind='parked'")
+
+    def rerun_events(self):
+        return self.sql("SELECT ref, detail FROM events WHERE kind='ci-rerun'")
+
+    def waiting_pr(self, checks=PENDING):
+        self.gh(checks=checks)
+        aid, wt, head = self.approved()
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        return head
+
+    def test_flake_reruns_once_then_merges(self):
+        head = self.waiting_pr()
+        self.set_checks(RED, after_rerun=GREEN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+        self.assertEqual(self.reruns(), [["77", True]])
+        [(ref, detail)] = self.rerun_events()
+        self.assertEqual(ref, "L1")
+        self.assertTrue(detail.startswith(head + " "))
+        self.assertIn("runs 77 jobs 1", detail)
+        [comment] = self.prs()["1"]["comments"]
+        for part in ("Reran the failed jobs once", "test (3.14)", "77"):
+            self.assertIn(part, comment)
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.parked(), [])
+        self.scenario("distill", [{"hang": True}])
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(len(self.rerun_events()), 1)
+
+    def test_red_twice_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED, after_rerun=RED_AGAIN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertIn("red again after one rerun", self.last()["detail"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(len(self.reruns()), 1)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+    def test_run_in_progress_waits_for_it(self):
+        self.waiting_pr()
+        self.set_checks(RED_RUNNING)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertIn("waiting for run", self.last()["detail"])
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual(self.rerun_events(), [])
+        self.set_checks(RED)
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.reruns(), [["77", True]])
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+
+    def test_rerun_not_visible_yet(self):
+        self.waiting_pr()
+        self.set_checks(RED)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(len(self.reruns()), 1)
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertIn("rerun not visible yet", self.last()["detail"])
+        self.assertEqual(self.parked(), [])
+        self.assertEqual(len(self.reruns()), 1)
+
+    def in_process(self, stub):
+        self.patched = unittest.mock.patch.dict(landing.ORK, {"gh": stub})
+        self.patched.start()
+        self.approved()
+        c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+        c.row_factory = sqlite3.Row
+        self.addCleanup(c.close)
+        ctx = {"loop": dict(id=1, job="j")}
+        job = {"repo": self.repo, "landing": "pr", "id": "j"}
+        at = {"pr": 1, "head": HEAD}
+        verdict = {"event": "land-ci-failed", "detail": "PR #1 failed"}
+        return landing._ci_rerun(c, ctx, job, at, verdict)
+
+    def test_no_failed_checks_on_the_second_read(self):
+        out = self.in_process(lambda *a, **k: (0, json.dumps(GREEN)))
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertIn("checks changed since pr_merge read them", out["detail"])
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_network_error_on_the_checks_read(self):
+        def stub(*a, **k):
+            return 1, "error connecting to api.github.com"
+        out = self.in_process(stub)
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertTrue(out["detail"].startswith("network: "))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_network_error_on_the_rerun(self):
+        def stub(*a, **k):
+            if a[:2] == ("pr", "checks"):
+                return 0, json.dumps(RED)
+            return 1, "error connecting to api.github.com"
+        out = self.in_process(stub)
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertTrue(out["detail"].startswith("network: "))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_new_head_gets_its_own_rerun(self):
+        self.waiting_pr()
+        self.sql("INSERT INTO events VALUES('2026-01-01T00:00:00Z', 'j', 'L1', 'ci-rerun', ?)",
+                 f"{OTHER_HEAD} test (3.14): runs 77 jobs 1")
+        self.set_checks(RED, after_rerun=GREEN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(len(self.reruns()), 1)
+        self.assertEqual(self.parked(), [])
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+
+    def test_no_run_link_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED_NO_LINK)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.reruns(), [])
+
+    def test_refused_rerun_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED, refuse_rerun="run 77 cannot be rerun")
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertIn("rerun failed", self.last()["detail"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_first_land_reruns(self):
+        self.gh(checks=RED)
+        self.approved()
+        self.drive()
+        self.assertEqual(self.reruns(), [["77", True]])
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
 
 
 class Issue75LandAndMemoryNotify(Land):
