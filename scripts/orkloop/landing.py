@@ -256,7 +256,7 @@ def _ci_rerun(c, ctx, job, at, verdict):
     code, out = ORK["gh"]("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
     checks = _read_checks(out)
     if checks is None:
-        return _network_verdict(out) if code else verdict
+        return (_network_verdict(out) if code else None) or verdict
     failed = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
     if not failed:
         return {"event": "merge-pending", "detail": f"PR #{n} checks changed since pr_merge read them"}

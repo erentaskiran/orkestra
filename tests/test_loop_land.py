@@ -453,6 +453,11 @@ class Issue214FlakeRerun(Land):
         self.assertTrue(out["detail"].startswith("network: "))
         self.assertEqual(self.rerun_events(), [])
 
+    def test_unreadable_checks_keep_the_verdict(self):
+        out = self.in_process(lambda *a, **k: (1, "GraphQL: Could not resolve to a PullRequest"))
+        self.assertEqual(out, {"event": "land-ci-failed", "detail": "PR #1 failed"})
+        self.assertEqual(self.rerun_events(), [])
+
     def test_network_error_on_the_rerun(self):
         def stub(*a, **k):
             if a[:2] == ("pr", "checks"):
