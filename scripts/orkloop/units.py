@@ -22,6 +22,7 @@ from .prompt import build_prompt, load_schema, validate_result
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
                    "acceptance": "acceptance", "distill": "distill"}
 LOOP_WRITE_ROLES = ("red", "green")
+ORK_BASH_DENY = ("Bash(*/ork.py*)", "Bash(ork.py*)", "Bash(* ork.py*)", "Bash(ork:*)", "Bash(* ork *)")
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
 COMPACTED = ".ork-compacted"
@@ -386,7 +387,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             *([f"Read(/{os.path.expanduser(mem)}/**)"] if mem not in ("", "unset") else []),
             *(f"Read(/{w}/**)" for w in others), "Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)",
             f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
-            f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", "Bash(*ork.py*)", "Bash(git commit:*)",
+            f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)",
             "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
     allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
     if role == "red":
