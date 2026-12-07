@@ -236,6 +236,27 @@ def _finish(c, u, rows, err=None, after=None):
     _handled(u, [r["id"] for r in rows])
 
 
+def _archive_dossier(c, loop, src, dst):
+    """M7: a done loop's dossier moves from tasks/ to ork/archive/ with its renders row (so the move is not read as
+    a hand edit); the "distilled" event is written once per archive path."""
+    lid = loop["id"]
+    if os.path.exists(src):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+        with core.locked():
+            row = c.execute("SELECT hash FROM renders WHERE path=?", (src,)).fetchone()
+            if row:
+                c.execute("INSERT OR REPLACE INTO renders(path, hash, ts) VALUES(?,?,?)",
+                          (dst, row["hash"], core.now()))
+                c.execute("DELETE FROM renders WHERE path=?", (src,))
+            c.commit()
+    detail = f"dossier archived to {dst}"
+    if not c.execute("SELECT 1 FROM events WHERE kind='distilled' AND detail=?", (detail,)).fetchone():
+        with core.locked():
+            core.event(c, loop["job"], f"L{lid}", "distilled", detail)
+            c.commit()
+
+
 def render_loop(c, lid):
     """Render loop L<id>'s dossier (§9, M2-M4): rows -> text, hash check against the last render, atomic write,
     renders updated. A hand edit is kept as .edited-<ts>.md and its added lines become an external user entry
@@ -244,6 +265,8 @@ def render_loop(c, lid):
     if loop is None:
         return f"L{lid}: no such loop"
     path = queue.dossier_path(c, loop)
+    if loop["phase"] == "done":
+        _archive_dossier(c, loop, queue.dossier_path(c, loop, done=False), path)
     title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
     meta = {"id": lid, "job": loop["job"], "n": loop["n"], "title": title, "phase": loop["phase"],
             "state": loop["state"], "total_rounds": loop["total_rounds"] or 0,

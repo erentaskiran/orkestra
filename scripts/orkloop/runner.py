@@ -24,6 +24,7 @@ from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg,
 RUNNER_UNIT = "ork-loop-runner.service"
 MERGE_BACKOFF_MAX = 60
 NOTIFY_UNIT = "ork-notify@.service"
+SHOW_TIME = "%Y-%m-%d %H:%M"
 
 def loop_guard(c, lid, fn, *args):
     """Run fn(c, lid, *args) for one loop under locked() and commit (Q8). A transient error (database locked or
@@ -618,9 +619,18 @@ def cmd_loop_show(a):
     print(f"L{lid} {out['job']} T{out['n']}  {out['phase']}/{out['state']}{park}  rounds {out['total_rounds']} "
           f"(blocked {out['blocked_rounds']})  ${out['usd']:.2f}  {out['tokens']} tokens  started {out['started']}  "
           f"updated {loop['updated']}\n  dossier {out['dossier_path']}")
+    def local(ts):
+        return time.strftime(SHOW_TIME, time.localtime(loop_epoch(ts))) if ts else "-"
     for u in units:
-        print(f"  u{u['seq']} {u['kind']} {u['role']} {u['model']} {u['outcome'] or 'running'}  session "
-              f"{u['session']}  {u['started']} -> {u['ended'] or '-'}\n      config dir {u['config_dir']}")
+        head = f"  u{u['seq']} {u['kind']} {u['role']}"
+        if u["kind"] == "round":
+            head += f" {u['model']}"
+        head += f" {u['outcome'] or 'running'}"
+        if u["kind"] == "round":
+            head += f"  session {u['session']}"
+        print(f"{head}  {local(u['started'])} -> {local(u['ended'])}")
+        if u["kind"] == "round":
+            print(f"      config dir {u['config_dir']}")
     for r in claim_rounds:
         print(f"  claim{r['claim']}-{r['try']} claim_verify {r['model']} {r['outcome'] or 'running'}  session "
-              f"{r['session']}  {r['started']} -> {r['ended'] or '-'}\n      config dir {r['config_dir']}")
+              f"{r['session']}  {local(r['started'])} -> {local(r['ended'])}\n      config dir {r['config_dir']}")

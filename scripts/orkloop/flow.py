@@ -59,6 +59,10 @@ def dossier_add(c, lid, section, author, text, unit):
     """One dossier entry (M3) and, unless one is pending, a render row for the post step (D9)."""
     c.execute("INSERT INTO dossier(loop, section, author, text, unit, ts) VALUES(?,?,?,?,?,?)",
               (lid, section, author, text, unit, core.now()))
+    _render_row(c, lid)
+
+
+def _render_row(c, lid):
     if not c.execute("SELECT 1 FROM outbox WHERE loop=? AND kind='render' AND state='pending'", (lid,)).fetchone():
         _outbox(c, "render", lid, {"loop": lid})
 
@@ -525,6 +529,8 @@ def applied(c, loop, new):
         if ids:
             text += "; open blockers: " + ", ".join(map(str, ids))
         _outbox(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
+    if new["phase"] == "done" and loop["phase"] != "done":
+        _render_row(c, lid)
     if new["phase"] == "land" and loop["phase"] != "land" and loop["attempt"] and loop["verified_head"]:
         at = core.get_attempt(c, loop["attempt"])
         if at["state"] == "verified":

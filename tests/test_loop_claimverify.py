@@ -3,13 +3,15 @@
 PreCompact hook works for them, the admission settle reserve counts them, and the forge_post duplicate paths
 (a Gitea comment, the verdict's ref) are covered.
 Run: python3 -I tests/test_loop_claimverify.py -v"""
-import json, os, subprocess, sys, unittest
+import json, os, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, HERE)
+import ork
+from orkloop import units
 from orkloop.prompt import schema_errors
 import test_loop_claimflow as cf
 from test_loop import read_file, run
@@ -72,7 +74,8 @@ class Issue99ClaimVerifyRounds(cf.Claims):
         self.assertEqual([u["role"] for u in show["units"]], ["contract"])
         self.assertNotIn("claim_verify", [u["role"] for u in show["units"]])
         text = self.ork("loop", "show", "L1")
-        line = f"  claim1-1 claim_verify {model} ok  session {session}  {started} -> {ended}\n"
+        local = [time.strftime("%Y-%m-%d %H:%M", time.localtime(units.loop_epoch(ts))) for ts in (started, ended)]
+        line = f"  claim1-1 claim_verify {model} ok  session {session}  {local[0]} -> {local[1]}\n"
         self.assertIn(line, text)
         self.assertGreater(text.index(line), text.index("  u1 round contract"))
 

@@ -1063,5 +1063,50 @@ class Issue83MergeClock(Land):
         self.assertEqual(self.notifies().count("wait-long"), 1)
 
 
+class Issue97ArchiveAtDone(Land):
+    def setUp(self):
+        super().setUp()
+        self.tasks = os.path.join(self.mem, "tasks", "j T1 t.md")
+        self.archived = os.path.join(self.mem, "archive", "j T1 t.md")
+
+    def done(self):
+        self.approved()
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+
+    def edited(self):
+        return glob.glob(os.path.join(self.mem, "*", "*.edited-*.md"))
+
+    def test_collect_leaves_the_dossier_in_tasks_until_the_post_step(self):
+        self.done()
+        self.assertEqual(self.events("distilled"), [])
+        self.assertFalse(os.path.exists(self.archived))
+        self.assertTrue(self.sql("SELECT 1 FROM outbox WHERE loop=1 AND kind='render' AND state='pending'"))
+
+    def test_archived_header_is_done_and_tasks_is_gone(self):
+        self.done()
+        self.posts()
+        self.assertTrue(os.path.isfile(self.archived))
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertTrue(read_file(self.archived).splitlines()[1].startswith("State: done/done"))
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+        self.assertEqual(self.show()["dossier_path"], self.archived)
+        self.assertIn(f"dossier {self.archived}", self.ork("loop", "show", "L1"))
+
+    def test_later_entry_updates_the_archive(self):
+        self.done()
+        self.posts()
+        self.ork("loop", "say", "L1", "a late note")
+        self.assertTrue(self.sql("SELECT 1 FROM outbox WHERE loop=1 AND kind='render' AND state='pending'"))
+        self.posts()
+        self.assertIn("a late note", read_file(self.archived))
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertEqual(self.edited(), [])
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+        self.posts()
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+
+
 if __name__ == "__main__":
     unittest.main()
