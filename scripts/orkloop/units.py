@@ -398,6 +398,21 @@ def loop_round_env(cfg, C, tmp, token):
             "UV_CACHE_DIR": os.path.join(tmp, "uv"), "npm_config_cache": os.path.join(tmp, "npm")}
 
 
+TMP_DIRS = ("/tmp", "/var/tmp", "/dev/shm")
+
+
+def tmp_denies(paths):
+    """The Read deny rules for /tmp, /var/tmp and /dev/shm, minus the rule of each dir that one of paths equals or
+    lies under: a round must be able to read its own worktree, git dir and cache wherever they are."""
+    real = [os.path.realpath(p) for p in paths]
+    rules = []
+    for d in TMP_DIRS:
+        root = os.path.realpath(d)
+        if not any(p == root or p.startswith(root.rstrip(os.sep) + os.sep) for p in real):
+            rules.append(f"Read(/{d}/**)")
+    return rules
+
+
 def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
     Permission rules mark an absolute path with `//`. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes Claude Code 2.1.335
@@ -422,7 +437,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     deny = [f"Read(/{state}/**)", *hidden, f"Read(/{sess}/**)", "Read(~/.claude/**)", "Read(~/.config/**)",
             "Read(~/.ssh/**)", "Read(~/.gnupg/**)", "Read(~/.git-credentials)", "Read(~/.netrc)",
             *([f"Read(/{os.path.expanduser(mem)}/**)"] if mem not in ("", "unset") else []),
-            *(f"Read(/{w}/**)" for w in others), "Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)",
+            *(f"Read(/{w}/**)" for w in others),
             f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
             f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)",
             "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
@@ -438,7 +453,8 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     elif role not in LOOP_WRITE_ROLES:
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
         allow_write, edit = [tmp], []
-    allow = ["Bash", *(f"Edit(/{p}/**)" for p in edit)]
+    deny += tmp_denies(allow_read)
+    allow =["Bash", *(f"Edit(/{p}/**)" for p in edit)]
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
