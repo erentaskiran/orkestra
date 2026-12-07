@@ -414,7 +414,7 @@ class Probe:
                 D = os.path.join(core.STATE, "probe", tag, role)
                 C = os.path.join(units.loop_sess(), f".ork-probe-{tag}-{role}")
                 cache = os.path.join(self.root, "cache", role)
-                tmp = os.path.join(units.loop_hidden(ids[0]), ".tmp") if role == "red" else cache
+                tmp = units.loop_round_tmp(ids[0], role, cache)
                 if role == "red":
                     os.makedirs(units.loop_hidden(ids[0]), mode=0o700, exist_ok=True)
                     self.made.append(units.loop_hidden(ids[0]))
