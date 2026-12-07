@@ -413,7 +413,7 @@ class Limits(Flow):
         self.scenario("green", [{"out": "not json"}, {"out": "not json"}])
         self.drive()
         self.assertEqual(self.loop_row()[:3], ("green", "parked", "failed-twice"))
-        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice",)])
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice: u5 green: exit 0; no JSON result",)])
         self.assertEqual(self.notifies()[0]["reason"], "failed-twice")
 
 

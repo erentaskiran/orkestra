@@ -158,8 +158,7 @@ def post_start(c, prof):
               (seq, unit, D, clock()))
     core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    units.loop_spawn(srun, D)
 
 
 def row_failed(c, r, detail):

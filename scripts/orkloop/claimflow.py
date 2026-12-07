@@ -542,8 +542,7 @@ def verify_start(c, cid, prof):
         _event(c, cl, "unit-retry", f"claim-verify try {n} after {prev['outcome']}")
     _event(c, cl, "unit-start", f"claim-verify try {n} {model} session {session}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    units.loop_spawn(srun, D)
     return True
 
 

@@ -85,8 +85,7 @@ def step_launch(c, loop, cfg, kind, retry):
         core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
     core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    units.loop_spawn(srun, D)
 
 
 def step_due(c, loop):
@@ -352,6 +351,7 @@ def step_after(c, lid, u, outcome, result):
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running":
         return
+    detail = None
     if red_refused(u):
         rnd = held_round(c, u)
         refusal = core.tail(units.loop_read(u["dir"], "err.log") or "", 3)
@@ -371,6 +371,7 @@ def step_after(c, lid, u, outcome, result):
         if chain.count(outcome) < 2:
             return
         ev = f"{outcome}-twice"
+        detail = f"u{u['seq']} {u['role']}: {core.tail(u['error'] or '', 3)}"
     else:
         ev = result["event"]
         if ev == "pass":
@@ -383,7 +384,7 @@ def step_after(c, lid, u, outcome, result):
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
     cfg = units.loop_cfg(c, loop)
-    units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg))
+    units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg), detail)
 
 
 def step_collect_unit(c, lid, u, prof):
