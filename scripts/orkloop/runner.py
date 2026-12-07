@@ -210,7 +210,14 @@ def loop_wait(c, lid, prof):
         except (TypeError, ValueError):
             since = now
             c.execute("UPDATE loops SET wait_since=? WHERE id=?", (loop_ts(now), lid))
-        wait_long(c, loop, "admission", since, prof)
+        merging = loop["wait_kind"] == "merge"
+        if merging:
+            cfg = loop_cfg(c, loop)
+            if now - since > float(cfg["loop.merge_wait_max_h"]) * 3600:
+                c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=?", (lid,))
+                loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+                return
+        wait_long(c, loop, "merge" if merging else "admission", since, prof)
         return
     streak = provider_streak(c, lid)
     if loop["state"] != "waiting:provider" or not streak:
@@ -348,13 +355,19 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     if not ok:
         out["refused"] = True
         if loop["state"] != "waiting:admission":
-            c.execute("UPDATE loops SET state='waiting:admission', wait_since=?, wait_kind='admission', updated=?"
-                      " WHERE id=?", (loop_ts(loop_clock()), core.now(), lid))
+            if loop["wait_kind"] == "merge":
+                c.execute("UPDATE loops SET state='waiting:admission', updated=? WHERE id=?", (core.now(), lid))
+            else:
+                c.execute("UPDATE loops SET state='waiting:admission', wait_since=?, wait_kind='admission',"
+                          " updated=? WHERE id=?", (loop_ts(loop_clock()), core.now(), lid))
             core.event(c, loop["job"], f"L{lid}", "admission-wait", reason)
         return
     if loop["state"] == "waiting:admission":
-        c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, updated=? WHERE id=?",
-                  (core.now(), lid))
+        if loop["wait_kind"] == "merge":
+            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+        else:
+            c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, updated=? WHERE id=?",
+                      (core.now(), lid))
     loop_start_next(c, lid, prof)
 
 
