@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 
-from . import core, units
+from . import core, queue, units
 from .config import LOOP_KEYS, LOOP_ROLES
 from .core import Failed, Refused
 from .isolation import step_bwrap_argv
@@ -238,6 +238,8 @@ class Probe:
             self.line("warn", "memory-root", f"memory.root {mem} does not exist: no memory canary")
         elif not any(k.startswith("memory.project.") for k in units.loop_profile(self.c)):
             self.line("warn", "memory-root", "memory.root has no memory.project.<repo> mapping")
+        if mem not in ("", "unset"):
+            self.unmapped_repos()
         for name in (".git-credentials", ".netrc"):
             try:
                 with open(os.path.join(self.home, name)) as f:
@@ -246,6 +248,22 @@ class Probe:
                             self.secrets[ln.strip()] = name
             except OSError:
                 pass
+
+    def unmapped_repos(self):
+        """One warn per repo of a not-ended loop that has no memory.project.<repo> mapping (M1)."""
+        cfg = {**self.cfg, **units.loop_profile(self.c)}
+        seen = set()
+        rows = self.c.execute("SELECT DISTINCT job FROM loops WHERE state NOT IN ('done', 'cancelled')"
+                              " AND phase != 'probe' ORDER BY job").fetchall()
+        for row in rows:
+            name, repo = queue.project_name(self.c, row["job"])
+            if (name, repo) in seen:
+                continue
+            seen.add((name, repo))
+            paths = queue.project_paths(cfg, name, repo)
+            if paths["unmapped"]:
+                self.line("warn", "memory-unmapped",
+                          f"{repo or name}: no memory.project.{name} mapping; memory goes to {paths['dir']}")
 
     def cleanup(self):
         for p in reversed(self.made):

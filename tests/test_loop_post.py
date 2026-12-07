@@ -308,6 +308,19 @@ class Results(Post):
                          "## Proposed\n\n- [L1] look for retries\n\n## Accepted\n")
 
 
+class Issue75DisallowedNotesDropped(Post):
+    def test_disallowed_note_is_dropped_and_round_stays_ok(self):
+        self.start()
+        self.sql("UPDATE loops SET phase='green' WHERE id=1")
+        notes = [{"section": "Decisions", "text": "x"}, {"section": "Ruled out", "text": "y"}]
+        self.scenario("green", [{"out": result(dict(GREEN, notes=notes))}])
+        self.tick()
+        self.round(1, 1)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=1 AND role='green'"), [(1,)])
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE loop=1 AND seq=1"), [("ok",)])
+        self.assertEqual(self.sql("SELECT section, text FROM dossier"), [("Ruled out", "y")])
+
+
 class Paths(Post):
     def files(self, root):
         return sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs)

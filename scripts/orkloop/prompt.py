@@ -148,16 +148,17 @@ def validate_result(role, result, ctx):
     the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
     stem = loop_role(role)
-    if stem not in LOOP_NOTE_SECTIONS and isinstance(result, dict) and result.get("notes") == []:
-        result = {k: v for k, v in result.items() if k != "notes"}
+    allowed = LOOP_NOTE_SECTIONS.get(stem, ())
+    if isinstance(result, dict) and isinstance(result.get("notes"), list):
+        kept = [n for n in result["notes"]
+                if not isinstance(n, dict) or not isinstance(n.get("section"), str) or n["section"] in allowed]
+        if len(kept) != len(result["notes"]):
+            result = {**result, "notes": kept}
+        if stem not in LOOP_NOTE_SECTIONS and not kept:
+            result = {k: v for k, v in result.items() if k != "notes"}
     errs = schema_errors(load_schema(stem), result)
     if not isinstance(result, dict):
         return errs
-    allowed = LOOP_NOTE_SECTIONS.get(stem, ())
-    for i, note in _dicts(result, "notes"):
-        if note.get("section") not in allowed:
-            errs.append(f"$.notes[{i}].section: {stem} may not write to {_show(note.get('section'))}; "
-                        f"allowed: {', '.join(allowed) or 'none'} (design §9)")
     where = {"red": [("tests", "criterion")], "acceptance": [("per_criterion", "id")],
              "review": [("findings", "criterion"), ("coverage", "criterion")]}.get(stem, [])
     if where:
