@@ -361,7 +361,7 @@ class CommitStep(Steps):
 class CollectStep(Steps):
     def test_read_only_round_that_writes_parks(self):
         self.started()
-        self.scenario("contract", [{"write": {"notes.txt": "x\n"}, "out": result(CONTRACT)}])
+        self.scenario("contract", [{"write": {"notes.txt": "x\n"}, "bypass": True, "out": result(CONTRACT)}])
         self.tick()
         self.round(1, 2)
         self.step(1, 3)
@@ -370,7 +370,7 @@ class CollectStep(Steps):
 
     def test_policy_round_is_collected_before_it_parks(self):
         self.started()
-        self.scenario("contract", [{"write": {"notes.txt": "x\n"},
+        self.scenario("contract", [{"write": {"notes.txt": "x\n"}, "bypass": True,
                                     "out": {"type": "result", "is_error": True, "safety_stops": ["cyber"]}}])
         self.tick()
         self.round(1, 2)

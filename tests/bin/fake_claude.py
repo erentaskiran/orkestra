@@ -5,14 +5,21 @@ Reads the prompt from stdin, takes the role from its "ROLE: <role>" line or from
 "RULES: orkestra-loop-v1 · ROLE <role> · ...", logs
 {argv, env, cwd, ts, session, role, prompt, violations, call} to $HOME/.fake/log/claude.jsonl,
 then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool}.
-A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n}.
+A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n, "bypass": true}.
+A --json-schema holding an `enum` with no values is rejected like claude 2.1.335 does (stderr error, exit 1, no
+stdout) after the call is logged.
+With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 in its env the fake ignores --permission-mode (stderr "Permission mode
+forced to default"): an `sh` step runs only if the --settings file's permissions.allow has a Bash rule, a `write`
+only if an Edit/Write allow rule (`Edit(//<abs>/**)`) covers the absolute path and no absolute deny rule does;
+a step that is not allowed is skipped and listed in the dict result's permission_denials. "bypass": true
+performs the step unchecked.
 ORK_FAKE_CLAUDE_DELAY=<seconds> in a SIM test's environment (rounds run under --clearenv, so the Sim puts it
 in $HOME/.fake/claude-delay.json) sleeps that long in real time before the call is logged, to reproduce a test
 reading the call log too early; unset or 0 means no delay.
 $HOME/.fake/claude-predelay.json (a number of seconds) sleeps that long in real time BEFORE the fake clock is
 read for the start time, to reproduce a test moving the clock before this process started; absent or 0 means
 no delay."""
-import json, os, re, subprocess, sys, time
+import fnmatch, json, os, re, subprocess, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fakelib
@@ -57,6 +64,37 @@ def violations(a):
     return v
 
 
+def empty_enum(node):
+    if isinstance(node, dict):
+        return node.get("enum") == [] or any(empty_enum(v) for v in node.values())
+    if isinstance(node, list):
+        return any(empty_enum(v) for v in node)
+    return False
+
+
+def rules(settings, kind):
+    perms = settings.get("permissions") if isinstance(settings, dict) else None
+    found = perms.get(kind) if isinstance(perms, dict) else None
+    return [r for r in found if isinstance(r, str)] if isinstance(found, list) else []
+
+
+def bash_allowed(settings):
+    allow = [r for r in rules(settings, "allow") if r == "Bash" or r.startswith("Bash(")]
+    return bool(allow) and "Bash" not in rules(settings, "deny")
+
+
+def path_matches(rule_list, path):
+    for r in rule_list:
+        m = re.fullmatch(r"(Edit|Write)\((.*)\)", r)
+        if m and m.group(2).startswith("//") and fnmatch.fnmatchcase(path, m.group(2)[1:]):
+            return True
+    return False
+
+
+def write_allowed(settings, path):
+    return path_matches(rules(settings, "allow"), path) and not path_matches(rules(settings, "deny"), path)
+
+
 def main(a):
     predelay = float(fakelib.load("claude-predelay.json", 0) or 0)
     if predelay > 0:
@@ -75,15 +113,40 @@ def main(a):
         call = sum(1 for c in fakelib.read_log("claude") if c.get("role") == role)
         fakelib.log("claude", ts=start, session=session, role=role, prompt=prompt,
                     violations=violations(a) if strict else [], call=call)
+    try:
+        schema = json.loads(opt(a, "--json-schema"))
+    except (TypeError, ValueError):
+        schema = None
+    if empty_enum(schema):
+        sys.stderr.write("Error: --json-schema is not a valid JSON Schema: data/properties/notes/items/properties/"
+                         "section/enum must NOT have fewer than 1 items\n")
+        return 1
+    scrub = os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") == "1"
+    settings = {}
+    if scrub:
+        sys.stderr.write("Permission mode forced to default\n")
+        try:
+            with open(opt(a, "--settings")) as f:
+                settings = json.load(f)
+        except (TypeError, OSError, ValueError):
+            settings = {}
+    denials = []
     steps = cfg.get("scenario", {}).get(role, [])
     step = steps[call] if call < len(steps) else {}
+    check = scrub and not step.get("bypass")
     for p, text in step.get("write", {}).items():
         p = os.path.join(os.getcwd(), p)
+        if check and not write_allowed(settings, p):
+            denials.append({"tool_name": "Write", "tool_input": {"file_path": p}})
+            continue
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as f:
             f.write(text)
     if "sh" in step:
-        subprocess.run(["/bin/sh", "-c", step["sh"]], stdout=sys.stderr)
+        if check and not bash_allowed(settings):
+            denials.append({"tool_name": "Bash", "tool_input": {"command": step["sh"]}})
+        else:
+            subprocess.run(["/bin/sh", "-c", step["sh"]], stdout=sys.stderr)
     if "sleep" in step:
         fakelib.sleep(step["sleep"], start)
     while step.get("hang"):
@@ -91,6 +154,8 @@ def main(a):
     out = step.get("out", {"type": "result", "subtype": "success", "is_error": False,
                            "structured_output": {}, "total_cost_usd": 0.0,
                            "usage": {"input_tokens": 0, "output_tokens": 0}, "session_id": session})
+    if denials and isinstance(out, dict):
+        out = dict(out, permission_denials=list(out.get("permission_denials") or []) + denials)
     sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
     sys.stdout.flush()
     return step.get("rc", 0)
