@@ -1,5 +1,6 @@
 """ork loop: rounds (design §4): the round wrapper, launch, collect, classify and advance."""
 import calendar
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,22 @@ DEFAULT_STATE = "~/.local/state/orkestra"
 
 def state_is_default():
     return os.path.abspath(core.STATE) == os.path.abspath(os.path.expanduser(DEFAULT_STATE))
+
+
+def unit_tag():
+    env = os.environ.get("ORK_UNIT_TAG")
+    if env is not None:
+        if env and not re.fullmatch(r"[a-z0-9]{1,12}", env):
+            raise Usage("ORK_UNIT_TAG must match [a-z0-9]{1,12} (or be empty for no tag)")
+        return env
+    if state_is_default():
+        return ""
+    return hashlib.sha256(os.path.realpath(core.STATE).encode()).hexdigest()[:6]
+
+
+def unit_name(rest):
+    tag = unit_tag()
+    return f"ork-{tag}-{rest}" if tag else f"ork-{rest}"
 
 
 def loop_hidden_root():
@@ -651,7 +668,7 @@ def loop_launch(c, loop, cfg, role, retry):
     tmp = os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
     wt = loop_cwd(c, loop)
     round_agent_files(c, loop, wt)
-    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-u{seq}"
+    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), unit_name(f"L{lid}-u{seq}")
     model = cfg[f"loop.{role}.model"]
     if role == "green" and (loop["blocked_rounds"] or 0) >= int(cfg["loop.escalate_after"]):
         model = cfg["loop.escalate_model"]

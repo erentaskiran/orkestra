@@ -69,7 +69,7 @@ class Sim(unittest.TestCase):
                         ORK_SYSTEMCTL=self.bin("fake_systemctl.py"),
                         ORK_LOGINCTL=self.bin("fake_loginctl.py"),
                         ORK_BWRAP=self.bin("fake_bwrap.py"),
-                        ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc,
+                        ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc, ORK_UNIT_TAG="",
                         GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
                         GIT_COMMITTER_EMAIL="w@w")
         delay = float(os.environ.get("ORK_FAKE_CLAUDE_DELAY") or 0)
@@ -2767,6 +2767,64 @@ class RunnerRecovery(Rounds):
         patch.stop()
         ork.loop_tick()
         self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "loop-error"))
+
+
+class Issue114UnitTag(Rounds):
+    def setUp(self):
+        super().setUp()
+        self.env.pop("ORK_UNIT_TAG")
+
+    def units_mod(self):
+        load_ork()
+        return sys.modules["orkloop.units"], sys.modules["orkloop.core"]
+
+    def name(self, state, **env):
+        units, core = self.units_mod()
+        with mock.patch.object(core, "STATE", state), mock.patch.dict(os.environ, env):
+            if "ORK_UNIT_TAG" not in env:
+                os.environ.pop("ORK_UNIT_TAG", None)
+            return units.unit_name("L1-u1")
+
+    def digest(self, state):
+        import hashlib
+        return hashlib.sha256(os.path.realpath(state).encode()).hexdigest()[:6]
+
+    def test_default_state_has_no_tag(self):
+        self.assertEqual(self.name(os.path.expanduser("~/.local/state/orkestra")), "ork-L1-u1")
+
+    def test_non_default_state_hashes_realpath(self):
+        self.assertEqual(self.name("/x/y"), f"ork-{self.digest('/x/y')}-L1-u1")
+        self.assertNotEqual(self.name("/x/y"), self.name("/x/z"))
+
+    def test_empty_env_means_no_tag(self):
+        self.assertEqual(self.name("/x/y", ORK_UNIT_TAG=""), "ork-L1-u1")
+
+    def test_env_tag_wins(self):
+        self.assertEqual(self.name("/x/y", ORK_UNIT_TAG="ab12"), "ork-ab12-L1-u1")
+        self.assertEqual(self.name(os.path.expanduser("~/.local/state/orkestra"), ORK_UNIT_TAG="ab12"),
+                         "ork-ab12-L1-u1")
+        self.assertEqual(self.name("/x/y", ORK_UNIT_TAG="a" * 12), f"ork-{'a' * 12}-L1-u1")
+
+    def test_bad_env_tag_is_usage(self):
+        core = self.units_mod()[1]
+        for bad in ("Bad!", "AB", "a" * 13, "a-b"):
+            with self.assertRaises(core.Usage, msg=bad):
+                self.name("/x/y", ORK_UNIT_TAG=bad)
+
+    def test_round_launch_uses_tagged_name(self):
+        tagged = f"ork-{self.digest(self.env['ORK_STATE'])}-L1-u1"
+        self.assertEqual(self.start(), 1)
+        self.scenario("contract", [{"out": result({"status": "done", "criteria": [], "deps": []})}])
+        self.tick()
+        self.wait_rc(1, 1)
+        [s] = self.calls("systemd_run")
+        self.assertIn(f"--unit={tagged}", s["argv"])
+        self.assertEqual(self.sql("SELECT unit FROM loop_units WHERE loop=1 AND seq=1"), [(tagged,)])
+
+    def test_runner_units_carry_tag(self):
+        self.assertNotIn("ORK_UNIT_TAG", self.ork("loop", "runner", "--units"))
+        self.env["ORK_UNIT_TAG"] = "ab12"
+        self.assertIn("\nEnvironment=ORK_UNIT_TAG=ab12\n", self.ork("loop", "runner", "--units"))
 
 
 if __name__ == "__main__":

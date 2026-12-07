@@ -141,7 +141,7 @@ def post_start(c, prof):
     seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM loop_units WHERE loop IS NULL AND role='post'"
                     ).fetchone()[0]
     D = units.loop_unit_paths(0, seq)[0]
-    unit, t = f"ork-L0-u{seq}", steps.step_timeout(cfg)
+    unit, t = units.unit_name(f"L0-u{seq}"), steps.step_timeout(cfg)
     env = steps.step_env(cfg, 0)
     for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
         os.makedirs(p, exist_ok=True)

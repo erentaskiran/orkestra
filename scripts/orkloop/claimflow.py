@@ -599,7 +599,7 @@ def verify_start(c, cid, prof):
     if not os.path.isdir(wt):
         wt = core.get_job(c, loop["job"])["repo"]
     units.round_agent_files(c, loop, wt)
-    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-claim{cid}-{n}"
+    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), units.unit_name(f"L{lid}-claim{cid}-{n}")
     model = cfg[f"loop.{ROLE}.model"]
     claim_text = f"kind: issue\ntarget: {cl['target']}\ntitle: {cl['title']}\nbody:\n{cl['body']}"
     prompt = build_prompt(ROLE, {"loop": lid, "unit": f"claim{cid}-{n}",

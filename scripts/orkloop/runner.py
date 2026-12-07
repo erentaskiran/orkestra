@@ -532,7 +532,7 @@ def runner_units():
     loop_hidden_root()
     env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
                   for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
-                            "ORK_AGENT_CACHE") if k in os.environ)
+                            "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
     path = unit(shlex.quote(os.environ.get("PATH", os.defpath)))
     xdg = unit(shlex.quote(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")))
     c = core.db()

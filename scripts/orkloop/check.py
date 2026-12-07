@@ -421,7 +421,7 @@ class Probe:
                 for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
                     os.makedirs(p, exist_ok=True)
                 self.made += [os.path.join(core.STATE, "probe", tag), C]
-                unit = f"ork-probe-{role}"
+                unit = units.unit_name(f"probe-{role}")
                 env = units.loop_round_env(self.cfg, C, tmp, secrets.token_hex(16))
                 settings = units.loop_settings(c, loop, self.cfg, role, self.own, tmp, C, unit, env["ORK_ROUND"],
                                                weaker=self.weaker)
@@ -624,7 +624,7 @@ def gate():
                     bool(st.get("enableWeakerNestedSandbox")))
         print("runner: the agent CLI changed; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
         subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
-                          f"--unit=ork-check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}",
+                          "--unit=" + units.unit_name(f"check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}"),
                           sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
