@@ -301,7 +301,9 @@ def recent_units(c, prof):
     design §7.4 (the last peak of its kind and role in its repo, else admission.reserve_gb)."""
     now, settle = loop_clock(), float(loop_live(prof, "admission.settle_s"))
     default, out, history = float(loop_live(prof, "admission.reserve_gb")), [], {}
-    for u in c.execute("SELECT u.kind, u.role, u.started, j.repo FROM loop_units u JOIN loops l ON l.id=u.loop"
+    for u in c.execute("SELECT u.kind, u.role, u.started, j.repo FROM loop_units u"
+                       " LEFT JOIN claims cl ON u.loop IS NULL AND u.role='claim_verify' AND cl.id=u.seq"
+                       " JOIN loops l ON l.id=COALESCE(u.loop, cl.loop)"
                        " JOIN jobs j ON j.id=l.job WHERE u.started >= ?",
                        (loop_ts(now - settle),)).fetchall():
         ago = now - loop_epoch(u["started"])
@@ -309,7 +311,9 @@ def recent_units(c, prof):
             continue
         if u["repo"] not in history:
             history[u["repo"]] = [dict(r) for r in c.execute(
-                "SELECT u.kind, u.role, u.peak_bytes FROM loop_units u JOIN loops l ON l.id=u.loop JOIN jobs j"
+                "SELECT u.kind, u.role, u.peak_bytes FROM loop_units u"
+                " LEFT JOIN claims cl ON u.loop IS NULL AND u.role='claim_verify' AND cl.id=u.seq"
+                " JOIN loops l ON l.id=COALESCE(u.loop, cl.loop) JOIN jobs j"
                 " ON j.id=l.job WHERE j.repo IS ? AND u.peak_bytes > 0 ORDER BY u.id", (u["repo"],))]
         out.append({"started_s_ago": ago,
                     "reserve_gb": admission.reserve_for(u["kind"], u["role"], history[u["repo"]], default)})
@@ -570,11 +574,20 @@ def cmd_loop_show(a):
               "outcome": u["outcome"], "usd": u["usd"], "tokens": u["tokens"], "peak_bytes": u["peak_bytes"],
               "started": u["started"], "ended": u["ended"], "compacted": u["compacted"] or 0}
              for u in c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq", (lid,))]
+    claim_rounds, tries = [], {}
+    for u in c.execute("SELECT u.* FROM loop_units u JOIN claims cl ON cl.id=u.seq WHERE u.loop IS NULL AND"
+                       " u.role='claim_verify' AND cl.loop=? ORDER BY u.id", (lid,)):
+        tries[u["seq"]] = tries.get(u["seq"], 0) + 1
+        claim_rounds.append({"claim": u["seq"], "try": tries[u["seq"]], "model": u["model"], "session": u["session"],
+                             "config_dir": os.path.join(loop_sess(), f"L{lid}", f"claim{u['seq']}-{tries[u['seq']]}"),
+                             "outcome": u["outcome"], "usd": u["usd"], "tokens": u["tokens"],
+                             "peak_bytes": u["peak_bytes"], "started": u["started"], "ended": u["ended"],
+                             "compacted": u["compacted"] or 0})
     claims = [{k: r[k] for k in ("id", "kind", "target", "title", "body", "evidence", "state", "verdict", "ref",
                                  "task_n", "ts")} for r in c.execute("SELECT * FROM claims WHERE loop=? ORDER BY id",
                                                                      (lid,))]
-    out = dict(loop_summary(c, loop), units=units, dossier_path=dossier_path(c, loop), claims=claims,
-               config=frozen(loop, levels=True) or {})
+    out = dict(loop_summary(c, loop), units=units, claim_rounds=claim_rounds, dossier_path=dossier_path(c, loop),
+               claims=claims, config=frozen(loop, levels=True) or {})
     if a.json:
         print(json.dumps(out, indent=1))
         return
@@ -585,3 +598,6 @@ def cmd_loop_show(a):
     for u in units:
         print(f"  u{u['seq']} {u['kind']} {u['role']} {u['model']} {u['outcome'] or 'running'}  session "
               f"{u['session']}  {u['started']} -> {u['ended'] or '-'}\n      config dir {u['config_dir']}")
+    for r in claim_rounds:
+        print(f"  claim{r['claim']}-{r['try']} claim_verify {r['model']} {r['outcome'] or 'running'}  session "
+              f"{r['session']}  {r['started']} -> {r['ended'] or '-'}\n      config dir {r['config_dir']}")
