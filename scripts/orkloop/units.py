@@ -128,6 +128,10 @@ def loop_hidden(lid):
     return os.path.join(loop_hidden_root(), f"L{lid}")
 
 
+def loop_round_tmp(lid, role, cache):
+    return os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
+
+
 def loop_unit_paths(lid, seq):
     """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
@@ -665,7 +669,7 @@ def loop_launch(c, loop, cfg, role, retry):
     commit, then launch systemd-run detached (it only returns when the round ends; the runner never waits)."""
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
     D, C, cache = loop_unit_paths(lid, seq)
-    tmp = os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
+    tmp = loop_round_tmp(lid, role, cache)
     wt = loop_cwd(c, loop)
     round_agent_files(c, loop, wt)
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), unit_name(f"L{lid}-u{seq}")
@@ -827,7 +831,7 @@ def loop_collect(c, lid, prof):
             if os.path.isdir(wt):
                 round_cli_stubs(wt)
         cache = loop_unit_paths(lid, u["seq"])[2]
-        marker = os.path.join(os.path.join(loop_hidden(lid), ".tmp") if u["role"] == "red" else cache, COMPACTED)
+        marker = os.path.join(loop_round_tmp(lid, u["role"], cache), COMPACTED)
         if os.path.lexists(marker):
             os.remove(marker)
             if not u["compacted"]:

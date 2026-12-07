@@ -599,5 +599,42 @@ class Issue81RoundArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims
         self.assertIn("units.round_argv(", sources["claimflow.py"])
 
 
+class Issue76RedCacheDir(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="ork-tmp-test-")
+        self.had = hasattr(units.core, "STATE")
+        self.old = getattr(units.core, "STATE", None)
+        units.core.STATE = self.state
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        if self.had:
+            units.core.STATE = self.old
+        else:
+            del units.core.STATE
+        shutil.rmtree(self.state, ignore_errors=True)
+
+    def test_red_gets_hidden_tmp(self):
+        for cache in ("/c", "/other"):
+            got = units.loop_round_tmp(3, "red", cache)
+            self.assertIsInstance(got, str)
+            self.assertEqual(got, os.path.join(units.loop_hidden(3), ".tmp"))
+
+    def test_other_roles_get_cache(self):
+        roles = [r for r in LOOP_ROLES if r != "red"]
+        self.assertIn("green", roles)
+        for role in roles:
+            self.assertEqual(units.loop_round_tmp(3, role, "/c"), "/c", role)
+
+    def test_expression_spelled_once(self):
+        with open(units.__file__) as f:
+            usrc = f.read()
+        with open(check.__file__) as f:
+            csrc = f.read()
+        self.assertEqual(usrc.count('".tmp") if role == "red"'), 1)
+        self.assertEqual(csrc.count('".tmp") if role == "red"'), 0)
+        self.assertNotIn('".tmp") if u["role"] == "red"', usrc)
+
+
 if __name__ == "__main__":
     unittest.main()
