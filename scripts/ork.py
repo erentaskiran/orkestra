@@ -1770,8 +1770,20 @@ def cmd_status(a):
     groups = {"Decided for you": [], "Waiting on you": [], "Kept for you": [], "Running": [], "Review": [], "Landing": [],
               "Next": [], "Done": []}
     for job in jobs:
+        owned = set()
+        for lp in c.execute("SELECT * FROM loops WHERE job=? AND state NOT IN ('done','cancelled') ORDER BY id",
+                            (job["id"],)):
+            if lp["attempt"]:
+                owned.add(lp["attempt"])
+            line = f"L{lp['id']} {lp['job']} T{lp['n']} {lp['phase']}/{lp['state']}"
+            if lp["state"] == "parked":
+                groups["Waiting on you"].append(f"{line} ({lp['park_reason']})")
+            else:
+                groups["Running"].append(line)
         for at in c.execute("SELECT * FROM attempts WHERE job=? AND state NOT IN ('cleaned','superseded')",
                             (job["id"],)):
+            if at["id"] in owned:
+                continue
             line = f"{at['id']} | {at['note'] or ''}"
             g = {"live": "Running", "planned": "Running", "verified": "Review", "review_block": "Review",
                  "approved": "Landing", "pr_open": "Landing", "kept": "Kept for you",

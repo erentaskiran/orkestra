@@ -2,7 +2,7 @@
 """Tests for the loop queue and lifecycle (scripts/orkloop/queue.py, runner.py): enqueue and queue priority,
 pause, resume, cancel, drain, `ork loops`, `ork loop show --json`, and the runner service (V-Q1, V-Q2, V-Q4,
 V-Q6, V-Q9 b/f, V-O1 schema part). Run: python3 -I tests/test_loop_queue.py -v"""
-import json, os, socket, sys, unittest
+import calendar, json, os, re, socket, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +13,7 @@ from orkloop.phase import loop_transition
 from orkloop.prompt import schema_errors
 import test_loop
 from test_loop import result
+from test_loop_steps import Steps
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 DISTILL = {"status": "done", "lessons": [], "reviewer_patterns": []}
@@ -661,6 +662,89 @@ class Service(Queue):
         self.assertIsNone(p.poll())
         self.assertEqual(self.loop_row()[:2], ("start", "running"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-start'"), [(1,)])
+
+
+class Issue97ShowAndStatus(Steps):
+    OFFSET = 5 * 3600 + 1800
+    UTC_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+    LOCAL_TS = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d")
+
+    def setUp(self):
+        super().setUp()
+        self.env["TZ"] = "IST-5:30"
+
+    def local(self, ts):
+        t = calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")) + self.OFFSET
+        return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))
+
+    def step_and_round(self):
+        aid = self.started()[0]
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.tick()
+        self.round(1, 2)
+        return aid
+
+    def status_lines(self):
+        return self.ork("status", "j").splitlines()
+
+    def test_text_has_no_none_and_step_lines_omit_session_and_config_dir(self):
+        self.step_and_round()
+        text = self.ork("loop", "show", "L1")
+        self.assertNotIn("None", text)
+        lines = text.splitlines()
+        [step] = [ln for ln in lines if ln.startswith("  u1 ")]
+        self.assertNotIn("session ", step)
+        self.assertNotIn("config dir", lines[lines.index(step) + 1])
+        units = {u["seq"]: u for u in self.show()["units"]}
+        [rnd] = [ln for ln in lines if ln.startswith("  u2 ")]
+        self.assertIn(f"u2 round contract {units[2]['model']} ", rnd)
+        self.assertIn(f"session {units[2]['session']}", rnd)
+        self.assertIn(f"config dir {units[2]['config_dir']}", lines[lines.index(rnd) + 1])
+
+    def test_times_are_local_in_the_loop_line_format(self):
+        self.step_and_round()
+        text = self.ork("loop", "show", "L1")
+        self.assertIsNone(self.UTC_TS.search(text))
+        first = text.splitlines()[0]
+        for word in ("started", "updated"):
+            self.assertRegex(first, rf"{word} \d{{4}}-\d\d-\d\d \d\d:\d\d(\s|$)")
+        for u in self.show()["units"]:
+            ended = self.local(u["ended"]) if u["ended"] else "-"
+            self.assertIn(f"{self.local(u['started'])} -> {ended}", text)
+            self.assertNotEqual(self.local(u["started"]), u["started"])
+            self.assertRegex(self.local(u["started"]), self.LOCAL_TS)
+
+    def test_json_keeps_stored_utc_and_keys(self):
+        self.step_and_round()
+        keys = {"seq", "kind", "role", "model", "session", "config_dir", "outcome", "usd", "tokens", "peak_bytes",
+                "started", "ended", "compacted"}
+        data = self.show()
+        for u in data["units"]:
+            self.assertEqual(set(u), keys)
+            self.assertRegex(u["started"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        step = data["units"][0]
+        self.assertEqual((step["model"], step["session"], step["config_dir"]), (None, None, None))
+
+    def test_parked_loop_waits_on_you_and_running_loop_is_running(self):
+        aid = self.step_and_round()
+        running = [ln for ln in self.status_lines() if ln.startswith("Running: ")]
+        phase, state = self.loop_row()[:2]
+        self.assertEqual(state, "running")
+        self.assertEqual(running, [f"Running: L1 j T1 {phase}/running"])
+        self.assertFalse([ln for ln in self.status_lines() if aid in ln])
+        self.sql("UPDATE loops SET state='parked', park_reason='blocked-max'")
+        lines = self.status_lines()
+        self.assertIn(f"Waiting on you: L1 j T1 {phase}/parked (blocked-max)", lines)
+        self.assertFalse([ln for ln in lines if ln.startswith("Running:")])
+        self.assertFalse([ln for ln in lines if aid in ln])
+
+    def test_done_and_cancelled_loops_print_no_loop_line(self):
+        aid = self.step_and_round()
+        for phase, state in (("done", "done"), ("red", "cancelled")):
+            self.sql("UPDATE loops SET phase=?, state=?", phase, state)
+            lines = self.status_lines()
+            self.assertFalse([ln for ln in lines if " L1 " in f" {ln} " or ln.startswith("L1 ")])
+            self.assertIn(f"Running: {aid} | {self.sql('SELECT note FROM attempts')[0][0] or ''} [live]", lines)
 
 
 if __name__ == "__main__":

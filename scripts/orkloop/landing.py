@@ -12,8 +12,8 @@ text; the 5th identical one in a row parks the loop (land-refused). A transient 
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
 left as it is and the merge wait re-runs the step.
 
-After an accepted distill round (its memory entries were recorded when the round was collected, post.py), its
-collect step renders the dossier one last time and moves it to the project's ork/archive/ (M7)."""
+The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
+(post.render_loop)."""
 import argparse
 import contextlib
 import io
@@ -35,7 +35,6 @@ NETWORK = (
     "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
     "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
 )
-_collect = steps.STEP_KINDS["collect"]
 
 
 def bind(**helpers):
@@ -333,34 +332,6 @@ def step_land(c, ctx):
     return v
 
 
-def archive(c, loop):
-    """M7: render the loop's dossier one last time (post.render_loop) and move it to the project's ork/archive/;
-    its pending render rows are done, so no later post step writes it back under tasks/."""
-    lid = loop["id"]
-    with core.locked():
-        c.execute("UPDATE outbox SET state='done' WHERE loop=? AND kind='render' AND state='pending'", (lid,))
-        c.commit()
-    src = post.render_loop(c, lid)
-    paths = queue.project_paths(queue.frozen(loop) or {}, *queue.project_name(c, loop["job"]))
-    os.makedirs(paths["archive"], exist_ok=True)
-    dst = os.path.join(paths["archive"], os.path.basename(src))
-    os.replace(src, dst)
-    with core.locked():
-        core.event(c, loop["job"], f"L{lid}", "distilled", f"dossier archived to {dst}")
-        c.commit()
-    return f"dossier archived to {dst}"
-
-
-def step_collect(c, ctx):
-    """flow's collect step; after an accepted distill round it also archives the dossier (M7) before the loop
-    moves on to done."""
-    v = _collect(c, ctx)
-    rnd = steps.held_round(c, ctx["unit"])
-    if v["event"] != "pass" or rnd["role"] != "distill" or rnd["outcome"] != "ok":
-        return v
-    return {"event": "pass", "detail": f"{v['detail']}; {archive(c, ctx['loop'])}"}
-
-
 def sync_due(c, loop):
     """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, else a sync step."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
@@ -431,4 +402,4 @@ def step_sync(c, ctx):
     return _synced(c, ctx, at, base, sha, f"merged {base[:12]} into {head[:12]}: {sha}")
 
 
-steps.STEP_KINDS.update(land=step_land, collect=step_collect, sync=step_sync)
+steps.STEP_KINDS.update(land=step_land, sync=step_sync)
