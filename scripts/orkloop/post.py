@@ -21,7 +21,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 
 from . import core, queue, steps, units
 from .admission import step_peak
@@ -56,15 +55,24 @@ def outbox_add(c, kind, loop, payload):
                      " VALUES(?,?,?,'pending',0,?,?)", (kind, loop, json.dumps(payload), clock(), core.now())).lastrowid
 
 
-def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, external=0):
-    """M3: append an entry to loop L<id>'s dossier and queue its render (the caller commits)."""
+def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, external=0, payload=None, once=False):
+    """M3: append an entry to loop L<id>'s dossier and queue its render (the caller commits). The render row
+    carries payload (default {"what": "dossier"}); with once, none is added while one for the loop is pending."""
     if section not in SECTIONS:
         raise Usage(f"unknown dossier section {section!r}")
     eid = c.execute("INSERT INTO dossier(loop, section, author, text, replaces, unit, external, ts)"
                     " VALUES(?,?,?,?,?,?,?,?)",
                     (lid, section, author, text, replaces, unit, external, core.now())).lastrowid
-    outbox_add(c, "render", lid, {"what": "dossier"})
+    render_row(c, lid, payload or {"what": "dossier"}, once)
     return eid
+
+
+def render_row(c, lid, payload, once=False):
+    """A render outbox row for loop L<id>; with once, none when one for the loop is already pending."""
+    if once and c.execute("SELECT 1 FROM outbox WHERE loop=? AND kind='render' AND state='pending'",
+                          (lid,)).fetchone():
+        return
+    outbox_add(c, "render", lid, payload)
 
 
 def record_results(c, lid, rounds):
@@ -140,25 +148,16 @@ def post_start(c, prof):
     cfg = profile_cfg(c)
     seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM loop_units WHERE loop IS NULL AND role='post'"
                     ).fetchone()[0]
-    D = units.loop_unit_paths(0, seq)[0]
-    unit, t = units.unit_name(f"L0-u{seq}"), steps.step_timeout(cfg)
-    env = steps.step_env(cfg, 0)
-    for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
-        os.makedirs(p, exist_ok=True)
-    with open(os.path.join(D, "prompt.txt"), "w"):
-        pass
-    with open(os.path.join(D, "rows.json"), "w") as f:
-        json.dump(due, f)
-    claim(c, due)
-    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", "L0", "post", "--unit", str(seq)]
-    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={steps.STEP_SLICE}",
-            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
-            *units.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
-    c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started) VALUES(NULL,?,'step','post',?,?,?)",
-              (seq, unit, D, clock()))
-    core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
-    c.commit()
-    units.loop_spawn(srun, D)
+
+    def record(D, unit):
+        with open(os.path.join(D, "rows.json"), "w") as f:
+            json.dump(due, f)
+        claim(c, due)
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started)"
+                  " VALUES(NULL,?,'step','post',?,?,?)", (seq, unit, D, clock()))
+        core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
+        c.commit()
+    steps.unit_launch(cfg, 0, seq, "post", record)
 
 
 def row_failed(c, r, detail):
@@ -196,13 +195,7 @@ def post_collect(c, prof):
                 continue
             outcome, err = gone
         else:
-            code = int(rc) if rc.lstrip("-").isdigit() else None
-            if code in (124, 137):
-                outcome, err = "timeout", f"timeout(1) exit {code}"
-            elif code == 0:
-                outcome, err = "ok", None
-            else:
-                outcome, err = "failed", f"exit {rc}; {core.tail(units.loop_read(D, 'err.log') or '', 3)}"
+            outcome, err = steps.unit_outcome(D, rc, False)
         c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, clock(), step_peak(D) or None, err, u["id"]))
         kind = {"lost": "unit-lost", "timeout": "timeout"}.get(outcome, "unit-end")

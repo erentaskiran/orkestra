@@ -2,15 +2,13 @@
 quote checks (R3), registered in steps.STEP_KINDS; what a collected round writes (dossier and outbox rows, D9;
 follow-up notes, R6; reviews and dispatches rows, §14); approval on the way into land; the prompt inputs that
 later rounds read from the steps' files (design §5.1)."""
-import contextlib
 import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 
-from . import core, steps, tdd, units
+from . import core, post, steps, tdd, units
 from .guards import changed_protected, parse_junit
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings
@@ -50,46 +48,14 @@ def _blockers(result):
     return [f for f in result.get("findings") or () if f.get("blocks")]
 
 
-def _outbox(c, kind, lid, payload):
-    c.execute("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts) VALUES(?,?,?,?,?,?,?)",
-              (kind, lid, json.dumps(payload), "pending", 0, units.loop_ts(units.loop_clock()), core.now()))
-
-
 def dossier_add(c, lid, section, author, text, unit):
     """One dossier entry (M3) and, unless one is pending, a render row for the post step (D9)."""
-    c.execute("INSERT INTO dossier(loop, section, author, text, unit, ts) VALUES(?,?,?,?,?,?)",
-              (lid, section, author, text, unit, core.now()))
-    _render_row(c, lid)
+    post.dossier_add(c, lid, section, author, text, unit=unit, payload={"loop": lid}, once=True)
 
 
-def _render_row(c, lid):
-    if not c.execute("SELECT 1 FROM outbox WHERE loop=? AND kind='render' AND state='pending'", (lid,)).fetchone():
-        _outbox(c, "render", lid, {"loop": lid})
-
-
-@contextlib.contextmanager
 def trial(repo, lid, sha, name=""):
-    """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
-    after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
-    ends."""
-    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
-
-    def drop():
-        if os.path.exists(path):
-            with core.locked(repo):
-                steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        steps.step_git(repo, "worktree", "prune", check=False)
-
-    drop()
-    with core.locked(repo):
-        steps.step_git(repo, "worktree", "add", "-q", "--detach", path, sha)
-    try:
-        for p in (".ork-tmp", ".pytest_cache"):
-            os.makedirs(os.path.join(path, p), exist_ok=True)
-        yield path
-    finally:
-        drop()
+    """steps.trial_worktree, for tdd's hidden and mutation runs."""
+    return steps.trial_worktree(repo, lid, sha, name)
 
 
 def _git_run(wt):
@@ -528,9 +494,9 @@ def applied(c, loop, new):
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
             text += "; open blockers: " + ", ".join(map(str, ids))
-        _outbox(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
+        post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
     if new["phase"] == "done" and loop["phase"] != "done":
-        _render_row(c, lid)
+        post.render_row(c, lid, {"loop": lid}, once=True)
     if new["phase"] == "land" and loop["phase"] != "land" and loop["attempt"] and loop["verified_head"]:
         at = core.get_attempt(c, loop["attempt"])
         if at["state"] == "verified":
