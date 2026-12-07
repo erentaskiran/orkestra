@@ -10,7 +10,8 @@ The step never waits: its verdict `merge-pending` puts the loop in waiting:merge
 a backoff (runner.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
 text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
-left as it is and the merge wait re-runs the step.
+left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
+(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci.
 
 The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
 (post.render_loop)."""
@@ -19,6 +20,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -226,6 +228,85 @@ def _checks_failed(at, err):
     return None
 
 
+def _read_checks(out):
+    """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
+    text), else None."""
+    lines = [x for x in out.splitlines() if x.startswith("[")]
+    for text in (lines[0] if lines else out, out):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(data, list) and all(isinstance(x, dict) for x in data):
+            return data
+    return None
+
+
+def _ids(pattern, link):
+    m = re.search(pattern, link or "")
+    return m.group(1) if m else None
+
+
+def _ci_rerun(c, ctx, job, at, verdict):
+    """One rerun of the failed jobs per head: the verdict is a land-ci-failed one, the result is that verdict, or
+    merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). No gh call runs under a
+    lock."""
+    loop, n, head = ctx["loop"], at["pr"], at["head"]
+    ref = f"L{loop['id']}"
+    code, out = ORK["gh"]("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
+    checks = _read_checks(out)
+    if checks is None:
+        return (_network_verdict(out) if code else None) or verdict
+    failed = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
+    if not failed:
+        return {"event": "merge-pending", "detail": f"PR #{n} checks changed since pr_merge read them"}
+    run_of = {id(x): _ids(r"/actions/runs/(\d+)", x.get("link")) for x in checks}
+    if any(run_of[id(x)] is None for x in failed):
+        return verdict
+    names = [str(x.get("name")) for x in failed]
+    runs = sorted({run_of[id(x)] for x in failed}, key=int)
+    jobs = sorted({j for j in (_ids(r"/job/(\d+)", x.get("link")) for x in failed) if j}, key=int)
+    earlier = [d for (d,) in c.execute("SELECT detail FROM events WHERE ref=? AND kind='ci-rerun'", (ref,))
+               if d.startswith(head + " ")]
+    if earlier:
+        m = re.search(r": runs ([\d, ]*) jobs ([\d, ]*)$", earlier[-1])
+        old_runs = set(m.group(1).split(", ")) if m else set()
+        old_jobs = set(m.group(2).split(", ")) if m else set()
+        seen_before = all(run_of[id(x)] in old_runs and _ids(r"/job/(\d+)", x.get("link")) in old_jobs
+                          for x in failed)
+        if seen_before:
+            return {"event": "merge-pending", "detail": f"PR #{n} rerun not visible yet"}
+        return {**verdict, "detail": verdict["detail"] + " (red again after one rerun)"}
+    waiting = [x for x in checks if x.get("bucket") == "pending" and run_of[id(x)] in runs]
+    if waiting:
+        return {"event": "merge-pending", "detail": f"PR #{n} CI failed ({', '.join(names)}); waiting for run "
+                                                    f"{', '.join(runs)} to finish before one rerun"}
+    accepted = []
+    for rid in runs:
+        code, out = ORK["gh"]("run", "rerun", rid, "--failed", repo=job["repo"], check=False)
+        if code == 0:
+            accepted.append(rid)
+            continue
+        if accepted:
+            break
+        if _network(out):
+            return _network_verdict(out)
+        last = out.strip().splitlines()[-1] if out.strip() else ""
+        return {**verdict, "detail": verdict["detail"] + f" (rerun failed: {last})"}
+    ids = ", ".join(accepted)
+    done_jobs = sorted({j for x in failed if run_of[id(x)] in accepted
+                        for j in [_ids(r"/job/(\d+)", x.get("link"))] if j}, key=int)
+    with core.locked():
+        core.event(c, loop["job"], ref, "ci-rerun",
+                   f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
+        c.commit()
+    text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
+            "If they pass, this was a flaky failure; if they fail again, the loop parks failed-ci.")
+    ORK["gh"]("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
+    return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
+                                                 f"reran runs {ids} once"}
+
+
 def _github(c, ctx, job, at, seen):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
@@ -243,7 +324,10 @@ def _github(c, ctx, job, at, seen):
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
                                                else "--merge", before_merge=before_merge, auto=False)
     except core.Failed as e:
-        return _checks_failed(at, e) or _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+        failed = _checks_failed(at, e)
+        if failed is not None and job["landing"] != "gitea":
+            failed = _ci_rerun(c, ctx, job, at, failed)
+        return failed or _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
@@ -298,7 +382,10 @@ def _land(c, ctx):
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
             return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
-    return _checks_failed(at, err) or _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
+    failed = _checks_failed(at, err)
+    if failed is not None and job["landing"] != "gitea":
+        failed = _ci_rerun(c, ctx, job, at, failed)
+    return failed or _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
 
 
 def _transient(e):

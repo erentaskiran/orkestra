@@ -13,7 +13,10 @@ Issues (ork's claims, design §10) live in the same state file: "issues" {n: {ti
 "labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text; "refuse_fetch": every `repo view` and
 `issue list` (a claim's fetch) fails with that text.
 "push_base_on_checks": the first `pr checks` call adds an empty-change commit on the PR's base branch in the origin and clears the knob.
-Every issue and label call is logged to "issue_log" as its argv."""
+Every issue and label call is logged to "issue_log" as its argv.
+`run rerun <id> [--failed]` appends [id, "--failed" in args] to "reruns"; "refuse_rerun" makes it print that text to
+stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
+`pr comment <n> --body <text>` appends the text to that PR's "comments"."""
 import json, os, subprocess, sys, tempfile, time
 
 STATE = os.environ["FAKE_GH_STATE"]
@@ -119,6 +122,22 @@ def main(a):
             print(f"no checks reported on the '{pr['head']}' branch", file=sys.stderr)
             return 1
         print(json.dumps(checks))
+        return 0
+    if a[:2] == ["run", "rerun"]:
+        s.setdefault("reruns", []).append([a[2], "--failed" in a])
+        if s.get("refuse_rerun"):
+            print(s["refuse_rerun"], file=sys.stderr)
+            save(s)
+            return 1
+        if isinstance(s.get("after_rerun"), list):
+            for pr in s["prs"].values():
+                if pr["state"] == "OPEN":
+                    pr["checks"] = s["after_rerun"]
+        save(s)
+        return 0
+    if a[:2] == ["pr", "comment"]:
+        s["prs"][a[2]].setdefault("comments", []).append(opt(a, "--body"))
+        save(s)
         return 0
     if a[:2] == ["pr", "close"]:
         s["prs"][a[2]]["state"] = "CLOSED"
