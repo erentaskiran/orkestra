@@ -1291,6 +1291,83 @@ class BriefCheck(Base):
         self.assertIn("BRIEF OK", out)
 
 
+class Issue118AcceptRepeatsSuite(BriefCheck):
+    SUITE = "printf '%s\\n' tests/test_a.py tests/test_b*.py | xargs -n 1 python3 -I"
+    HEAD = "test -f src/t1.txt && "
+    BRIEF = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n"
+    TAIL = "; keep only the new test class in ACCEPT"
+
+    def check(self, accept, suite=None, code=0):
+        self.ork("plan-set", "j", "--suite", self.SUITE if suite is None else suite)
+        self.add(self.BRIEF, accept=accept)
+        return self.ork("brief-check", "j", "1", code=code)
+
+    def warning(self, out):
+        lines = [x for x in out.splitlines() if x.startswith("warning: ACCEPT repeats the SUITE:")]
+        self.assertEqual(len(lines), 1, out)
+        self.assertTrue(lines[0].endswith(self.TAIL), lines[0])
+        return lines[0]
+
+    def ok(self, out):
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("BRIEF CHECK FAILED", out)
+        self.assertIn("BEFORE on ", out)
+
+    def test_verbatim_suite_warns(self):
+        out = self.check(self.HEAD + self.SUITE)
+        self.assertIn(self.SUITE, self.warning(out))
+        self.ok(out)
+
+    def test_glob_warns_and_names_the_glob_without_the_separator(self):
+        out = self.check(self.HEAD + 'for f in tests/test_b*.py; do python3 -I "$f"; done')
+        line = self.warning(out)
+        self.assertIn("tests/test_b*.py", line)
+        self.assertNotIn("tests/test_b*.py;", line)
+        self.ok(out)
+
+    def test_whole_suite_file_warns(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py -v")
+        self.assertIn("tests/test_a.py", self.warning(out))
+        self.ok(out)
+
+    def test_file_matching_a_suite_glob_warns(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_b2.py")
+        self.assertIn("tests/test_b2.py", self.warning(out))
+        self.ok(out)
+
+    def test_single_class_does_not_warn(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py SomeClass")
+        self.assertNotIn("ACCEPT repeats the SUITE", out)
+        self.ok(out)
+
+    def test_real_suite_and_single_class_accepts_do_not_warn(self):
+        suite = ("printf '%s\\n' tests/test_ork.py tests/test_version.py tests/test_loop*.py "
+                 "| xargs -P 6 -n 1 python3 -I")
+        for accept in ("python3 -I tests/test_loop.py Issue113PartialLogLine",
+                       "python3 -I tests/test_loop_post.py A && python3 -I tests/test_loop_sandbox.py B"):
+            self.assertNotIn("ACCEPT repeats the SUITE", self.check(self.HEAD + accept, suite=suite))
+
+    def test_command_boundaries_not_substring(self):
+        self.assertNotIn("ACCEPT repeats the SUITE", self.check(self.HEAD + "make test-foo", suite="make test"))
+        self.assertIn("`make test`", self.warning(self.check(self.HEAD + "make test", suite="make test")))
+
+    def test_file_after_or_is_split_and_reported_once(self):
+        out = self.check("test -f src/t1.txt || python3 -I tests/test_a.py")
+        self.assertIn("tests/test_a.py", self.warning(out))
+        self.ok(out)
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py && python3 -I tests/test_a.py -v")
+        self.assertEqual(self.warning(out).count("tests/test_a.py"), 1)
+        self.ok(out)
+
+    def test_empty_suite_and_unbalanced_quote_never_crash(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py", suite="")
+        self.assertNotIn("ACCEPT repeats the SUITE", out)
+        self.ok(out)
+        out = self.check(self.HEAD + 'echo "oops')
+        self.assertNotIn("Traceback", out)
+        self.assertTrue(out.strip().splitlines()[-1].startswith(("BRIEF OK", "BRIEF CHECK FAILED")), out)
+
+
 class Issue190ProtectedEdit(BriefCheck):
     def setUp(self):
         super().setUp()

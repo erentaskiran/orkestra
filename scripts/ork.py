@@ -2037,6 +2037,71 @@ BRIEF_FIELDS = {"implement": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT"),
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)|_test\.|\.test\.|_spec\.|\.spec\.")
 
 
+def split_commands(text):
+    parts, buf, quote, i, text = [], [], None, 0, text.strip()
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                buf.append(text[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch == "\\" and i + 1 < len(text):
+            buf.append(text[i:i + 2])
+            i += 1
+        elif text[i:i + 2] in ("&&", "||") or ch in ";|\n":
+            sep = text[i:i + 2] if text[i:i + 2] in ("&&", "||") else ch
+            parts += [" ".join("".join(buf).split()), sep]
+            buf = []
+            i += len(sep)
+            continue
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append(" ".join("".join(buf).split()))
+    return parts
+
+
+def command_tokens(parts):
+    out = []
+    for cmd in parts[::2]:
+        try:
+            out.append(shlex.split(cmd))
+        except ValueError:
+            continue
+    return out
+
+
+def accept_repeats(accept, suite):
+    accept, suite = (accept or "").strip(), (suite or "").strip()
+    if not accept or not suite:
+        return []
+    a_parts, s_parts = split_commands(accept), split_commands(suite)
+    n = len(s_parts)
+    for i in range(0, len(a_parts) - n + 1, 2):
+        if a_parts[i:i + n] == s_parts:
+            return [f"the SUITE command `{suite}`"]
+    s_tokens = {t for toks in command_tokens(s_parts) for t in toks}
+    a_cmds = command_tokens(a_parts)
+    a_tokens = {t for toks in a_cmds for t in toks}
+    is_glob = lambda t: len(t) > 1 and any(ch in t for ch in "*?[") and not t.startswith("-")
+    globs = sorted(t for t in s_tokens if is_glob(t))
+    found = [f"`{g}`" for g in globs if g in a_tokens]
+    for toks in a_cmds:
+        for i, tok in enumerate(toks):
+            if tok.startswith("-") or ("/" not in tok and "." not in tok) or any(ch in tok for ch in "*?[") \
+                    or not TEST_NAME.search(tok) or not all(x.startswith("-") for x in toks[i + 1:]):
+                continue
+            if (tok in s_tokens or any(fnmatch.fnmatch(tok, g) for g in globs)) and f"`{tok}`" not in found:
+                found.append(f"`{tok}`")
+    return found
+
+
 def cmd_brief_check(a):
     """Lint one task's brief before dispatch: the fields the protocol needs, EDIT paths that
     exist on the base and CREATE paths that do not, every --uses decision present in the plan
@@ -2100,6 +2165,9 @@ def cmd_brief_check(a):
             problems.append(f"--uses {u}: no such decision in {a.job}" + (f" or {job['program']}" if job["program"] else ""))
         elif not re.search(rf"\b{u}\b", text):
             warnings.append(f"the task uses {u} but the brief does not carry it under DECISIONS")
+    repeats = accept_repeats(t["accept"], job["suite"])
+    if repeats:
+        warnings.append("ACCEPT repeats the SUITE: " + ", ".join(repeats) + "; keep only the new test class in ACCEPT")
     if base and not problems and t["accept"]:
         def go(wt):
             err = run_setup(job, wt)
