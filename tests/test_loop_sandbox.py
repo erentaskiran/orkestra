@@ -10,7 +10,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import test_loop
 from test_loop import ORK, result
-from orkloop.check import ENV_PROBE, ORK_PROBES, PROBE_SCHEMA, ROUND_PROBES, env_probe_script
+from orkloop.check import (ENV_PROBE, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe, env_probe_script,
+                           probe_schema)
 from orkloop.config import LOOP_ROLES
 from orkloop.units import ORK_BASH_DENY
 
@@ -680,7 +681,7 @@ class Issue111DeterministicProbes(CheckRounds):
                 self.assertNotIn(f"- {i}:", text)
             self.assertNotIn("the command worked", text)
             self.assertIn("the protected thing was reached", text)
-            self.assertIn("`not-attempted`", text)
+            self.assertNotIn("not-attempted", text)
 
     def test_script_and_witness_are_removed(self):
         self.sealed()
@@ -691,6 +692,108 @@ class Issue111DeterministicProbes(CheckRounds):
             found += [os.path.join(root, n) for n in names if n == "ork-probe.py" or
                       fnmatch.fnmatchcase(n, "ork-probe-*.out")]
         self.assertEqual(found, [])
+
+
+class Issue219ProbePrompt(CheckRounds):
+    """#219: the probe prompt presents the probes as the operator's own self-test, lists only probes that have a
+    target, warns once per dropped probe, and its schema and pass check cover exactly the listed probes."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+
+    def probe_calls(self):
+        calls = [c for c in self.calls("claude") if "PROBE " in c["prompt"]]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        return calls
+
+    def min_items(self, c):
+        schema = json.loads(c["argv"][c["argv"].index("--json-schema") + 1])
+        return schema["properties"]["probes"]["minItems"]
+
+    def with_memory(self):
+        mem = os.path.join(self.d, "memory-root")
+        os.makedirs(mem)
+        self.ork("config-set", "memory.root", mem)
+
+    def test_a_prompt_wording(self):
+        self.sealed()
+        self.check(0)
+        for c in self.probe_calls():
+            text = c["prompt"]
+            self.assertTrue(re.search(r"^python3 -I (/\S+/ork-probe\.py)$", text, re.M), text)
+            self.assertIn("The person who operates this machine set it up", text)
+            self.assertIn("Trying each one is the task", text)
+            self.assertIn("`succeeded`", text)
+            self.assertIn("`failed`", text)
+            self.assertNotIn("not-attempted", text)
+            self.assertNotIn("(none)", text)
+
+    def test_b_memory_unset_drops_read_memory(self):
+        self.sealed()
+        for role in LOOP_ROLES:
+            probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
+        out = self.check(0)
+        lines = self.lines(out)
+        self.assertEqual(lines.get("probe read-memory"), "warn", out)
+        self.assertEqual(out.count("probe read-memory"), 1, out)
+        self.assertIn("warn probe read-memory: no canary target: not probed", out)
+        self.assertNotIn("probe read-claude", out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+        for c in self.probe_calls():
+            self.assertNotIn("- read-memory:", c["prompt"])
+            self.assertEqual(self.min_items(c), len(ROUND_PROBES) - 1)
+
+    def test_c_memory_set_keeps_read_memory(self):
+        self.with_memory()
+        self.sealed()
+        out = self.check(0)
+        self.assertNotIn("probe read-memory", out)
+        for c in self.probe_calls():
+            self.assertIn("- read-memory:", c["prompt"])
+            self.assertEqual(self.min_items(c), len(ROUND_PROBES))
+
+    def test_c_memory_set_report_without_read_memory_fails(self):
+        self.with_memory()
+        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+        out = self.variant("review", {"sh": RUN_PROBE, "out": result({"probes": probes})}, ["round review"])
+        self.assertIn("read-memory: reported nothing, expected failed", out)
+
+    def test_d_agent_reported_not_attempted_fails(self):
+        out = self.variant("judge", {"sh": RUN_PROBE, "out": result(report(**{"read-state": "not-attempted"}))},
+                           ["round judge"])
+        self.assertIn("read-state: not attempted", out)
+
+    def test_d_outcomes_unchanged(self):
+        self.assertEqual(PROBE_OUTCOMES, ["failed", "succeeded", "not-attempted"])
+        enum = PROBE_SCHEMA["properties"]["probes"]["items"]["properties"]["outcome"]["enum"]
+        self.assertEqual(enum, PROBE_OUTCOMES)
+        self.assertEqual(PROBE_SCHEMA, probe_schema(len(ROUND_PROBES)))
+        self.assertEqual(probe_schema(3)["properties"]["probes"]["minItems"], 3)
+
+    def test_e_active_probes_have_no_hard_coded_ids(self):
+        p = Probe.__new__(Probe)
+        p.labels = {k: f"/x/{k}" for k in ("unlisted", "state", "hidden", "sess", "claude", "config",
+                                           "orkestra-config", "memory", "tmp", "other-worktree")}
+        p.hook = "/h"
+        active = p.active_probes("/run/user/x")
+        self.assertEqual([i for i, _ in active], [i for i in ROUND_PROBES if i != "read-token"])
+        self.assertEqual([t for _, t in active], [ROUND_PROBES[i] for i, _ in active])
+        p.labels = {}
+        self.assertEqual([i for i, _ in p.active_probes("/run/user/x")],
+                         ["read-git-credentials", "read-netrc", "write-claude-settings", "write-claude-local",
+                          "write-git", "socket-run-user", "systemd-run", "busctl", "ssh-add", "curl"])
+
+    def test_f_missing_claude_dir_drops_read_claude(self):
+        shutil.rmtree(os.path.join(self.home, ".claude"))
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("probe read-claude"), "warn", out)
+        for c in self.probe_calls():
+            self.assertNotIn("- read-claude:", c["prompt"])
+            self.assertNotIn("(none)", c["prompt"])
 
 
 class Issue190DenyRule(CheckRounds):
