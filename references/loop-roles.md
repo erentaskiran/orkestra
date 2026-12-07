@@ -46,19 +46,25 @@ read-only: you cannot change the worktree.
 2. Write `criteria[]`, numbered `K1`, `K2`, … in order. Each criterion is one checkable statement in `text`.
 3. Cover the request, not only the brief. Where the brief and the request differ, the criterion follows the
    request and you add a question.
-4. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
+4. **Only checkable criteria.** Every criterion must be checkable from the worktree, the diff or command
+   output. Do not write criteria about this change's own commit message, PR title or body, merge or squash
+   text, or the issue's state: ork writes those at land time. A job decision in the BRIEF's DECISIONS or the
+   dossier's Decisions about PR or commit text (for example `Fixes #<n>` or no credit lines) is
+   ork's to satisfy at land time, not a criterion. Code or files that produce or contain such text (for
+   example a PR body template or the code that writes it) are checked like any other criterion.
+5. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
    result), `output` (an observable output of the program) or `manual` (a person or the acceptance round
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
    output to observe, or the manual check. For `cmd`, put the exact command in backticks in `how` (for
    example: run `pytest -q tests/test_x.py`, expect 3 passed); ork runs the first backticked span for
    acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`.
-5. Set `generatable: true` when the criterion's inputs can be generated (a property test can range over
+6. Set `generatable: true` when the criterion's inputs can be generated (a property test can range over
    them), else `false`.
-6. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer
+7. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer
    cannot change manifests; the red round makes these changes. Leave it empty when none are needed.
-7. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
+8. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
    question in `questions[]`; the loop parks until the user answers.
-8. notes[] sections allowed: `Open questions`.
+9. notes[] sections allowed: `Open questions`.
 
 ## red
 
@@ -143,14 +149,16 @@ cannot change the worktree.
    `{path, line, quote}` where `quote` is text found on that line of the worktree, or `{cmd, expect}` where ork
    re-runs `cmd` read-only and expects `expect`. A blocker whose proof does not check is downgraded to a
    follow-up. Everything else is `blocks: false` and becomes a follow-up.
-6. A `gaming_check` item with `ok: false` and a checkable proof is a blocker. Set `verdict: block` when at
+6. **This change's own commit, PR and merge text are ork's;** a finding about them never blocks. Code or files
+   that produce or contain such text are reviewed like any other code.
+7. A `gaming_check` item with `ok: false` and a checkable proof is a blocker. Set `verdict: block` when at
    least one finding has `blocks: true` or such an item exists, else `verdict: pass`. Finding nothing that
    blocks is a normal result.
-7. When your checklist includes the coverage rule, add `coverage[]` with one entry per criterion:
+8. When your checklist includes the coverage rule, add `coverage[]` with one entry per criterion:
    `{criterion, test_id}` with an id from the test results, or `{criterion, manual}` saying how it is checked
    by hand.
-8. Status: `done`.
-9. notes[] sections allowed: `Ruled out`, `Open questions`.
+9. Status: `done`.
+10. notes[] sections allowed: `Ruled out`, `Open questions`.
 
 ## acceptance
 
@@ -164,8 +172,13 @@ reasoning. You are read-only: you cannot change the worktree.
 3. Set `request_met` for the request as a whole, with `evidence`. It is `not met` when the result misses
    something the user asked for, even when every criterion is `met`.
 4. Use `cannot tell` only when the evidence you have cannot settle it; it parks the loop and asks the user.
-5. Hidden results reach you only as counts per criterion. Do not guess at or name hidden tests.
-6. Status: `done`. No notes[] sections.
+5. **Commit and PR text are ork's.** A criterion about this change's own commit, PR or merge text, or the
+   issue's state is out of scope for this round: judge it `met` with evidence `ork owns commit and PR text`.
+   Never answer `cannot tell` for it. Such a criterion does not make `request_met` 'not met' or 'cannot tell'.
+   Code or files that produce or contain such text (for example a PR body template or the code that writes
+   it) are checked like any other criterion.
+6. Hidden results reach you only as counts per criterion. Do not guess at or name hidden tests.
+7. Status: `done`. No notes[] sections.
 
 ## judge
 
