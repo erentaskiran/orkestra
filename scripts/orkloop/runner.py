@@ -616,9 +616,10 @@ def cmd_loop_show(a):
         print(json.dumps(out, indent=1))
         return
     park = f" ({loop['park_reason']})" if loop["park_reason"] else ""
+    flags = f"  [{' '.join(out['flags'])}]" if out["flags"] else ""
     print(f"L{lid} {out['job']} T{out['n']}  {out['phase']}/{out['state']}{park}  rounds {out['total_rounds']} "
           f"(blocked {out['blocked_rounds']})  ${out['usd']:.2f}  {out['tokens']} tokens  started {out['started']}  "
-          f"updated {loop['updated']}\n  dossier {out['dossier_path']}")
+          f"updated {loop['updated']}{flags}\n  dossier {out['dossier_path']}")
     def local(ts):
         return time.strftime(SHOW_TIME, time.localtime(loop_epoch(ts))) if ts else "-"
     for u in units:

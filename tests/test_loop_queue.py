@@ -10,7 +10,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, HERE)
 from orkloop.phase import loop_transition
-from orkloop.prompt import schema_errors
+from orkloop.prompt import role_text, schema_errors
 import test_loop
 from test_loop import result
 from test_loop_steps import Steps
@@ -616,6 +616,53 @@ class Listing(Queue):
         out = self.loops()
         self.assertEqual(schema_errors(schema("cli-loops.json"), out), [])
         self.assertEqual((out["loops"][0]["models"], out["loops"][0]["flags"]), ({}, []))
+
+
+class Issue108ShowFlags(Queue):
+    BASELINE = "INSERT INTO baseline(loop, base, test_ids, failing, count) VALUES(1, 'b', '[]', '[]', 0)"
+
+    def head(self):
+        return self.ork("loop", "show", "L1").splitlines()[0]
+
+    def test_flags_end_the_header(self):
+        self.start(1)
+        self.assertEqual(self.show(1)["flags"], ["mutation:off", "tdd:off"])
+        self.assertTrue(self.head().endswith("  [mutation:off tdd:off]"))
+
+    def test_tdd_flag_follows_the_baseline(self):
+        self.start(1)
+        self.sql(self.BASELINE)
+        self.assertNotIn("tdd:off", self.ork("loop", "show", "L1"))
+        self.assertTrue(self.head().endswith("  [mutation:off]"))
+
+    def test_suffix_equals_the_loops_listing(self):
+        self.start(1)
+        suffix = re.search(r"  \[[^\]]*\]$", self.head()).group()
+        [line] = [ln for ln in self.ork("loops").splitlines() if ln.startswith("L1 ")]
+        self.assertTrue(line.endswith(suffix))
+        self.sql("UPDATE loops SET state='waiting:admission' WHERE id=1")
+        self.assertTrue(self.head().endswith("  [mutation:off tdd:off waiting:admission]"))
+
+    def test_no_flags_no_suffix(self):
+        self.ork("plan-set", "j", "--loop", "loop.mutation.cmd=true")
+        self.start(1)
+        self.sql(self.BASELINE)
+        self.assertEqual(self.show(1)["flags"], [])
+        head = self.head()
+        self.assertNotIn("[", head)
+        self.assertRegex(head, r"updated \S+ \S+$")
+
+    def test_only_the_header_carries_the_flags(self):
+        self.start(1)
+        lines = self.ork("loop", "show", "L1").splitlines()
+        self.assertEqual(lines[1], "  dossier " + self.show(1)["dossier_path"])
+        self.assertEqual([ln for ln in lines if "mutation:off" in ln], [lines[0]])
+
+    def test_red_role_wording(self):
+        text = " ".join(role_text("red").split())
+        self.assertIn("Every criterion whose proof is not manual (test, cmd and output alike) needs at least one "
+                      "test; ork's redcheck refuses red otherwise (T4).", text)
+        self.assertNotIn("unless its `proof`", text)
 
 
 class Service(Queue):

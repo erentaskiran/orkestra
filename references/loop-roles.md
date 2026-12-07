@@ -71,8 +71,8 @@ read-only: you cannot change the worktree.
 Role: write the tests before any implementation exists. You may write tests and the contract's `deps`
 changes, nothing else.
 
-1. Read CONTRACT, REQUEST, BRIEF and USER NOTES. Every criterion needs at least one test unless its `proof`
-   is `manual`.
+1. Read CONTRACT, REQUEST, BRIEF and USER NOTES. Every criterion whose proof is not manual (test, cmd and
+   output alike) needs at least one test; ork's redcheck refuses red otherwise (T4).
 2. Visible tests go in the worktree, at test paths the repo already uses. Hidden tests go only under the
    directory HIDDEN DIR names: never in the worktree, git, your cache, or any other path. Lay them out as in
    the repo: ork copies `<HIDDEN DIR>/<path>` to `<path>` in a trial worktree to run them, so give each hidden
