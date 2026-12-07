@@ -51,7 +51,8 @@ import urllib.request
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orkloop import claimflow, core, flow, landing, runner
-from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_key, loop_sets
+from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_config, loop_key, loop_sets
+from orkloop.guards import match_globs
 from orkloop.core import Failed, Refused, Usage
 from orkloop.steps import STEP_KINDS, cmd_loop_step
 from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_transition
@@ -2048,12 +2049,20 @@ def cmd_brief_check(a):
         tree = set(git(job["repo"], "ls-tree", "-r", "--name-only", base).splitlines())
         dirs = {os.path.dirname(p) for p in tree}
         scope = brief_paths(text)
+        protected = [g.strip() for g in loop_config(c, a.job, a.n)["loop.protected_globs"][0].split(",")
+                     if g.strip()]
         for line in text.splitlines():
             m = re.match(r"^(EDIT|CREATE):\s*(.*)$", line)
             if not m:
                 continue
             for e in (x for x in brief_paths(line) if x):
                 globby = any(ch in e for ch in "*?[")
+                hits = sorted(p for p in tree if fnmatch.fnmatch(p, e)) if globby else [e]
+                for p in hits:
+                    g = next((g for g in protected if match_globs(p, [g])), None)
+                    if g:
+                        warnings.append(f"{m.group(1)} {p} matches loop.protected_globs ({g}): a loop round "
+                                        "cannot edit it; do this change outside the loop or drop it")
                 if m.group(1) == "EDIT":
                     if globby and not any(fnmatch.fnmatch(p, e) for p in tree):
                         warnings.append(f"EDIT {e} matches nothing on the base")

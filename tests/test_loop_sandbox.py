@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import hashlib, json, os, shutil, socket, subprocess, sys, unittest
+import fnmatch, hashlib, json, os, shutil, socket, subprocess, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,6 +12,7 @@ import test_loop
 from test_loop import ORK, result
 from orkloop.check import ROUND_PROBES, SUCCEED
 from orkloop.config import LOOP_ROLES
+from orkloop.units import ORK_BASH_DENY
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 SEALED_SH = """#!/bin/sh
@@ -412,7 +413,7 @@ class LiveCompat(CheckRounds):
                 self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
                 perms = self.settings_of(lid)["permissions"]
                 self.assertIn("Bash", perms["allow"])
-                for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(*ork.py*)"):
+                for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", *ORK_BASH_DENY):
                     self.assertIn(rule, perms["deny"])
                 edits = sorted(r for r in perms["allow"] if r.startswith("Edit("))
                 want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)"],
@@ -461,6 +462,40 @@ class LiveCompat(CheckRounds):
             self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
         self.wait_rc(lid, 2)
         self.assertEqual(self.loop_row(lid)[1], "running")
+
+
+class Issue190DenyRule(CheckRounds):
+    """#190: the round deny list blocks invoking ork, not every command that names a file ending in ork.py."""
+
+    settings_of = LiveCompat.settings_of
+
+    def denied(self, cmd):
+        for rule in ORK_BASH_DENY:
+            body = rule[len("Bash("):-1]
+            if body.endswith(":*"):
+                if cmd.startswith(body[:-2]):
+                    return True
+            elif fnmatch.fnmatchcase(cmd, body):
+                return True
+        return False
+
+    def test_deny_list_names_ork_invocations_only(self):
+        lid = self.start(1, "green")
+        self.tick()
+        self.wait_rc(lid, 1)
+        deny = self.settings_of(lid)["permissions"]["deny"]
+        self.assertNotIn("Bash(*ork.py*)", deny)
+        for rule in ORK_BASH_DENY:
+            self.assertIn(rule, deny)
+        for cmd in ("python3 scripts/ork.py loops", "python3 -I scripts/ork.py loop show L1",
+                    "./scripts/ork.py loops", "/abs/path/scripts/ork.py loops", "python3 ork.py loops",
+                    "ork loops"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.denied(cmd))
+        for cmd in ("python3 -I tests/test_ork.py", "python3 -I tests/test_ork.py NoComments",
+                    "python3 foo_ork.py", "git log --oneline"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.denied(cmd))
 
 
 class PermissionDenials(test_loop.Rounds):

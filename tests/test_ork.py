@@ -1291,6 +1291,47 @@ class BriefCheck(Base):
         self.assertIn("BRIEF OK", out)
 
 
+class Issue190ProtectedEdit(BriefCheck):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.repo, ".github", "workflows"))
+        with open(os.path.join(self.repo, ".github", "workflows", "t.yml"), "w") as f:
+            f.write("on: push\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "workflow")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+
+    def test_protected_edit_and_create_warn_and_the_brief_still_passes(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt, .github/workflows/t.yml\nCREATE: src/t1.txt\n"
+                 "ACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
+        self.assertIn(": a loop round cannot edit it; do this change outside the loop or drop it", out)
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("EDIT src/m.txt matches loop.protected_globs", out)
+
+    def test_protected_create_warns(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: CLAUDE.md\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("CREATE CLAUDE.md matches loop.protected_globs (CLAUDE.md)", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_unprotected_paths_do_not_warn(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.assertNotIn("matches loop.protected_globs", self.ork("brief-check", "j", "1"))
+
+    def test_task_override_replaces_the_defaults(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.ork("loop", "config", "j", "1", "--set", "loop.protected_globs=src/**")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: EDIT src/m.txt matches loop.protected_globs (src/**)", out)
+        self.assertIn("CREATE src/t1.txt matches loop.protected_globs (src/**)", out)
+
+    def test_globby_edit_warns_for_each_matching_base_file(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: .github/**\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
+
+
 class Preflight(Base):
     def test_first_attempt_needs_preflight(self):
         self.ork("plan-new", "Other", "--id", "k")
