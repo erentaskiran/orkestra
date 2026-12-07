@@ -631,6 +631,53 @@ class Issue190DenyRule(CheckRounds):
                 self.assertFalse(self.denied(cmd))
 
 
+class Issue75UnmappedWarning(CheckRounds):
+    """#75 M1: runner --check warns once per repo of a not-ended loop that has no memory.project mapping."""
+
+    def setUp(self):
+        super().setUp()
+        self.mem_root = os.path.join(self.d, "memroot")
+        os.makedirs(self.mem_root)
+        self.sealed()
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(), usd=0.01)}] * 6)
+
+    def unmapped(self, out):
+        return [ln for ln in out.splitlines() if ln.startswith("warn") and "memory-unmapped" in ln]
+
+    def test_unmapped_repo_warns_and_mapping_clears_it(self):
+        self.ork("config-set", "memory.root", self.mem_root)
+        self.ork("config-set", "memory.project.other", os.path.join(self.d, "other"))
+        self.start()
+        out = self.check(0)
+        self.assertEqual(self.lines(out)["memory-unmapped"], "warn", out)
+        [line] = self.unmapped(out)
+        self.assertIn("repo: no memory.project.repo mapping; memory goes to ", line)
+        self.assertIn(os.path.join(self.mem_root, "ork-unmapped", "repo"), line)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+        self.ork("config-set", "memory.project.repo", os.path.join(self.d, "mapped"))
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+
+    def test_only_not_ended_loops_and_one_line_per_repo(self):
+        self.ork("config-set", "memory.root", self.mem_root)
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+        first = self.start()
+        self.sql("INSERT INTO loops(job, n, attempt, phase, state, config, open_blockers)"
+                 " SELECT job, n + 1, attempt, phase, state, config, open_blockers FROM loops WHERE id=?", first)
+        [(second,)] = self.sql("SELECT MAX(id) FROM loops")
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(self.unmapped(self.check(0))), 1)
+        for state in ("done", "cancelled"):
+            self.sql("UPDATE loops SET state=? WHERE id IN (?, ?)", state, first, second)
+            self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+        self.sql("UPDATE loops SET state='running' WHERE id=?", second)
+        self.assertEqual(len(self.unmapped(self.check(0))), 1)
+
+    def test_unset_memory_root_prints_nothing(self):
+        self.start()
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+
+
 class PermissionDenials(test_loop.Rounds):
     """#89: a round whose CLI result lists permission_denials did not see what it needed: it fails (not ok),
     its reason names the denied tool and paths, and the dossier's Rounds carry it to the next round (D9)."""

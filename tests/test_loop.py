@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the ork loop: the SIM harness (`Sim`) and the recording test doubles in tests/bin.
 Run: python3 -I tests/test_loop.py -v"""
-import contextlib, io, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time, unittest
+import contextlib, copy, io, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1411,9 +1411,9 @@ class SchemaValidator(unittest.TestCase):
                 self.assertNotIn("notes", schema["properties"])
                 self.assertEqual(self.errs(schema, VALID[role]), [])
                 self.assertEqual(self.ork.validate_result(role, dict(VALID[role], notes=[]), CTX), [])
-                errs = self.ork.validate_result(role, dict(VALID[role], notes=[{"section": "Open questions",
-                                                                                "text": "t"}]), CTX)
-                self.assertTrue(errs and errs[0].startswith("$: unknown field 'notes'"), errs)
+                self.assertEqual(self.ork.validate_result(role, dict(VALID[role], notes=[{"section": "Open questions",
+                                                                                          "text": "t"}]), CTX), [])
+                self.assertTrue(self.ork.validate_result(role, dict(VALID[role], notes="x"), CTX))
 
     def test_note_sections_table_equals_schema_enums(self):
         for role in STEMS:
@@ -1466,13 +1466,25 @@ class ResultChecks(unittest.TestCase):
 
     def test_notes_section_check_runs_beside_the_schema(self):
         note = {"section": "Ruled out", "text": "t"}
-        errs = self.check("contract", dict(VALID["contract"], notes=[note]))
-        self.assertEqual(len(errs), 2, errs)
-        self.assertEqual(errs[1], '$.notes[0].section: contract may not write to "Ruled out"; allowed: '
-                                  'Open questions (design §9)')
-        errs = self.check("judge", dict(VALID["judge"], notes=[note]))
-        self.assertIn('$.notes[0].section: judge may not write to "Ruled out"; allowed: none (design §9)', errs)
+        self.assertEqual(self.check("contract", dict(VALID["contract"], notes=[note])), [])
+        errs = self.check("contract", dict(VALID["contract"], notes=[note], criteria="x"))
+        self.assertEqual(len(errs), 1, errs)
+        self.assertFalse(any("may not write to" in e for e in errs), errs)
+        self.assertEqual(self.check("judge", dict(VALID["judge"], notes=[note])), [])
         self.assertEqual(self.check("green", dict(VALID["green"], notes=[note])), [])
+
+    def test_disallowed_notes_are_dropped_not_rejected(self):
+        notes = [{"section": "Decisions", "text": "x"}, {"section": "Ruled out", "text": "y"}]
+        green = dict(VALID["green"], notes=notes)
+        before = copy.deepcopy(green)
+        self.assertEqual(self.check("green", green), [])
+        self.assertEqual(green, before)
+        self.assertEqual(self.check("judge", dict(VALID["judge"], notes=[{"section": "Ruled out", "text": "t"}])), [])
+
+    def test_malformed_notes_still_fail(self):
+        for bad in ("x", {"section": "Ruled out", "text": "y"}, ["x"], [{"text": "y"}], [{"section": 3, "text": "y"}]):
+            with self.subTest(notes=bad):
+                self.assertTrue(self.check("green", dict(VALID["green"], notes=bad)))
 
     def test_coverage_required_when_tdd_off(self):
         self.assertEqual(self.check("review", VALID["review"], tdd=False),
