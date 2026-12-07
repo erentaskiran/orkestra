@@ -2,7 +2,7 @@
 """Tests for ork loop steps (design §3, §4, §7.2, §7.3, §14): the start, commit and collect steps, their launch in
 orksteps.slice and their sandboxed command scopes (V-T1, V-L8, V-S4, V-S4b, V-B3 step parts, V-Q3c step re-run).
 Run: python3 -I tests/test_loop_steps.py -v"""
-import json, os, shutil, subprocess, sys, unittest
+import inspect, json, os, shutil, subprocess, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +10,7 @@ sys.path.insert(0, HERE)
 from test_loop import LEAK, Rounds, fakelib, read_file, result, run
 
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, SCRIPTS)
 JUNIT = ("printf '<testsuite><testcase classname=\"t\" name=\"a\"/><testcase classname=\"t\" name=\"b\">"
          "<failure/></testcase><testcase classname=\"t\" name=\"c\"><error/></testcase></testsuite>' > {junit}")
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
@@ -433,6 +434,81 @@ class Issue74LostStepCommandScopes(Steps):
         self.until(lambda: not fakelib.tree(pgid), "command scope process tree gone")
         stops = [c for c in self.calls("systemctl") if c["command"] == ["stop"]]
         self.assertTrue(any("ork-L1-u1-c1.scope" in c["args"] for c in stops), stops)
+
+
+class Issue76SharedStepHelpers(Steps):
+    def test_duplicates_are_gone(self):
+        import ork
+        from orkloop import flow, post, steps
+        self.assertNotIn("systemd-run", inspect.getsource(post))
+        self.assertNotIn("subprocess.Popen", inspect.getsource(post))
+        self.assertNotIn("INSERT INTO outbox", inspect.getsource(flow))
+        self.assertNotIn("INSERT INTO dossier", inspect.getsource(flow))
+        self.assertEqual(inspect.getsource(flow).count('"worktree", "add"')
+                         + inspect.getsource(steps).count('"worktree", "add"'), 1)
+
+    def test_signatures(self):
+        import ork
+        from orkloop import flow, post
+        params = inspect.signature(post.dossier_add).parameters
+        for name, default in (("payload", None), ("once", False)):
+            self.assertEqual((params[name].kind, params[name].default), (inspect.Parameter.KEYWORD_ONLY, default))
+        flow_params = inspect.signature(flow.dossier_add).parameters
+        self.assertEqual(list(flow_params), ["c", "lid", "section", "author", "text", "unit"])
+        self.assertTrue(all(p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD and p.default is inspect.Parameter.empty
+                            for p in flow_params.values()))
+        self.assertEqual(str(inspect.signature(flow.trial)), "(repo, lid, sha, name='')")
+
+    def test_post_and_loop_step_launch_alike(self):
+        self.preflight()
+        self.start(1, "start")
+        self.tick()
+        self.ork("loop", "say", "L1", "a note")
+        self.tick()
+        calls = self.until(lambda: {"ork-L1-u1", "ork-L0-u1"} <= {c["unit"] for c in self.calls("systemd_run")}
+                           and {c["unit"]: c for c in self.calls("systemd_run")}, "both launches")
+        loop_call, post_call = calls["ork-L1-u1"], calls["ork-L0-u1"]
+        self.assertEqual(loop_call["slice"], post_call["slice"])
+        self.assertEqual(post_call["slice"], "orksteps.slice")
+        self.assertEqual(sorted(loop_call["properties"]), sorted(post_call["properties"]))
+        self.assertEqual(loop_call["properties"]["RuntimeMaxSec"], str(60 * 60 + 60))
+        self.assertEqual(post_call["properties"]["RuntimeMaxSec"], str(60 * 60 + 60))
+        loop_env, loop_rest = self.wrapper_env(loop_call)
+        post_env, post_rest = self.wrapper_env(post_call)
+        self.assertEqual(sorted(loop_env), sorted(post_env))
+        for env in (loop_env, post_env):
+            for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"):
+                self.assertTrue(env[k].startswith(os.path.join(self.state_dir, "tmp", "L") + ("1" if env is loop_env
+                                                                                          else "0") + os.sep),
+                                (k, env[k]))
+        self.assertEqual(loop_rest[:3], post_rest[:3])
+        self.assertIn("ulimit -c 0", loop_rest[2])
+        self.assertEqual(loop_rest[6:8], post_rest[6:8])
+        self.assertEqual(len(loop_rest), len(post_rest))
+        self.assertEqual(loop_rest[-6:], ["loop", "step", "L1", "start", "--unit", "1"])
+        self.assertEqual(post_rest[-6:], ["loop", "step", "L0", "post", "--unit", "1"])
+
+    def test_outcome_classifier(self):
+        import ork
+        from orkloop import steps
+        D = os.path.join(self.d, "unit")
+        os.makedirs(D)
+        for rc in ("124", "137"):
+            for verdict in (False, True):
+                self.assertEqual(steps.unit_outcome(D, rc, verdict), ("timeout", f"timeout(1) exit {rc}"))
+        self.assertEqual(steps.unit_outcome(D, "0", False), ("ok", None))
+        self.assertEqual(steps.unit_outcome(D, "0", True)[0], "failed")
+        with open(os.path.join(D, "err.log"), "w") as f:
+            f.write("boom\n")
+        self.assertEqual(steps.unit_outcome(D, "3", False), ("failed", "exit 3; boom"))
+        self.assertEqual(steps.unit_outcome(D, "x", True), ("failed", "exit x; boom"))
+        with open(os.path.join(D, "out.json"), "w") as f:
+            json.dump({"event": "pass", "detail": "d"}, f)
+        self.assertEqual(steps.unit_outcome(D, "0", True), ("ok", None))
+        self.assertEqual(steps.unit_outcome(D, "2", True)[0], "failed")
+        with open(os.path.join(D, "out.json"), "w") as f:
+            json.dump({"event": "tamper", "detail": "d"}, f)
+        self.assertEqual(steps.unit_outcome(D, "0", True), ("ok", "d"))
 
 
 if __name__ == "__main__":
