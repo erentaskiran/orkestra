@@ -1315,5 +1315,101 @@ class Issue97ArchiveAtDone(Land):
         self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
 
 
+class Issue76LandingHelpers(Land):
+    def source(self, name):
+        with open(os.path.join(SCRIPTS, "orkloop", name), encoding="utf-8") as f:
+            return f.read()
+
+    def details(self):
+        return [json.loads(read_file(os.path.join(self.udir(1, s), "out.json")))["detail"]
+                for (s,) in self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' ORDER BY seq")]
+
+    def test_tdd_uses_the_bound_setup_cmd(self):
+        src = self.source("tdd.py")
+        self.assertNotIn("_setup_cmd", src)
+        self.assertIn('ORK["setup_cmd"]', src)
+
+    def test_setup_cmd_reads_none_tokens(self):
+        tokens = ["none", "-", "n/a", ""]
+        samples = [None, "", "   ", "\t", "make setup", "  make setup  ", "uv sync\n"]
+        for t in tokens:
+            for form in (t, t.upper(), t.title()):
+                for pad in ("", " ", "  \t"):
+                    samples.append(pad + form + pad)
+        for s in samples:
+            want = None if s is None or s.strip().lower() in ("", "none", "-", "n/a") else s.strip()
+            self.assertEqual(ork.setup_cmd({"setup": s}), want, repr(s))
+            self.assertEqual(landing.ORK["setup_cmd"]({"setup": s}), want, repr(s))
+
+    def test_checks_failed_is_a_failed(self):
+        self.assertTrue(issubclass(ork.core.ChecksFailed, ork.core.Failed))
+        self.assertIsNot(ork.core.ChecksFailed, ork.core.Failed)
+
+    def test_pr_merge_raises_checks_failed(self):
+        with unittest.mock.patch.object(ork, "pr_checks", return_value=([], ["CI"])), \
+                unittest.mock.patch.object(ork, "event"):
+            with self.assertRaises(ork.core.ChecksFailed) as cm:
+                ork.pr_merge(unittest.mock.MagicMock(), {"id": "j", "repo": "/x"},
+                             {"pr": 1, "id": "a", "head": "h"}, "--merge")
+        self.assertIn("PR #1 checks failed: CI", str(cm.exception))
+
+    def test_landing_source_has_no_copies(self):
+        src = self.source("landing.py")
+        self.assertNotIn("checks failed: ", src)
+        self.assertIn("ChecksFailed", src)
+        self.assertNotIn("not the attempt's fault", src)
+        self.assertIn('ORK["trial_gate"]', src)
+        self.assertNotIn('STEP_KINDS["collect"]', src)
+        self.assertNotIn("_collect", src)
+
+    def test_bound_names(self):
+        self.assertIn("pr_waiting", landing.BOUND)
+        self.assertIn("trial_gate", landing.BOUND)
+        self.assertIs(landing.ORK["pr_waiting"], ork.pr_waiting)
+        self.assertIs(landing.ORK["trial_gate"], ork.trial_gate)
+        for gone in landing.BOUND:
+            with self.assertRaises(TypeError):
+                landing.bind(**{k: landing.ORK[k] for k in landing.BOUND if k != gone})
+
+    def test_collect_does_not_depend_on_import_order(self):
+        code = ("import sys, ork; "
+                "assert sys.modules['orkloop.steps'].STEP_KINDS['collect'] is sys.modules['orkloop.flow'].step_collect")
+        p = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {SCRIPTS!r}); {code}"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_no_orkloop_module_imports_ork(self):
+        import re
+        pattern = re.compile(r"^\s*(import ork\b|from ork import)")
+        for path in glob.glob(os.path.join(SCRIPTS, "orkloop", "*.py")):
+            with open(path, encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    self.assertIsNone(pattern.match(line), f"{path}:{n}")
+
+    def test_failed_checks_park(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.drive()
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = [{"name": "CI", "state": "FAILURE", "bucket": "fail"}]
+        self.gh(prs=s["prs"])
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "land-ci-failed"])
+        self.assertEqual(self.details()[-1], "PR #1 checks failed: CI")
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
+    def test_failed_checks_at_first_land_park(self):
+        self.gh(checks=[{"name": "CI", "state": "CANCELLED", "bucket": "cancel"}])
+        self.approved()
+        self.drive()
+        self.assertEqual(self.verdicts(), ["land-ci-failed"])
+        self.assertEqual(self.details(), ["PR #1 checks failed: CI"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
+
 if __name__ == "__main__":
     unittest.main()
