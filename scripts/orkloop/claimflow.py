@@ -23,7 +23,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import urllib.parse
@@ -521,12 +520,9 @@ def verify_start(c, cid, prof):
                    f"result without these errors:\n{prev['error']}")
     env = units.loop_round_env(cfg, C, cache, token)
     settings = units.loop_settings(c, loop, cfg, ROLE, wt, cache, C, unit, token)
-    argv = shlex.split(cfg[f"loop.{ROLE}.cmd"]) + [
-        "-p", "--model", model, "--effort", cfg[f"loop.{ROLE}.effort"], "--session-id", session,
-        "--output-format", "json", "--json-schema", json.dumps(load_schema(ROLE)),
-        "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user", "--strict-mcp-config",
-        "--disallowedTools", "WebFetch,WebSearch", "--permission-mode", "dontAsk",
-        "--max-budget-usd", cfg["budget.round_usd"]]
+    argv = units.round_argv(cfg, ROLE, model=model, effort=cfg[f"loop.{ROLE}.effort"], session=session,
+                            settings=os.path.join(C, "settings.json"), budget_usd=cfg["budget.round_usd"],
+                            schema=load_schema(ROLE))
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
     for p in (D, C, *(os.path.join(cache, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)

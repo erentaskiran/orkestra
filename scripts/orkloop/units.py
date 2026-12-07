@@ -578,6 +578,18 @@ def loop_wrapper(env, d, cwd, timeout_bin, timeout_s, argv):
             str(timeout_s), *argv]
 
 
+def round_argv(cfg, role, *, model, effort, session, settings, budget_usd, schema, hidden_dir=None):
+    """The agent CLI argv of one round (design §4/§7.5/§7.6): loop rounds, claim-verify rounds and `runner --check`
+    probe rounds all build it here."""
+    return shlex.split(cfg[f"loop.{role}.cmd"]) + [
+        "-p", "--model", model, "--effort", effort, "--session-id", session,
+        "--output-format", "json", "--json-schema", json.dumps(schema),
+        "--settings", settings, "--setting-sources", "user", "--strict-mcp-config",
+        "--disallowedTools", "WebFetch,WebSearch",
+        "--permission-mode", "acceptEdits" if role in LOOP_WRITE_ROLES else "dontAsk",
+        "--max-budget-usd", budget_usd] + (["--add-dir", hidden_dir] if hidden_dir is not None else [])
+
+
 def loop_launch(c, loop, cfg, role, retry):
     """Start round u<seq+1> (design §4): write D/prompt.txt and C/settings.json, record the loop_units row and
     commit, then launch systemd-run detached (it only returns when the round ends; the runner never waits)."""
@@ -593,13 +605,9 @@ def loop_launch(c, loop, cfg, role, retry):
     prompt = loop_prompt(c, loop, cfg, role, seq, retry)
     env = loop_round_env(cfg, C, tmp, token)
     settings = loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token)
-    argv = shlex.split(cfg[f"loop.{role}.cmd"]) + [
-        "-p", "--model", model, "--effort", cfg[f"loop.{role}.effort"], "--session-id", session,
-        "--output-format", "json", "--json-schema", json.dumps(load_schema(role)),
-        "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user", "--strict-mcp-config",
-        "--disallowedTools", "WebFetch,WebSearch",
-        "--permission-mode", "acceptEdits" if role in LOOP_WRITE_ROLES else "dontAsk",
-        "--max-budget-usd", cfg["budget.round_usd"]] + (["--add-dir", loop_hidden(lid)] if role == "red" else [])
+    argv = round_argv(cfg, role, model=model, effort=cfg[f"loop.{role}.effort"], session=session,
+                      settings=os.path.join(C, "settings.json"), budget_usd=cfg["budget.round_usd"],
+                      schema=load_schema(role), hidden_dir=loop_hidden(lid) if role == "red" else None)
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
     if role == "red":
         os.makedirs(loop_hidden(lid), mode=0o700, exist_ok=True)
