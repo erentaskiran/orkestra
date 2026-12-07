@@ -577,10 +577,11 @@ class Issue81RoundArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims
                 hidden = self.arg(call, "--add-dir")
                 self.assertEqual(os.path.dirname(hidden), self.hidden_root())
                 self.assertTrue(os.path.basename(hidden).startswith("L-"))
+            n = sum(1 for ln in call["prompt"].splitlines() if ln.startswith("- "))
             with self.subTest(role=role):
                 self.assertEqual(self.recorded(call), self.expected(
                     cfg, role, call, model=check.PROBE_MODEL, effort=check.PROBE_EFFORT,
-                    budget_usd=check.PROBE_USD, schema=check.PROBE_SCHEMA, hidden_dir=hidden))
+                    budget_usd=check.PROBE_USD, schema=check.probe_schema(n), hidden_dir=hidden))
                 self.assertEqual("--add-dir" in self.recorded(call), role == "red")
 
     def test_flag_list_spelled_once(self):
