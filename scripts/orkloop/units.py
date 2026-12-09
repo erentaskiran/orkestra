@@ -404,6 +404,15 @@ def loop_cwd(c, loop):
     return repo
 
 
+def loop_round_cwd(c, loop):
+    """The working directory a launched round runs in: the loop attempt's worktree. A loop without an attempt
+    is refused, so a round never runs in the job's own checkout. The test-only environment variable
+    ORK_TEST_PARENT_CWD keeps the fallback to the job's repo (loop_cwd) and is honoured only when it equals "1"."""
+    if not loop["attempt"] and os.environ.get("ORK_TEST_PARENT_CWD") != "1":
+        raise Refused(f"loop L{loop['id']} has no attempt worktree; a round does not run in the job's checkout")
+    return loop_cwd(c, loop)
+
+
 def loop_auth_token_path(cfg):
     path = cfg["loop.auth_token_file"]
     if path in ("", "unset"):
@@ -685,7 +694,7 @@ def loop_launch(c, loop, cfg, role, retry):
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
     D, C, cache = loop_unit_paths(lid, seq)
     tmp = loop_round_tmp(lid, role, cache)
-    wt = loop_cwd(c, loop)
+    wt = loop_round_cwd(c, loop)
     round_agent_files(c, loop, wt)
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), unit_name(f"L{lid}-u{seq}")
     model = cfg[f"loop.{role}.model"]

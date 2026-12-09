@@ -24,6 +24,13 @@ with ork.locked():
     units.loop_collect(c, int(sys.argv[2]), units.loop_profile(c))
     c.commit()
 """
+LOOP_CWD = """import sys
+sys.path.insert(0, sys.argv[1])
+import ork
+from orkloop import units
+c = ork.db()
+print(units.loop_cwd(c, c.execute("SELECT * FROM loops WHERE id=?", (int(sys.argv[2]),)).fetchone()))
+"""
 
 
 class Steps(Rounds):
@@ -509,6 +516,52 @@ class Issue76SharedStepHelpers(Steps):
         with open(os.path.join(D, "out.json"), "w") as f:
             json.dump({"event": "tamper", "detail": "d"}, f)
         self.assertEqual(steps.unit_outcome(D, "0", True), ("ok", "d"))
+
+
+class Issue72ParentCheckout(Steps):
+    def test_no_attempt_is_refused_without_the_opt_out(self):
+        self.env.pop("ORK_TEST_PARENT_CWD")
+        self.start(1)
+        out = self.tick()
+        self.assertIn("L1: parked loop-error", out)
+        self.assertEqual(self.loop_row()[:3], ("contract", "parked", "loop-error"))
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE ref='L1' AND kind='parked'")
+        self.assertIn("has no attempt worktree", detail)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units"), [(0,)])
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertFalse(os.path.exists(self.udir(1, 1)))
+        with self.subTest(value="0"):
+            self.env["ORK_TEST_PARENT_CWD"] = "0"
+            self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+            lid = self.start(2)
+            self.tick()
+            self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
+            [(detail,)] = self.sql("SELECT detail FROM events WHERE ref=? AND kind='parked'", f"L{lid}")
+            self.assertIn("has no attempt worktree", detail)
+            self.assertEqual(self.calls("systemd_run"), [])
+
+    def test_opt_out_launches_in_the_repo(self):
+        self.start(1)
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)
+        self.assertEqual(self.calls("claude")[0]["cwd"], self.repo)
+
+    def test_attempt_worktree_launches_without_the_opt_out(self):
+        self.env.pop("ORK_TEST_PARENT_CWD")
+        at = self.started()
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.tick()
+        self.wait_rc(1, 2)
+        self.assertEqual(self.calls("claude")[0]["cwd"], at[1])
+
+    def test_loop_cwd_still_falls_back_to_the_repo(self):
+        self.env.pop("ORK_TEST_PARENT_CWD")
+        self.start(1)
+        p = subprocess.run([sys.executable, "-I", "-c", LOOP_CWD, SCRIPTS, "1"], env=self.env,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.strip(), self.repo)
 
 
 if __name__ == "__main__":
