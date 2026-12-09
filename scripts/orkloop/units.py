@@ -113,6 +113,20 @@ def loop_hidden_root():
     return os.path.expanduser("~/.local/share/orkestra-hidden")
 
 
+def sandbox_masks():
+    """Realpaths of STATE, the hidden root, the agent-cache root and the sessions dir that exist and lie outside
+    $HOME, in that order without duplicates: each becomes an empty tmpfs in round and step sandboxes."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    prefix = home.rstrip(os.sep) + os.sep
+    out = []
+    for root in (core.STATE, loop_hidden_root(), loop_cache_root(), loop_sess()):
+        real = os.path.realpath(root)
+        if real in out or not os.path.isdir(real) or real == home or real.startswith(prefix):
+            continue
+        out.append(real)
+    return out
+
+
 def loop_cache_root():
     """The directory holding L<id>/u<seq> round caches: ORK_AGENT_CACHE, else <STATE>-cache/agent for a non-default
     STATE, else ~/.cache/orkestra/agent."""
@@ -574,7 +588,7 @@ def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
                           ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                           claude_paths=round_claude_paths(argv[0], env["PATH"]), cache=tmp, config_dir=C,
                           hidden_dir=loop_hidden(loop["id"]) if role == "red" else None, env=env,
-                          bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                          masks=sandbox_masks(), bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     return ["sh", "-c", ROUND_TOKEN_FD, "sh", token_file, *bw, "--", "sh", "-c", ROUND_TOKEN_EXEC, "sh", *argv]
 
 

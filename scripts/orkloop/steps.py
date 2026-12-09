@@ -154,7 +154,8 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
     bw = step_bwrap_argv(kind, trial, home=os.path.expanduser("~"), git_common=ctx["common"],
                          ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                          path=cfg["loop.step_path"], pkg=ctx["pkg"], junit_dir=junit_dir,
-                         trial2=trial if kind == "mutation" else None, bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                         trial2=trial if kind == "mutation" else None, masks=units.sandbox_masks(),
+                         bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
             "-p", f"RuntimeMaxSec={t + 60}",

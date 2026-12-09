@@ -643,7 +643,8 @@ class Probe:
         spec = json.dumps({"paths": paths, "sockets": [run_user]})
         bw = step_bwrap_argv(kind, self.own, home=self.home, git_common=os.path.join(self.repo, ".git"),
                              ro_paths=[p.strip() for p in self.cfg["loop.step_ro_paths"].split(",") if p.strip()],
-                             path=self.cfg["loop.step_path"], pkg=pkg, bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                             path=self.cfg["loop.step_path"], pkg=pkg, masks=units.sandbox_masks(),
+                             bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
         command = f"python3 -I -c {shlex.quote(STEP_PROBE)} {shlex.quote(spec)}  # ork-probe-step {kind}"
         try:
             p = subprocess.run(bw + [command], stdin=subprocess.DEVNULL, capture_output=True, text=True,

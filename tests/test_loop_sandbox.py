@@ -1615,5 +1615,146 @@ class Issue96TmpWorktreeReadable(CheckRounds):
         self.ork("loop", "cancel", f"L{lid}")
 
 
+JUNIT_CMD = "printf '<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>' > {junit}"
+
+
+class Issue233StateOutsideHome(CheckRounds):
+    """#233: STATE, the hidden root, the agent-cache root and the sessions dir that exist outside $HOME are empty
+    tmpfs mounts in every round and step sandbox, right after the base mounts and before every bind."""
+
+    def real(self, *p):
+        return os.path.realpath(os.path.join(*p))
+
+    def sessions(self):
+        return self.env["ORK_SESSIONS"]
+
+    def launch(self, role, n=1):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        C = os.path.join(self.sessions(), f"L{lid}", "u1")
+        [b] = [x for x in self.calls("bwrap") if (self.cli_argv(x["command"]) or [])[:1] == [self.bin("claude")]
+               and x["setenv"]["CLAUDE_CONFIG_DIR"] == C]
+        return b["options"]
+
+    def tmpfs(self, opts):
+        return [o[1] for o in opts if o[0] == "--tmpfs"]
+
+    def index(self, opts, opt):
+        self.assertIn(opt, opts)
+        return opts.index(opt)
+
+    def assertMasked(self, opts, mask):
+        at = self.index(opts, ["--tmpfs", mask])
+        self.assertGreater(at, self.index(opts, ["--tmpfs", self.home]))
+        binds = [i for i, o in enumerate(opts) if o[0] in ("--bind", "--ro-bind", "--ro-bind-try") and o[1] != "/"]
+        self.assertTrue(binds)
+        self.assertTrue(all(at < i for i in binds), (mask, at, binds))
+        return at
+
+    def test_a_review_round_masks_state_sessions_and_cache(self):
+        opts = self.launch("review")
+        cache = os.path.join(self.d, "state-cache", "agent")
+        self.assertTrue(os.path.isdir(cache))
+        masks = [self.real(self.env["ORK_STATE"]), self.real(cache), self.real(self.sessions())]
+        for m in masks:
+            self.assertMasked(opts, m)
+        self.assertLess(self.index(opts, ["--tmpfs", self.real(cache)]),
+                        self.index(opts, ["--bind", os.path.join(cache, "L1", "u1"), os.path.join(cache, "L1", "u1")]))
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home] + masks)
+
+    def test_a_red_round_masks_the_hidden_root(self):
+        opts = self.launch("red")
+        hidden = os.path.join(self.d, "state-hidden")
+        self.assertTrue(os.path.isdir(os.path.join(hidden, "L1")))
+        for m in (self.real(self.env["ORK_STATE"]), self.real(self.sessions()), self.real(hidden)):
+            self.assertMasked(opts, m)
+        bound = os.path.join(hidden, "L1")
+        self.assertLess(self.index(opts, ["--tmpfs", self.real(hidden)]), self.index(opts, ["--bind", bound, bound]))
+
+    def test_b_missing_root_gets_no_mask(self):
+        hidden = os.path.join(self.d, "state-hidden")
+        self.assertFalse(os.path.exists(hidden))
+        opts = self.launch("review")
+        self.assertFalse(os.path.exists(hidden))
+        self.assertNotIn(hidden, self.tmpfs(opts))
+        self.assertNotIn(self.real(hidden), self.tmpfs(opts))
+
+    def test_c_step_sandbox_masks_state_before_the_trial_binds(self):
+        self.ork("plan-set", "j", "--suite", "true", "--done", "true", "--done-cond", "done", "--landing", "local")
+        self.ork("plan-move", "j", "next")
+        self.ork("preflight", "j")
+        self.ork("plan-set", "j", "--loop", f"loop.suite_junit_cmd={JUNIT_CMD}")
+        self.start(1, "start")
+        self.tick()
+        self.wait_rc(1, 1)
+        [b] = self.calls("bwrap")
+        opts = b["options"]
+        state = self.env["ORK_STATE"]
+        at = self.assertMasked(opts, self.real(state))
+        trial = os.path.join(state, "trial", "L1")
+        self.assertLess(at, self.index(opts, ["--ro-bind", trial, trial]))
+        junit = [o[1] for o in opts if o[0] == "--bind" and o[1].startswith(os.path.join(state, "loops") + os.sep)]
+        self.assertTrue(junit, opts)
+        for j in junit:
+            self.assertLess(at, self.index(opts, ["--bind", j, j]))
+
+    def test_d_overrides_are_masked_by_their_real_roots(self):
+        os.makedirs(os.path.join(self.d, "state-hidden"))
+        os.makedirs(os.path.join(self.d, "state-cache", "agent"))
+        self.env["ORK_HIDDEN"] = os.path.join(self.home, "h")
+        self.env["ORK_AGENT_CACHE"] = os.path.join(self.d, "agent-cache")
+        opts = self.launch("review")
+        got = self.tmpfs(opts)
+        self.assertIn(self.real(self.d, "agent-cache"), got)
+        self.assertMasked(opts, self.real(self.d, "agent-cache"))
+        for p in (os.path.join(self.d, "state-hidden"), os.path.join(self.d, "state-cache", "agent"),
+                  os.path.join(self.home, "h")):
+            self.assertNotIn(p, got)
+            self.assertNotIn(os.path.realpath(p), got)
+        self.assertEqual(got, ["/tmp", "/run", self.home, self.real(self.env["ORK_STATE"]),
+                               self.real(self.d, "agent-cache"), self.real(self.sessions())])
+
+    def test_e_nothing_outside_home_nothing_masked(self):
+        state = os.path.join(self.home, "st")
+        shutil.move(self.env["ORK_STATE"], state)
+        self.env["ORK_STATE"] = state
+        self.env["ORK_SESSIONS"] = os.path.join(self.home, "sess")
+        opts = self.launch("review")
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home])
+        opts = self.launch("red", 2)
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home])
+
+    def test_g_symlinked_root_is_masked_at_its_realpath(self):
+        real = os.path.join(self.d, "sess-real")
+        link = os.path.join(self.home, "sess-link")
+        os.makedirs(real)
+        os.symlink(real, link)
+        self.env["ORK_SESSIONS"] = link
+        opts = self.launch("review")
+        got = self.tmpfs(opts)
+        self.assertIn(os.path.realpath(real), got)
+        self.assertNotIn(link, got)
+        conf = os.path.join(link, "L1", "u1")
+        self.assertLess(self.index(opts, ["--tmpfs", os.path.realpath(real)]),
+                        self.index(opts, ["--bind", conf, conf]))
+
+    def test_f_runner_check_probes_carry_the_masks(self):
+        self.sealed()
+        self.check(0)
+        state = self.real(self.env["ORK_STATE"])
+        calls = self.calls("bwrap")
+        steps = [c for c in calls if any("ork-probe-step" in a for a in c["command"])]
+        self.assertEqual(len(steps), 2)
+        kernel = [c for c in calls if any("# ork-probe-kernel " in a for a in c["command"])]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        rounds = [c for c in calls if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
+        self.assertTrue(rounds)
+        for c in steps + kernel + rounds:
+            self.assertMasked(c["options"], state)
+
+
 if __name__ == "__main__":
     unittest.main()

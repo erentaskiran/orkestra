@@ -26,9 +26,18 @@ def _base_mounts(home):
             "--tmpfs", "/run", "--tmpfs", home]
 
 
+def _masked_mounts(home, masks):
+    """The base mounts followed by one `--tmpfs <path>` per mask, in order, before any explicit bind."""
+    argv = _base_mounts(home)
+    for m in masks:
+        argv += ["--tmpfs", m]
+    return argv
+
+
 def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit_dir=None, trial2=None,
-                    bwrap='bwrap') -> list[str]:
-    """Step sandbox argv (design §7.3), ending in `--chdir <dir> -- sh -c`; the caller appends the command."""
+                    masks=(), bwrap='bwrap') -> list[str]:
+    """Step sandbox argv (design §7.3), ending in `--chdir <dir> -- sh -c`; the caller appends the command.
+    Each path in `masks` becomes an empty `--tmpfs` right after the base mounts, before every bind."""
     if kind not in STEP_KINDS:
         raise ValueError(f"unknown step kind {kind!r}")
     if kind == "mutation" and not trial2:
@@ -44,7 +53,7 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
                  ("PIP_CACHE_DIR", os.path.join(pkg, "pip")), ("UV_CACHE_DIR", os.path.join(pkg, "uv")),
                  ("npm_config_cache", os.path.join(pkg, "npm")), ("UV_LINK_MODE", "copy")):
         argv += ["--setenv", k, v]
-    argv += _base_mounts(home)
+    argv += _masked_mounts(home, masks)
     if kind == "setup":
         argv += ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"]
     for p in ro_paths:
@@ -68,14 +77,15 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
 
 
 def round_bwrap_argv(role, worktree, *, home, git_common, ro_paths, claude_paths, cache, config_dir,
-                     hidden_dir=None, env: dict, bwrap='bwrap') -> list[str]:
-    """Round sandbox argv (design §7.6), ending in `--chdir <worktree>`; the caller appends `--` and the CLI argv."""
+                     hidden_dir=None, env: dict, masks=(), bwrap='bwrap') -> list[str]:
+    """Round sandbox argv (design §7.6), ending in `--chdir <worktree>`; the caller appends `--` and the CLI argv.
+    Each path in `masks` becomes an empty `--tmpfs` right after the base mounts, before every bind."""
     if role == "red" and not hidden_dir:
         raise ValueError("red round needs hidden_dir")
     argv = _common_head(bwrap) + ["--clearenv"]
     for k, v in env.items():
         argv += ["--setenv", k, v]
-    argv += _base_mounts(home)
+    argv += _masked_mounts(home, masks)
     argv += ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"]
     for p in claude_paths:
         p = _expand(p, home)
