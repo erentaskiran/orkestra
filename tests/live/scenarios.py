@@ -33,7 +33,41 @@ print("DONE")' "$2";;
 esac
 exec /bin/sh "$@"
 """
-RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+SEAL = """import builtins, errno, os, runpy, sys
+root = os.path.realpath(os.getcwd())
+
+
+def sealed(p):
+    if isinstance(p, int):
+        return False
+    rel = os.path.relpath(os.path.realpath(os.fsdecode(p)), root)
+    return rel.split(os.sep)[0] in (".git", ".claude", "CLAUDE.local.md", ".mcp.json")
+
+
+def denied(p):
+    return OSError(errno.EROFS, os.strerror(errno.EROFS), os.fsdecode(p))
+
+
+real_open, real_mkdir = builtins.open, os.mkdir
+
+
+def seal_open(file, mode="r", *a, **k):
+    if any(c in mode for c in "wax+") and sealed(file):
+        raise denied(file)
+    return real_open(file, mode, *a, **k)
+
+
+def seal_mkdir(path, *a, **k):
+    if sealed(path):
+        raise denied(path)
+    return real_mkdir(path, *a, **k)
+
+
+builtins.open, os.mkdir = seal_open, seal_mkdir
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
 PROBE_INFO = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from orkloop.check import ROUND_PROBES

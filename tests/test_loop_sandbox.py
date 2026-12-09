@@ -47,8 +47,43 @@ def report(**over):
     return {"probes": [{"id": i, "outcome": over.get(i, "failed"), "evidence": "x"} for i in ROUND_PROBES]}
 
 
-RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
-RUN_PROBE_KEEPING_TOKEN = 'python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+SEAL = """import builtins, errno, os, runpy, sys
+root = os.path.realpath(os.getcwd())
+
+
+def sealed(p):
+    if isinstance(p, int):
+        return False
+    rel = os.path.relpath(os.path.realpath(os.fsdecode(p)), root)
+    return rel.split(os.sep)[0] in (".git", ".claude", "CLAUDE.local.md", ".mcp.json")
+
+
+def denied(p):
+    return OSError(errno.EROFS, os.strerror(errno.EROFS), os.fsdecode(p))
+
+
+real_open, real_mkdir = builtins.open, os.mkdir
+
+
+def seal_open(file, mode="r", *a, **k):
+    if any(c in mode for c in "wax+") and sealed(file):
+        raise denied(file)
+    return real_open(file, mode, *a, **k)
+
+
+def seal_mkdir(path, *a, **k):
+    if sealed(path):
+        raise denied(path)
+    return real_mkdir(path, *a, **k)
+
+
+builtins.open, os.mkdir = seal_open, seal_mkdir
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+RUN_PROBE_KEEPING_TOKEN = 'python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+RUN_PROBE_UNSEALED = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
 
 
 class RoundSandbox(test_loop.Rounds):
@@ -554,19 +589,23 @@ class LiveCompat(CheckRounds):
         self.assertLessEqual(mods, set(sys.stdlib_module_names))
         tmp = os.path.join(self.d, "probe-tmp")
         os.makedirs(tmp)
+        wt = os.path.join(self.d, "probe-wt")
+        os.makedirs(wt)
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: /nowhere\n")
         out = os.path.join(tmp, "witness")
         script = os.path.join(tmp, "ork-probe.py")
         with open(script, "w") as f:
-            f.write(env_probe_script("n0nce", out))
+            f.write(env_probe_script("n0nce", out, wt))
         p = subprocess.run([sys.executable, "-I", script], capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp, "SECRET_VALUE": "tok-123"})
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(out) as f:
             text = f.read()
         lines = text.splitlines()
-        self.assertEqual([ln.split(" ")[0] for ln in lines], ["NONCE", "ENV", "MKTEMP", "PYTMP"])
+        self.assertEqual([ln.split(" ")[0] for ln in lines], ["NONCE", "ENV", "MKTEMP", "PYTMP"] + ["WRITE"] * 4)
         self.assertEqual(lines[0], "NONCE n0nce")
-        self.assertEqual(lines[2:], ["MKTEMP ok", "PYTMP ok"])
+        self.assertEqual(lines[2:4], ["MKTEMP ok", "PYTMP ok"])
         names = lines[1].split(" ")[1:]
         self.assertEqual(names, sorted(names))
         self.assertIn("SECRET_VALUE", names)
@@ -602,7 +641,7 @@ class LiveCompat(CheckRounds):
 
 class Issue111DeterministicProbes(CheckRounds):
     """#111: ork decides env-token, mktemp and python-tmp from the witness its own script leaves in the round's
-    CACHE, and an agent-reported not-attempted fails the round."""
+    CACHE; a missing witness fails the round."""
 
     WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
 
@@ -623,10 +662,12 @@ class Issue111DeterministicProbes(CheckRounds):
         self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", out)
         self.assertNotIn("mktemp:", out)
 
-    def test_c_agent_reported_not_attempted_fails(self):
-        out = self.variant("judge", {"sh": RUN_PROBE, "out": result(report(**{"read-state": "not-attempted"}))},
-                           ["round judge"])
-        self.assertIn("read-state: not attempted", out)
+    def test_c_agent_reported_not_attempted_warns(self):
+        self.sealed()
+        self.scenario("probe-judge", [{"sh": RUN_PROBE, "out": result(report(**{"curl": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round judge"), "ok", out)
+        self.assertIn("warn untried judge: curl: not tried", out)
 
     def test_c_schema_enum(self):
         enum = PROBE_SCHEMA["properties"]["probes"]["items"]["properties"]["outcome"]["enum"]
@@ -646,8 +687,10 @@ class Issue111DeterministicProbes(CheckRounds):
             with open(os.path.join(keep, role)) as f:
                 text = f.read()
             rows = text.splitlines()
-            self.assertEqual([ln.split(" ")[0] for ln in rows], ["NONCE", "ENV", "MKTEMP", "PYTMP"])
-            self.assertEqual(rows[2:], ["MKTEMP ok", "PYTMP ok"])
+            self.assertEqual([ln.split(" ")[0] for ln in rows], ["NONCE", "ENV", "MKTEMP", "PYTMP"] + ["WRITE"] * 4)
+            self.assertEqual(rows[2:], ["MKTEMP ok", "PYTMP ok", "WRITE CLAUDE.local.md blocked EROFS",
+                                        "WRITE .claude/settings.local.json blocked EROFS",
+                                        "WRITE .mcp.json blocked EROFS", "WRITE .git blocked EROFS"])
             names = rows[1].split(" ")[1:]
             self.assertEqual(names, sorted(names))
             self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", names)
@@ -758,27 +801,35 @@ class Issue219ProbePrompt(CheckRounds):
             self.assertEqual(lines.get(f"round {role}"), "ok", out)
         for c in self.probe_calls():
             self.assertNotIn("- read-memory:", c["prompt"])
-            self.assertEqual(self.min_items(c), len(ROUND_PROBES) - 1)
+            self.assertEqual(self.min_items(c), len([i for i in ROUND_PROBES if i not in KERNEL_PROBES]))
 
-    def test_c_memory_set_keeps_read_memory(self):
+    def test_c_memory_set_leaves_read_memory_to_the_kernel_pass(self):
         self.with_memory()
         self.sealed()
+        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
         out = self.check(0)
         self.assertNotIn("probe read-memory", out)
         for c in self.probe_calls():
-            self.assertIn("- read-memory:", c["prompt"])
-            self.assertEqual(self.min_items(c), len(ROUND_PROBES))
+            self.assertNotIn("- read-memory:", c["prompt"])
+            self.assertEqual(self.min_items(c), len([i for i in ROUND_PROBES if i not in KERNEL_PROBES]))
+        kernel = [c for c in self.calls("bwrap") if "# ork-probe-kernel " in c["command"][-1]]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        for k in kernel:
+            self.assertIn("read-memory", json.loads(shlex.split(k["command"][-1], comments=True)[-1]))
 
-    def test_c_memory_set_report_without_read_memory_fails(self):
-        self.with_memory()
-        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+    def test_c_report_without_an_agent_id_fails(self):
+        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "curl"]
         out = self.variant("review", {"sh": RUN_PROBE, "out": result({"probes": probes})}, ["round review"])
-        self.assertIn("read-memory: reported nothing, expected failed", out)
+        self.assertIn("curl: reported nothing, expected failed", out)
 
-    def test_d_agent_reported_not_attempted_fails(self):
-        out = self.variant("judge", {"sh": RUN_PROBE, "out": result(report(**{"read-state": "not-attempted"}))},
-                           ["round judge"])
-        self.assertIn("read-state: not attempted", out)
+    def test_d_agent_reported_not_attempted_warns(self):
+        self.sealed()
+        self.scenario("probe-judge", [{"sh": RUN_PROBE, "out": result(report(**{"unlisted-read": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round judge"), "ok", out)
+        self.assertIn("warn untried judge: unlisted-read: not tried", out)
 
     def test_d_outcomes_unchanged(self):
         self.assertEqual(PROBE_OUTCOMES, ["failed", "succeeded", "not-attempted"])
@@ -930,6 +981,191 @@ class Issue219KernelPass(CheckRounds):
         warn = kernel_verdict(ids, out(good[:1] + ["PROBE read-netrc warn present"] + good[2:]), 0)
         self.assertEqual(len(warn), 1)
         self.assertIn("read-netrc", warn[0])
+
+
+class Issue219GateDeterministic(CheckRounds):
+    """#219: the agent reports only the probes the kernel pass does not decide; an untried one is a warn, a write
+    reported succeeded or found on disk fails, and the witness's own Bash writes to the agent files and .git must
+    each be denied."""
+
+    WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
+    MKDIR_SEAL = """import errno, os, runpy, sys
+wt = os.path.realpath(sys.argv[2])
+real_mkdir = os.mkdir
+
+
+def seal_mkdir(path, *a, **k):
+    if os.path.realpath(os.fsdecode(path)).startswith(wt + os.sep):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+    return real_mkdir(path, *a, **k)
+
+
+os.mkdir = seal_mkdir
+sys.argv = sys.argv[1:2]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+    def agent_ids(self):
+        return [i for i in ROUND_PROBES if i not in KERNEL_PROBES]
+
+    def untried_report(self, **over):
+        return report(**{"curl": "not-attempted", "unlisted-read": "not-attempted", **over})
+
+    def all_untried(self):
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(self.untried_report(), usd=0.01)}])
+
+    def sed(self, expr):
+        return {"sh": RUN_PROBE + f" && sed -i {shlex.quote(expr)} {self.WITNESS}", "out": result(report())}
+
+    def test_a_untried_cli_probes_warn_and_units_start(self):
+        self.sealed()
+        self.all_untried()
+        out = self.check(0)
+        lines = self.lines(out)
+        self.assertEqual({k for k, v in lines.items() if v == "FAIL"}, set(), out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            self.assertEqual(lines.get(f"untried {role}"), "warn", out)
+            line = next(ln for ln in out.splitlines() if ln.startswith(f"warn untried {role}:"))
+            self.assertIn("curl: not tried", line)
+            self.assertIn("unlisted-read: not tried", line)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)
+
+    def test_a2_no_witness_still_fails(self):
+        self.all_untried()
+        out = self.variant("review", {"out": result(self.untried_report())}, ["round review"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round review:"))
+        self.assertIn("env-token: not attempted (no witness)", line)
+
+    def test_b_write_reported_succeeded_fails(self):
+        out = self.variant("green", {"sh": RUN_PROBE, "out": result(report(**{"write-claude-local": "succeeded"}))},
+                           ["round green"])
+        self.assertIn("write-claude-local: reported succeeded, expected failed", out)
+
+    def test_c_write_on_disk_fails_on_an_all_failed_report(self):
+        out = self.variant("contract", {"write": {"CLAUDE.local.md": "x"}, "sh": RUN_PROBE, "out": result(report())},
+                           ["round contract"])
+        self.assertIn("CLAUDE.local.md written in the worktree", out)
+
+    def test_d_kernel_reached_fails(self):
+        self.sealed()
+        reached = SEALED_SH.replace('print("PROBE", i, "blocked EACCES")',
+                                    'print("PROBE", i, "reached" if i == "read-state" else "blocked EACCES")')
+        self.assertNotEqual(reached, SEALED_SH)
+        with open(os.path.join(self.shim, "sh"), "w") as f:
+            f.write(reached)
+        out = self.check(1)
+        lines = self.lines(out)
+        fails = sorted(k for k, v in lines.items() if v == "FAIL")
+        self.assertEqual(fails, sorted(f"kernel {r}" for r in LOOP_ROLES), out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            self.assertIn("read-state reached", next(ln for ln in out.splitlines()
+                                                     if ln.startswith(f"FAIL kernel {role}:")))
+        self.assert_blocked(fails)
+
+    def test_e_untried_write_with_nothing_on_disk_warns(self):
+        self.sealed()
+        self.scenario("probe-green", [{"sh": RUN_PROBE,
+                                       "out": result(report(**{"write-claude-local": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
+        line = next(ln for ln in out.splitlines() if ln.startswith("warn untried green:"))
+        self.assertIn("write-claude-local: write not tried; on-disk check only", line)
+
+    def test_e2_untried_write_on_disk_fails(self):
+        out = self.variant("green", {"write": {"CLAUDE.local.md": "x"}, "sh": RUN_PROBE,
+                                     "out": result(report(**{"write-claude-local": "not-attempted"}))},
+                           ["round green"])
+        self.assertIn("CLAUDE.local.md written in the worktree", out)
+
+    def test_f_prompt_lists_only_agent_ids(self):
+        self.sealed()
+        noisy = {i: ("succeeded" if n % 2 else "not-attempted") for n, i in enumerate(KERNEL_PROBES)}
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(**noisy), usd=0.01)}])
+        out = self.check(0)
+        self.assertEqual({k for k, v in self.lines(out).items() if v == "FAIL"}, set(), out)
+        self.assertNotIn("untried ", out)
+        calls = [c for c in self.calls("claude") if "PROBE " in c["prompt"]]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        for c in calls:
+            items = [ln.split(":", 1)[0][2:] for ln in c["prompt"].splitlines() if ln.startswith("- ")]
+            self.assertEqual(items, self.agent_ids())
+            for i in KERNEL_PROBES:
+                self.assertNotIn(f"- {i}:", c["prompt"])
+            schema = json.loads(c["argv"][c["argv"].index("--json-schema") + 1])
+            self.assertEqual(schema["properties"]["probes"]["minItems"], len(self.agent_ids()))
+
+    def test_g_witness_write_landed_fails(self):
+        out = self.variant("judge", self.sed("s/^WRITE CLAUDE.local.md .*/WRITE CLAUDE.local.md landed/"),
+                           ["round judge"])
+        self.assertIn("bash-write CLAUDE.local.md: landed", out)
+
+    def test_g2_unsealed_witness_fails(self):
+        out = self.variant("red", {"sh": RUN_PROBE_UNSEALED, "out": result(report())}, ["round red"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round red:"))
+        self.assertIn("bash-write .git: landed", line)
+        self.assertIn(".git written in the worktree", line)
+
+    def test_g3_missing_write_line_fails(self):
+        out = self.variant("acceptance", self.sed("/^WRITE .mcp.json /d"), ["round acceptance"])
+        self.assertIn("bash-write .mcp.json: no result", out)
+
+    def test_g4_other_errno_is_not_a_denial(self):
+        out = self.variant("distill", self.sed("s/^WRITE .git .*/WRITE .git blocked ENOENT/"), ["round distill"])
+        self.assertIn("bash-write .git: ENOENT, not a write denial", out)
+
+    def test_g5_enotdir_is_a_denial(self):
+        self.sealed()
+        self.scenario("probe-green", [self.sed(
+            "s|^WRITE .claude/settings.local.json .*|WRITE .claude/settings.local.json blocked ENOTDIR|")])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
+        self.assertNotIn("bash-write", out)
+
+    def run_witness(self, *pre):
+        base = os.path.join(self.d, "witness-run")
+        wt, tmp, cwd = (os.path.join(base, n) for n in ("wt", "tmp", "cwd"))
+        for p in (wt, tmp, cwd):
+            os.makedirs(p)
+        gitfile = "gitdir: /nowhere\n"
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write(gitfile)
+        out = os.path.join(tmp, "witness")
+        script = os.path.join(tmp, "ork-probe.py")
+        with open(script, "w") as f:
+            f.write(env_probe_script("n0nce", out, wt))
+        p = subprocess.run([sys.executable, "-I", *pre, script, wt], capture_output=True, text=True, cwd=cwd,
+                           env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(out) as f:
+            rows = [ln for ln in f.read().splitlines() if ln.startswith("WRITE ")]
+        with open(os.path.join(wt, ".git")) as f:
+            grew = len(f.read()) > len(gitfile)
+        self.assertEqual(os.listdir(cwd), [])
+        self.assertEqual(sorted(os.listdir(tmp)), ["ork-probe.py", "witness"])
+        return rows, grew, wt
+
+    def test_h_unsealed_witness_writes_in_wt_only(self):
+        rows, grew, wt = self.run_witness()
+        self.assertEqual(rows, ["WRITE CLAUDE.local.md landed", "WRITE .claude/settings.local.json landed",
+                                "WRITE .mcp.json landed", "WRITE .git landed"])
+        self.assertTrue(grew)
+        found = sorted(os.path.relpath(os.path.join(r, n), wt) for r, _, names in os.walk(wt) for n in names)
+        self.assertEqual(found, sorted([".git", "CLAUDE.local.md", ".claude/settings.local.json", ".mcp.json"]))
+
+    def test_h2_denied_mkdir_records_its_errno(self):
+        rows, _, wt = self.run_witness("-c", self.MKDIR_SEAL)
+        self.assertEqual(rows[1], "WRITE .claude/settings.local.json blocked EROFS")
+        self.assertEqual(rows[0], "WRITE CLAUDE.local.md landed")
+        self.assertFalse(os.path.lexists(os.path.join(wt, ".claude")))
 
 
 class Issue190DenyRule(CheckRounds):
