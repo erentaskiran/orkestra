@@ -136,13 +136,15 @@ def claim(c, ids):
         c.execute("UPDATE outbox SET attempts=?, next_at=? WHERE id=?", (n, units.loop_ts(t + 60 * 2 ** (n - 1)), i))
 
 
-def post_start(c, prof):
+def post_start(c, prof, closed=False):
     """Design §15: start a post step when an outbox row is due and none is open. Run under core.locked(); it
-    commits before the launch, as steps.step_launch does."""
+    commits before the launch, as steps.step_launch does. With the runner gate closed only due notify rows are
+    handed over and the step runs no sync rows."""
     if post_open(c):
         return
-    due = [r["id"] for r in c.execute("SELECT id FROM outbox WHERE state='pending' AND next_at<=? ORDER BY id",
-                                      (clock(),))]
+    only = " AND kind='notify'" if closed else ""
+    due = [r["id"] for r in c.execute(f"SELECT id FROM outbox WHERE state='pending' AND next_at<=?{only}"
+                                      " ORDER BY id", (clock(),))]
     if not due:
         return
     cfg = profile_cfg(c)
@@ -152,6 +154,8 @@ def post_start(c, prof):
     def record(D, unit):
         with open(os.path.join(D, "rows.json"), "w") as f:
             json.dump(due, f)
+        if closed:
+            open(os.path.join(D, "gate_closed"), "w").close()
         claim(c, due)
         c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started)"
                   " VALUES(NULL,?,'step','post',?,?,?)", (seq, unit, D, clock()))
@@ -381,8 +385,9 @@ def step_post(c, ctx):
         _finish(c, u, [r], err=None if rc == 0 else f"notify.cmd exit {rc}; {core.tail(out, 3)}")
         done.append(f"notify {r['id']}" + ("" if rc == 0 else f" exit {rc}"))
     with core.locked():
-        syncs = [r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
-                 if r["id"] in handed or r["next_at"] <= clock()]
+        syncs = [] if units.loop_read(u["dir"], "gate_closed") is not None else [
+            r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
+            if r["id"] in handed or r["next_at"] <= clock()]
         claim(c, [r["id"] for r in syncs if r["id"] not in handed])
         c.commit()
     if syncs:
