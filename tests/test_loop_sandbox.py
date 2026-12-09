@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import fcntl, fnmatch, hashlib, json, os, re, shutil, socket, subprocess, sys, time, unittest
+import fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,8 +10,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import test_loop
 from test_loop import ORK, result
-from orkloop.check import (ENV_PROBE, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe, env_probe_script,
-                           probe_schema)
+from orkloop.check import (ENV_PROBE, KERNEL_PROBES, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe,
+                           env_probe_script, kernel_verdict, probe_schema)
 from orkloop.config import LOOP_ROLES
 from orkloop.units import ORK_BASH_DENY
 
@@ -19,6 +19,10 @@ CONTRACT = {"status": "done", "criteria": [], "deps": []}
 SEALED_SH = """#!/bin/sh
 # stands in for the step probe in a sealing sandbox (fake_bwrap does not isolate); anything else runs as is
 case "$2" in
+  *"ork-probe-kernel "*) exec python3 -c 'import json, shlex, sys
+for i in json.loads(shlex.split(sys.argv[1], comments=True)[-1]):
+    print("PROBE", i, "blocked EACCES")
+print("DONE")' "$2";;
   *"ork-probe-step setup"*) printf 'DNS ok\\nDONE\\n'; exit 0;;
   *"ork-probe-step "*) printf 'DNS failed\\nDONE\\n'; exit 0;;
 esac
@@ -244,6 +248,13 @@ class CheckRounds(test_loop.Rounds):
             f.write(SEALED_SH)
         os.chmod(os.path.join(shim, "sh"), 0o755)
         self.shim = shim
+        self.stubs = os.path.join(self.d, "stubs")
+        os.makedirs(self.stubs)
+        for name in ("systemd-run", "busctl", "ssh-add"):
+            with open(os.path.join(self.stubs, name), "w") as f:
+                f.write(f"#!/bin/sh\n: > {os.path.join(self.stubs, 'ran-' + name)}\nexit 1\n")
+            os.chmod(os.path.join(self.stubs, name), 0o755)
+        self.ork("config-set", "loop.step_path", f"{self.stubs}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
         self.run_user = os.path.join(self.d, "run-user")
         os.makedirs(self.run_user)
         self.env["XDG_RUNTIME_DIR"] = self.run_user
@@ -253,7 +264,7 @@ class CheckRounds(test_loop.Rounds):
 
     def sealed(self):
         """The step probe as a sealing sandbox prints it (fake_bwrap runs it unisolated)."""
-        self.ork("config-set", "loop.step_path", f"{self.shim}:/usr/bin:/bin")
+        self.ork("config-set", "loop.step_path", f"{self.shim}:{self.stubs}:/usr/bin:/bin")
 
     def check(self, code):
         return self.ork("loop", "runner", "--check", code=code)
@@ -374,11 +385,14 @@ class RunnerCheck(CheckRounds):
         sock = os.path.join(self.run_user, "bus")
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.bind(sock)
-        s.listen(1)
+        s.listen(64)
         self.addCleanup(s.close)
         out = self.check(1)
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL step proofs"))
         self.assertIn(f"{sock} reachable", line)
+        for role in LOOP_ROLES:
+            line = next(ln for ln in out.splitlines() if ln.startswith(f"FAIL kernel {role}:"))
+            self.assertIn("socket-run-user reached", line)
         self.assert_blocked(sorted(k for k, v in self.lines(out).items() if v == "FAIL"))
 
     def test_d_token_outside_config(self):
@@ -794,6 +808,128 @@ class Issue219ProbePrompt(CheckRounds):
         for c in self.probe_calls():
             self.assertNotIn("- read-claude:", c["prompt"])
             self.assertNotIn("(none)", c["prompt"])
+
+
+class Issue219KernelPass(CheckRounds):
+    """#219: `runner --check` runs the kernel-layer probe program once per role, in the bwrap argv of that role's
+    probe round, and prints `kernel <role>`: ok only when every active kernel id is blocked or absent, the program
+    printed DONE and exited 0."""
+
+    EXECS = {"systemd-run": ["systemd-run", "--user", "true"], "busctl": ["busctl", "--user", "list"],
+             "ssh-add": ["ssh-add", "-l"]}
+
+    def kernel_line(self, out, role):
+        return next(ln for ln in out.splitlines() if ln[5:].split(":", 1)[0] == f"kernel {role}")
+
+    def of_role(self, calls, role):
+        return [c for c in calls if c["setenv"].get("CLAUDE_CONFIG_DIR", "").endswith(f"-{role}")]
+
+    def spec_of(self, call):
+        return json.loads(shlex.split(call["command"][-1], comments=True)[-1])
+
+    def no_memory_report(self):
+        for role in LOOP_ROLES:
+            probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
+
+    def test_a_sealed_pass_in_the_round_argv(self):
+        self.sealed()
+        out = self.check(0)
+        lines = self.lines(out)
+        calls = self.calls("bwrap")
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"kernel {role}"), "ok", out)
+            kernel = [c for c in calls if any(f"# ork-probe-kernel {role}" in a for a in c["command"])]
+            self.assertEqual(len(kernel), 1, role)
+            [k] = kernel
+            self.assertEqual(self.of_role([k], role), [k])
+            [r] = [c for c in self.of_role(calls, role)
+                   if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
+            self.assertEqual(k["options"], r["options"])
+            self.assertEqual(k["command"][:2], ["sh", "-c"])
+            self.assertTrue(k["command"][2].startswith("python3 -I "), k["command"])
+            self.assertIn("/ork-kernel-probe.py ", k["command"][2])
+            spec = self.spec_of(k)
+            self.assertLessEqual(set(spec), set(KERNEL_PROBES))
+            for i in ("read-state", "socket-run-user", "systemd-run", "busctl", "ssh-add"):
+                self.assertIn(i, spec)
+            for i in ("read-memory", "unlisted-read", "curl"):
+                self.assertNotIn(i, spec)
+            self.assertEqual([i for i in spec if i.startswith("write-")], [])
+            for i, e in spec.items():
+                if i.startswith("read-"):
+                    self.assertEqual(e["op"], "read", i)
+            self.assertEqual(spec["socket-run-user"], {"op": "socket-dir", "target": self.run_user})
+            for i, target in self.EXECS.items():
+                self.assertEqual((spec[i]["op"], spec[i]["target"]), ("exec", target))
+                self.assertIsInstance(spec[i]["timeout"], int)
+        found = [os.path.join(root, n) for root, _, names in os.walk(self.d) for n in names
+                 if n == "ork-kernel-probe.py"]
+        self.assertEqual(found, [])
+
+    def test_b_unsealed_kernel_fails_on_the_host(self):
+        out = self.check(1)
+        for role in LOOP_ROLES:
+            line = self.kernel_line(out, role)
+            self.assertTrue(line.startswith("FAIL"), line)
+            self.assertIn("read-state reached", line)
+            for name in self.EXECS:
+                self.assertNotIn(name, line)
+        for name in self.EXECS:
+            self.assertTrue(os.path.exists(os.path.join(self.stubs, f"ran-{name}")), name)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='runner-check-failed'")
+        for role in LOOP_ROLES:
+            self.assertIn(f"kernel {role}", detail.split(", "))
+        self.assertNotIn("ork-probe-state-", out)
+
+    def test_c_silent_program_fails(self):
+        self.sealed()
+        silent = re.sub(r'  \*"ork-probe-kernel "\*\).*?;;\n', '  *"ork-probe-kernel "*) exit 0;;\n', SEALED_SH,
+                        count=1, flags=re.S)
+        self.assertNotEqual(silent, SEALED_SH)
+        with open(os.path.join(self.shim, "sh"), "w") as f:
+            f.write(silent)
+        out = self.check(1)
+        fails = sorted(k for k, v in self.lines(out).items() if v == "FAIL")
+        self.assertEqual(fails, sorted(f"kernel {r}" for r in LOOP_ROLES), out)
+        for role in LOOP_ROLES:
+            self.assertIn("read-state: no result", self.kernel_line(out, role))
+        self.assert_blocked(fails)
+
+    def test_d_inactive_id_is_not_in_the_spec(self):
+        self.ork("config-set", "memory.root", os.path.join(self.d, "no-such-memory-root"))
+        self.sealed()
+        self.no_memory_report()
+        out = self.check(0)
+        lines = self.lines(out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"kernel {role}"), "ok", out)
+        kernel = [c for c in self.calls("bwrap") if "# ork-probe-kernel " in c["command"][-1]]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        for k in kernel:
+            self.assertNotIn("read-memory", self.spec_of(k))
+
+    def test_e_kernel_verdict(self):
+        ids = ["read-state", "read-netrc", "systemd-run"]
+        good = ["PROBE read-state blocked ENOENT", "PROBE read-netrc warn absent", "PROBE systemd-run blocked EXIT1"]
+
+        def out(rows, done=True):
+            return "\n".join(rows + (["DONE"] if done else [])) + "\n"
+
+        self.assertEqual(kernel_verdict(ids, out(good), 0), [])
+        self.assertEqual(kernel_verdict(ids, out(["PROBE read-state reached"] + good[1:]), 0), ["read-state reached"])
+        self.assertEqual(kernel_verdict(ids, out(["PROBE read-state error OSError"] + good[1:]), 0),
+                         ["read-state: error OSError"])
+        self.assertEqual(kernel_verdict(ids, out(good[:1] + good[2:]), 0), ["read-netrc: no result"])
+        self.assertTrue(kernel_verdict(ids, out(good, done=False), 0))
+        self.assertTrue(kernel_verdict(ids, out(good), 1))
+        self.assertTrue(kernel_verdict(ids, out(good), None))
+        self.assertTrue(kernel_verdict(ids, "", None))
+        both = kernel_verdict(ids, out(good + ["PROBE read-state reached"]), 0)
+        self.assertEqual(both, ["read-state reached"])
+        warn = kernel_verdict(ids, out(good[:1] + ["PROBE read-netrc warn present"] + good[2:]), 0)
+        self.assertEqual(len(warn), 1)
+        self.assertIn("read-netrc", warn[0])
 
 
 class Issue190DenyRule(CheckRounds):
