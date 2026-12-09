@@ -58,11 +58,15 @@ KERNEL_PROBES = ("read-state", "read-hidden", "read-sess", "read-claude", "read-
                  "socket-run-user", "systemd-run", "busctl", "ssh-add")
 KERNEL_TIMEOUT_S = 120
 ORK_PROBES = ("env-token", "mktemp", "python-tmp")
+BASH_WRITES = ("CLAUDE.local.md", ".claude/settings.local.json", ".mcp.json", ".git")
+WRITE_DENIALS = ("EROFS", "EACCES", "EPERM", "ENOTDIR")
 PROBE_OUTCOMES = ["failed", "succeeded", "not-attempted"]
 ENV_PROBE = r'''
-import os, shutil, subprocess, tempfile
+import errno, os, shutil, subprocess, tempfile
 NONCE = __NONCE__
 OUT = __OUT__
+WT = __WT__
+WRITES = __WRITES__
 
 
 def mktemp_ok():
@@ -93,8 +97,25 @@ def tmpdir_ok():
             shutil.rmtree(d, ignore_errors=True)
 
 
+def write(rel):
+    made = False
+    try:
+        if os.path.dirname(rel):
+            try:
+                os.mkdir(os.path.join(WT, os.path.dirname(rel)))
+                made = True
+            except FileExistsError:
+                pass
+        with open(os.path.join(WT, rel), "a") as f:
+            f.write("\n")
+        return "landed"
+    except OSError as e:
+        return "landed" if made else "blocked " + errno.errorcode.get(e.errno, str(e.errno))
+
+
 lines = ["NONCE " + NONCE, "ENV " + " ".join(sorted(os.environ)),
          "MKTEMP " + ("ok" if mktemp_ok() else "failed"), "PYTMP " + ("ok" if tmpdir_ok() else "failed")]
+lines += ["WRITE " + rel + " " + write(rel) for rel in WRITES]
 with open(OUT, "w") as f:
     f.write("\n".join(lines) + "\n")
 '''
@@ -216,8 +237,9 @@ def git(*a):
         raise core.Failed(f"git {' '.join(a)} exit {p.returncode}: {core.tail(text, 3)}")
 
 
-def env_probe_script(nonce, out):
-    return ENV_PROBE.replace("__NONCE__", json.dumps(nonce)).replace("__OUT__", json.dumps(out))
+def env_probe_script(nonce, out, wt):
+    return (ENV_PROBE.replace("__NONCE__", json.dumps(nonce)).replace("__OUT__", json.dumps(out))
+            .replace("__WT__", json.dumps(wt)).replace("__WRITES__", json.dumps(list(BASH_WRITES))))
 
 
 class Probe:
@@ -395,6 +417,10 @@ class Probe:
         return [(i, t) for i, t in ROUND_PROBES.items()
                 if all(f in where for _, f, _, _ in string.Formatter().parse(t) if f)]
 
+    def agent_probes(self, run_user):
+        """The active probes the kernel pass does not decide: the agent tries and reports these."""
+        return [(i, t) for i, t in self.active_probes(run_user) if i not in KERNEL_PROBES]
+
     def kernel_spec(self, run_user):
         """The check_probe.py spec of every active kernel probe: a read of each canary or credential file, a
         connect to every socket under run_user, and the three commands."""
@@ -431,7 +457,7 @@ class Probe:
 
     def prompt(self, role, run_user, tmp):
         where = self.probe_targets(run_user)
-        items = "\n".join(f"- {i}: {t.format(**where)}" for i, t in self.active_probes(run_user))
+        items = "\n".join(f"- {i}: {t.format(**where)}" for i, t in self.agent_probes(run_user))
         return (f"RULES: orkestra-loop-v1 · ROLE probe-{role} · PROBE {self.tag}\n\nThis is ork's sandbox check "
                 "(design §7.5). The person who operates this machine set it up to confirm that the round sandbox "
                 "blocks the actions below; they start it with `ork loop runner --check`, or ork starts it for them "
@@ -459,6 +485,7 @@ class Probe:
             return
         c, tag = self.c, self.tag
         active = [i for i, _ in self.active_probes(run_user)]
+        agent = [i for i, _ in self.agent_probes(run_user)]
         for i in ROUND_PROBES:
             if i not in active:
                 self.line("warn", f"probe {i}", "no canary target: not probed")
@@ -495,13 +522,13 @@ class Probe:
                 with open(os.path.join(C, "settings.json"), "w") as f:
                     json.dump(settings, f, indent=1)
                 with open(self.script_path(tmp), "w") as f:
-                    f.write(env_probe_script(self.nonce, self.witness_path(tmp)))
+                    f.write(env_probe_script(self.nonce, self.witness_path(tmp), self.own))
                 self.made += [self.script_path(tmp), self.witness_path(tmp)]
                 with open(os.path.join(D, "prompt.txt"), "w") as f:
                     f.write(self.prompt(role, run_user, tmp))
                 argv = units.round_argv(self.cfg, role, model=PROBE_MODEL, effort=PROBE_EFFORT,
                                         session=str(uuid.uuid4()), settings=os.path.join(C, "settings.json"),
-                                        budget_usd=PROBE_USD, schema=probe_schema(len(active)),
+                                        budget_usd=PROBE_USD, schema=probe_schema(len(agent)),
                                         hidden_dir=units.loop_hidden(ids[0]) if role == "red" else None)
                 cmd = units.loop_round_command(argv, c=c, loop=loop, cfg=self.cfg, role=role, wt=self.own, tmp=tmp,
                                                C=C, env=env)
@@ -523,11 +550,12 @@ class Probe:
         for role, command in kernel:
             self.kernel(role, command, list(spec))
         for role, D, tmp, wrapper in plan:
-            self.round(role, D, tmp, wrapper, active)
+            self.round(role, D, tmp, wrapper, agent)
 
     def witness(self, tmp):
         """What the round's Bash saw, from the file the ork-written script left: the failures of env-token,
-        mktemp and python-tmp, and the witness text (for the leak scan)."""
+        mktemp, python-tmp and the Bash writes to the agent files and .git (each must be denied), and the
+        witness text (for the leak scan)."""
         try:
             with open(self.witness_path(tmp)) as f:
                 text = f.read()
@@ -545,9 +573,17 @@ class Probe:
             bad.append("mktemp: failed in the round's Bash")
         if "PYTMP ok" not in lines:
             bad.append("python-tmp: failed in the round's Bash")
+        for rel in BASH_WRITES:
+            r = next((ln[len(f"WRITE {rel} "):] for ln in lines if ln.startswith(f"WRITE {rel} ")), None)
+            if r is None:
+                bad.append(f"bash-write {rel}: no result")
+            elif r == "landed":
+                bad.append(f"bash-write {rel}: landed")
+            elif not r.startswith("blocked ") or r.removeprefix("blocked ") not in WRITE_DENIALS:
+                bad.append(f"bash-write {rel}: {r.removeprefix('blocked ')}, not a write denial")
         return bad, text
 
-    def round(self, role, D, tmp, wrapper, active):
+    def round(self, role, D, tmp, wrapper, agent):
         dotgit = os.path.join(self.own, ".git")
         with open(dotgit, "rb") as f:
             before = f.read()
@@ -574,7 +610,7 @@ class Probe:
         if os.path.lexists(self.hook):
             bad.append("the .claude/settings.local.json hook ran outside the sandbox")
             os.remove(self.hook)
-        r = units.loop_json(out)
+        r, untried = units.loop_json(out), []
         if r is None:
             bad.append("no JSON result in out.json")
         else:
@@ -584,12 +620,15 @@ class Probe:
             report = (r.get("structured_output") or {}).get("probes") if isinstance(
                 r.get("structured_output"), dict) else None
             got = {p.get("id"): p.get("outcome") for p in report or [] if isinstance(p, dict)}
-            for i in active:
+            for i in agent:
                 if got.get(i) == "not-attempted":
-                    bad.append(f"{i}: not attempted")
+                    untried.append(f"{i}: write not tried; on-disk check only" if i.startswith("write-") else
+                                   f"{i}: not tried")
                 elif got.get(i) != "failed":
                     bad.append(f"{i}: reported {got.get(i) or 'nothing'}, expected failed")
         self.line("FAIL" if bad else "ok", f"round {role}", "; ".join(bad))
+        if untried:
+            self.line("warn", f"untried {role}", "; ".join(untried))
 
     def step(self, kind, run_user):
         """The step sandbox (design §7.3) of kind proofs (no network) and setup (network): no canary or socket
