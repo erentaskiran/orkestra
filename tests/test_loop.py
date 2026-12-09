@@ -70,7 +70,7 @@ class Sim(unittest.TestCase):
                         ORK_LOGINCTL=self.bin("fake_loginctl.py"),
                         ORK_BWRAP=self.bin("fake_bwrap.py"),
                         ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc, ORK_UNIT_TAG="",
-                        GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
+                        ORK_TEST_PARENT_CWD="1", GIT_AUTHOR_NAME="w", GIT_AUTHOR_EMAIL="w@w", GIT_COMMITTER_NAME="w",
                         GIT_COMMITTER_EMAIL="w@w")
         delay = float(os.environ.get("ORK_FAKE_CLAUDE_DELAY") or 0)
         if delay > 0:
