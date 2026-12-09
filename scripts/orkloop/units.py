@@ -460,8 +460,9 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             *([f"Read(/{os.path.expanduser(mem)}/**)"] if mem not in ("", "unset") else []),
             *(f"Read(/{w}/**)" for w in others),
             f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
-            f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)",
-            "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
+            f"Edit(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/CLAUDE.local.md)", f"Edit(/{wt}/.mcp.json)",
+            f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)",
+            "WebFetch", "WebSearch"]
     allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
     if role == "red":
         allow_read.append(own_hidden)

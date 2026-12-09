@@ -639,6 +639,58 @@ class LiveCompat(CheckRounds):
         self.assertEqual(self.loop_row(lid)[1], "running")
 
 
+class Issue223AgentFileRules(test_loop.Rounds):
+    """Issue #223: the CLI matches Edit rules for its Write and Edit tools alike and never matches a Write(path)
+    rule, so every role's deny list carries Edit rules for CLAUDE.local.md and .mcp.json beside .git and .claude."""
+
+    settings_of = LiveCompat.settings_of
+
+    @staticmethod
+    def edit_matches(rule_list, path):
+        for r in rule_list:
+            m = re.fullmatch(r"Edit\((.*)\)", r)
+            if m and m.group(1).startswith("//") and fnmatch.fnmatchcase(path, m.group(1)[1:]):
+                return True
+        return False
+
+    def round_settings(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        settings = self.settings_of(lid)
+        self.ork("loop", "cancel", f"L{lid}")
+        return settings
+
+    def agent_rules(self):
+        return (f"Edit(/{self.repo}/CLAUDE.local.md)", f"Edit(/{self.repo}/.mcp.json)")
+
+    def test_red_and_green_deny_agent_files_by_edit_rule(self):
+        repo = self.repo
+        agent = [f"{repo}/CLAUDE.local.md", f"{repo}/.mcp.json", f"{repo}/.git", f"{repo}/.claude/settings.local.json"]
+        src = f"{repo}/src/x.py"
+        for n, role in enumerate(("red", "green"), start=1):
+            with self.subTest(role=role):
+                settings = self.round_settings(n, role)
+                deny, allow = settings["permissions"]["deny"], settings["permissions"]["allow"]
+                for rule in (*self.agent_rules(), f"Edit(/{repo}/.git)", f"Edit(/{repo}/.claude/**)"):
+                    self.assertIn(rule, deny)
+                self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"],
+                                 [f"{repo}/.git", f"{repo}/.claude", f"{repo}/CLAUDE.local.md", f"{repo}/.mcp.json"])
+                for path in agent:
+                    self.assertTrue(self.edit_matches(deny, path), path)
+                self.assertTrue(self.edit_matches(allow, src))
+                self.assertFalse(self.edit_matches(deny, src))
+
+    def test_read_only_role_denies_agent_files_by_edit_rule(self):
+        deny = self.round_settings(1, "contract")["permissions"]["deny"]
+        for rule in self.agent_rules():
+            self.assertIn(rule, deny)
+        for name in ("CLAUDE.local.md", ".mcp.json"):
+            self.assertTrue(self.edit_matches(deny, f"{self.repo}/{name}"), name)
+
+
 class Issue111DeterministicProbes(CheckRounds):
     """#111: ork decides env-token, mktemp and python-tmp from the witness its own script leaves in the round's
     CACHE; a missing witness fails the round."""
