@@ -3,9 +3,18 @@
 
 Reads the prompt from stdin, takes the role from its "ROLE: <role>" line or from ork's header
 "RULES: orkestra-loop-v1 · ROLE <role> · ...", logs
-{argv, env, cwd, ts, session, role, prompt, violations, call} to $HOME/.fake/log/claude.jsonl,
-then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool, "scrub": bool}.
-A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n, "bypass": true}.
+{argv, env, cwd, ts, session, role, prompt, skill, violations, call} to $HOME/.fake/log/claude.jsonl,
+then plays step <call> of $HOME/.fake/claude.json {"scenario": {role: [step, ...]}, "strict": bool, "scrub": bool,
+"inject": sh}.
+A step: {"write": {path: text}, "sh": cmd, "sleep": s, "hang": true, "out": obj | text, "rc": n, "bypass": true,
+"inject": sh}.
+A prompt that is only "/<name>" with $CLAUDE_CONFIG_DIR/skills/<name>/SKILL.md present is expanded first, as the CLI
+does for a user-invoked skill: the frontmatter is dropped, the role is read from the rest, and each line `!`cmd``
+runs in order in the fake's cwd and env and is replaced by its stdout+stderr. With an "inject" sh wrapper (the
+step's wins over the top-level one) the command runs as `/bin/sh -c <inject> sh <words of cmd>`, else as
+`/bin/sh -c cmd`. A command that exits non-zero plays no step: the result is
+`Shell command failed for pattern "!`cmd`": [stderr]\\n<output>` with num_turns 0 and no structured_output, exit 0.
+The logged prompt is the expanded text and skill the raw SKILL.md text (None when no skill was expanded).
 A --json-schema holding an `enum` with no values is rejected like claude 2.1.335 does (stderr error, exit 1, no
 stdout) after the call is logged.
 With "scrub": true in $HOME/.fake/claude.json (opt-in through the fake's own config; the ambient
@@ -20,7 +29,7 @@ reading the call log too early; unset or 0 means no delay.
 $HOME/.fake/claude-predelay.json (a number of seconds) sleeps that long in real time BEFORE the fake clock is
 read for the start time, to reproduce a test moving the clock before this process started; absent or 0 means
 no delay."""
-import fnmatch, json, os, re, subprocess, sys, time
+import fnmatch, json, os, re, shlex, subprocess, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fakelib
@@ -96,13 +105,48 @@ def write_allowed(settings, path):
     return path_matches(rules(settings, "allow"), path) and not path_matches(rules(settings, "deny"), path)
 
 
+def skill_of(prompt):
+    m = re.fullmatch(r"/([\w.-]+)", prompt.strip())
+    if not m:
+        return None, prompt
+    try:
+        with open(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), "skills", m.group(1), "SKILL.md")) as f:
+            skill = f.read()
+    except OSError:
+        return None, prompt
+    body = skill
+    if body.startswith("---\n"):
+        end = body.find("\n---\n", 3)
+        if end >= 0:
+            body = body[end + 5:]
+    return skill, body
+
+
+def expand(body, inject):
+    lines = []
+    for ln in body.split("\n"):
+        m = re.fullmatch(r"!`(.*)`", ln)
+        if not m:
+            lines.append(ln)
+            continue
+        cmd = m.group(1)
+        argv = ["/bin/sh", "-c", inject, "sh", *shlex.split(cmd)] if inject else ["/bin/sh", "-c", cmd]
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True)
+        if p.returncode != 0:
+            return "\n".join(lines), f'Shell command failed for pattern "!`{cmd}`": [stderr]\n{p.stdout}'
+        lines.append(p.stdout.rstrip("\n"))
+    return "\n".join(lines), None
+
+
 def main(a):
     predelay = float(fakelib.load("claude-predelay.json", 0) or 0)
     if predelay > 0:
         time.sleep(predelay)
     start = fakelib.now()
     prompt = sys.stdin.read() if sys.stdin else ""
-    m = re.search(r"(?m)^ROLE:\s*([\w-]+)", prompt) or re.search(r"· ROLE ([\w-]+) ·", prompt)
+    skill, body = skill_of(prompt)
+    m = re.search(r"(?m)^ROLE:\s*([\w-]+)", body) or re.search(r"· ROLE ([\w-]+) ·", body)
     role = m.group(1) if m else None
     session = opt(a, "--session-id")
     cfg = fakelib.load("claude.json")
@@ -110,9 +154,14 @@ def main(a):
     delay = float(fakelib.load("claude-delay.json", 0) or 0)
     if delay > 0:
         time.sleep(delay)
+    failed = None
     with fakelib.lock("claude-calls"):
         call = sum(1 for c in fakelib.read_log("claude") if c.get("role") == role)
-        fakelib.log("claude", ts=start, session=session, role=role, prompt=prompt,
+        steps = cfg.get("scenario", {}).get(role, [])
+        step = steps[call] if call < len(steps) else {}
+        if skill is not None:
+            prompt, failed = expand(body, step.get("inject", cfg.get("inject")))
+        fakelib.log("claude", ts=start, session=session, role=role, prompt=prompt, skill=skill,
                     violations=violations(a) if strict else [], call=call)
     try:
         schema = json.loads(opt(a, "--json-schema"))
@@ -122,6 +171,12 @@ def main(a):
         sys.stderr.write("Error: --json-schema is not a valid JSON Schema: data/properties/notes/items/properties/"
                          "section/enum must NOT have fewer than 1 items\n")
         return 1
+    if failed is not None:
+        sys.stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0,
+                                     "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0},
+                                     "session_id": session, "result": failed}))
+        sys.stdout.flush()
+        return 0
     scrub = cfg.get("scrub") is True
     settings = {}
     if scrub:
@@ -132,8 +187,6 @@ def main(a):
         except (TypeError, OSError, ValueError):
             settings = {}
     denials = []
-    steps = cfg.get("scenario", {}).get(role, [])
-    step = steps[call] if call < len(steps) else {}
     check = scrub and not step.get("bypass")
     for p, text in step.get("write", {}).items():
         p = os.path.join(os.getcwd(), p)

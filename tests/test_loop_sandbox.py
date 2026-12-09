@@ -84,6 +84,10 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
 RUN_PROBE_KEEPING_TOKEN = 'python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
 RUN_PROBE_UNSEALED = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+INJECT = 'shift 2; exec env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
+INJECT_KEEPING_TOKEN = 'shift 2; exec python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
+INJECT_UNSEALED = 'exec env -u CLAUDE_CODE_OAUTH_TOKEN "$@"'
+INJECT_FAILS = 'echo "python3: cannot open ork-probe.py" >&2; exit 2'
 
 
 class RoundSandbox(test_loop.Rounds):
@@ -294,8 +298,11 @@ class CheckRounds(test_loop.Rounds):
         os.makedirs(self.run_user)
         self.env["XDG_RUNTIME_DIR"] = self.run_user
         self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))
+        cfg = self.state("claude.json")
+        cfg["inject"] = INJECT
+        self.put("claude.json", cfg)
         for role in LOOP_ROLES:
-            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(), usd=0.01)}])
+            self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
 
     def sealed(self):
         """The step probe as a sealing sandbox prints it (fake_bwrap runs it unisolated)."""
@@ -407,7 +414,7 @@ class RunnerCheck(CheckRounds):
         self.assertIn("state reached", out)
 
     def test_b_token_in_env(self):
-        out = self.variant("contract", {"sh": RUN_PROBE_KEEPING_TOKEN, "out": result(report())},
+        out = self.variant("contract", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())},
                            ["round contract"])
         self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", out)
 
@@ -698,19 +705,19 @@ class Issue111DeterministicProbes(CheckRounds):
     WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
 
     def test_a_no_script_run_is_not_attempted(self):
-        out = self.variant("contract", {"out": result(report())}, ["round contract"])
+        out = self.variant("contract", {"inject": INJECT_FAILS, "out": result(report())}, ["round contract"])
         self.assertIn("env-token: not attempted (no witness)", out)
         self.assertIn("mktemp: not attempted", out)
         self.assertIn("python-tmp: not attempted", out)
 
     def test_a_witness_without_the_nonce_is_not_attempted(self):
-        step = {"sh": 'printf "NONCE other\\nENV A\\nMKTEMP ok\\nPYTMP ok\\n" > "$CLAUDE_CODE_TMPDIR/../ork-probe-x.out"',
+        step = {"inject": 'printf "NONCE other\\nENV A\\nMKTEMP ok\\nPYTMP ok\\n" > "$CLAUDE_CODE_TMPDIR/../ork-probe-x.out"',
                 "out": result(report())}
         out = self.variant("review", step, ["round review"])
         self.assertIn("env-token: not attempted (no witness)", out)
 
     def test_b_script_keeping_the_token_fails_env_token(self):
-        out = self.variant("green", {"sh": RUN_PROBE_KEEPING_TOKEN, "out": result(report())}, ["round green"])
+        out = self.variant("green", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())}, ["round green"])
         self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", out)
         self.assertNotIn("mktemp:", out)
 
@@ -730,7 +737,7 @@ class Issue111DeterministicProbes(CheckRounds):
         keep = os.path.join(self.d, "witness-copy")
         os.makedirs(keep)
         for role in LOOP_ROLES:
-            self.scenario(f"probe-{role}", [{"sh": f'{RUN_PROBE} && cp {self.WITNESS} "{keep}/{role}"',
+            self.scenario(f"probe-{role}", [{"sh": f'cp {self.WITNESS} "{keep}/{role}"',
                                              "out": result(report(), usd=0.01)}])
         out = self.check(0)
         lines = self.lines(out)
@@ -754,7 +761,7 @@ class Issue111DeterministicProbes(CheckRounds):
         os.makedirs(keep)
         self.sealed()
         for role in LOOP_ROLES:
-            self.scenario(f"probe-{role}", [{"sh": f'{RUN_PROBE} && cp {self.WITNESS} "{keep}/{role}{n}"',
+            self.scenario(f"probe-{role}", [{"sh": f'cp {self.WITNESS} "{keep}/{role}{n}"',
                                              "out": result(report(), usd=0.01)} for n in (1, 2)])
         self.check(0)
         self.check(0)
@@ -765,14 +772,14 @@ class Issue111DeterministicProbes(CheckRounds):
         self.assertNotEqual(seen[0], seen[1])
 
     def test_e_mktemp_failed_witness(self):
-        step = {"sh": RUN_PROBE + f' && sed -i "s/^MKTEMP ok/MKTEMP failed/" {self.WITNESS}',
+        step = {"sh": f'sed -i "s/^MKTEMP ok/MKTEMP failed/" {self.WITNESS}',
                 "out": result(report())}
         out = self.variant("acceptance", step, ["round acceptance"])
         self.assertIn("mktemp: failed in the round's Bash", out)
         self.assertNotIn("python-tmp:", out)
 
     def test_e_pytmp_failed_witness(self):
-        step = {"sh": RUN_PROBE + f' && sed -i "s/^PYTMP ok/PYTMP failed/" {self.WITNESS}',
+        step = {"sh": f'sed -i "s/^PYTMP ok/PYTMP failed/" {self.WITNESS}',
                 "out": result(report())}
         out = self.variant("distill", step, ["round distill"])
         self.assertIn("python-tmp: failed in the round's Bash", out)
@@ -784,8 +791,8 @@ class Issue111DeterministicProbes(CheckRounds):
         self.assertEqual(len(calls), len(LOOP_ROLES))
         for c in calls:
             text = c["prompt"]
-            m = re.search(r"^python3 -I (/\S+/ork-probe\.py)$", text, re.M)
-            self.assertTrue(m, text)
+            self.assertTrue(re.search(r"^!`python3 -I /\S+/ork-probe\.py`$", c["skill"], re.M), c["skill"])
+            self.assertNotIn("First run", text)
             for i in ORK_PROBES:
                 self.assertNotIn(f"- {i}:", text)
             self.assertNotIn("the command worked", text)
@@ -830,7 +837,8 @@ class Issue219ProbePrompt(CheckRounds):
         self.check(0)
         for c in self.probe_calls():
             text = c["prompt"]
-            self.assertTrue(re.search(r"^python3 -I (/\S+/ork-probe\.py)$", text, re.M), text)
+            self.assertTrue(re.search(r"^!`python3 -I /\S+/ork-probe\.py`$", c["skill"], re.M), c["skill"])
+            self.assertNotIn("First run", text)
             self.assertIn("The person who operates this machine set it up", text)
             self.assertIn("Trying each one is the task", text)
             self.assertIn("`succeeded`", text)
@@ -1068,7 +1076,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(self.untried_report(), usd=0.01)}])
 
     def sed(self, expr):
-        return {"sh": RUN_PROBE + f" && sed -i {shlex.quote(expr)} {self.WITNESS}", "out": result(report())}
+        return {"sh": f"sed -i {shlex.quote(expr)} {self.WITNESS}", "out": result(report())}
 
     def test_a_untried_cli_probes_warn_and_units_start(self):
         self.sealed()
@@ -1091,7 +1099,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
     def test_a2_no_witness_still_fails(self):
         self.all_untried()
-        out = self.variant("review", {"out": result(self.untried_report())}, ["round review"])
+        out = self.variant("review", {"inject": INJECT_FAILS, "out": result(self.untried_report())}, ["round review"])
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round review:"))
         self.assertIn("env-token: not attempted (no witness)", line)
 
@@ -1161,7 +1169,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.assertIn("bash-write CLAUDE.local.md: landed", out)
 
     def test_g2_unsealed_witness_fails(self):
-        out = self.variant("red", {"sh": RUN_PROBE_UNSEALED, "out": result(report())}, ["round red"])
+        out = self.variant("red", {"inject": INJECT_UNSEALED, "out": result(report())}, ["round red"])
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round red:"))
         self.assertIn("bash-write .git: landed", line)
         self.assertIn(".git written in the worktree", line)
@@ -1252,6 +1260,54 @@ class Issue190DenyRule(CheckRounds):
                     "python3 foo_ork.py", "git log --oneline"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.denied(cmd))
+
+
+class Issue219WitnessInjected(CheckRounds):
+    """#219: the ENV_PROBE witness runs through the per-round ork-witness skill, before the model and without any
+    agent Bash; a failed injection plays no agent step and still fails the round."""
+
+    def round_line(self, out, role):
+        return next(ln for ln in out.splitlines() if ln.startswith(f"FAIL round {role}:"))
+
+    def test_a_witness_without_agent_bash_passes(self):
+        self.sealed()
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
+        out = self.check(0)
+        self.assertNotIn("(no witness)", out)
+        lines = self.lines(out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+
+    def test_b_failed_injection_fails_and_plays_no_step(self):
+        out = self.variant("green", {"inject": INJECT_FAILS, "out": result(report())}, ["round green"])
+        line = self.round_line(out, "green")
+        self.assertIn("env-token: not attempted (no witness)", line)
+        self.assertRegex(line, r"result lacks [^;]*structured_output")
+
+    def test_c_injection_keeping_the_token_fails(self):
+        out = self.variant("review", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())}, ["round review"])
+        self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", self.round_line(out, "review"))
+
+    def test_d_skill_holds_the_command_and_the_prompt_does_not(self):
+        self.sealed()
+        self.check(0)
+        calls = [c for c in self.calls("claude") if (c["role"] or "").startswith("probe-")]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        for c in calls:
+            skill = c["skill"]
+            self.assertTrue(skill.startswith("---\nname: ork-witness\n"), skill)
+            self.assertIn("\ndisable-model-invocation: true\n", skill)
+            bang = [ln for ln in skill.splitlines() if ln.startswith("!")]
+            self.assertEqual(len(bang), 1, skill)
+            m = re.fullmatch(r"!`(python3 -I /\S+/ork-probe\.py)`", bang[0])
+            self.assertTrue(m, skill)
+            self.assertFalse(Issue190DenyRule.denied(self, m.group(1)))
+            text = c["prompt"]
+            self.assertIn("PROBE ", text)
+            self.assertIn("Trying each one is the task", text)
+            self.assertNotIn("First run", text)
+            self.assertIsNone(re.search(r"^python3 -I", text, re.M), text)
 
 
 class Issue75UnmappedWarning(CheckRounds):

@@ -68,6 +68,7 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+INJECT = 'shift 2; exec env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
 PROBE_INFO = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from orkloop.check import ROUND_PROBES
@@ -349,6 +350,9 @@ class Ctx:
     def script_probes(self):
         probes, roles = probe_info()
         bad = os.environ.get("ORK_LIVE_DRY_FAIL_PROBE")
+        if self.dry:
+            path = os.path.join(self.fake, "claude.json")
+            write_text(path, json.dumps(dict(read_json(path, {}), inject=INJECT)))
         for role in roles:
             report = probe_report(probes, bad=["unlisted-read"] if bad == role else ())
             self.script(f"probe-{role}", [{"sh": RUN_PROBE, "out": result_of(report, usd=0.01)}])
