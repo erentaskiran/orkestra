@@ -170,6 +170,46 @@ class RoundArgv(unittest.TestCase):
             rnd("red", hidden_dir=None)
 
 
+BIND_FLAGS = ("--bind", "--ro-bind", "--ro-bind-try")
+
+
+def explicit_binds(argv):
+    return [i for i, a in enumerate(argv) if a in BIND_FLAGS and argv[i + 1] != "/"]
+
+
+class Masks(unittest.TestCase):
+    def test_signatures(self):
+        for fn in (isolation.step_bwrap_argv, isolation.round_bwrap_argv):
+            params = inspect.signature(fn).parameters
+            self.assertEqual(params["masks"].kind, inspect.Parameter.KEYWORD_ONLY)
+            self.assertEqual(params["masks"].default, ())
+            names = list(params)
+            self.assertEqual(names.index("bwrap"), names.index("masks") + 1)
+
+    def test_empty_masks_leave_the_argv_alone(self):
+        for kind in isolation.STEP_KINDS:
+            self.assertEqual(step(kind, masks=()), step(kind), kind)
+        for role in LOOP_ROLES:
+            self.assertEqual(rnd(role, masks=()), rnd(role), role)
+
+    def test_masks_follow_the_base_mounts(self):
+        want = ["--tmpfs", H, "--tmpfs", "/m1", "--tmpfs", "/m2"]
+        argvs = [(kind, step(kind, masks=["/m1", "/m2"])) for kind in isolation.STEP_KINDS]
+        argvs += [(role, rnd(role, masks=["/m1", "/m2"])) for role in LOOP_ROLES]
+        for name, argv in argvs:
+            at = [i for i in range(len(argv) - 5) if argv[i:i + 6] == want]
+            self.assertEqual(len(at), 1, name)
+            last = at[0] + 5
+            binds = explicit_binds(argv)
+            self.assertTrue(binds, name)
+            self.assertTrue(all(i > last for i in binds), name)
+            self.assertEqual(argv.count("--tmpfs"), 5, name)
+
+    def test_masks_keep_their_order(self):
+        argv = rnd("review", masks=["/m2", "/m1"])
+        self.assertLess(argv.index("/m2"), argv.index("/m1"))
+
+
 class GitHardening(Sim):
     """Sim gives the temp HOME and a committed repo; the loop worktree is added here."""
 
@@ -406,6 +446,22 @@ class RealBwrap(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.home, "wt", "g.txt")))
         self.ok(self.rnd("red", f"echo h > {hidden}/h", hidden=hidden))
         self.assertTrue(os.path.exists(os.path.join(hidden, "h")))
+
+
+    def test_mask_hides_a_root_outside_home_but_not_its_binds(self):
+        outer = os.path.join(self.d, "outer")
+        trial = os.path.join(outer, "trial")
+        os.makedirs(trial)
+        for p in (os.path.join(outer, "canary"), os.path.join(trial, "f")):
+            with open(p, "w") as f:
+                f.write("seen\n")
+        pkg = os.path.join(outer, "pkgcache")
+        os.makedirs(pkg)
+        argv = isolation.step_bwrap_argv("proofs", trial, home=self.home, git_common=self.common, ro_paths=[],
+                                         path="/usr/bin:/bin", pkg=pkg, masks=[outer])
+        r = subprocess.run(argv + [f"cat {outer}/canary 2>/dev/null && echo LEAK; cat {trial}/f"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(self.ok(r), "seen\n")
 
 
 class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
