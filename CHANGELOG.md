@@ -7,6 +7,23 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-05
+
+### Changed
+
+- Changed the license from MIT to the PolyForm Noncommercial License 1.0.0: commercial use is no longer permitted. Releases up to and including v0.4.1 remain available under MIT.
+
+## [0.4.1] - 2026-12-05
+
+### Changed
+
+- Rewrote `README.md` around `ork loop` as the primary workflow, highlighting its phase machine, `bwrap`/FD-3 sandboxing, hidden-test TDD, concrete CLI output examples, and accurate v0.4 setup/landing instructions, with the interactive `/orkestra` skill documented as an optional section.
+- Updated `/orkestra-setup` (`orkestra-setup/SKILL.md`) to detect Gitea config and Linux `ork loop` readiness, configure optional `watchdog.wake`, and walk through optional `ork loop` token, budget, `--check`, and systemd unit setup.
+
+### Removed
+
+- Removed `specs/ork-loop/` design and task spec files from the repository.
+
 ## [0.4.0] - 2026-12-05
 
 First live release of `ork loop`, a headless, systemd-supervised autonomous task runner
@@ -191,7 +208,9 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/erentaskiran/orkestra/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/erentaskiran/orkestra/compare/v0.1.0...v0.2.0
