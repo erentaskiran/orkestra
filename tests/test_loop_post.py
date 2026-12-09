@@ -273,6 +273,99 @@ class NotifyRetry(Post):
         self.assertEqual(json.loads(rows[1][3])["outbox_failed"], 1)
 
 
+class Issue81PostGate(Post):
+    """Issue #81: while the last `ork loop runner --check` failed or none is recorded, a post step handles only
+    due notify rows, runs no sync row, and one deduplicated runner-gate-closed event and notify row says renders
+    and syncs are paused. Accepted limitation: the dedup is keyed by the mark, so the constant marks
+    (`no check recorded`, `check error`) notify once per database lifetime, and the `check <ts>` mark has the
+    check's ts resolution (one minute)."""
+
+    PAUSED = "renders and syncs paused until ork loop runner --check passes"
+
+    def setUp(self):
+        super().setUp()
+        self.ork("config-set", "memory.sync_cmd", self.sync_cmd)
+        self.ork("config-set", "notify.cmd", self.notify_cmd)
+        self.paused()
+        self.seed_check()
+
+    def check_path(self):
+        return os.path.join(self.env["ORK_STATE"], "runner-check.json")
+
+    def write_check(self, ok, ts="2026-01-01T00:00:00Z"):
+        with open(self.check_path(), "w") as f:
+            json.dump({"ok": ok, "failed": [] if ok else ["probe"], "ts": ts, "cli": self.cli_identity(),
+                       "enableWeakerNestedSandbox": False}, f)
+
+    def due(self, kind, reason=None):
+        self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                 " VALUES(?, NULL, ?, 'pending', 0, ?, 'x')", kind, json.dumps({"reason": reason} if reason else {}),
+                 self.ts(1_000_000))
+
+    def rows(self, kind):
+        return self.sql("SELECT state, attempts FROM outbox WHERE kind=? ORDER BY id", kind)
+
+    def gate_notices(self):
+        return [json.loads(r[0])["reason"] for r in self.sql("SELECT payload FROM outbox WHERE kind='notify'")
+                if json.loads(r[0]).get("reason", "").startswith("runner-gate-closed: ")]
+
+    def posts_started(self):
+        return self.sql("SELECT seq FROM loop_units WHERE loop IS NULL")
+
+    def test_render_waits_and_one_notice_is_sent(self):
+        self.write_check(False)
+        self.ork("loop", "say", "L1", "a")
+        self.tick()
+        self.assertEqual(self.posts_started(), [])
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.assertFalse(os.path.exists(self.dossier()))
+        self.posts()
+        self.assertEqual(len(self.posts_started()), 1)
+        [line] = self.lines("notify.log")
+        self.assertTrue(line.startswith("runner-gate-closed: "), line)
+        self.assertIn(self.PAUSED, line)
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        for _ in range(3):
+            self.posts()
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.assertEqual(len(self.gate_notices()), 1)
+        self.assertEqual(self.lines("notify.log"), [line])
+        self.assertEqual(self.events("runner-gate-closed"), ["check 2026-01-01T00:00:00Z"])
+        self.assertEqual(self.sql("SELECT ref FROM events WHERE kind='runner-gate-closed'"), [("runner",)])
+
+    def test_notify_goes_out_and_sync_waits(self):
+        self.write_check(False)
+        self.due("sync")
+        self.due("notify", "L1 parked")
+        self.posts()
+        self.assertEqual(self.lines("notify.log")[0], "L1 parked")
+        self.assertEqual(self.rows("sync"), [("pending", 0)])
+        self.assertFalse(os.path.exists(os.path.join(self.d, "sync.log")))
+
+    def test_passing_check_runs_render_and_sync(self):
+        self.write_check(False)
+        self.ork("loop", "say", "L1", "a")
+        self.due("sync")
+        self.tick()
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.write_check(True)
+        self.posts()
+        self.assertEqual(self.lines("sync.log"), ["start", "end"])
+        self.assertEqual(self.rows("render"), [("done", 1)])
+        self.assertTrue(os.path.exists(self.dossier()))
+
+    def test_no_check_notices_once_and_a_new_failing_check_again(self):
+        os.remove(self.check_path())
+        self.ork("loop", "runner", "--once")
+        self.ork("loop", "runner", "--once")
+        self.assertEqual(self.events("runner-gate-closed"), ["no check recorded"])
+        self.write_check(False, "2026-02-02T00:00:00Z")
+        self.posts()
+        self.posts()
+        self.assertEqual(self.events("runner-gate-closed"), ["no check recorded", "check 2026-02-02T00:00:00Z"])
+        self.assertEqual(len(self.gate_notices()), 2)
+
+
 class Results(Post):
     def test_green_notes_to_the_dossier(self):
         self.start()

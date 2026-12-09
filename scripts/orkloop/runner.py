@@ -397,6 +397,34 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     loop_start_next(c, lid, prof)
 
 
+GATE_PAUSED = "renders and syncs paused until ork loop runner --check passes"
+
+
+def gate_closed():
+    """Evaluate the runner gate once: None when it is open, else (the stderr line, a mark naming the closed state)."""
+    try:
+        if check.gate():
+            return None
+        recorded = check.load()
+        if recorded is None:
+            return ("runner: no `ork loop runner --check` recorded; run it first; no unit starts this tick",
+                    "no check recorded")
+        failed = recorded.get("failed") or []
+        return ("runner: the last `ork loop runner --check` did not pass"
+                + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
+                f"check {recorded.get('ts')}")
+    except Exception as e:
+        return f"check: {type(e).__name__}: {e}; no unit starts this tick", "check error"
+
+
+def gate_notice(c, mark):
+    """One runner-gate-closed event and notify row per mark (a post step sends the row on a later tick)."""
+    if c.execute("SELECT 1 FROM events WHERE kind='runner-gate-closed' AND detail=?", (mark,)).fetchone():
+        return
+    core.event(c, None, "runner", "runner-gate-closed", mark)
+    post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
+
+
 def loop_tick():
     """One runner tick of design §15: reconcile and collect every open unit (rounds and steps, and the post
     step) and record their spend; keep the slice limits set; the waits (wait-long notifications, provider
@@ -423,21 +451,12 @@ def loop_tick():
                                 " 'waiting:merge') ORDER BY id").fetchall():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
-        post_guard(c, post.post_start, prof)
-        try:
-            if not check.gate():
-                recorded = check.load()
-                if recorded is None:
-                    print("runner: no `ork loop runner --check` recorded; run it first; no unit starts this tick",
-                          file=sys.stderr)
-                    return
-                failed = recorded.get("failed") or []
-                print("runner: the last `ork loop runner --check` did not pass"
-                      + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
-                      file=sys.stderr)
-                return
-        except Exception as e:
-            print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
+        closed = gate_closed()
+        post_guard(c, lambda c, prof: post.post_start(c, prof, closed=closed is not None), prof)
+        if closed is not None:
+            line, mark = closed
+            tick_guard(c, "gate-notice", gate_notice, mark)
+            print(line, file=sys.stderr)
             return
         for lid in tick_guard(c, "park", park_candidates, default=[]):
             loop_guard(c, lid, loop_park_check)
