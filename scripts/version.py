@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Version bumps and release notes for orkestra, from VERSION and CHANGELOG.md.
 
-Every pull request bumps the version once, relative to the version on its base
-branch. The CI workflow `version.yml` runs `apply` on the PR branch and `check`
-on every PR; `release.yml` runs `notes` when a new version reaches main.
+A release pull request bumps VERSION relative to the version on its base branch
+and writes its CHANGELOG.md section; every other pull request leaves VERSION and
+CHANGELOG.md alone. `pr` is the check for both. The CI workflow `version.yml` is
+to run `pr` once the workflow is switched by a separate hand change; until then
+it runs `apply` on the PR branch and `check` on every PR. `release.yml` runs
+`notes` when a new version reaches main.
 
   python3 scripts/version.py level --base 0.1.0 [--label minor]
       the bump level: a major/minor/patch label wins; otherwise minor when the
@@ -13,6 +16,10 @@ on every PR; `release.yml` runs `notes` when a new version reaches main.
       section (or rename the section this PR already added); idempotent
   python3 scripts/version.py check --base 0.1.0
       exit 1 unless VERSION is above base and CHANGELOG.md has a non-empty section for it
+  python3 scripts/version.py pr --base 0.1.0
+      the check for any pull request, writes nothing: VERSION equal to base passes
+      (no bump, no CHANGELOG.md change); above base passes only with a non-empty
+      CHANGELOG.md section for it; below base exits 1
   python3 scripts/version.py notes 0.2.0
       print that version's CHANGELOG.md section (the release notes)
 
@@ -128,6 +135,17 @@ def check(base, path="CHANGELOG.md", vpath="VERSION"):
     print(f"version {base} -> {v} ok")
 
 
+def pr(base, path="CHANGELOG.md", vpath="VERSION"):
+    with open(vpath) as f:
+        v = f.read().strip()
+    if parse(v) == parse(base):
+        print(f"version {v} unchanged from the base branch ok")
+        return
+    if parse(v) < parse(base):
+        raise SystemExit(f"VERSION {v} is below the base branch's {base}")
+    check(base, path, vpath)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     s = p.add_subparsers(dest="cmd", required=True)
@@ -140,6 +158,8 @@ def main(argv=None):
             x.add_argument("--date", default=datetime.date.today().isoformat())
         if name != "check":
             x.add_argument("--base-changelog", help="the base branch's CHANGELOG.md, to tell this PR's sections apart")
+    x = s.add_parser("pr")
+    x.add_argument("--base", required=True)
     x = s.add_parser("notes")
     x.add_argument("version")
     a = p.parse_args(argv)
@@ -154,6 +174,8 @@ def main(argv=None):
         print(apply(a.base, a.label, a.date, base_text))
     elif a.cmd == "check":
         check(a.base)
+    elif a.cmd == "pr":
+        pr(a.base)
     else:
         with open("CHANGELOG.md") as f:
             notes = body(f.read(), a.version)
