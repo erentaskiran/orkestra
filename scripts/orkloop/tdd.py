@@ -13,6 +13,7 @@ import re
 import secrets
 import shlex
 import shutil
+import sys
 
 from . import core, flow, steps, units
 from .core import Failed, Refused
@@ -44,10 +45,9 @@ T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "built
 T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 
 
-def _setup_cmd(job):
-    """The job's SETUP, or None ("none", "-", "n/a" and blanks mean none), as ork.py's setup_cmd reads it."""
-    s = (job["setup"] or "").strip()
-    return None if s.lower() in ("", "none", "-", "n/a") else s
+def _job_setup(job):
+    """The job's SETUP, or None ("none", "-", "n/a" and blanks mean none): ork.py's setup_cmd, bound into landing."""
+    return sys.modules[__package__ + ".landing"].ORK["setup_cmd"](job)
 
 
 def _read(path, limit=None):
@@ -270,7 +270,7 @@ def _run_setup(ctx, path, cmd):
 
 def setup_trial(c, ctx, trial):
     """SETUP in a trial when the job has one: None, or the problem."""
-    cmd = _setup_cmd(core.get_job(c, ctx["loop"]["job"]))
+    cmd = _job_setup(core.get_job(c, ctx["loop"]["job"]))
     if not cmd:
         return None
     rc = _run_setup(ctx, trial, cmd)
@@ -280,7 +280,7 @@ def setup_trial(c, ctx, trial):
 def setup_due(c, loop):
     """True when phase red needs SETUP before its red round (§3): the job has SETUP, the last round is not a red
     round (red's own steps re-run it) and no setup step passed since that round."""
-    if loop["phase"] != "red" or not loop["attempt"] or not _setup_cmd(core.get_job(c, loop["job"])):
+    if loop["phase"] != "red" or not loop["attempt"] or not _job_setup(core.get_job(c, loop["job"])):
         return False
     rnd = c.execute("SELECT seq, role FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()
@@ -295,7 +295,7 @@ def step_setup(c, ctx):
     """Design §3: SETUP in the loop worktree (UV_LINK_MODE=copy, network, PKG), before red and after red's
     cleanup when red changed a contract deps file. A failing SETUP fails the step (Failed, exit 1)."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
-    cmd = _setup_cmd(core.get_job(c, loop["job"]))
+    cmd = _job_setup(core.get_job(c, loop["job"]))
     if not cmd:
         return {"event": "pass", "detail": "the job has no SETUP"}
     if steps.held_round(c, u)["role"] == "red":

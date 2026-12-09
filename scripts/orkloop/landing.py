@@ -27,7 +27,8 @@ import subprocess
 from . import core, flow, post, queue, steps, units
 from .isolation import git_safe_args, worktree_pointer_ok
 
-BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
+BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge",
+         "pr_waiting", "trial_gate")
 ORK = {}
 REFUSALS = 5
 NETWORK = (
@@ -221,13 +222,6 @@ def _settle(c, job, at):
     return state
 
 
-def _checks_failed(at, err):
-    """D15: the verdict for pr_merge's failed checks (ork land's "PR #<n> checks failed: ..."), else None."""
-    if str(err).startswith(f"PR #{at['pr']} checks failed: "):
-        return {"event": "land-ci-failed", "detail": str(err)}
-    return None
-
-
 def _read_checks(out):
     """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
     text), else None."""
@@ -323,17 +317,17 @@ def _github(c, ctx, job, at, seen):
             with core.locked():
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
                                                else "--merge", before_merge=before_merge, auto=False)
+    except core.ChecksFailed as e:
+        failed = {"event": "land-ci-failed", "detail": str(e)}
+        return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
     except core.Failed as e:
-        failed = _checks_failed(at, e)
-        if failed is not None and job["landing"] != "gitea":
-            failed = _ci_rerun(c, ctx, job, at, failed)
-        return failed or _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+        return _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
     if how == "waiting":
-        return {"event": "merge-pending", "detail": f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"}
+        return {"event": "merge-pending", "detail": ORK["pr_waiting"](at, how, pending)}
     return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
 
 
@@ -360,7 +354,7 @@ def _land(c, ctx):
     if not ok:
         if seen.get("kind") in ("conflict", "suite"):
             return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
-        raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays {at['state']})\n{info}")
+        ORK["trial_gate"](c, job, at, lambda j, h: (ok, info, blame))
     if github:
         return _github(c, ctx, job, at, seen)
     err, printed = _cmd_land(c, ctx, at, gates, seen)
@@ -382,10 +376,10 @@ def _land(c, ctx):
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
             return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
-    failed = _checks_failed(at, err)
-    if failed is not None and job["landing"] != "gitea":
-        failed = _ci_rerun(c, ctx, job, at, failed)
-    return failed or _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
+    if isinstance(err, core.ChecksFailed):
+        failed = {"event": "land-ci-failed", "detail": str(err)}
+        return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
+    return _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
 
 
 def _transient(e):

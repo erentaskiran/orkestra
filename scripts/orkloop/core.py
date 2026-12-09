@@ -24,6 +24,10 @@ class Failed(Exception):
     """A check failed. Exit 1."""
 
 
+class ChecksFailed(Failed):
+    """GitHub checks failed on the verified head (pr_merge's "PR #<n> checks failed: ..."). Exit 1."""
+
+
 class Usage(Exception):
     """Bad input or state. Exit 2."""
 

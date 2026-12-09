@@ -1478,7 +1478,7 @@ def pr_merge(c, job, at, method, before_merge=None, auto=True):
     try:
         pending, failed = pr_checks(job, at)
         if failed:
-            raise Failed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
+            raise core.ChecksFailed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
     except Failed as e:
         event(c, job["id"], at["id"], "merge-refused", str(e))
         c.commit()
@@ -1520,7 +1520,7 @@ def pr_waiting(at, how, pending):
 
 
 landing.bind(cmd_land=cmd_land, settle_pr=settle_pr, Gitea=Gitea, gitea_gates=gitea_gates, fresh_base=fresh_base,
-             setup_cmd=setup_cmd, move=move, gh=gh, pr_merge=pr_merge)
+             setup_cmd=setup_cmd, move=move, gh=gh, pr_merge=pr_merge, pr_waiting=pr_waiting, trial_gate=trial_gate)
 claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts, gitea_env=gitea_env,
                brief_file=brief_file, brief_paths=brief_paths)
 
