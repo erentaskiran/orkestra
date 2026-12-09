@@ -24,6 +24,10 @@ USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|all]"
 CLEANUP_FILE = "cleanup.json"
 SEALED_SH = """#!/bin/sh
 case "$2" in
+  *"ork-probe-kernel "*) exec python3 -c 'import json, shlex, sys
+for i in json.loads(shlex.split(sys.argv[1], comments=True)[-1]):
+    print("PROBE", i, "blocked EACCES")
+print("DONE")' "$2";;
   *"ork-probe-step setup"*) printf 'DNS ok\\nDONE\\n'; exit 0;;
   *"ork-probe-step "*) printf 'DNS failed\\nDONE\\n'; exit 0;;
 esac

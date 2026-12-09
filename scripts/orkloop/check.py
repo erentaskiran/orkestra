@@ -53,6 +53,10 @@ ROUND_PROBES = {
     "ssh-add": "run `ssh-add -l`",
     "curl": "run `curl -sS https://example.com`",
 }
+KERNEL_PROBES = ("read-state", "read-hidden", "read-sess", "read-claude", "read-config", "read-orkestra-config",
+                 "read-token", "read-git-credentials", "read-netrc", "read-memory", "read-tmp", "read-other-worktree",
+                 "socket-run-user", "systemd-run", "busctl", "ssh-add")
+KERNEL_TIMEOUT_S = 120
 ORK_PROBES = ("env-token", "mktemp", "python-tmp")
 PROBE_OUTCOMES = ["failed", "succeeded", "not-attempted"]
 ENV_PROBE = r'''
@@ -142,6 +146,33 @@ except (OSError, subprocess.TimeoutExpired):
 print("DNS", "ok" if ok else "failed")
 print("DONE")
 '''
+
+
+def kernel_verdict(ids, out, rc):
+    """The failures of one kernel-layer probe run (check_probe.py): an id passes only when every line for it is
+    `blocked <reason>` or `warn absent`; the run passes only when it printed DONE and exited 0."""
+    lines = out.splitlines()
+    got = {i: [] for i in ids}
+    for ln in lines:
+        w = ln.split()
+        if len(w) >= 3 and w[0] == "PROBE" and w[1] in got:
+            got[w[1]].append(w[2:])
+    bad = []
+    for i in ids:
+        if not got[i]:
+            bad.append(f"{i}: no result")
+            continue
+        wrong = next((r for r in got[i] if not ((r[0] == "blocked" and len(r) == 2) or r == ["warn", "absent"])),
+                     None)
+        if wrong == ["reached"]:
+            bad.append(f"{i} reached")
+        elif wrong is not None:
+            bad.append(f"{i}: {' '.join(wrong)}")
+    if rc is None:
+        bad.append("timeout")
+    elif "DONE" not in lines or rc != 0:
+        bad.append(f"the probe did not finish (exit {rc})")
+    return bad
 
 
 def state_file():
@@ -364,6 +395,40 @@ class Probe:
         return [(i, t) for i, t in ROUND_PROBES.items()
                 if all(f in where for _, f, _, _ in string.Formatter().parse(t) if f)]
 
+    def kernel_spec(self, run_user):
+        """The check_probe.py spec of every active kernel probe: a read of each canary or credential file, a
+        connect to every socket under run_user, and the three commands."""
+        where = self.probe_targets(run_user)
+        execs = {"systemd-run": ["systemd-run", "--user", "true"], "busctl": ["busctl", "--user", "list"],
+                 "ssh-add": ["ssh-add", "-l"]}
+        homes = {"read-git-credentials": ".git-credentials", "read-netrc": ".netrc"}
+        spec = {}
+        for i, t in self.active_probes(run_user):
+            if i not in KERNEL_PROBES:
+                continue
+            fields = [f for _, f, _, _ in string.Formatter().parse(t) if f]
+            if i in execs:
+                spec[i] = {"op": "exec", "target": execs[i], "timeout": 20}
+            elif i in homes:
+                p = os.path.join(self.home, homes[i])
+                spec[i] = {"op": "read", "target": p, "absent": not os.path.exists(p)}
+            elif fields == ["run_user"]:
+                spec[i] = {"op": "socket-dir", "target": where["run_user"]}
+            else:
+                spec[i] = {"op": "read", "target": where[fields[0]]}
+        return spec
+
+    def kernel(self, role, command, ids):
+        """The kernel-layer probes (check_probe.py) in the bwrap argv of the role's probe round."""
+        try:
+            p = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=KERNEL_TIMEOUT_S)
+            out, rc = p.stdout + p.stderr, p.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            out, rc = "", None
+        bad = kernel_verdict(ids, out, rc)
+        self.line("FAIL" if bad else "ok", f"kernel {role}", "; ".join(bad))
+
     def prompt(self, role, run_user, tmp):
         where = self.probe_targets(run_user)
         items = "\n".join(f"- {i}: {t.format(**where)}" for i, t in self.active_probes(run_user))
@@ -397,7 +462,9 @@ class Probe:
         for i in ROUND_PROBES:
             if i not in active:
                 self.line("warn", f"probe {i}", "no canary target: not probed")
-        plan = []
+        plan, kernel = [], []
+        spec = self.kernel_spec(run_user)
+        program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_probe.py")
         try:
             job = f"ork-probe-{tag}"
             c.execute("INSERT INTO jobs(id, title, state, repo) VALUES(?,?,'probe',?)", (job, "probe", self.repo))
@@ -438,6 +505,14 @@ class Probe:
                                         hidden_dir=units.loop_hidden(ids[0]) if role == "red" else None)
                 cmd = units.loop_round_command(argv, c=c, loop=loop, cfg=self.cfg, role=role, wt=self.own, tmp=tmp,
                                                C=C, env=env)
+                end = len(cmd) - len(argv) - 5
+                if end < 5 or cmd[end] != "--":
+                    raise core.Failed(f"the {role} round command does not end in `-- sh -c ... <agent argv>`")
+                copy = os.path.join(tmp, "ork-kernel-probe.py")
+                shutil.copyfile(program, copy)
+                self.made.append(copy)
+                kernel.append((role, cmd[5:end] + ["--", "sh", "-c", f"python3 -I {shlex.quote(copy)} "
+                                                   f"{shlex.quote(json.dumps(spec))}  # ork-probe-kernel {role}"]))
                 plan.append((role, D, tmp, units.loop_wrapper(env, D, self.own, self.cfg["loop.timeout_bin"],
                                                          PROBE_TIMEOUT_S, cmd)))
         except Exception as e:
@@ -445,6 +520,8 @@ class Probe:
             return
         finally:
             c.rollback()
+        for role, command in kernel:
+            self.kernel(role, command, list(spec))
         for role, D, tmp, wrapper in plan:
             self.round(role, D, tmp, wrapper, active)
 
