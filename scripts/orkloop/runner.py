@@ -335,6 +335,36 @@ def admit_unit(c, prof, meas, starts):
     return admission.admit(**meas, recent=recent_units(c, prof), cfg=prof, starts_this_tick=starts)
 
 
+def loop_park_check(c, lid):
+    """#80: park a running or admission-waiting loop whose next unit is a round and that has reached
+    loop.max_total_rounds or budget.loop_usd, clearing its wait. True when it parked the loop."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if not loop or loop["state"] not in ("running", "waiting:admission"):
+        return False
+    due = unit_due(c, loop)
+    if not due or due[0] != "round":
+        return False
+    cfg = loop_cfg(c, loop)
+    park = loop_park_due(loop, cfg)
+    if not park:
+        return False
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
+    c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL WHERE id=?", (lid,))
+    return True
+
+
+def park_candidates(c):
+    """Ids, in id order, of the running or admission-waiting loops that loop_park_check would park. Writes
+    nothing."""
+    out = []
+    for loop in c.execute("SELECT * FROM loops WHERE state IN ('running', 'waiting:admission') ORDER BY id"
+                          ).fetchall():
+        due = unit_due(c, loop)
+        if due and due[0] == "round" and loop_park_due(loop, loop_cfg(c, loop)):
+            out.append(loop["id"])
+    return out
+
+
 def loop_admitted_start(c, lid, prof, meas, starts, out):
     """Q5, B2: the next unit of a running or admission-waiting loop starts only when admitted. A refusal puts
     the loop in waiting:admission (one admission-wait event when it starts waiting); an admitted start clears
@@ -345,13 +375,8 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     due = unit_due(c, loop)
     if not due:
         return
-    if due[0] == "round":
-        cfg = loop_cfg(c, loop)
-        park = loop_park_due(loop, cfg)
-        if park:
-            loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
-            c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL WHERE id=?", (lid,))
-            return
+    if due[0] == "round" and loop_park_check(c, lid):
+        return
     ok, reason = admit_unit(c, prof, meas, starts)
     if not ok:
         out["refused"] = True
@@ -379,7 +404,8 @@ def loop_tick():
     admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
-    daily budget is hit or a loop waits on a provider (B1). A started loop's first unit is its start step.
+    daily budget is hit or a loop waits on a provider (B1). Over-limit round loops are parked before admission
+    and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts."""
     c = core.db()
@@ -413,6 +439,8 @@ def loop_tick():
         except Exception as e:
             print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
             return
+        for lid in tick_guard(c, "park", park_candidates, default=[]):
+            loop_guard(c, lid, loop_park_check)
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
         max_starts = int(float(loop_live(prof, "admission.max_starts_per_tick")))
