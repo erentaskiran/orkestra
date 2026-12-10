@@ -12,16 +12,19 @@ import time
 
 from . import admission, check, claimflow, core, post, steps
 from .config import loop_sets
+from .core import Refused
 from .phase import loop_transition
-from .queue import (LIVE_STATES, budget_today, dossier_path, draining, frozen, get_loop, loop_begin, loop_create,
-                    loop_promote, loop_summary, queued_loops, spend_day)
+from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, draining, frozen, get_loop, loop_begin,
+                    loop_create,
+                    loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
-                    loop_epoch, loop_live, loop_park, loop_profile, loop_read, loop_sess, loop_start_next,
-                    loop_state, loop_systemctl, loop_ts)
+                    loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
+                    loop_hidden_root, loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
-MERGE_BACKOFF_MAX = 15 * 60  # S1, design §14: the land step re-run backoff doubles from loop.tick_s to this
+MERGE_BACKOFF_MAX = 60
 NOTIFY_UNIT = "ork-notify@.service"
+SHOW_TIME = "%Y-%m-%d %H:%M"
 
 def loop_guard(c, lid, fn, *args):
     """Run fn(c, lid, *args) for one loop under locked() and commit (Q8). A transient error (database locked or
@@ -47,14 +50,14 @@ def loop_guard(c, lid, fn, *args):
             if n <= LOOP_TRANSIENT_TICKS:
                 print(f"L{lid}: {e} (transient {n}/{LOOP_TRANSIENT_TICKS}, retried next tick)", file=sys.stderr)
                 return
-    except Exception as e:  # Q8: one loop's error parks that loop, never the runner
+    except Exception as e:
         c.rollback()
         err = e
     try:
         with core.locked():
             loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
             c.commit()
-    except Exception as e:  # the park itself failed (the database still locked): next tick tries again
+    except Exception as e:
         c.rollback()
         print(f"L{lid}: {type(err).__name__}: {err}; parking it failed too ({type(e).__name__}: {e}), "
               f"retried next tick", file=sys.stderr)
@@ -205,10 +208,17 @@ def loop_wait(c, lid, prof):
     if loop["state"] == "waiting:admission":
         try:
             since = loop_epoch(loop["wait_since"])
-        except (TypeError, ValueError):  # no runner stamp: the wait counts from now
+        except (TypeError, ValueError):
             since = now
             c.execute("UPDATE loops SET wait_since=? WHERE id=?", (loop_ts(now), lid))
-        wait_long(c, loop, "admission", since, prof)
+        merging = loop["wait_kind"] == "merge"
+        if merging:
+            cfg = loop_cfg(c, loop)
+            if now - since > float(cfg["loop.merge_wait_max_h"]) * 3600:
+                c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=?", (lid,))
+                loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+                return
+        wait_long(c, loop, "merge" if merging else "admission", since, prof)
         return
     streak = provider_streak(c, lid)
     if loop["state"] != "waiting:provider" or not streak:
@@ -256,6 +266,32 @@ def measure():
             "disk_gb": float(disk) if disk else admission.free_disk_gb(core.STATE)}
 
 
+def measure_streak(c, error):
+    """Q5: a measurement failure is recorded once per streak as a runner-wide admission-wait event (ref "loops");
+    STATE/loops/admission-measure-failed holds the streak, a working measurement ends it (error None)."""
+    mark = os.path.join(core.STATE, "loops", "admission-measure-failed")
+    if error is None:
+        if os.path.exists(mark):
+            os.remove(mark)
+    elif not os.path.exists(mark):
+        core.event(c, None, "loops", "admission-wait", error)
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        open(mark, "w").close()
+
+
+def refused_mark(refused):
+    """Write or remove the flag `ork loops` shows queued loops as waiting:admission (queue.refused_flag)."""
+    path = refused_flag()
+    try:
+        if refused:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError as e:
+        print(f"admission: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def unit_due(c, loop):
     """(kind, role) of the unit loop_start_next would start for this loop now, or None (nothing due, or a unit
     of the loop still open)."""
@@ -273,7 +309,9 @@ def recent_units(c, prof):
     design §7.4 (the last peak of its kind and role in its repo, else admission.reserve_gb)."""
     now, settle = loop_clock(), float(loop_live(prof, "admission.settle_s"))
     default, out, history = float(loop_live(prof, "admission.reserve_gb")), [], {}
-    for u in c.execute("SELECT u.kind, u.role, u.started, j.repo FROM loop_units u JOIN loops l ON l.id=u.loop"
+    for u in c.execute("SELECT u.kind, u.role, u.started, j.repo FROM loop_units u"
+                       " LEFT JOIN claims cl ON u.loop IS NULL AND u.role='claim_verify' AND cl.id=u.seq"
+                       " JOIN loops l ON l.id=COALESCE(u.loop, cl.loop)"
                        " JOIN jobs j ON j.id=l.job WHERE u.started >= ?",
                        (loop_ts(now - settle),)).fetchall():
         ago = now - loop_epoch(u["started"])
@@ -281,7 +319,9 @@ def recent_units(c, prof):
             continue
         if u["repo"] not in history:
             history[u["repo"]] = [dict(r) for r in c.execute(
-                "SELECT u.kind, u.role, u.peak_bytes FROM loop_units u JOIN loops l ON l.id=u.loop JOIN jobs j"
+                "SELECT u.kind, u.role, u.peak_bytes FROM loop_units u"
+                " LEFT JOIN claims cl ON u.loop IS NULL AND u.role='claim_verify' AND cl.id=u.seq"
+                " JOIN loops l ON l.id=COALESCE(u.loop, cl.loop) JOIN jobs j"
                 " ON j.id=l.job WHERE j.repo IS ? AND u.peak_bytes > 0 ORDER BY u.id", (u["repo"],))]
         out.append({"started_s_ago": ago,
                     "reserve_gb": admission.reserve_for(u["kind"], u["role"], history[u["repo"]], default)})
@@ -289,8 +329,40 @@ def recent_units(c, prof):
 
 
 def admit_unit(c, prof, meas, starts):
-    """admit() for the next unit to start this tick: (ok, reason)."""
+    """admit() for the next unit to start this tick: (ok, reason). A failed measurement is a refusal (Q5)."""
+    if "error" in meas:
+        return False, meas["error"]
     return admission.admit(**meas, recent=recent_units(c, prof), cfg=prof, starts_this_tick=starts)
+
+
+def loop_park_check(c, lid):
+    """#80: park a running or admission-waiting loop whose next unit is a round and that has reached
+    loop.max_total_rounds or budget.loop_usd, clearing its wait. True when it parked the loop."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if not loop or loop["state"] not in ("running", "waiting:admission"):
+        return False
+    due = unit_due(c, loop)
+    if not due or due[0] != "round":
+        return False
+    cfg = loop_cfg(c, loop)
+    park = loop_park_due(loop, cfg)
+    if not park:
+        return False
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
+    c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL WHERE id=?", (lid,))
+    return True
+
+
+def park_candidates(c):
+    """Ids, in id order, of the running or admission-waiting loops that loop_park_check would park. Writes
+    nothing."""
+    out = []
+    for loop in c.execute("SELECT * FROM loops WHERE state IN ('running', 'waiting:admission') ORDER BY id"
+                          ).fetchall():
+        due = unit_due(c, loop)
+        if due and due[0] == "round" and loop_park_due(loop, loop_cfg(c, loop)):
+            out.append(loop["id"])
+    return out
 
 
 def loop_admitted_start(c, lid, prof, meas, starts, out):
@@ -298,20 +370,59 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     the loop in waiting:admission (one admission-wait event when it starts waiting); an admitted start clears
     the wait. out["refused"] is set on a refusal."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    if loop["state"] not in ("running", "waiting:admission") or not unit_due(c, loop):
+    if loop["state"] not in ("running", "waiting:admission"):
+        return
+    due = unit_due(c, loop)
+    if not due:
+        return
+    if due[0] == "round" and loop_park_check(c, lid):
         return
     ok, reason = admit_unit(c, prof, meas, starts)
     if not ok:
         out["refused"] = True
         if loop["state"] != "waiting:admission":
-            c.execute("UPDATE loops SET state='waiting:admission', wait_since=?, wait_kind='admission', updated=?"
-                      " WHERE id=?", (loop_ts(loop_clock()), core.now(), lid))
+            if loop["wait_kind"] == "merge":
+                c.execute("UPDATE loops SET state='waiting:admission', updated=? WHERE id=?", (core.now(), lid))
+            else:
+                c.execute("UPDATE loops SET state='waiting:admission', wait_since=?, wait_kind='admission',"
+                          " updated=? WHERE id=?", (loop_ts(loop_clock()), core.now(), lid))
             core.event(c, loop["job"], f"L{lid}", "admission-wait", reason)
         return
     if loop["state"] == "waiting:admission":
-        c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, updated=? WHERE id=?",
-                  (core.now(), lid))
+        if loop["wait_kind"] == "merge":
+            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+        else:
+            c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, updated=? WHERE id=?",
+                      (core.now(), lid))
     loop_start_next(c, lid, prof)
+
+
+GATE_PAUSED = "renders and syncs paused until ork loop runner --check passes"
+
+
+def gate_closed():
+    """Evaluate the runner gate once: None when it is open, else (the stderr line, a mark naming the closed state)."""
+    try:
+        if check.gate():
+            return None
+        recorded = check.load()
+        if recorded is None:
+            return ("runner: no `ork loop runner --check` recorded; run it first; no unit starts this tick",
+                    "no check recorded")
+        failed = recorded.get("failed") or []
+        return ("runner: the last `ork loop runner --check` did not pass"
+                + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
+                f"check {recorded.get('ts')}")
+    except Exception as e:
+        return f"check: {type(e).__name__}: {e}; no unit starts this tick", "check error"
+
+
+def gate_notice(c, mark):
+    """One runner-gate-closed event and notify row per mark (a post step sends the row on a later tick)."""
+    if c.execute("SELECT 1 FROM events WHERE kind='runner-gate-closed' AND detail=?", (mark,)).fetchone():
+        return
+    core.event(c, None, "runner", "runner-gate-closed", mark)
+    post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
 
 
 def loop_tick():
@@ -321,7 +432,8 @@ def loop_tick():
     admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
-    daily budget is hit or a loop waits on a provider (B1). A started loop's first unit is its start step.
+    daily budget is hit or a loop waits on a provider (B1). Over-limit round loops are parked before admission
+    and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts."""
     c = core.db()
@@ -339,26 +451,28 @@ def loop_tick():
                                 " 'waiting:merge') ORDER BY id").fetchall():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
-        post_guard(c, post.post_start, prof)
-        try:  # T6, design §7.5: no unit starts while the last runner --check failed
-            if not check.gate():
-                failed = (check.load() or {}).get("failed") or []
-                print("runner: the last `ork loop runner --check` did not pass"
-                      + (f" ({'; '.join(failed)})" if failed else "") + "; no unit starts this tick",
-                      file=sys.stderr)
-                return
-        except Exception as e:  # fail closed
-            print(f"check: {type(e).__name__}: {e}; no unit starts this tick", file=sys.stderr)
+        closed = gate_closed()
+        post_guard(c, lambda c, prof: post.post_start(c, prof, closed=closed is not None), prof)
+        if closed is not None:
+            line, mark = closed
+            tick_guard(c, "gate-notice", gate_notice, mark)
+            print(line, file=sys.stderr)
             return
+        for lid in tick_guard(c, "park", park_candidates, default=[]):
+            loop_guard(c, lid, loop_park_check)
         cap = loop_live(prof, "loop.parallel")
         cap = None if cap == "none" else int(cap)
         max_starts = int(float(loop_live(prof, "admission.max_starts_per_tick")))
-        meas = tick_guard(c, "admission", lambda c: measure())
-        if meas is None:
-            return
+        try:
+            meas = measure()
+            tick_guard(c, "admission", measure_streak, None)
+        except Exception as e:
+            print(f"admission: {type(e).__name__}: {e}", file=sys.stderr)
+            meas = {"error": f"measurement failed: {type(e).__name__}: {e}"}
+            tick_guard(c, "admission", measure_streak, meas["error"])
         starts = 0
 
-        def full():  # post steps belong to no loop and do not count (Q5); claim-verify rounds do (I2)
+        def full():
             return starts >= max_starts or cap is not None and c.execute(
                 "SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
                 (claimflow.ROLE,)).fetchone()[0] >= cap
@@ -387,13 +501,18 @@ def loop_tick():
         for lid in [] if draining() or stop_new or out.get("refused") else queued_loops(c):
             if full():
                 break
+            blocked = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
+            if blocked and deps_waiting(c, blocked["job"], blocked["n"]):
+                continue
             ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
             if not ok:
-                break  # Q5: the queued loop stays queued and is tried again next tick
-            loop_guard(c, lid, loop_promote)  # its own commit: a failed first start must not undo the promotion
+                out["refused"] = True
+                break
+            loop_guard(c, lid, loop_promote)
             before = seq(lid)
             loop_guard(c, lid, loop_start_next, prof)
             starts += seq(lid) != before
+        refused_mark(bool(out.get("refused")))
     finally:
         c.close()
 
@@ -427,6 +546,9 @@ def cmd_loop_start(a):
     start = loop_sets(a.set, "S")
     with core.locked():
         c = core.db()
+        waiting = deps_waiting(c, a.job, a.n)
+        if waiting:
+            raise Refused(f"{a.job} T{a.n} comes after {', '.join(f'T{d}' for d in waiting)}, not merged yet")
         lid, _ = loop_create(c, a.job, a.n, start, "running")
         loop_begin(c, lid)
         c.commit()
@@ -448,14 +570,16 @@ def sd_notify(state):
 def runner_units():
     """Q2: the runner's systemd user service (Type=notify, watchdog, outside the admission slice) and the
     OnFailure= template that runs notify.cmd."""
-    def unit(v):  # systemd expands % specifiers in every line
+    def unit(v):
         return v.replace("%", "%%")
 
-    def cmdline(v):  # and $ variables in ExecStart= only
+    def cmdline(v):
         return unit(v).replace("$", "$$")
     me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(core.ORK_SCRIPT))}"
+    loop_hidden_root()
     env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
-                  for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS") if k in os.environ)
+                  for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
+                            "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
     path = unit(shlex.quote(os.environ.get("PATH", os.defpath)))
     xdg = unit(shlex.quote(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")))
     c = core.db()
@@ -521,18 +645,40 @@ def cmd_loop_show(a):
               "outcome": u["outcome"], "usd": u["usd"], "tokens": u["tokens"], "peak_bytes": u["peak_bytes"],
               "started": u["started"], "ended": u["ended"], "compacted": u["compacted"] or 0}
              for u in c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq", (lid,))]
+    claim_rounds, tries = [], {}
+    for u in c.execute("SELECT u.* FROM loop_units u JOIN claims cl ON cl.id=u.seq WHERE u.loop IS NULL AND"
+                       " u.role='claim_verify' AND cl.loop=? ORDER BY u.id", (lid,)):
+        tries[u["seq"]] = tries.get(u["seq"], 0) + 1
+        claim_rounds.append({"claim": u["seq"], "try": tries[u["seq"]], "model": u["model"], "session": u["session"],
+                             "config_dir": os.path.join(loop_sess(), f"L{lid}", f"claim{u['seq']}-{tries[u['seq']]}"),
+                             "outcome": u["outcome"], "usd": u["usd"], "tokens": u["tokens"],
+                             "peak_bytes": u["peak_bytes"], "started": u["started"], "ended": u["ended"],
+                             "compacted": u["compacted"] or 0})
     claims = [{k: r[k] for k in ("id", "kind", "target", "title", "body", "evidence", "state", "verdict", "ref",
                                  "task_n", "ts")} for r in c.execute("SELECT * FROM claims WHERE loop=? ORDER BY id",
                                                                      (lid,))]
-    out = dict(loop_summary(c, loop), units=units, dossier_path=dossier_path(c, loop), claims=claims,
-               config=frozen(loop, levels=True) or {})
+    out = dict(loop_summary(c, loop), units=units, claim_rounds=claim_rounds, dossier_path=dossier_path(c, loop),
+               claims=claims, config=frozen(loop, levels=True) or {})
     if a.json:
         print(json.dumps(out, indent=1))
         return
     park = f" ({loop['park_reason']})" if loop["park_reason"] else ""
+    flags = f"  [{' '.join(out['flags'])}]" if out["flags"] else ""
     print(f"L{lid} {out['job']} T{out['n']}  {out['phase']}/{out['state']}{park}  rounds {out['total_rounds']} "
           f"(blocked {out['blocked_rounds']})  ${out['usd']:.2f}  {out['tokens']} tokens  started {out['started']}  "
-          f"updated {loop['updated']}\n  dossier {out['dossier_path']}")
+          f"updated {loop['updated']}{flags}\n  dossier {out['dossier_path']}")
+    def local(ts):
+        return time.strftime(SHOW_TIME, time.localtime(loop_epoch(ts))) if ts else "-"
     for u in units:
-        print(f"  u{u['seq']} {u['kind']} {u['role']} {u['model']} {u['outcome'] or 'running'}  session "
-              f"{u['session']}  {u['started']} -> {u['ended'] or '-'}\n      config dir {u['config_dir']}")
+        head = f"  u{u['seq']} {u['kind']} {u['role']}"
+        if u["kind"] == "round":
+            head += f" {u['model']}"
+        head += f" {u['outcome'] or 'running'}"
+        if u["kind"] == "round":
+            head += f"  session {u['session']}"
+        print(f"{head}  {local(u['started'])} -> {local(u['ended'])}")
+        if u["kind"] == "round":
+            print(f"      config dir {u['config_dir']}")
+    for r in claim_rounds:
+        print(f"  claim{r['claim']}-{r['try']} claim_verify {r['model']} {r['outcome'] or 'running'}  session "
+              f"{r['session']}  {local(r['started'])} -> {local(r['ended'])}\n      config dir {r['config_dir']}")

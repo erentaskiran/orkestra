@@ -5,13 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref != 'main') && '["3.10", "3.14"]' || '["3.10", "3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,9 +23,24 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Shell syntax
         run: bash -n install.sh scripts/snap.sh scripts/overlap.sh
-      - name: ork tests
-        run: python3 -I tests/test_ork.py -v
-      - name: loop tests
-        run: for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
-      - name: version script tests
-        run: python3 -I tests/test_version.py -v
+      - name: Tests (one process per test file, in parallel)
+        env:
+          ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
+        run: |
+          mkdir -p .test-logs
+          printf '%s\n' tests/test_ork.py tests/test_version.py tests/test_loop*.py |
+            xargs -P 6 -n 1 sh -c 'python3 -I "$0" -v > ".test-logs/$(basename "$0").log" 2>&1 || echo "$0" >> .test-logs/failed'
+          for f in .test-logs/*.log; do echo "$f: $(tail -n 1 "$f")"; done
+          if [ -s .test-logs/failed ]; then
+            while read -r t; do echo "::group::$t"; cat ".test-logs/$(basename "$t").log"; echo "::endgroup::"; done < .test-logs/failed
+            echo "failed: $(tr '\n' ' ' < .test-logs/failed)"
+            exit 1
+          fi
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.python }}
+          path: .test-logs
+          retention-days: 7
+          if-no-files-found: ignore

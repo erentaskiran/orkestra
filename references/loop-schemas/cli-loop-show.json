@@ -23,6 +23,7 @@
         "judge",
         "acceptance",
         "land",
+        "sync",
         "distill",
         "done"
       ]
@@ -234,6 +235,133 @@
         "additionalProperties": false
       }
     },
+    "claim_rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "claim": {
+            "type": "integer"
+          },
+          "try": {
+            "type": "integer"
+          },
+          "model": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "config_dir": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "invalid",
+                  "failed",
+                  "lost",
+                  "timeout",
+                  "policy",
+                  "provider-limit",
+                  "budget-hit",
+                  "no-sandbox",
+                  "tampered"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokens": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peak_bytes": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started": {
+            "type": "string"
+          },
+          "ended": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compacted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "claim",
+          "try",
+          "model",
+          "session",
+          "config_dir",
+          "outcome",
+          "usd",
+          "tokens",
+          "peak_bytes",
+          "started",
+          "ended",
+          "compacted"
+        ],
+        "additionalProperties": false
+      }
+    },
     "dossier_path": {
       "type": "string",
       "minLength": 1
@@ -372,6 +500,7 @@
     "flags",
     "last_event",
     "units",
+    "claim_rounds",
     "dossier_path",
     "claims",
     "config"

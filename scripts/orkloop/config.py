@@ -5,7 +5,6 @@ from . import core
 from .core import Refused, Usage
 
 LOOP_ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill")
-# A role's model and effort, unset at every level, take the effective value of this key family.
 LOOP_ROLE_PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
                     "claim_verify": "reviewer"}
 PROTECTED_GLOBS = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.py, pyproject.toml, "
@@ -41,9 +40,10 @@ def _loop_keys():
         "loop.escalate_after": ("2", "PJTS", False, "blocked rounds before green uses escalate_model"),
         "loop.escalate_model": ("opus", "PJTS", False, "green model once escalate_after is reached"),
         "loop.max_rounds": ("3", "PJTS", False, "blocked rounds before judge or park"),
+        "loop.max_syncs": ("2", "PJTS", False, "base syncs after a land conflict before the loop parks"),
         "loop.max_total_rounds": ("12", "PJTS", False, "agent rounds before the loop parks"),
-        "loop.round_timeout_min": ("45", "PJTS", False, "minutes per agent round"),
-        "loop.step_timeout_min": ("30", "PJTS", False, "minutes per step"),
+        "loop.round_timeout_min": ("120", "PJTS", False, "minutes per agent round"),
+        "loop.step_timeout_min": ("60", "PJTS", False, "minutes per step"),
         "loop.provider_wait_max_h": ("6", "PJT", False, "hours of provider limits before parking"),
         "loop.merge_wait_max_h": ("24", "PJT", False, "hours waiting on a merge before parking"),
         "loop.timeout_bin": ("/usr/bin/timeout", "P", False, "absolute path of timeout(1)"),
@@ -68,6 +68,7 @@ def _loop_keys():
                                       "group 2 marks a percentage); its last match on stdout, else stderr, is the "
                                       "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
+        "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
         "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
         "loop.claim_budget": ("5", "PJ", False, "claims per loop"),
         "loop.claim_depth": ("2", "PJ", False, "max depth of loops started from claims"),

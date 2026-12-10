@@ -73,12 +73,20 @@ def state(name):
         save(name, data)
 
 
-def read_log(name):
+def read_records(p):
+    """Parse the complete lines of a call log; an unterminated last line is still being written
+    and is skipped. A complete line that is not JSON raises."""
     try:
-        with open(path(os.path.join("log", f"{name}.jsonl"))) as f:
-            return [json.loads(line) for line in f if line.strip()]
+        with open(p, "rb") as f:
+            data = f.read()
     except FileNotFoundError:
         return []
+    text = data[:data.rfind(b"\n") + 1].decode()
+    return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+
+def read_log(name):
+    return read_records(path(os.path.join("log", f"{name}.jsonl")))
 
 
 def exec_env():
@@ -97,9 +105,16 @@ def log(name, **extra):
     entry = {"argv": sys.argv[1:], "env": exec_env(), "cwd": os.getcwd(), "ts": now()}
     entry.update(extra)
     os.makedirs(path("log"), exist_ok=True)
-    with open(path(os.path.join("log", f"{name}.jsonl")), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.write(json.dumps(entry) + "\n")
+    data = (json.dumps(entry) + "\n").encode()
+    fd = os.open(path(os.path.join("log", f"{name}.jsonl")),
+                 os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
     return entry
 
 
@@ -114,7 +129,7 @@ def _procs():
         except OSError:
             continue
         rest = s[s.rindex(")") + 2:].split()
-        out[int(n)] = (int(rest[1]), int(rest[2]), rest[0])  # ppid, pgrp, state
+        out[int(n)] = (int(rest[1]), int(rest[2]), rest[0])
     return out
 
 
@@ -133,18 +148,39 @@ def tree(pgid):
 
 
 def kill_tree(pgid, sig=signal.SIGKILL):
-    """Kill group `pgid` and every descendant. Refuses pgid <= 1 and the caller's own group."""
+    """Kill group `pgid` and every descendant the way systemd kills a cgroup: first SIGSTOP every
+    process (repeating until no new pid appears), then send `sig` to them all, so no parent runs
+    between its child's death and its own. For a signal other than SIGKILL every stopped process
+    then gets SIGCONT, so the pending signal is delivered (default action or handler) once nothing
+    is stopped any more. Refuses pgid <= 1 and the caller's own group."""
     if not isinstance(pgid, int) or pgid <= 1 or pgid == os.getpgid(0):
         return
+    me = os.getpid()
     for _ in range(3):
-        pids = tree(pgid) - {os.getpid()}
-        if not pids:
+        stopped = set()
+        for _ in range(50):
+            new = tree(pgid) - {me} - stopped
+            if not new:
+                break
+            for p in new:
+                try:
+                    os.kill(p, signal.SIGSTOP)
+                except OSError:
+                    pass
+            stopped |= new
+        if not stopped:
             return
-        for p in pids:
+        for p in stopped:
             try:
                 os.kill(p, sig)
             except OSError:
                 pass
+        if sig not in (signal.SIGKILL, signal.SIGCONT):
+            for p in stopped:
+                try:
+                    os.kill(p, signal.SIGCONT)
+                except OSError:
+                    pass
         time.sleep(POLL)
 
 

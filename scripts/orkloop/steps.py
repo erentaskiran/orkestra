@@ -20,8 +20,8 @@ from .guards import parse_junit, secret_hits
 from .isolation import git_config_hash, git_safe_args, step_bwrap_argv, worktree_pointer_ok
 from .phase import loop_transition
 
-STEP_SLICE = "orksteps.slice"  # supervisors: a sibling of ork.slice (B3)
-STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")  # step verdicts that park (design §3, §11)
+STEP_SLICE = "orksteps.slice"
+STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")
 
 
 def step_git(cwd, *args, check=True):
@@ -62,31 +62,56 @@ def step_timeout(cfg):
     return int(float(cfg["loop.step_timeout_min"]) * 60)
 
 
-def step_launch(c, loop, cfg, kind, retry):
-    """Start step u<seq+1> (design §4): record the loop_units row (kind step, role = the step kind) and commit,
-    then launch the supervisor detached in orksteps.slice."""
-    lid, seq = loop["id"], (loop["seq"] or 0) + 1
+def unit_launch(cfg, lid, seq, kind, record):
+    """Launch step unit u<seq> of loop L<lid> (L0 for a post step): make its D and cache dirs, write the empty
+    prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the supervisor detached
+    in orksteps.slice."""
     D = units.loop_unit_paths(lid, seq)[0]
-    unit, t = f"ork-L{lid}-u{seq}", step_timeout(cfg)
+    unit, t = units.unit_name(f"L{lid}-u{seq}"), step_timeout(cfg)
     env = step_env(cfg, lid)
     for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w"):
-        pass  # steps: empty (design §4)
+        pass
     argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
             f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
             *units.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
-    c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of)"
-              " VALUES(?,?,'step',?,?,?,?,?,?)",
-              (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"]))
-    c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
-    if retry is not None:
-        core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
-    core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}")
-    c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    record(D, unit)
+    units.loop_spawn(srun, D)
+
+
+def unit_outcome(D, rc, verdict):
+    """(outcome, error) of a unit that wrote rc (design §15): 124 and 137 -> timeout; rc 0 -> ok, when verdict
+    is set only with a string `event` in D/out.json (the error is then its detail unless the event is pass);
+    anything else -> failed with the tail of D/err.log."""
+    code = int(rc) if rc.lstrip("-").isdigit() else None
+    if code in (124, 137):
+        return "timeout", f"timeout(1) exit {code}"
+    if code == 0 and not verdict:
+        return "ok", None
+    result = units.loop_json(units.loop_read(D, "out.json") or "") if code == 0 else None
+    if result and isinstance(result.get("event"), str):
+        return "ok", result.get("detail") if result["event"] != "pass" else None
+    return "failed", f"exit {rc}; {core.tail(units.loop_read(D, 'err.log') or '', 3)}"
+
+
+def step_launch(c, loop, cfg, kind, retry):
+    """Start step u<seq+1> (design §4): record the loop_units row (kind step, role = the step kind) and commit,
+    then launch the supervisor detached in orksteps.slice."""
+    lid, seq = loop["id"], (loop["seq"] or 0) + 1
+
+    def record(D, unit):
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of)"
+                  " VALUES(?,?,'step',?,?,?,?,?,?)",
+                  (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"]))
+        c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
+        if retry is not None:
+            core.event(c, loop["job"], f"L{lid}", "unit-retry",
+                       f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
+        core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}")
+        c.commit()
+    unit_launch(cfg, lid, seq, kind, record)
 
 
 def step_due(c, loop):
@@ -94,7 +119,8 @@ def step_due(c, loop):
     failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
     after it (a step that parked the loop is not re-run by a resume); setup before the red round (tdd.setup_due);
     start while the loop is in phase start; verify while it is in phase verify with an attempt."""
-    if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)  # noqa: E701
+    if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)
+    if loop["phase"] == "sync" and loop["attempt"]: return sys.modules[__package__ + ".landing"].sync_due(c, loop)
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed") \
             and not red_refused(last):
@@ -118,7 +144,7 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
     bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox."""
     cfg, u = ctx["cfg"], ctx["unit"]
     Dk = os.path.join(u["dir"], f"c{k}")
-    shutil.rmtree(Dk, ignore_errors=True)  # a re-run after a kill starts this command over
+    shutil.rmtree(Dk, ignore_errors=True)
     os.makedirs(Dk)
     with open(os.path.join(Dk, "prompt.txt"), "w"):
         pass
@@ -128,7 +154,8 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
     bw = step_bwrap_argv(kind, trial, home=os.path.expanduser("~"), git_common=ctx["common"],
                          ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                          path=cfg["loop.step_path"], pkg=ctx["pkg"], junit_dir=junit_dir,
-                         trial2=trial if kind == "mutation" else None, bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                         trial2=trial if kind == "mutation" else None, masks=units.sandbox_masks(),
+                         bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
             "-p", f"RuntimeMaxSec={t + 60}",
@@ -163,6 +190,31 @@ def git_tamper(ctx, rnd):
     return None
 
 
+@contextlib.contextmanager
+def trial_worktree(repo, lid, sha, name=""):
+    """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
+    after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
+    ends."""
+    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
+
+    def drop():
+        if os.path.exists(path):
+            with core.locked(repo):
+                step_git(repo, "worktree", "remove", "--force", path, check=False)
+            shutil.rmtree(path, ignore_errors=True)
+        step_git(repo, "worktree", "prune", check=False)
+
+    drop()
+    with core.locked(repo):
+        step_git(repo, "worktree", "add", "-q", "--detach", path, sha)
+    try:
+        for p in (".ork-tmp", ".pytest_cache"):
+            os.makedirs(os.path.join(path, p), exist_ok=True)
+        yield path
+    finally:
+        drop()
+
+
 def step_start(c, ctx):
     """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
@@ -171,7 +223,7 @@ def step_start(c, ctx):
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
     if aid and core.get_attempt(c, aid)["state"] == "planned":
-        aid = None  # killed while attempt-new made it (no base yet): make another, as attempt-new does
+        aid = None
     if not aid:
         out = io.StringIO()
         try:
@@ -189,32 +241,16 @@ def step_start(c, ctx):
     if have:
         return {"event": "started", "detail": f"attempt {aid}; baseline already recorded ({have['count']} tests)"}
     repo = core.get_job(c, loop["job"])["repo"]
-    trial = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}")  # one per loop: a re-run drops the last
     junit_dir = os.path.join(u["dir"], "junit")
     junit = os.path.join(junit_dir, "baseline.xml")
-
-    def drop_trial():
-        if os.path.exists(trial):
-            with core.locked(repo):
-                step_git(repo, "worktree", "remove", "--force", trial, check=False)
-            shutil.rmtree(trial, ignore_errors=True)
-        step_git(repo, "worktree", "prune", check=False)
-
-    drop_trial()  # left over from a killed run
-    with core.locked(repo):
-        step_git(repo, "worktree", "add", "-q", "--detach", trial, at["base_sha"])
-    try:
-        for p in (".ork-tmp", ".pytest_cache"):
-            os.makedirs(os.path.join(trial, p), exist_ok=True)
+    with trial_worktree(repo, lid, at["base_sha"]) as trial:
         if os.path.exists(junit):
             os.remove(junit)
         rc = step_command(ctx, 1, "suite", trial, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)
-    finally:
-        drop_trial()
     try:
         with open(junit) as f:
             ids = parse_junit(f.read())
-    except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+    except (OSError, ValueError, SyntaxError) as e:
         _tdd_off(c, loop, ctx["cfg"], f"loop.suite_junit_cmd gave no JUnit report on the base (exit {rc})")
         return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
                                               f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
@@ -250,7 +286,7 @@ def step_commit(c, ctx):
         return bad
     wt, lid = ctx["wt"], loop["id"]
     msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
-    mark = os.path.join(rnd["dir"], "commit.json")  # the round's dir: a retried step is a new unit
+    mark = os.path.join(rnd["dir"], "commit.json")
     repo = core.get_job(c, loop["job"])["repo"]
     red = rnd["role"] == "red"
     with core.locked(repo):
@@ -258,7 +294,7 @@ def step_commit(c, ctx):
         parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
         if (parent and head != parent and step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
                 and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
-            sha = head  # this step committed, then was killed before recording it
+            sha = head
         else:
             if red:
                 stage = tdd.red_stage(c, ctx, rnd)
@@ -266,12 +302,13 @@ def step_commit(c, ctx):
                     step_git(wt, "--literal-pathspecs", "add", "-A", "--", *stage)
             else:
                 step_git(wt, "add", "-A")
-            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")  # binary files too
+            diff = step_git(wt, "diff", "--cached", "--no-color", "--text")
             hits = secret_hits(diff, [units.loop_auth_token(ctx["cfg"])])
             if hits:
                 step_git(wt, "reset", "-q")
                 return {"event": "secret-in-diff", "detail": "; ".join(hits)}
-            if not diff.strip():
+            merging = step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+            if not diff.strip() and not merging:
                 sha = None
             else:
                 with open(mark, "w") as f:
@@ -312,8 +349,6 @@ def step_collect(c, ctx):
     return {"event": "pass", "detail": "worktree unchanged"}
 
 
-# kind -> step function(c, ctx) -> {event, detail}; flow.py registers verify, proofs, setup and redcheck and
-# extends collect; land and post come later
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": step_collect}
 
 
@@ -352,6 +387,7 @@ def step_after(c, lid, u, outcome, result):
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running":
         return
+    detail = None
     if red_refused(u):
         rnd = held_round(c, u)
         refusal = core.tail(units.loop_read(u["dir"], "err.log") or "", 3)
@@ -369,21 +405,22 @@ def step_after(c, lid, u, outcome, result):
             chain.append(r["outcome"])
             uid = r["retry_of"]
         if chain.count(outcome) < 2:
-            return  # step_due retries it
+            return
         ev = f"{outcome}-twice"
+        detail = f"u{u['seq']} {u['role']}: {core.tail(u['error'] or '', 3)}"
     else:
         ev = result["event"]
         if ev == "pass":
             rnd = held_round(c, u)
             if u["role"] not in units.round_steps(loop, rnd):
-                return  # a step no round waits for (setup before the red round)
+                return
             out = units.loop_json(units.loop_read(rnd["dir"], "out.json") or "") or {}
             units.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"))
             return
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
     cfg = units.loop_cfg(c, loop)
-    units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg))
+    units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg), detail)
 
 
 def step_collect_unit(c, lid, u, prof):
@@ -395,19 +432,13 @@ def step_collect_unit(c, lid, u, prof):
         if gone is None:
             return
         outcome, err = gone
-        for k in range(1, 100):  # its command scopes die with it through BindsTo; stop any the double kept
+        for k in range(1, 100):
             if not os.path.isdir(os.path.join(D, f"c{k}")):
                 break
             units.loop_systemctl("stop", f"{u['unit']}-c{k}.scope")
     else:
-        code = int(rc) if rc.lstrip("-").isdigit() else None
         result = units.loop_json(units.loop_read(D, "out.json") or "")
-        if code in (124, 137):
-            outcome, err = "timeout", f"timeout(1) exit {code}"
-        elif code == 0 and result and isinstance(result.get("event"), str):
-            outcome, err = "ok", result.get("detail") if result["event"] != "pass" else None
-        else:
-            outcome, err = "failed", f"exit {rc}; {core.tail(units.loop_read(D, 'err.log') or '', 3)}"
+        outcome, err = unit_outcome(D, rc, True)
     peak = step_peak(D)
     c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
               (outcome, units.loop_ts(units.loop_clock()), peak or None, err or None, u["id"]))

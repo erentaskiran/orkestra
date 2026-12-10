@@ -4,13 +4,18 @@ local landing through cmd_land, waiting:merge with backoff, parks on conflict, r
 and 5 identical refusals, a land step killed after the merge, distill and the dossier archive, trial worktrees
 under STATE/trial (V-S1, V-S1b, V-S1c, V-Q3c land part, V-Q7 c/f, V-M7 parts, V-B4).
 Run: python3 -I tests/test_loop_land.py -v"""
-import calendar, json, os, shlex, subprocess, sys, time, unittest
+import calendar, fcntl, glob, json, os, shlex, shutil, sqlite3, subprocess, sys, time, unittest
+import unittest.mock
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import ORK, fakelib, read_file, result, run  # noqa: E402
-from test_loop_steps import Steps  # noqa: E402
+from test_loop import ORK, fakelib, read_file, result, run
+from test_loop_steps import SCRIPTS, Steps
+
+sys.path.insert(0, SCRIPTS)
+import ork
+from orkloop import flow, landing
 
 DISTILL = {"status": "done", "lessons": ["pin the venv"], "reviewer_patterns": ["look for retries"]}
 
@@ -26,12 +31,12 @@ class Land(Steps):
         super().setUp()
         self.gh_state = os.path.join(self.d, "gh.json")
         gh = os.path.join(self.d, "gh")
-        with open(gh, "w") as f:  # steps run under env -i: the fake's own variables are baked in
+        with open(gh, "w") as f:
             f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
                     f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
         os.chmod(gh, 0o755)
         self.env["ORK_GH"] = gh
-        self.mem = os.path.join(self.home, ".local", "share", "orkestra", "memory", "repo", "ork")
+        self.mem = os.path.join(self.memory_root(), "repo", "ork")
         self.trial = os.path.join(self.state_dir, "trial", "L1")
         self.ork("plan-set", "j", "--landing", self.landing)
 
@@ -44,9 +49,9 @@ class Land(Steps):
     def prs(self):
         return json.loads(read_file(self.gh_state) or '{"prs": {}}')["prs"]
 
-    def approved(self, path="src/land.txt", text="l\n"):
+    def approved(self, path="src/land.txt", text="l\n", *plan_loop):
         """L1 past its start step, a commit in its worktree, the attempt approved at it and the loop in land."""
-        aid, wt = self.started()[:2]
+        aid, wt = self.started(*plan_loop)[:2]
         with open(os.path.join(wt, *path.split("/")), "w") as f:
             f.write(text)
         subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
@@ -96,7 +101,16 @@ class Land(Steps):
 
 
 class GitHub(Land):
-    def test_land_distill_done_and_archive(self):  # V-S1, V-M7 parts, V-B4 loop land
+    def test_merge_method_squash(self):
+        aid, wt, head = self.approved("src/land.txt", "l\n", "loop.merge_method=squash")
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merged"])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(run("git", "--git-dir", self.origin, "log", "-1", "--format=%P", "main").count(" "), 0)
+        self.assertEqual(self.events("merge-asked"), ["--squash"])
+
+    def test_land_distill_done_and_archive(self):
         self.env["TMPDIR"] = "/nonexistent"
         aid, wt, head = self.approved()
         self.scenario("distill", [{"out": result(DISTILL)}])
@@ -107,7 +121,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT state, pr FROM attempts"), [("merged", 1)])
         self.assertEqual(self.prs()["1"]["state"], "MERGED")
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-parse", "main^2"), head)
-        [t] = self.trials()  # the trial merge ran the job's suite in the step sandbox, under STATE/trial
+        [t] = self.trials()
         self.assertEqual((t["command"][-1], t["options"][-1]), ("true", ["--chdir", self.trial]))
         self.assertFalse(os.path.exists(self.trial))
         self.assertEqual(len(self.events("landed")), 1)
@@ -120,9 +134,9 @@ class GitHub(Land):
         self.assertFalse(os.path.exists(os.path.join(self.mem, "tasks", "j T1 t.md")))
         self.assertEqual(self.events("distilled"), [f"dossier archived to {archived}"])
         self.assertIn("## Proposed\n\n- [L1] pin the venv\n", read_file(os.path.join(self.mem, "lessons.md")))
-        self.assertEqual(self.notifies(), [])
+        self.assertEqual(self.notifies(), ["landed", "memory-proposed"])
 
-    def test_auto_merge_waits_until_merged(self):  # V-S1b (gh)
+    def test_auto_merge_waits_until_merged(self):
         self.gh(require_checks=True)
         self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -133,42 +147,42 @@ class GitHub(Land):
         self.assertEqual((kind, backoff), ("merge", 10))
         self.advance(9)
         self.drive()
-        self.assertEqual(len(self.units()), 2)  # the backoff has not passed: no re-run
+        self.assertEqual(len(self.units()), 2)
         self.advance(1)
         self.drive()
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
         self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
         self.assertEqual(self.waiting(), (since, "merge", 20))
-        subprocess.run([sys.executable, os.path.join(HERE, "fake_gh.py"), "complete", "1"],
-                       env=dict(self.env, FAKE_GH_STATE=self.gh_state, FAKE_ORIGIN=self.origin), check=True)
+        self.assertFalse(self.prs()["1"].get("auto"))
+        self.gh(require_checks=False)
         self.advance(20)
         self.drive(5)
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending", "merged"])
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(self.waiting(), (None, None, None))
-        self.assertEqual(len(self.trials()), 1)  # PR head and base unchanged: the re-runs only polled
+        self.assertEqual(len(self.trials()), 1)
 
-    def test_five_identical_refusals_park(self):  # V-S1c
+    def test_five_identical_refusals_park(self):
         self.gh(refuse="GraphQL: something odd (mergePullRequest)")
         self.approved()
         self.drive()
-        for runs, backoff in enumerate((10, 20, 40, 80), 1):
+        for runs, backoff in enumerate((10, 20, 40, 60), 1):
             self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
             self.assertEqual(self.waiting()[2], backoff)
             self.advance(backoff - 1)
             self.drive()
-            self.assertEqual(len(self.verdicts()), runs)  # not re-run before the backoff
+            self.assertEqual(len(self.verdicts()), runs)
             self.advance(1)
             self.drive()
         self.assertEqual(self.verdicts(), ["merge-pending"] * 4 + ["land-refused"])
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "refused-5-times"))
         self.assertEqual(len(self.events("merge-refused")), 5)
-        self.assertEqual(len(self.trials()), 1)  # one trial-merge suite per (PR head, base sha)
+        self.assertEqual(len(self.trials()), 1)
         self.assertEqual(self.notifies(), ["refused-5-times"])
         self.assertEqual(self.waiting(), (None, None, None))
 
-    def test_conflict_parks(self):  # V-S1
+    def test_conflict_goes_to_green(self):
         aid, wt, head = self.approved("a.txt", "mine\n")
         other = os.path.join(self.d, "other")
         run("git", "clone", "-q", self.origin, other)
@@ -176,22 +190,35 @@ class GitHub(Land):
             f.write("theirs\n")
         subprocess.run(["git", "-C", other, "commit", "-qam", "theirs"], env=self.env, check=True)
         run("git", "-C", other, "push", "-q", "origin", "main")
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("land", "parked", "conflict"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("failed",)])
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
         self.assertEqual(self.prs(), {})
-        self.assertEqual(self.notifies(), ["conflict"])
+        self.assertEqual(self.notifies(), [])
 
-    def test_red_suite_parks(self):  # V-S1
+    def test_red_suite_syncs_then_fails_verify(self):
         self.ork("plan-set", "j", "--suite", "test ! -f src/land.txt")
-        self.approved()
+        aid, wt, head = self.approved()
+        self.sql("INSERT INTO loop_commits(loop, unit, sha, role) VALUES(1, 1, ?, 'green')", head)
+        self.scenario("green", [{"hang": True}])
+        self.drive(5)
+        self.assertEqual(self.roles()[:4], [("start", "ok"), ("land", "ok"), ("sync", "ok"), ("verify", "ok")])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        self.assertEqual([t["command"][-1] for t in self.trials()][:1], ["test ! -f src/land.txt"])
+
+    def test_red_suite_parks_without_syncs(self):
+        self.ork("plan-set", "j", "--suite", "test ! -f src/land.txt")
+        self.approved("src/land.txt", "l\n", "loop.max_syncs=0")
         self.drive()
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "red-suite"))
-        self.assertEqual(self.sql("SELECT state FROM attempts"), [("failed",)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
         self.assertEqual([t["command"][-1] for t in self.trials()], ["test ! -f src/land.txt"])
+        self.assertEqual([r for r in self.roles() if r[0] == "sync"], [])
 
-    def test_merge_wait_max_parks_and_wait_long_notifies(self):  # V-Q7 (f), wait-long for a merge
-        self.gh(require_checks=True)
+    def test_merge_wait_max_parks_and_wait_long_notifies(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.drive()
         since = self.waiting()[0]
@@ -208,7 +235,7 @@ class GitHub(Land):
         self.assertEqual(self.notifies(), ["wait-long", "merge-wait-max"])
         self.assertEqual(self.waiting(), (None, None, None))
 
-    def test_pending_checks_wait_then_merge(self):  # D15: no merge before every check on the head passed
+    def test_pending_checks_wait_then_merge(self):
         self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -231,7 +258,7 @@ class GitHub(Land):
         self.assertEqual(self.prs()["1"]["state"], "MERGED")
         self.assertEqual(len(self.trials()), 1)
 
-    def test_failed_checks_park(self):  # D15: a failed check parks the loop, the PR stays open
+    def test_failed_checks_park(self):
         self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
         self.approved()
         self.drive()
@@ -245,7 +272,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
-    def test_failed_checks_at_first_land_park(self):  # D15: through cmd_land on the approved attempt
+    def test_failed_checks_at_first_land_park(self):
         self.gh(checks=[{"name": "CI", "state": "CANCELLED", "bucket": "cancel"}])
         self.approved()
         self.drive()
@@ -253,7 +280,7 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
         self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
-    def test_killed_after_the_merge_reruns_to_distill(self):  # V-Q3c (land), Q7 retry once
+    def test_killed_after_the_merge_reruns_to_distill(self):
         self.gh(hang_after_merge=True)
         aid, wt, head = self.approved()
         self.scenario("distill", [{"hang": True}])
@@ -271,6 +298,551 @@ class GitHub(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(run("git", "--git-dir", self.origin, "rev-list", "--merges", "--count", "main"), "1")
+
+
+def _link(run, job):
+    return f"https://github.com/o/r/actions/runs/{run}/job/{job}"
+
+
+RED = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail", "link": _link(77, 1)},
+       {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 2)}]
+GREEN = [{"name": "test (3.14)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 3)},
+         {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 4)}]
+PENDING = [{"name": "test (3.14)", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 1)},
+           {"name": "test (3.10)", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 2)}]
+RED_AGAIN = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail", "link": _link(77, 3)},
+             {"name": "test (3.10)", "state": "SUCCESS", "bucket": "pass", "link": _link(77, 2)}]
+RED_RUNNING = RED + [{"name": "lint", "state": "IN_PROGRESS", "bucket": "pending", "link": _link(77, 5)}]
+RED_NO_LINK = [{"name": "test (3.14)", "state": "FAILURE", "bucket": "fail"}]
+HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
+
+
+class Issue214FlakeRerun(Land):
+    def setUp(self):
+        super().setUp()
+        self.patched = None
+
+    def tearDown(self):
+        if self.patched is not None:
+            self.patched.stop()
+        super().tearDown()
+
+    def set_checks(self, checks, **knobs):
+        s = json.loads(read_file(self.gh_state))
+        for pr in s["prs"].values():
+            pr["checks"] = checks
+        s.update(knobs)
+        with open(self.gh_state, "w") as f:
+            json.dump(s, f)
+
+    def gh_state_now(self):
+        return json.loads(read_file(self.gh_state))
+
+    def reruns(self):
+        return self.gh_state_now().get("reruns", [])
+
+    def last(self):
+        [(s,)] = self.sql("SELECT MAX(seq) FROM loop_units WHERE role='land' AND outcome='ok'")
+        return json.loads(read_file(os.path.join(self.udir(1, s), "out.json")))
+
+    def parked(self):
+        return self.sql("SELECT 1 FROM events WHERE kind='parked'")
+
+    def rerun_events(self):
+        return self.sql("SELECT ref, detail FROM events WHERE kind='ci-rerun'")
+
+    def waiting_pr(self, checks=PENDING):
+        self.gh(checks=checks)
+        aid, wt, head = self.approved()
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        return head
+
+    def test_flake_reruns_once_then_merges(self):
+        head = self.waiting_pr()
+        self.set_checks(RED, after_rerun=GREEN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+        self.assertEqual(self.reruns(), [["77", True]])
+        [(ref, detail)] = self.rerun_events()
+        self.assertEqual(ref, "L1")
+        self.assertTrue(detail.startswith(head + " "))
+        self.assertIn("runs 77 jobs 1", detail)
+        [comment] = self.prs()["1"]["comments"]
+        for part in ("Reran the failed jobs once", "test (3.14)", "77"):
+            self.assertIn(part, comment)
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.parked(), [])
+        self.scenario("distill", [{"hang": True}])
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(len(self.rerun_events()), 1)
+
+    def test_red_twice_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED, after_rerun=RED_AGAIN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertIn("red again after one rerun", self.last()["detail"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(len(self.reruns()), 1)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+    def test_run_in_progress_waits_for_it(self):
+        self.waiting_pr()
+        self.set_checks(RED_RUNNING)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertIn("waiting for run", self.last()["detail"])
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual(self.rerun_events(), [])
+        self.set_checks(RED)
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.reruns(), [["77", True]])
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+
+    def test_rerun_not_visible_yet(self):
+        self.waiting_pr()
+        self.set_checks(RED)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(len(self.reruns()), 1)
+        self.advance(20)
+        self.drive()
+        self.assertEqual(self.last()["event"], "merge-pending")
+        self.assertIn("rerun not visible yet", self.last()["detail"])
+        self.assertEqual(self.parked(), [])
+        self.assertEqual(len(self.reruns()), 1)
+
+    def in_process(self, stub):
+        self.patched = unittest.mock.patch.dict(landing.ORK, {"gh": stub})
+        self.patched.start()
+        self.approved()
+        c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+        c.row_factory = sqlite3.Row
+        self.addCleanup(c.close)
+        ctx = {"loop": dict(id=1, job="j")}
+        job = {"repo": self.repo, "landing": "pr", "id": "j"}
+        at = {"pr": 1, "head": HEAD}
+        verdict = {"event": "land-ci-failed", "detail": "PR #1 failed"}
+        return landing._ci_rerun(c, ctx, job, at, verdict)
+
+    def test_no_failed_checks_on_the_second_read(self):
+        out = self.in_process(lambda *a, **k: (0, json.dumps(GREEN)))
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertIn("checks changed since pr_merge read them", out["detail"])
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_network_error_on_the_checks_read(self):
+        def stub(*a, **k):
+            return 1, "error connecting to api.github.com"
+        out = self.in_process(stub)
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertTrue(out["detail"].startswith("network: "))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_unreadable_checks_keep_the_verdict(self):
+        out = self.in_process(lambda *a, **k: (1, "GraphQL: Could not resolve to a PullRequest"))
+        self.assertEqual(out, {"event": "land-ci-failed", "detail": "PR #1 failed"})
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_network_error_on_the_rerun(self):
+        def stub(*a, **k):
+            if a[:2] == ("pr", "checks"):
+                return 0, json.dumps(RED)
+            return 1, "error connecting to api.github.com"
+        out = self.in_process(stub)
+        self.assertEqual(out["event"], "merge-pending")
+        self.assertTrue(out["detail"].startswith("network: "))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_new_head_gets_its_own_rerun(self):
+        self.waiting_pr()
+        self.sql("INSERT INTO events VALUES('2026-01-01T00:00:00Z', 'j', 'L1', 'ci-rerun', ?)",
+                 f"{OTHER_HEAD} test (3.14): runs 77 jobs 1")
+        self.set_checks(RED, after_rerun=GREEN)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(len(self.reruns()), 1)
+        self.assertEqual(self.parked(), [])
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+
+    def test_no_run_link_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED_NO_LINK)
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.reruns(), [])
+
+    def test_refused_rerun_parks(self):
+        self.waiting_pr()
+        self.set_checks(RED, refuse_rerun="run 77 cannot be rerun")
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.last()["event"], "land-ci-failed")
+        self.assertIn("rerun failed", self.last()["detail"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.rerun_events(), [])
+
+    def test_first_land_reruns(self):
+        self.gh(checks=RED)
+        self.approved()
+        self.drive()
+        self.assertEqual(self.reruns(), [["77", True]])
+        self.assertTrue(self.last()["detail"].startswith("ci-rerun:"))
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+
+
+class Issue75LandAndMemoryNotify(Land):
+    def payloads(self):
+        return [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+
+    def test_landed_and_memory_proposed_rows(self):
+        self.approved()
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.posts()
+        landed, memory = self.payloads()
+        self.assertEqual(set(landed), {"loop", "reason", "text"})
+        self.assertEqual((landed["loop"], landed["reason"], landed["text"]),
+                         (1, "landed", "L1 j T1 landed: PR #1 merged"))
+        self.assertEqual(set(memory), {"loop", "reason", "text"})
+        [(project,)] = self.sql("SELECT DISTINCT project FROM memory_entries")
+        self.assertEqual((memory["loop"], memory["reason"], memory["text"]),
+                         (1, "memory-proposed", f"L1 j T1: 2 memory entries proposed for {project} (ork memory list)"))
+        self.assertEqual(self.sql("SELECT loop FROM outbox WHERE kind='notify'"), [(1,), (1,)])
+
+    def test_auto_accepted_entries_send_no_memory_row(self):
+        self.ork("config-set", "memory.auto_accept", "on")
+        self.approved()
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": ["pin the venv"],
+                                                  "reviewer_patterns": []})}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM memory_entries"), [("accepted",)])
+        self.assertEqual(self.notifies(), ["landed"])
+
+    def test_killed_land_rerun_writes_one_landed_row(self):
+        self.gh(hang_after_merge=True)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.tick()
+        self.until(lambda: self.prs().get("1", {}).get("state") == "MERGED", "the fake forge merged")
+        self.active("ork-L1-u2")
+        fakelib.kill_tree(self.state("units.json")["ork-L1-u2"]["pgid"])
+        self.until(lambda: self.state("units.json").get("ork-L1-u2", {}).get("ActiveState") != "active",
+                   "step scope ended")
+        self.gh(hang_after_merge=False)
+        self.advance(20)
+        self.drive(4)
+        self.assertEqual(self.verdicts(), ["merged"])
+        self.assertEqual(self.notifies(), ["landed"])
+
+
+class SyncBase(Land):
+    def push_other(self, path, text):
+        other = os.path.join(self.d, "other")
+        if not os.path.exists(other):
+            run("git", "clone", "-q", self.origin, other)
+        os.makedirs(os.path.dirname(os.path.join(other, path)), exist_ok=True)
+        with open(os.path.join(other, path), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", other, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", other, "commit", "-qm", f"other {path}"], env=self.env, check=True)
+        run("git", "-C", other, "push", "-q", "origin", "main")
+        return run("git", "--git-dir", self.origin, "rev-parse", "main")
+
+    def record(self, head):
+        self.sql("INSERT INTO loop_commits(loop, unit, sha, role) VALUES(1, 1, ?, 'green')", head)
+
+    def sync_roles(self):
+        return [(u[2], u[3]) for u in self.units() if u[2] in ("land", "sync")]
+
+    def sync_verdict(self, seq):
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))["event"]
+
+
+class Issue164LandSync(SyncBase):
+    def test_conflict_leaves_the_merge_for_green(self):
+        aid, wt, head = self.approved("a.txt", "mine\n")
+        base = self.push_other("a.txt", "theirs\n")
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state, base_sha FROM attempts"), [("live", base)])
+        self.assertEqual(self.sync_roles(), [("land", "ok"), ("sync", "ok")])
+        self.assertEqual(self.sync_verdict(3), "sync-conflict")
+        gitdir = run("git", "-C", wt, "rev-parse", "--absolute-git-dir")
+        self.assertTrue(os.path.exists(os.path.join(gitdir, "MERGE_HEAD")))
+        self.assertIn("<<<<<<< ", read_file(os.path.join(wt, "a.txt")))
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), head)
+        self.assertEqual(self.prs(), {})
+        self.assertEqual(self.notifies(), [])
+
+    def test_clean_sync_merges_and_verifies(self):
+        aid, wt, head = self.approved("src/land.txt")
+        self.record(head)
+        base = self.push_other("other.txt", "o\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        self.scenario("review", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.sync_verdict(2), "synced")
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(run("git", "-C", wt, "rev-list", "--parents", "-n1", "HEAD").split(), [new, head, base])
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("verified", base, new)])
+        self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE loop=1 AND sha=?", new), [("sync",)])
+        self.assertEqual([r[0] for r in self.sql("SELECT role FROM loop_units WHERE kind='step' ORDER BY seq")][:3],
+                         ["start", "sync", "verify"])
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-pass%'")
+        self.assertIn(new, detail)
+        self.assertEqual(self.loop_row()[0], "review")
+        self.assertEqual(self.events("synced"), [f"u2 {base[:12]}: merged {base[:12]} into {head[:12]}: {new}"])
+
+    def test_sync_leaves_the_attempt_live_with_the_new_base(self):
+        aid, wt, head = self.approved("src/land.txt")
+        base = self.push_other("other.txt", "o\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        self.tick()
+        self.wait_rc(1, 2)
+        self.collect()
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("live", base, new)])
+        self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE sha=?", new), [("sync",)])
+        self.assertEqual(self.sync_verdict(2), "synced")
+
+    def test_base_already_in_head_syncs_without_a_commit(self):
+        aid, wt, head = self.approved("src/land.txt")
+        base = run("git", "--git-dir", self.origin, "rev-parse", "main")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        self.tick()
+        self.wait_rc(1, 2)
+        self.collect()
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("live", base, head)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_commits"), [(0,)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), head)
+        self.assertEqual(self.loop_row()[:2], ("verify", "running"))
+
+    def test_max_syncs_zero_parks_in_land(self):
+        aid, wt, head = self.approved("a.txt", "mine\n", "loop.max_syncs=0")
+        self.push_other("a.txt", "theirs\n")
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "conflict"))
+        self.assertEqual([r for r in self.roles() if r[0] == "sync"], [])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        self.assertEqual(self.notifies(), ["conflict"])
+
+    def test_pr_open_conflict_goes_to_green(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved("a.txt", "mine\n")
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.push_other("a.txt", "theirs\n")
+        self.advance(10)
+        self.scenario("green", [{"hang": True}])
+        self.drive(5)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+        self.assertEqual(self.sync_roles(), [("land", "ok"), ("land", "ok"), ("sync", "ok")])
+
+    def test_reland_after_sync_is_a_fast_forward(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        aid, wt, head = self.approved("src/land.txt")
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        [(branch,)] = self.sql("SELECT branch FROM attempts")
+        self.assertEqual(run("git", "--git-dir", self.origin, "rev-parse", f"refs/heads/{branch}"), head)
+        base = self.push_other("other.txt", "o\n")
+        self.sql("UPDATE loops SET phase='sync', state='running', wait_since=NULL, wait_kind=NULL, backoff_s=NULL"
+                 " WHERE id=1")
+        self.tick()
+        self.wait_rc(1, 3)
+        self.collect()
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("live", base, new)])
+        self.sql("UPDATE attempts SET state='approved' WHERE id=?", aid)
+        self.sql("UPDATE loops SET phase='land', state='running', verified_head=? WHERE id=1", new)
+        self.drive()
+        self.assertEqual(run("git", "--git-dir", self.origin, "rev-parse", f"refs/heads/{branch}"), new)
+        self.assertEqual(run("git", "--git-dir", self.origin, "merge-base", "--is-ancestor", head, new) or "ok", "ok")
+        self.assertEqual(list(self.prs()), ["1"])
+        self.assertEqual(self.sql("SELECT state, pr FROM attempts"), [("pr_open", 1)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
+    def test_resume_phase_sync_after_max_syncs(self):
+        self.approved("a.txt", "mine\n", "loop.max_syncs=0")
+        self.push_other("a.txt", "theirs\n")
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "conflict"))
+        self.ork("loop", "resume", "L1", "--phase", "sync", code=3)
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, outcome) VALUES(1, 50,"
+                 " 'step', 'sync', 'sync', 'x', 'x', '2100-01-01T00:00:00Z', 'ok')")
+        self.ork("loop", "resume", "L1", "--phase", "sync")
+        self.assertEqual(self.loop_row()[:2], ("sync", "running"))
+
+
+RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
+MARKED = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin\n"
+
+
+class Issue164Resolve(SyncBase):
+    def prompt(self, seq):
+        return read_file(os.path.join(self.udir(1, seq), "prompt.txt"))
+
+    def gitdir(self, wt):
+        return run("git", "-C", wt, "rev-parse", "--absolute-git-dir")
+
+    def conflicted(self, *plan_loop):
+        aid, wt, head = self.approved("a.txt", "mine\n", *plan_loop)
+        base = self.push_other("a.txt", "theirs\n")
+        return aid, wt, head, base
+
+    def resolved(self, text="mine\ntheirs\n", extra=None, reviews=True):
+        aid, wt, head, base = self.conflicted()
+        self.record(head)
+        if extra:
+            for path in extra:
+                base = self.push_other(path, "o\n")
+            self.sql("UPDATE attempts SET base_sha=? WHERE id=?", base, aid)
+        self.scenario("green", [{"write": {"a.txt": text}, "out": result({"status": "done", "summary": "s",
+                                                                         "disputes": []})}])
+        self.scenario("review", [{"hang": True}])
+        return aid, wt, head, base
+
+    def verify_out(self):
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='verify' ORDER BY seq DESC LIMIT 1")
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))
+
+    def test_conflict_leaves_the_merge_and_prompts_green(self):
+        aid, wt, head, base = self.conflicted()
+        self.scenario("green", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT state, base_sha FROM attempts"), [("live", base)])
+        self.assertTrue(os.path.exists(os.path.join(self.gitdir(wt), "MERGE_HEAD")))
+        self.assertIn("<<<<<<< ", read_file(os.path.join(wt, "a.txt")))
+        out = json.loads(read_file(os.path.join(self.udir(1, 3), "out.json")))
+        self.assertEqual((out["event"], out["files"], out["detail"]), ("sync-conflict", ["a.txt"], "conflict in a.txt"))
+        self.assertEqual(self.events("sync-conflict"), [f"u3 {base[:12]}: conflict in a.txt"])
+        self.assertEqual(self.notifies(), [])
+        p = self.prompt(4)
+        for want in (RESOLVE_HEAD, "- a.txt", base, "Do not run git", "ork commits the merge"):
+            self.assertIn(want, p)
+        self.assertLess(p.index("## " + RESOLVE_HEAD), p.index("## FINDINGS TO ADDRESS"))
+
+    def test_resolved_merge_is_committed_and_verified(self):
+        aid, wt, head, base = self.resolved()
+        self.drive(7)
+        self.assertEqual(self.units()[3:], [(4, "round", "green", "ok"), (5, "step", "commit", "ok"),
+                                            (6, "step", "verify", "ok"), (7, "round", "review", None)])
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(run("git", "-C", wt, "rev-list", "--parents", "-n1", "HEAD").split(), [new, head, base])
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u4 green")
+        self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE sha=?", new), [("green",)])
+        self.assertFalse(os.path.exists(os.path.join(self.gitdir(wt), "MERGE_HEAD")))
+        self.assertEqual(run("git", "-C", wt, "status", "--porcelain"), "")
+        self.assertEqual(read_file(os.path.join(wt, "a.txt")), "mine\ntheirs\n")
+        self.assertEqual(self.verify_out()["event"], "verify-pass")
+        self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("verified", base, new)])
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(new,)])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+        self.assertIn(RESOLVE_HEAD, self.prompt(4))
+        self.assertNotIn("RESOLVE:", self.prompt(7))
+
+    def test_markers_left_fail_verify_and_go_back_to_green(self):
+        aid, wt, head, base = self.resolved(MARKED)
+        self.scenario("green", [{"write": {"a.txt": MARKED}, "out": result({"status": "done", "summary": "s",
+                                                                          "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("conflict markers left in: a.txt", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(1,)])
+        [(text,)] = self.sql("SELECT text FROM dossier WHERE section='Rounds' AND author='ork'")
+        self.assertIn("conflict markers left in: a.txt", text)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        self.assertNotIn("RESOLVE:", self.prompt(7))
+
+    def test_base_only_files_are_not_green_changes_with_red_head(self):
+        aid, wt, head, base = self.resolved(extra=["other.txt", "tests/test_o.py"])
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-pass", out)
+        self.assertNotIn("test_o.py", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+        self.assertEqual(self.sql("SELECT red_head FROM loops"), [(head,)])
+
+    def test_green_edits_beside_the_resolve_stay_checked_with_red_head(self):
+        aid, wt, head, base = self.resolved()
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.scenario("green", [{"write": {"a.txt": "mine\ntheirs\n", "tests/test_sneak.py": "x = 1\n",
+                                           "outside.txt": "o\n"},
+                                 "out": result({"status": "done", "summary": "s", "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("(T5): tests/test_sneak.py", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+
+    def test_markers_left_fail_verify_with_red_head(self):
+        aid, wt, head, base = self.resolved(MARKED)
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
+        self.scenario("green", [{"write": {"a.txt": MARKED}, "out": result({"status": "done", "summary": "s",
+                                                                          "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-fail")
+        self.assertIn("conflict markers left in: a.txt", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+
+    def test_wrong_git_pointer_parks_without_a_green_round(self):
+        aid, wt, head = self.approved("a.txt", "mine\n")
+        self.push_other("a.txt", "theirs\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: /nonexistent\n")
+        self.drive()
+        self.assertEqual(self.loop_row()[1], "parked")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='green'"), [(0,)])
+
+    def test_marker_lines(self):
+        for line, hit in (("<<<<<<< HEAD", True), (">>>>>>> x", True), ("=======", True), ("=======\r", True),
+                          ("==== ", False), ("x<<<<<<< ", False), ("<<<<<<<", False), ("======= x", False),
+                          ("  =======", False), ("", False)):
+            with self.subTest(line=line):
+                self.assertEqual(flow.has_conflict_marker(f"a\n{line}\nb\n".encode()), hit)
+        self.assertFalse(flow.has_conflict_marker(b"\0\n=======\n"))
+        self.assertTrue(flow.has_conflict_marker(b"=======\nx"))
+
+    def test_marker_files_skip_missing_and_binary(self):
+        d = os.path.join(self.d, "mf")
+        os.makedirs(d)
+        for name, data in (("b.txt", MARKED.encode()), ("a.txt", b"=======\n"), ("ok.txt", b"x\n"),
+                           ("bin.dat", b"\0" + MARKED.encode())):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        self.assertEqual(flow.conflict_marker_files(d, ["b.txt", "gone.txt", "a.txt", "ok.txt", "bin.dat", ""]),
+                         ["a.txt", "b.txt"])
 
 
 class Gitea(Land):
@@ -292,7 +864,7 @@ class Gitea(Land):
         self.env["ORK_GITEA_ENV"] = env
         self.ork("plan-set", "j", "--landing", "gitea")
 
-    def test_no_ci_waits_then_merges(self):  # V-S1b (Gitea)
+    def test_no_ci_waits_then_merges(self):
         aid, wt, head = self.approved()
         self.scenario("distill", [{"hang": True}])
         self.drive()
@@ -309,9 +881,9 @@ class Gitea(Land):
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertTrue(self.gitea.prs[1]["merged"])
-        self.assertEqual(len(self.trials()), 2)  # the gate state changed: one more trial before the merge
+        self.assertEqual(len(self.trials()), 2)
 
-    def test_failed_ci_parks(self):  # V-S1b (Gitea)
+    def test_failed_ci_parks(self):
         aid, wt, head = self.approved()
         self.drive()
         self.gitea.statuses[head] = [{"context": "CI", "status": "failure"}]
@@ -323,7 +895,7 @@ class Gitea(Land):
 
 
 class RunnerStart(Land):
-    def test_trial_leftovers_removed_at_runner_start(self):  # V-B4
+    def test_trial_leftovers_removed_at_runner_start(self):
         self.approved()
         root = os.path.join(self.state_dir, "trial")
         dead = subprocess.Popen(["true"])
@@ -331,7 +903,8 @@ class RunnerStart(Land):
         for name in ("L1", "L7", f"p{dead.pid}-x", f"p{os.getpid()}-y"):
             os.makedirs(os.path.join(root, name, "src"))
         self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started) VALUES(1, 9, 'step', 'land',"
-                 " 'land', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))  # an open unit of L1
+                 " 'land', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))
+        self.seed_check()
         runner = subprocess.Popen([sys.executable, ORK, "loop", "runner"], env=self.env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(runner.wait)
@@ -339,6 +912,503 @@ class RunnerStart(Land):
         self.until(lambda: self.events("runner-start"), "runner start")
         self.assertEqual(sorted(os.listdir(root)), ["L1", f"p{os.getpid()}-y"])
         self.assertIn(f"trial leftovers removed: L7, p{dead.pid}-x", self.events("runner-start")[0])
+
+
+class Issue172LandLock(Land):
+    PENDING = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
+    PASS = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
+
+    def last_detail(self):
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' ORDER BY seq DESC LIMIT 1")
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))["detail"]
+
+    def test_trial_suite_runs_outside_the_repo_lock(self):
+        marker = os.path.join(self.d, "suite.started")
+        fifo = os.path.join(self.d, "suite.fifo")
+        os.mkfifo(fifo)
+        self.approved()
+        self.ork("plan-set", "j", "--suite", f": > {shlex.quote(marker)}; read x < {shlex.quote(fifo)}")
+        self.scenario("distill", [{"hang": True}])
+        self.tick()
+        self.until(lambda: os.path.exists(marker), "the trial suite started")
+        locks = glob.glob(os.path.join(self.state_dir, "repo-*.lock"))
+        self.assertTrue(locks)
+        for path in locks:
+            with open(path, "w") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        def release():
+            try:
+                fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return False
+            os.write(fd, b"go\n")
+            os.close(fd)
+            return True
+        self.until(release, "the suite reading the fifo")
+        self.wait_rc(1, 2)
+        self.tick()
+        self.assertIn(self.verdicts()[0], ("merge-pending", "merged"))
+
+    def test_base_moved_before_the_merge_waits_and_retrials(self):
+        self.gh(checks=self.PENDING)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertTrue(self.sql("SELECT merge_probe FROM loops")[0][0])
+        self.assertEqual(len(self.trials()), 1)
+        before = run("git", "--git-dir", self.origin, "rev-parse", "main")
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = self.PASS
+        self.gh(prs=s["prs"], push_base_on_checks=True)
+        self.advance(10)
+        self.drive()
+        self.assertNotEqual(run("git", "--git-dir", self.origin, "rev-parse", "main"), before)
+        self.assertFalse(json.loads(read_file(self.gh_state)).get("push_base_on_checks"))
+        self.assertEqual(self.verdicts()[-1], "merge-pending")
+        self.assertIn("base moved", self.last_detail())
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(len(self.trials()), 1)
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(len(self.trials()), 2)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.verdicts()[-1], "merged")
+
+    def test_loop_never_queues_auto_merge(self):
+        self.gh(require_checks=True)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending"])
+        self.assertFalse(self.prs()["1"].get("auto"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+
+NET_LINE = "fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com"
+GH_NET = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+PATTERNS = (
+    "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset", "Connection refused",
+    "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
+    "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
+    "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
+    "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+)
+SHIM = """#!/bin/sh
+D=%s
+prev=
+sub=
+for a in "$@"; do
+  if [ "$prev" = "-C" ] || [ "$prev" = "-c" ]; then prev=; continue; fi
+  case "$a" in
+    -C|-c) prev=$a;;
+    -*) ;;
+    *) sub=$a; break;;
+  esac
+done
+if [ "$sub" = fetch ]; then
+  s=$(cat "$D/skip" 2>/dev/null || echo 0)
+  f=$(cat "$D/fail" 2>/dev/null || echo 0)
+  if [ "$s" -gt 0 ]; then
+    echo $((s-1)) > "$D/skip"
+  elif [ "$f" -gt 0 ]; then
+    echo $((f-1)) > "$D/fail"
+    cat "$D/msg" >&2
+    exit 128
+  fi
+fi
+exec %s "$@"
+"""
+
+
+class Issue197NetworkTransient(Land):
+    PENDING = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
+    PASS = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
+
+    def setUp(self):
+        super().setUp()
+        self.shimdir = os.path.join(self.d, "gitshim")
+        os.makedirs(self.shimdir)
+        git = os.path.join(self.shimdir, "git")
+        with open(git, "w") as f:
+            f.write(SHIM % (shlex.quote(self.shimdir), shlex.quote(shutil.which("git"))))
+        os.chmod(git, 0o755)
+        self.ork("config-set", "loop.step_path", f"{self.shimdir}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
+
+    def fetch_fails(self, count, msg=NET_LINE, skip=0):
+        for name, text in (("fail", str(count)), ("skip", str(skip)), ("msg", msg + "\n")):
+            with open(os.path.join(self.shimdir, name), "w") as f:
+                f.write(text)
+
+    def land_outcomes(self):
+        return [r[0] for r in self.sql("SELECT outcome FROM loop_units WHERE role='land' ORDER BY seq")]
+
+    def out(self, seq):
+        return json.loads(read_file(os.path.join(self.udir(1, seq), "out.json")))
+
+    def land_outs(self):
+        return [self.out(s) for (s,) in self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' "
+                                                 "ORDER BY seq")]
+
+    def assert_never_parked(self):
+        self.assertNotEqual(self.loop_row()[1], "parked")
+        self.assertEqual(self.events("parked"), [])
+        everything = json.dumps(self.sql("SELECT kind, detail FROM events")) + json.dumps(
+            self.sql("SELECT park_reason, state FROM loops"))
+        self.assertNotIn("failed-twice", everything)
+
+    def test_approved_path_waits_then_lands(self):
+        self.approved()
+        self.fetch_fails(1)
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.waiting()[1], "merge")
+        self.assertEqual(self.land_outcomes(), ["ok"])
+        [v] = self.land_outs()
+        self.assertEqual(v["event"], "merge-pending")
+        self.assertTrue(v["detail"].startswith("network: "))
+        self.assertIn("Could not resolve host", v["detail"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("approved",)])
+        self.advance(10)
+        self.drive(4)
+        self.assertEqual(self.verdicts(), ["merge-pending", "merged"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assert_never_parked()
+
+    def test_pr_open_path_waits_and_doubles_backoff(self):
+        self.gh(checks=self.PENDING)
+        self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        since, kind, backoff = self.waiting()
+        self.assertEqual((kind, backoff), ("merge", 10))
+        self.fetch_fails(1)
+        self.advance(10)
+        self.drive()
+        last = self.land_outs()[-1]
+        self.assertEqual(last["event"], "merge-pending")
+        self.assertTrue(last["detail"].startswith("network: "))
+        self.assertEqual(self.waiting(), (since, "merge", 20))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = self.PASS
+        self.gh(prs=s["prs"])
+        self.advance(20)
+        self.drive(5)
+        self.assertEqual(self.verdicts()[-1], "merged")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assert_never_parked()
+
+    def test_later_fetch_in_cmd_land_is_network_too(self):
+        self.approved()
+        self.fetch_fails(1, skip=1)
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.land_outcomes(), ["ok"])
+        [v] = self.land_outs()
+        self.assertEqual(v["event"], "merge-pending")
+        self.assertTrue(v["detail"].startswith("network: "))
+        self.assertIn(self.sql("SELECT state FROM attempts")[0][0], ("approved", "pr_open"))
+        self.advance(10)
+        self.drive(4)
+        self.assertEqual(self.verdicts()[-1], "merged")
+        self.assert_never_parked()
+
+    def test_non_network_fetch_failure_still_fails(self):
+        self.approved()
+        self.fetch_fails(1000, msg="fatal: couldn't find remote ref loop-fixes")
+        self.drive()
+        self.assertEqual(self.land_outcomes(), ["failed", "failed"])
+        self.assertEqual(self.loop_row()[1], "parked")
+        self.assertIn("failed-twice", self.loop_row()[2])
+
+    def test_gh_network_error_is_classified_on_the_full_text(self):
+        self.gh(refuse=GH_NET)
+        self.approved()
+        self.drive()
+        for backoff in (10, 20, 40, 60, 60, 60):
+            self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+            self.assertEqual(self.waiting()[2], backoff)
+            self.advance(backoff)
+            self.drive()
+        outs = self.land_outs()
+        self.assertEqual(len(outs), 7)
+        for v in outs:
+            self.assertEqual(v["event"], "merge-pending")
+            self.assertTrue(v["detail"].startswith("network: error connecting to"), v)
+            self.assertNotIn("refusal", v)
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assert_never_parked()
+
+    def test_network_classification(self):
+        from orkloop import landing
+        self.assertEqual(landing.NETWORK, PATTERNS)
+        for p in PATTERNS:
+            for text in (p, p.upper(), p.lower()):
+                line = f"git said: {text} while talking"
+                self.assertEqual(landing._network(f"fatal: ok\n{line}\nnext line"), line)
+        self.assertEqual(landing._network(GH_NET), "error connecting to api.github.com")
+        self.assertEqual(landing._network(NET_LINE), NET_LINE)
+        for text in ("", "fatal: couldn't find remote ref x", "Permission denied (publickey)"):
+            self.assertIsNone(landing._network(text))
+        for code in (401, 403, 404):
+            self.assertIsNone(landing._network(
+                f"fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: {code}"))
+        self.assertEqual(landing._network("x\nThe requested URL returned error: 503\ny"),
+                         "The requested URL returned error: 503")
+
+    def test_step_land_classification(self):
+        from orkloop import landing
+        from orkloop import core
+        failed = core.Failed
+        with unittest.mock.patch.object(landing, "_land", side_effect=failed(NET_LINE)):
+            self.assertEqual(landing.step_land(None, None),
+                             {"event": "merge-pending", "detail": f"network: {NET_LINE}"})
+        trial = failed("TRIAL MERGE FAILED (not the attempt's fault)\nConnection refused")
+        marked = failed("SETUP failed\nConnection refused")
+        marked.no_network = True
+        plain = failed("fatal: couldn't find remote ref x")
+        refused = core.Refused("PR #1 is closed without merge\nConnection refused")
+        for exc in (trial, marked, plain, refused):
+            with unittest.mock.patch.object(landing, "_land", side_effect=exc):
+                with self.assertRaises(type(exc)) as cm:
+                    landing.step_land(None, None)
+                self.assertIs(cm.exception, exc)
+
+
+class Issue83MergeClock(Land):
+    def set_mem(self, gb):
+        with open(os.path.join(self.d, "proc", "meminfo"), "w") as f:
+            f.write(f"MemTotal:       32000000 kB\nMemFree:        16000000 kB\n"
+                    f"MemAvailable:   {int(gb * 1024 * 1024)} kB\n")
+
+    def admission_waits(self):
+        return self.sql("SELECT ref FROM events WHERE kind='admission-wait' ORDER BY rowid")
+
+    def pending(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        since, kind, _ = self.waiting()
+        self.assertEqual(kind, "merge")
+        return since
+
+    def refuse(self, since, offset=30):
+        self.set_mem(4)
+        self.set_clock(since + offset)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+
+    def test_clock_survives_admission_refusal_and_admitted_rerun(self):
+        since = self.pending()
+        self.refuse(since)
+        self.assertEqual(self.waiting()[:2], (since, "merge"))
+        self.set_mem(24)
+        self.set_clock(since + 60)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending"])
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.waiting()[:2], (since, "merge"))
+
+    def test_refusal_keeps_wait_fields_and_writes_one_event(self):
+        since = self.pending()
+        self.refuse(since)
+        held = self.waiting()
+        self.assertEqual(held[:2], (since, "merge"))
+        self.assertEqual(self.admission_waits(), [("L1",)])
+        for n in range(3):
+            self.set_clock(since + 40 + n * 10)
+            self.drive()
+            self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+            self.assertEqual(self.waiting(), held)
+        self.assertEqual(self.admission_waits(), [("L1",)])
+
+    def test_merge_wait_max_parks_while_admission_refuses(self):
+        since = self.pending()
+        self.set_mem(4)
+        self.set_clock(since + 24 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.set_clock(since + 24 * 3600 + 1)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "merge-wait-max"))
+        self.assertEqual(self.waiting(), (None, None, None))
+        self.assertIn("merge-wait-max", self.notifies())
+
+    def test_merge_wait_max_honours_configured_hours(self):
+        self.sql("INSERT OR REPLACE INTO config VALUES('loop.merge_wait_max_h','5','test')")
+        since = self.pending()
+        self.set_mem(4)
+        self.set_clock(since + 5 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.set_clock(since + 5 * 3600 + 1)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "merge-wait-max"))
+
+    def test_wait_long_is_one_merge_notice_across_admission_bounces(self):
+        since = self.pending()
+        self.refuse(since)
+        self.set_clock(since + 3 * 3600)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
+        self.assertEqual(self.notifies().count("wait-long"), 1)
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='wait-long'"),
+                         [(f"merge wait since {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}",)])
+        self.set_mem(24)
+        self.set_clock(since + 3 * 3600 + 60)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.set_clock(since + 4 * 3600)
+        self.drive()
+        self.assertEqual(self.notifies().count("wait-long"), 1)
+
+
+class Issue97ArchiveAtDone(Land):
+    def setUp(self):
+        super().setUp()
+        self.tasks = os.path.join(self.mem, "tasks", "j T1 t.md")
+        self.archived = os.path.join(self.mem, "archive", "j T1 t.md")
+
+    def done(self):
+        self.approved()
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+
+    def edited(self):
+        return glob.glob(os.path.join(self.mem, "*", "*.edited-*.md"))
+
+    def test_collect_leaves_the_dossier_in_tasks_until_the_post_step(self):
+        self.done()
+        self.assertEqual(self.events("distilled"), [])
+        self.assertFalse(os.path.exists(self.archived))
+        self.assertTrue(self.sql("SELECT 1 FROM outbox WHERE loop=1 AND kind='render' AND state='pending'"))
+
+    def test_archived_header_is_done_and_tasks_is_gone(self):
+        self.done()
+        self.posts()
+        self.assertTrue(os.path.isfile(self.archived))
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertTrue(read_file(self.archived).splitlines()[1].startswith("State: done/done"))
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+        self.assertEqual(self.show()["dossier_path"], self.archived)
+        self.assertIn(f"dossier {self.archived}", self.ork("loop", "show", "L1"))
+
+    def test_later_entry_updates_the_archive(self):
+        self.done()
+        self.posts()
+        self.ork("loop", "say", "L1", "a late note")
+        self.assertTrue(self.sql("SELECT 1 FROM outbox WHERE loop=1 AND kind='render' AND state='pending'"))
+        self.posts()
+        self.assertIn("a late note", read_file(self.archived))
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertEqual(self.edited(), [])
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+        self.posts()
+        self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+
+
+class Issue76LandingHelpers(Land):
+    def source(self, name):
+        with open(os.path.join(SCRIPTS, "orkloop", name), encoding="utf-8") as f:
+            return f.read()
+
+    def details(self):
+        return [json.loads(read_file(os.path.join(self.udir(1, s), "out.json")))["detail"]
+                for (s,) in self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok' ORDER BY seq")]
+
+    def test_tdd_uses_the_bound_setup_cmd(self):
+        src = self.source("tdd.py")
+        self.assertNotIn("_setup_cmd", src)
+        self.assertIn('ORK["setup_cmd"]', src)
+
+    def test_setup_cmd_reads_none_tokens(self):
+        tokens = ["none", "-", "n/a", ""]
+        samples = [None, "", "   ", "\t", "make setup", "  make setup  ", "uv sync\n"]
+        for t in tokens:
+            for form in (t, t.upper(), t.title()):
+                for pad in ("", " ", "  \t"):
+                    samples.append(pad + form + pad)
+        for s in samples:
+            want = None if s is None or s.strip().lower() in ("", "none", "-", "n/a") else s.strip()
+            self.assertEqual(ork.setup_cmd({"setup": s}), want, repr(s))
+            self.assertEqual(landing.ORK["setup_cmd"]({"setup": s}), want, repr(s))
+
+    def test_checks_failed_is_a_failed(self):
+        self.assertTrue(issubclass(ork.core.ChecksFailed, ork.core.Failed))
+        self.assertIsNot(ork.core.ChecksFailed, ork.core.Failed)
+
+    def test_pr_merge_raises_checks_failed(self):
+        with unittest.mock.patch.object(ork, "pr_checks", return_value=([], ["CI"])), \
+                unittest.mock.patch.object(ork, "event"):
+            with self.assertRaises(ork.core.ChecksFailed) as cm:
+                ork.pr_merge(unittest.mock.MagicMock(), {"id": "j", "repo": "/x"},
+                             {"pr": 1, "id": "a", "head": "h"}, "--merge")
+        self.assertIn("PR #1 checks failed: CI", str(cm.exception))
+
+    def test_landing_source_has_no_copies(self):
+        src = self.source("landing.py")
+        self.assertNotIn("checks failed: ", src)
+        self.assertIn("ChecksFailed", src)
+        self.assertNotIn("not the attempt's fault", src)
+        self.assertIn('ORK["trial_gate"]', src)
+        self.assertNotIn('STEP_KINDS["collect"]', src)
+        self.assertNotIn("_collect", src)
+
+    def test_bound_names(self):
+        self.assertIn("pr_waiting", landing.BOUND)
+        self.assertIn("trial_gate", landing.BOUND)
+        self.assertIs(landing.ORK["pr_waiting"], ork.pr_waiting)
+        self.assertIs(landing.ORK["trial_gate"], ork.trial_gate)
+        for gone in landing.BOUND:
+            with self.assertRaises(TypeError):
+                landing.bind(**{k: landing.ORK[k] for k in landing.BOUND if k != gone})
+
+    def test_collect_does_not_depend_on_import_order(self):
+        code = ("import sys, ork; "
+                "assert sys.modules['orkloop.steps'].STEP_KINDS['collect'] is sys.modules['orkloop.flow'].step_collect")
+        p = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {SCRIPTS!r}); {code}"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_no_orkloop_module_imports_ork(self):
+        import re
+        pattern = re.compile(r"^\s*(import ork\b|from ork import)")
+        for path in glob.glob(os.path.join(SCRIPTS, "orkloop", "*.py")):
+            with open(path, encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    self.assertIsNone(pattern.match(line), f"{path}:{n}")
+
+    def test_failed_checks_park(self):
+        self.gh(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.approved()
+        self.drive()
+        s = json.loads(read_file(self.gh_state))
+        s["prs"]["1"]["checks"] = [{"name": "CI", "state": "FAILURE", "bucket": "fail"}]
+        self.gh(prs=s["prs"])
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.verdicts(), ["merge-pending", "land-ci-failed"])
+        self.assertEqual(self.details()[-1], "PR #1 checks failed: CI")
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
+
+    def test_failed_checks_at_first_land_park(self):
+        self.gh(checks=[{"name": "CI", "state": "CANCELLED", "bucket": "cancel"}])
+        self.approved()
+        self.drive()
+        self.assertEqual(self.verdicts(), ["land-ci-failed"])
+        self.assertEqual(self.details(), ["PR #1 checks failed: CI"])
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.prs()["1"]["state"], "OPEN")
 
 
 if __name__ == "__main__":

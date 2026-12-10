@@ -8,8 +8,8 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import Rounds, read_file, result, run  # noqa: E402
-from test_loop_steps import GREEN, Steps  # noqa: E402
+from test_loop import Rounds, read_file, result, run
+from test_loop_steps import GREEN, Steps
 
 SECTIONS = ["Request", "Contract", "Decisions", "Rounds", "Ruled out", "Open questions", "Claims", "Follow-ups"]
 SYNC = """d="$1"
@@ -31,7 +31,7 @@ HOOK = ("python3 -c 'import json, os, subprocess; s = json.load(open(os.environ[
 class Post(Rounds):
     def setUp(self):
         super().setUp()
-        self.mem = os.path.join(self.home, ".local", "share", "orkestra", "memory", "repo", "ork")
+        self.mem = os.path.join(self.memory_root(), "repo", "ork")
         for name, body in (("sync.sh", SYNC), ("notify.sh", NOTIFY)):
             with open(os.path.join(self.d, name), "w") as f:
                 f.write(body)
@@ -74,11 +74,11 @@ class Post(Rounds):
 
 
 class Dossier(Post):
-    def test_say_renders_and_post_is_exempt_from_parallel(self):  # V-M2, V-O4 write side, V-Q5 post part
+    def test_say_renders_and_post_is_exempt_from_parallel(self):
         self.ork("config-set", "loop.parallel", "1")
         self.start()
         self.scenario("contract", [{"hang": True}])
-        self.tick()  # u1 contract round: the cap of 1 is full
+        self.tick()
         self.assertEqual(self.ork("loop", "say", "L1", "use the v2 API").strip(), "L1 note 1")
         self.tick()
         post = self.until(lambda: {c["unit"]: c for c in self.calls("systemd_run")}.get("ork-L0-u1"), "the post launch")
@@ -107,7 +107,7 @@ class Dossier(Post):
         self.ork("loop", "say", "L1", "  ", code=2)
         self.assertEqual(self.outbox(), [])
 
-    def test_hand_edit_kept_and_imported_as_external(self):  # V-M4 file side
+    def test_hand_edit_kept_and_imported_as_external(self):
         self.paused()
         self.ork("loop", "say", "L1", "first")
         self.posts()
@@ -126,19 +126,19 @@ class Dossier(Post):
         [(h,)] = self.sql("SELECT hash FROM renders")
         self.assertEqual(h, hashlib.sha256(now.encode()).hexdigest())
         self.assertEqual(len(self.events("render-conflict")), 1)
-        self.posts()  # nothing due: no further copy
+        self.posts()
         self.assertEqual(len(glob.glob(os.path.join(self.mem, "tasks", "*.edited-*"))), 1)
 
 
 class LoopFlow(Steps):
-    def test_post_step_leaves_a_held_round_and_its_commit_alone(self):  # the post unit belongs to no loop
+    def test_post_step_leaves_a_held_round_and_its_commit_alone(self):
         wt = self.started()[1]
         self.sql("UPDATE loops SET phase='green' WHERE id=1")
         self.scenario("green", [{"write": {"src/x.py": "x = 1\n"}, "out": result(GREEN)}])
         self.tick()
         self.ork("loop", "say", "L1", "keep it small")
         self.wait_rc(1, 2)
-        self.tick()  # collects green (held for its commit), starts the post step, then the commit step u3
+        self.tick()
         self.assertEqual(self.units()[1:], [(2, "round", "green", "ok"), (3, "step", "commit", None)])
         self.wait_rc(0, 1)
         self.step(1, 3)
@@ -155,7 +155,7 @@ class Sync(Post):
         self.ork("config-set", "memory.sync_cmd", self.sync_cmd)
         self.paused()
 
-    def test_failure_recorded_and_retried_on_next_write(self):  # V-M9
+    def test_failure_recorded_and_retried_on_next_write(self):
         self.flag("sync.rc", "1")
         self.ork("loop", "say", "L1", "a")
         self.posts()
@@ -166,12 +166,12 @@ class Sync(Post):
         self.assertEqual(len(self.events("sync-failed")), 1)
         self.assertEqual(self.loop_row()[:3], ("contract", "paused", None))
         self.flag("sync.rc", "0")
-        self.ork("loop", "say", "L1", "b")  # the next write retries the sync at once
+        self.ork("loop", "say", "L1", "b")
         self.posts()
         self.assertEqual(self.lines("sync.log"), ["start", "end", "start", "end"])
         self.assertEqual([r[1:5] for r in self.outbox()][1:], [("sync", None, "done", 2), ("render", 1, "done", 1)])
 
-    def test_five_failures_in_a_row_notify_once(self):  # V-M9
+    def test_five_failures_in_a_row_notify_once(self):
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("sync.rc", "1")
         for i in range(10):
@@ -182,7 +182,7 @@ class Sync(Post):
         [reason] = self.lines("notify.log")
         self.assertTrue(reason.startswith("memory.sync_cmd failed 5 times in a row"), reason)
         self.assertEqual([r[3:5] for r in self.outbox() if r[1] == "sync"], [("failed", 5), ("failed", 5)])
-        self.flag("sync.rc", "0")  # a success ends the run of failures: the next five notify again
+        self.flag("sync.rc", "0")
         self.ork("loop", "say", "L1", "ok")
         self.posts()
         self.flag("sync.rc", "1")
@@ -191,11 +191,11 @@ class Sync(Post):
             self.posts()
         self.assertEqual(len(self.lines("notify.log")), 2)
 
-    def test_backoff_kept_when_a_write_meets_a_due_retry(self):  # design §2 backoff, M9
+    def test_backoff_kept_when_a_write_meets_a_due_retry(self):
         self.flag("sync.rc", "1")
         self.ork("loop", "say", "L1", "a")
         self.posts()
-        self.advance(60)  # the sync retry is due, and a write comes with it
+        self.advance(60)
         self.ork("loop", "say", "L1", "b")
         self.posts()
         self.assertEqual(self.lines("sync.log").count("start"), 2)
@@ -204,7 +204,7 @@ class Sync(Post):
         self.tick()
         self.assertEqual(self.open_posts(), [])
 
-    def test_writes_during_a_slow_sync_make_one_more_run(self):  # V-M9
+    def test_writes_during_a_slow_sync_make_one_more_run(self):
         self.flag("sync.hold", "")
         self.ork("loop", "say", "L1", "first")
         self.tick()
@@ -222,21 +222,23 @@ class Sync(Post):
         self.assertEqual({r[3] for r in self.outbox()}, {"done"})
         self.assertIn("> while syncing 4\n", read_file(self.dossier()))
 
-    def test_hanging_sync_is_killed_by_the_step_timeout(self):  # V-M9
+    def test_hanging_sync_is_killed_by_the_step_timeout(self):
         self.ork("config-set", "loop.step_timeout_min", "1")
         self.flag("sync.hold", "")
         self.ork("loop", "say", "L1", "a")
         self.tick()
         self.until(lambda: "start" in self.lines("sync.log"), "the sync to start")
         t0 = time.time()
-        self.tick()  # the tick does not wait for the hanging sync
+        self.tick()
         self.assertLess(time.time() - t0, 5)
-        self.advance(61)  # past the step timeout, and past the sync row's next try (1 min)
+        self.advance(61)
         self.wait_rc(0, 1)
-        self.tick()  # collects u1 and starts the retry u2
+        self.tick()
         self.assertEqual(self.sql("SELECT seq, outcome FROM loop_units WHERE loop IS NULL ORDER BY seq"),
                          [(1, "timeout"), (2, None)])
-        [ev] = self.events("sync-failed")
+        evs = self.events("sync-failed")
+        self.assertEqual(len(evs), 1, evs)
+        [ev] = evs
         self.assertIn("attempt 1: post step u1 timeout", ev)
         self.assertEqual([r[1:5] for r in self.outbox()], [("render", 1, "done", 1), ("sync", None, "pending", 2)])
         os.remove(os.path.join(self.d, "sync.hold"))
@@ -248,7 +250,7 @@ class Sync(Post):
 
 
 class NotifyRetry(Post):
-    def test_backoff_then_failed_with_one_notice(self):  # V-I4b outbox retry part, with a notify row
+    def test_backoff_then_failed_with_one_notice(self):
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("notify.rc", "1")
         self.paused()
@@ -271,8 +273,101 @@ class NotifyRetry(Post):
         self.assertEqual(json.loads(rows[1][3])["outbox_failed"], 1)
 
 
+class Issue81PostGate(Post):
+    """Issue #81: while the last `ork loop runner --check` failed or none is recorded, a post step handles only
+    due notify rows, runs no sync row, and one deduplicated runner-gate-closed event and notify row says renders
+    and syncs are paused. Accepted limitation: the dedup is keyed by the mark, so the constant marks
+    (`no check recorded`, `check error`) notify once per database lifetime, and the `check <ts>` mark has the
+    check's ts resolution (one minute)."""
+
+    PAUSED = "renders and syncs paused until ork loop runner --check passes"
+
+    def setUp(self):
+        super().setUp()
+        self.ork("config-set", "memory.sync_cmd", self.sync_cmd)
+        self.ork("config-set", "notify.cmd", self.notify_cmd)
+        self.paused()
+        self.seed_check()
+
+    def check_path(self):
+        return os.path.join(self.env["ORK_STATE"], "runner-check.json")
+
+    def write_check(self, ok, ts="2026-01-01T00:00:00Z"):
+        with open(self.check_path(), "w") as f:
+            json.dump({"ok": ok, "failed": [] if ok else ["probe"], "ts": ts, "cli": self.cli_identity(),
+                       "enableWeakerNestedSandbox": False}, f)
+
+    def due(self, kind, reason=None):
+        self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                 " VALUES(?, NULL, ?, 'pending', 0, ?, 'x')", kind, json.dumps({"reason": reason} if reason else {}),
+                 self.ts(1_000_000))
+
+    def rows(self, kind):
+        return self.sql("SELECT state, attempts FROM outbox WHERE kind=? ORDER BY id", kind)
+
+    def gate_notices(self):
+        return [json.loads(r[0])["reason"] for r in self.sql("SELECT payload FROM outbox WHERE kind='notify'")
+                if json.loads(r[0]).get("reason", "").startswith("runner-gate-closed: ")]
+
+    def posts_started(self):
+        return self.sql("SELECT seq FROM loop_units WHERE loop IS NULL")
+
+    def test_render_waits_and_one_notice_is_sent(self):
+        self.write_check(False)
+        self.ork("loop", "say", "L1", "a")
+        self.tick()
+        self.assertEqual(self.posts_started(), [])
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.assertFalse(os.path.exists(self.dossier()))
+        self.posts()
+        self.assertEqual(len(self.posts_started()), 1)
+        [line] = self.lines("notify.log")
+        self.assertTrue(line.startswith("runner-gate-closed: "), line)
+        self.assertIn(self.PAUSED, line)
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        for _ in range(3):
+            self.posts()
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.assertEqual(len(self.gate_notices()), 1)
+        self.assertEqual(self.lines("notify.log"), [line])
+        self.assertEqual(self.events("runner-gate-closed"), ["check 2026-01-01T00:00:00Z"])
+        self.assertEqual(self.sql("SELECT ref FROM events WHERE kind='runner-gate-closed'"), [("runner",)])
+
+    def test_notify_goes_out_and_sync_waits(self):
+        self.write_check(False)
+        self.due("sync")
+        self.due("notify", "L1 parked")
+        self.posts()
+        self.assertEqual(self.lines("notify.log")[0], "L1 parked")
+        self.assertEqual(self.rows("sync"), [("pending", 0)])
+        self.assertFalse(os.path.exists(os.path.join(self.d, "sync.log")))
+
+    def test_passing_check_runs_render_and_sync(self):
+        self.write_check(False)
+        self.ork("loop", "say", "L1", "a")
+        self.due("sync")
+        self.tick()
+        self.assertEqual(self.rows("render"), [("pending", 0)])
+        self.write_check(True)
+        self.posts()
+        self.assertEqual(self.lines("sync.log"), ["start", "end"])
+        self.assertEqual(self.rows("render"), [("done", 1)])
+        self.assertTrue(os.path.exists(self.dossier()))
+
+    def test_no_check_notices_once_and_a_new_failing_check_again(self):
+        os.remove(self.check_path())
+        self.ork("loop", "runner", "--once")
+        self.ork("loop", "runner", "--once")
+        self.assertEqual(self.events("runner-gate-closed"), ["no check recorded"])
+        self.write_check(False, "2026-02-02T00:00:00Z")
+        self.posts()
+        self.posts()
+        self.assertEqual(self.events("runner-gate-closed"), ["no check recorded", "check 2026-02-02T00:00:00Z"])
+        self.assertEqual(len(self.gate_notices()), 2)
+
+
 class Results(Post):
-    def test_green_notes_to_the_dossier(self):  # V-M3 (allowed sections; disallowed ones fail validation)
+    def test_green_notes_to_the_dossier(self):
         self.start()
         self.sql("UPDATE loops SET phase='green' WHERE id=1")
         self.scenario("green", [{"out": result(dict(GREEN, notes=[{"section": "Ruled out", "text": "tried a cache"},
@@ -289,7 +384,7 @@ class Results(Post):
         self.assertIn(f"## Ruled out\n\n> [green@{model} u1]\n> tried a cache\n> (entry 1)\n", text)
         self.assertIn(f"## Open questions\n\n> [green@{model} u1]\n> v2?\n> (entry 2)\n", text)
 
-    def test_distill_proposes_memory_entries(self):  # V-M7 parts
+    def test_distill_proposes_memory_entries(self):
         self.ork("config-set", "memory.auto_accept", "on")
         self.start()
         self.sql("UPDATE loops SET phase='distill' WHERE id=1")
@@ -308,6 +403,19 @@ class Results(Post):
                          "## Proposed\n\n- [L1] look for retries\n\n## Accepted\n")
 
 
+class Issue75DisallowedNotesDropped(Post):
+    def test_disallowed_note_is_dropped_and_round_stays_ok(self):
+        self.start()
+        self.sql("UPDATE loops SET phase='green' WHERE id=1")
+        notes = [{"section": "Decisions", "text": "x"}, {"section": "Ruled out", "text": "y"}]
+        self.scenario("green", [{"out": result(dict(GREEN, notes=notes))}])
+        self.tick()
+        self.round(1, 1)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=1 AND role='green'"), [(1,)])
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE loop=1 AND seq=1"), [("ok",)])
+        self.assertEqual(self.sql("SELECT section, text FROM dossier"), [("Ruled out", "y")])
+
+
 class Paths(Post):
     def files(self, root):
         return sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs)
@@ -320,7 +428,7 @@ class Paths(Post):
         self.ork("memory", "accept", "1")
         self.posts()
 
-    def test_mapped_project(self):  # V-M1
+    def test_mapped_project(self):
         mapped = os.path.join(self.d, "vault", "proj")
         os.makedirs(mapped)
         with open(os.path.join(mapped, "Kurallar.md"), "w") as f:
@@ -332,7 +440,7 @@ class Paths(Post):
         self.assertEqual(read_file(os.path.join(mapped, "Kurallar.md")), "rules\n")
         self.assertFalse(os.path.exists(self.mem))
 
-    def test_root_without_mapping(self):  # V-M1
+    def test_root_without_mapping(self):
         root = os.path.join(self.d, "vault")
         self.ork("config-set", "memory.root", root)
         self.run_paths()
@@ -352,7 +460,7 @@ class Memory(Post):
         with open(os.path.join(self.mem, "lessons.md"), "w") as f:
             f.write("# Lessons\nhuman line\n")
 
-    def test_list_accept_reject_render_and_cap(self):  # V-M7 parts
+    def test_list_accept_reject_render_and_cap(self):
         out = self.ork("memory", "list")
         self.assertIn("1 repo lessons L1 proposed: prefer small diffs", out)
         self.assertIn("3 repo reviewer L1 proposed: check imports", out)
@@ -361,7 +469,7 @@ class Memory(Post):
         self.ork("memory", "reject", "3")
         self.ork("memory", "accept", "1", code=3)
         self.ork("memory", "accept", "99", code=2)
-        self.ork("memory", "reject", "2", "3", code=3)  # all or none: 2 stays proposed
+        self.ork("memory", "reject", "2", "3", code=3)
         self.assertEqual(self.sql("SELECT state FROM memory_entries ORDER BY id"),
                          [("accepted",), ("proposed",), ("rejected",)])
         self.assertEqual(len(self.events("memory-accepted")), 1)
@@ -381,7 +489,7 @@ class Memory(Post):
 
 
 class Compacted(Post):
-    def test_hook_with_its_token_marks_the_round(self):  # V-M6
+    def test_hook_with_its_token_marks_the_round(self):
         self.start()
         self.scenario("contract", [{"sh": HOOK, "out": result({"status": "done", "criteria": [], "deps": []})}])
         self.tick()
@@ -391,7 +499,7 @@ class Compacted(Post):
         self.tick()
         self.assertEqual(self.show()["units"][0]["compacted"], 1)
 
-    def test_wrong_token_or_unit_exits_3(self):  # V-M6
+    def test_wrong_token_or_unit_exits_3(self):
         self.start()
         self.scenario("contract", [{"hang": True}])
         self.tick()

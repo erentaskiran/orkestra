@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
         self.ork("plan-set", "j", "--repo", self.repo, "--landing", self.landing, "--suite", "test -f a.txt",
                  "--done", "test -f a.txt", "--done-cond", "a.txt exists")
         self.ork("plan-move", "j", "next")
-        if self.landing != "gitea":  # GiteaBase runs it once its fake server is up
+        if self.landing != "gitea":
             self.ork("preflight", "j")
 
     def tearDown(self):
@@ -119,7 +119,7 @@ class PRFlow(Base):
         self.ork("verify", at["attempt"])
         self.assertIn("BLOCKED r1", self.review(at["attempt"], "--round", "1", "--verdict", "block",
                                               "--blockers", "1"))
-        self.ork("review", at["attempt"], "--round", "2", "--verdict", "pass", code=3)  # verify first
+        self.ork("review", at["attempt"], "--round", "2", "--verdict", "pass", code=3)
         self.work(at["wt"], "src/t1.txt", "fixed\n")
         self.ork("verify", at["attempt"])
         self.assertIn("Parked", self.review(at["attempt"], "--round", "2", "--verdict", "block"))
@@ -183,7 +183,7 @@ class PRFlow(Base):
         self.ork("reconcile", "j")
         self.assertEqual(self.branches(), "")
 
-    def test_pr_number_kept_when_the_move_is_refused(self):  # the next land reuses the PR, no second create
+    def test_pr_number_kept_when_the_move_is_refused(self):
         self.task(1)
         aid = self.through_review(1)["attempt"]
         self.env["FAKE_GH_ON_CREATE"] = f"{sys.executable} {ORK} attempt-set {aid} --state kept"
@@ -196,7 +196,7 @@ class PRFlow(Base):
         with open(self.env["FAKE_GH_STATE"]) as f:
             self.assertEqual(list(json.load(f)["prs"]), ["1"])
 
-    def test_trial_worktree_under_state_dir(self):  # V-B4: never under $TMPDIR
+    def test_trial_worktree_under_state_dir(self):
         log = os.path.join(self.d, "pwd.log")
         self.ork("plan-set", "j", "--suite", f"pwd >> {log} && test -f a.txt")
         self.ork("preflight", "j")
@@ -232,7 +232,6 @@ class PRFlow(Base):
         self.work(a2["wt"], "src/m.txt", "from t2\n")
         self.work(a2["wt"], "src/t2.txt")
         self.ork("land", a1["attempt"])
-        # someone else changes m.txt on main, so T2 conflicts
         other = os.path.join(self.d, "other")
         run("git", "clone", "-q", self.origin, other)
         with open(os.path.join(other, "src", "m.txt"), "w") as f:
@@ -256,7 +255,7 @@ class PRFlow(Base):
     def test_close_and_show(self):
         self.task(1)
         at = self.through_review(1)
-        self.ork("close", "j", code=3)  # not merged yet
+        self.ork("close", "j", code=3)
         self.ork("land", at["attempt"])
         self.assertIn("Closed: j", self.ork("close", "j"))
         show = self.ork("plan-show", "j")
@@ -374,6 +373,135 @@ class LandChecks(Base):
         self.assertIn("squash", run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
 
 
+class Issue86ReconcileTrial(Base):
+    """ork reconcile merges a pr_open GitHub PR only after a fresh trial merge on the newest base passed."""
+    PENDING = {"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}
+    PASS = {"name": "lint", "state": "SUCCESS", "bucket": "pass"}
+    FAIL = {"name": "CI", "state": "FAILURE", "bucket": "fail"}
+
+    def gh(self, pr=None, **knobs):
+        path = self.env["FAKE_GH_STATE"]
+        s = {"n": 0, "prs": {}}
+        if os.path.exists(path):
+            with open(path) as f:
+                s = json.load(f)
+        (s["prs"][str(pr)] if pr else s).update(knobs)
+        with open(path, "w") as f:
+            json.dump(s, f)
+        return s
+
+    def state(self, aid):
+        return json.loads(self.ork("attempt-show", aid))["state"]
+
+    def counting_suite(self):
+        self.counter = os.path.join(self.d, "suite.count")
+        self.ork("plan-set", "j", "--suite", f"echo x >> {self.counter} && test -f a.txt")
+        self.ork("preflight", "j")
+
+    def runs(self):
+        if not os.path.exists(self.counter):
+            return 0
+        with open(self.counter) as f:
+            return len(f.read().splitlines())
+
+    def push_main(self, name, text=None):
+        other = tempfile.mkdtemp(dir=self.d)
+        run("git", "clone", "-q", self.origin, other)
+        if text is None:
+            run("git", "-C", other, "rm", "-q", name)
+        else:
+            with open(os.path.join(other, *name.split("/")), "w") as f:
+                f.write(text)
+        subprocess.run(["git", "-C", other, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", other, "commit", "-qm", "base moves"], env=self.env, check=True)
+        run("git", "-C", other, "push", "-q", "origin", "main")
+
+    def land_pending(self, n):
+        self.task(n)
+        aid = self.through_review(n)["attempt"]
+        self.assertIn("waiting for checks: CI", self.ork("land", aid))
+        return aid
+
+    def test_conflict_fails_the_attempt_and_leaves_the_pr_open(self):
+        self.gh(checks=[self.PENDING])
+        aid = self.land_pending(1)
+        self.push_main("src/t1.txt", "from main\n")
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("conflict with the newest base", out)
+        self.assertNotIn("MERGED j/T1.1", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "failed")
+
+    def test_passing_trial_merges_as_before(self):
+        self.counting_suite()
+        self.gh(checks=[self.PENDING])
+        aid = self.land_pending(1)
+        self.push_main("src/other.txt", "other\n")
+        self.gh(1, checks=[self.PASS])
+        before = self.runs()
+        out = self.ork("reconcile", "j")
+        self.assertIn("MERGED j/T1.1 as PR #1", out)
+        self.assertNotIn("TRIAL MERGE FAILED", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "MERGED")
+        self.assertEqual(self.runs() - before, 1)
+        self.assertIn("remove j/T1.1", out)
+
+    def test_red_suite_on_the_newest_base_fails_the_attempt(self):
+        self.gh(checks=[self.PENDING])
+        aid = self.land_pending(1)
+        self.push_main("a.txt", None)
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("suite fails on the newest base", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "failed")
+
+    def test_setup_failure_is_blamed_on_the_environment(self):
+        self.gh(checks=[self.PENDING])
+        aid = self.land_pending(1)
+        self.ork("plan-set", "j", "--setup", "test ! -f src/late.txt")
+        self.push_main("src/late.txt", "late\n")
+        self.gh(1, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("not the attempt's fault", out)
+        self.assertIn("SETUP failed", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_no_trial_while_checks_are_pending_or_failed(self):
+        self.counting_suite()
+        self.gh(checks=[self.PENDING])
+        aid = self.land_pending(1)
+        before = self.runs()
+        self.assertIn("waiting for checks", self.ork("reconcile", "j"))
+        self.assertEqual(self.runs(), before)
+        self.gh(1, checks=[self.FAIL])
+        out = self.ork("reconcile", "j")
+        self.assertIn("checks failed", out)
+        self.assertNotIn("TRIAL MERGE FAILED", out)
+        self.assertEqual(self.runs(), before)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.state(aid), "pr_open")
+
+    def test_a_failed_trial_does_not_stop_the_next_attempt(self):
+        self.gh(checks=[self.PENDING])
+        a1 = self.land_pending(1)
+        a2 = self.land_pending(2)
+        self.push_main("src/t1.txt", "from main\n")
+        self.gh(1, checks=[self.PASS])
+        self.gh(2, checks=[self.PASS])
+        out = self.ork("reconcile", "j")
+        self.assertIn("TRIAL MERGE FAILED", out)
+        self.assertIn("MERGED j/T2.1 as PR #2", out)
+        self.assertEqual(self.gh()["prs"]["1"]["state"], "OPEN")
+        self.assertEqual(self.gh()["prs"]["2"]["state"], "MERGED")
+        self.assertEqual(self.state(a1), "failed")
+
+
 class GiteaBase(Base):
     """A fake Gitea API in a thread, git through a local bare repo."""
     landing = "gitea"
@@ -473,7 +601,7 @@ class GiteaFlow(GiteaBase):
         at = self.through_review(1)
         self.assertIn("not merged (--no-merge)", self.ork("land", at["attempt"], "--no-merge"))
         self.assertIn("pr_open -> pr_open", self.ork("reconcile", "j"))
-        self.gitea.merge(1)  # merged on Gitea while ork was down
+        self.gitea.merge(1)
         out = self.ork("reconcile", "j")
         self.assertIn("pr_open -> merged", out)
         self.assertIn("remove j/T1.1", out)
@@ -498,7 +626,7 @@ class GiteaFlow(GiteaBase):
         self.assertEqual(self.state(a2["attempt"]), "failed")
         self.assertEqual(len(self.gitea.prs), 1)
 
-    def test_pr_number_kept_when_the_move_is_refused(self):  # the next land reuses the PR, no second POST
+    def test_pr_number_kept_when_the_move_is_refused(self):
         self.task(1)
         aid = self.through_review(1)["attempt"]
 
@@ -584,9 +712,9 @@ class GiteaFlow(GiteaBase):
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
         self.write_env(url=f"http://127.0.0.1:{port}")
         self.set_origin(f"http://127.0.0.1:{port}/o/r.git")
-        self.assertEqual(self.detect(), "local")  # nothing listens: not Gitea, no hang
+        self.assertEqual(self.detect(), "local")
         run("git", "-C", self.repo, "remote", "set-url", "origin", self.origin)
-        self.assertEqual(self.detect(), "local")  # a local path has no host
+        self.assertEqual(self.detect(), "local")
 
     def test_detect_github_does_not_probe(self):
         run("git", "-C", self.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
@@ -635,7 +763,7 @@ class GiteaGate(GiteaBase):
 
     def test_ci_pending_blocks_merge(self):
         at, head = self.opened()
-        self.gitea.statuses[head] = [{"context": "review-bot", "status": "error"}]  # only ignored ones
+        self.gitea.statuses[head] = [{"context": "review-bot", "status": "error"}]
         self.reviewed(head)
         self.assertIn("none posted yet", self.ork("land", at["attempt"], code=1))
         self.ci(head, "pending")
@@ -823,7 +951,6 @@ class GiteaCredential(Base):
         self.assertEqual(self.helpers(), ["", helper])
         with open(os.path.join(self.repo, ".git", "config")) as f:
             self.assertNotIn(self.TOKEN, f.read())
-        # A global helper that would answer wrongly is reset by the empty entry for this host.
         glob = os.path.join(self.d, "global.gitconfig")
         with open(glob, "w") as f:
             f.write('[credential]\n\thelper = "!f() { echo username=x; echo password=wrong; }; f"\n')
@@ -835,7 +962,7 @@ class GiteaCredential(Base):
         self.assertIn(f"username=ork\npassword={self.TOKEN}\n", p.stdout)
         p = subprocess.run(["git", "-C", self.repo, "credential", "fill"], env=env, capture_output=True,
                            text=True, timeout=30, input="protocol=https\nhost=other.example.test\n\n")
-        self.assertIn("password=wrong", p.stdout)  # other hosts keep their own helpers
+        self.assertIn("password=wrong", p.stdout)
 
     def test_no_install_when_gitea_url_is_another_host(self):
         run("git", "-C", self.repo, "remote", "set-url", "origin", "https://elsewhere.test/o/r.git")
@@ -882,7 +1009,7 @@ class Fixes(Base):
         self.task(1)
         at = self.start(1)
         self.work(at["wt"], "src/t1.txt")
-        subprocess.run("touch $(git rev-parse --git-dir)/built", shell=True, cwd=at["wt"], check=True)  # the worker's SETUP
+        subprocess.run("touch $(git rev-parse --git-dir)/built", shell=True, cwd=at["wt"], check=True)
         self.ork("verify", at["attempt"])
         self.review(at["attempt"], "--round", "1", "--verdict", "pass")
         self.ork("land", at["attempt"])
@@ -906,7 +1033,7 @@ class Fixes(Base):
         self.ork("close", "j", code=3)
         self.assertIn("1/2 merged", self.ork("plans"))
         self.ork("task-set", "j", "2", "cancelled", "--note", "user dropped it")
-        self.assertIn("1/1 merged", self.ork("plans"))  # a dropped task is out of the count
+        self.assertIn("1/1 merged", self.ork("plans"))
         self.assertIn("j | 1/1 tasks merged", self.ork("status"))
         self.assertIn("Closed: j", self.ork("close", "j"))
 
@@ -935,7 +1062,7 @@ class Plans(Base):
         self.ork("plan-new", "Other", "--id", "o")
         self.assertIn("missing done_cond, repo, suite", self.ork("plan-move", "o", "next", code=3))
         self.ork("task-add", "o", "1", "--title", "x", "--accept", "true")
-        self.ork("attempt-new", "o", "1", code=3)  # draft: no work yet
+        self.ork("attempt-new", "o", "1", code=3)
         self.task(1)
         self.start(1)
         self.assertIn("(j · open)", self.ork("plan-show", "j"))
@@ -985,7 +1112,7 @@ class LocalFlow(Base):
         self.ork("verify", a1["attempt"])
         self.review(a1["attempt"], "--round", "1", "--verdict", "pass")
         self.ork("land", a1["attempt"])
-        self.ork("verify", a2["attempt"])  # parent moved by a merge: not a worker write
+        self.ork("verify", a2["attempt"])
 
     def test_local_merge(self):
         self.task(1)
@@ -1022,7 +1149,7 @@ class ReviewGate(Base):
         at = self.start(1)
         self.work(at["wt"], "src/t1.txt")
         self.ork("verify", at["attempt"])
-        self.ork("review", at["attempt"], "--dangerously-skip-review", code=2)  # needs a reason
+        self.ork("review", at["attempt"], "--dangerously-skip-review", code=2)
         self.assertIn("WITHOUT REVIEW", self.ork("review", at["attempt"], "--dangerously-skip-review",
                                                  "--reason", "docs only, user agreed"))
         self.assertIn("review skipped: docs only", self.ork("status"))
@@ -1048,7 +1175,7 @@ class ReviewGate(Base):
         self.review(at["attempt"], "--verdict", "block", "--blockers", "1")
         new = self.work(at["wt"], "src/t1.txt", "fixed\n")
         self.ork("verify", at["attempt"])
-        self.ork("dispatch", at["attempt"], "--role", "review", code=2)  # round 2 needs the blockers
+        self.ork("dispatch", at["attempt"], "--role", "review", code=2)
         blockers = os.path.join(self.d, "blockers.txt")
         with open(blockers, "w") as f:
             f.write("- critical | blocks: yes | t1 is wrong\n")
@@ -1095,7 +1222,6 @@ class Dispatch(Base):
         self.assertIn(f"Then read {path} completely", out)
         self.assertTrue(os.path.exists(path))
         self.assertIn(f"REPO: {at['wt']}", out)
-        # the brief changes: the old check no longer counts
         with open(self.brief, "a") as f:
             f.write("PITFALLS:\n- new\n")
         self.task(1)
@@ -1163,6 +1289,124 @@ class BriefCheck(Base):
         out = self.ork("brief-check", "j", "1")
         self.assertIn("warning: src/m_test.txt sits beside EDIT src/m.txt", out)
         self.assertIn("BRIEF OK", out)
+
+
+class Issue118AcceptRepeatsSuite(BriefCheck):
+    SUITE = "printf '%s\\n' tests/test_a.py tests/test_b*.py | xargs -n 1 python3 -I"
+    HEAD = "test -f src/t1.txt && "
+    BRIEF = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n"
+    TAIL = "; keep only the new test class in ACCEPT"
+
+    def check(self, accept, suite=None, code=0):
+        self.ork("plan-set", "j", "--suite", self.SUITE if suite is None else suite)
+        self.add(self.BRIEF, accept=accept)
+        return self.ork("brief-check", "j", "1", code=code)
+
+    def warning(self, out):
+        lines = [x for x in out.splitlines() if x.startswith("warning: ACCEPT repeats the SUITE:")]
+        self.assertEqual(len(lines), 1, out)
+        self.assertTrue(lines[0].endswith(self.TAIL), lines[0])
+        return lines[0]
+
+    def ok(self, out):
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("BRIEF CHECK FAILED", out)
+        self.assertIn("BEFORE on ", out)
+
+    def test_verbatim_suite_warns(self):
+        out = self.check(self.HEAD + self.SUITE)
+        self.assertIn(self.SUITE, self.warning(out))
+        self.ok(out)
+
+    def test_glob_warns_and_names_the_glob_without_the_separator(self):
+        out = self.check(self.HEAD + 'for f in tests/test_b*.py; do python3 -I "$f"; done')
+        line = self.warning(out)
+        self.assertIn("tests/test_b*.py", line)
+        self.assertNotIn("tests/test_b*.py;", line)
+        self.ok(out)
+
+    def test_whole_suite_file_warns(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py -v")
+        self.assertIn("tests/test_a.py", self.warning(out))
+        self.ok(out)
+
+    def test_file_matching_a_suite_glob_warns(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_b2.py")
+        self.assertIn("tests/test_b2.py", self.warning(out))
+        self.ok(out)
+
+    def test_single_class_does_not_warn(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py SomeClass")
+        self.assertNotIn("ACCEPT repeats the SUITE", out)
+        self.ok(out)
+
+    def test_real_suite_and_single_class_accepts_do_not_warn(self):
+        suite = ("printf '%s\\n' tests/test_ork.py tests/test_version.py tests/test_loop*.py "
+                 "| xargs -P 6 -n 1 python3 -I")
+        for accept in ("python3 -I tests/test_loop.py Issue113PartialLogLine",
+                       "python3 -I tests/test_loop_post.py A && python3 -I tests/test_loop_sandbox.py B"):
+            self.assertNotIn("ACCEPT repeats the SUITE", self.check(self.HEAD + accept, suite=suite))
+
+    def test_command_boundaries_not_substring(self):
+        self.assertNotIn("ACCEPT repeats the SUITE", self.check(self.HEAD + "make test-foo", suite="make test"))
+        self.assertIn("`make test`", self.warning(self.check(self.HEAD + "make test", suite="make test")))
+
+    def test_file_after_or_is_split_and_reported_once(self):
+        out = self.check("test -f src/t1.txt || python3 -I tests/test_a.py")
+        self.assertIn("tests/test_a.py", self.warning(out))
+        self.ok(out)
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py && python3 -I tests/test_a.py -v")
+        self.assertEqual(self.warning(out).count("tests/test_a.py"), 1)
+        self.ok(out)
+
+    def test_empty_suite_and_unbalanced_quote_never_crash(self):
+        out = self.check(self.HEAD + "python3 -I tests/test_a.py", suite="")
+        self.assertNotIn("ACCEPT repeats the SUITE", out)
+        self.ok(out)
+        out = self.check(self.HEAD + 'echo "oops')
+        self.assertNotIn("Traceback", out)
+        self.assertTrue(out.strip().splitlines()[-1].startswith(("BRIEF OK", "BRIEF CHECK FAILED")), out)
+
+
+class Issue190ProtectedEdit(BriefCheck):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.repo, ".github", "workflows"))
+        with open(os.path.join(self.repo, ".github", "workflows", "t.yml"), "w") as f:
+            f.write("on: push\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "workflow")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+
+    def test_protected_edit_and_create_warn_and_the_brief_still_passes(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt, .github/workflows/t.yml\nCREATE: src/t1.txt\n"
+                 "ACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
+        self.assertIn(": a loop round cannot edit it; do this change outside the loop or drop it", out)
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("EDIT src/m.txt matches loop.protected_globs", out)
+
+    def test_protected_create_warns(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: CLAUDE.md\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("CREATE CLAUDE.md matches loop.protected_globs (CLAUDE.md)", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_unprotected_paths_do_not_warn(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.assertNotIn("matches loop.protected_globs", self.ork("brief-check", "j", "1"))
+
+    def test_task_override_replaces_the_defaults(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.ork("task-set", "j", "1", "--loop", "loop.protected_globs=src/**")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: EDIT src/m.txt matches loop.protected_globs (src/**)", out)
+        self.assertIn("CREATE src/t1.txt matches loop.protected_globs (src/**)", out)
+
+    def test_globby_edit_warns_for_each_matching_base_file(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: .github/**\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
 
 
 class Preflight(Base):
@@ -1291,9 +1535,9 @@ class Watch(Base):
         self.ork("config-set", "watchdog.wake", f"echo \"$ORK_WATCHDOG_REASON\" >> {mark}")
         self.assertIn("STALLED", self.later(30, "watchdog", code=1))
         self.assertIn("STALLED", self.read(mark))
-        self.later(31, "watchdog", code=1)  # within the stale period: no second wake
+        self.later(31, "watchdog", code=1)
         self.assertEqual(self.read(mark).count("STALLED"), 1)
-        self.ork("watchdog")  # now: fresh events, not stalled
+        self.ork("watchdog")
 
     def test_end_time_stops_new_attempts(self):
         import time as _t
@@ -1394,6 +1638,38 @@ class WatchFixes(Base):
         out = self.later(3, "watchdog", code=1)
         self.assertIn("PAST END", out)
         self.assertNotIn("no ork event", out)
+
+
+class NoComments(unittest.TestCase):
+    CHECK = os.path.join(os.path.dirname(HERE), "scripts", "check_comments.py")
+
+    def lint(self, name, text):
+        d = tempfile.mkdtemp(prefix="ork-comments-")
+        self.addCleanup(shutil.rmtree, d)
+        path = os.path.join(d, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return subprocess.run([sys.executable, self.CHECK, path], capture_output=True, text=True)
+
+    def test_repo_has_no_comment_lines(self):
+        r = subprocess.run([sys.executable, self.CHECK], cwd=os.path.dirname(HERE), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_flags_line_and_trailing_comments(self):
+        r = self.lint("a.py", "x = 1\n# a\ny = 2  # b\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("a.py:2:", r.stderr)
+        self.assertIn("a.py:3:", r.stderr)
+        r = self.lint("a.sh", "#!/bin/sh\n# a\necho hi  # b\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("a.sh:2:", r.stderr)
+        self.assertIn("a.sh:3:", r.stderr)
+        self.assertNotIn("a.sh:1:", r.stderr)
+
+    def test_hash_in_strings_and_shebang_pass(self):
+        self.assertEqual(self.lint("a.py", "#!/usr/bin/env python3\nx = '# no'\ny = \"a # b\"\n").returncode, 0)
+        self.assertEqual(self.lint("a.sh", "#!/bin/sh\necho '# no' \"a # b\" ${#x} $#\n").returncode, 0)
+        self.assertEqual(self.lint("a.txt", "# not code\n").returncode, 0)
 
 
 if __name__ == "__main__":

@@ -8,26 +8,36 @@ is success, so a re-run after a kill finds a merge that already happened (Q3). A
 head, the newest base sha or the gate state differ from loops.merge_probe, the probe of the last trial that passed.
 The step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
 a backoff (runner.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
-text; the 5th identical one in a row parks the loop (land-refused).
+text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
+fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
+left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
+(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci.
 
-After an accepted distill round (its memory entries were recorded when the round was collected, post.py), its
-collect step renders the dossier one last time and moves it to the project's ork/archive/ (M7)."""
+The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
+(post.render_loop)."""
 import argparse
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 
-from . import core, flow, post, queue, steps, units  # noqa: F401 (flow: registers the collect step wrapped here)
-from .isolation import git_safe_args
+from . import core, flow, post, queue, steps, units
+from .isolation import git_safe_args, worktree_pointer_ok
 
-# ork.py's land path (design §14); ork.py calls bind() once they are defined, each time it is executed
-BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge")
+BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge",
+         "pr_waiting", "trial_gate")
 ORK = {}
-REFUSALS = 5  # S1: identical unclassified merge refusals in a row that park the loop
-_collect = steps.STEP_KINDS["collect"]  # flow's collect step, wrapped below for distill
+REFUSALS = 5
+NETWORK = (
+    "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset",
+    "Connection refused", "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
+    "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
+    "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
+    "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+)
 
 
 def bind(**helpers):
@@ -44,15 +54,19 @@ def land_due(c, loop):
     return "land", None
 
 
-def _output(u, k):
+def _failure(u, k, what, rc, cmd):
+    """what (exit rc): the failing test ids, the command and flow.failure_excerpt of step command k's output."""
     d = os.path.join(u["dir"], f"c{k}")
-    return core.tail((units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or ""))
+    out = (units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or "")
+    return flow.failure_text(what, rc, cmd, out)
 
 
 def loop_trial(ctx, job, head, base):
-    """ork.py's trial_merge for a loop (B4, design §14), the caller holding locked(repo): head merged onto base in
-    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. Returns (ok, info,
-    blame, kind): blame "attempt" (kind conflict or suite) or "env" (kind setup), as trial_merge's."""
+    """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
+    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. The repo lock is taken
+    here around the git operations only (worktree add, the merge, worktree remove); SETUP and the suite run unlocked.
+    Returns (ok, info, blame, kind): blame "sync" (kind conflict or suite: the attempt is kept, the loop syncs the
+    base) or "env" (kind setup)."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -62,66 +76,117 @@ def loop_trial(ctx, job, head, base):
             shutil.rmtree(path, ignore_errors=True)
         steps.step_git(repo, "worktree", "prune", check=False)
 
-    drop()  # left over from a killed run
-    steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
+    with core.locked(repo):
+        drop()
+        steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
+        try:
+            p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
+                                "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head],
+                               capture_output=True, encoding="utf-8", errors="replace")
+        except BaseException:
+            drop()
+            raise
     try:
-        p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
-                            "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head], capture_output=True,
-                           encoding="utf-8", errors="replace")
         if p.returncode:
-            return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "attempt", "conflict"
+            return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "sync", "conflict"
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
         cmd = ORK["setup_cmd"](job)
         if cmd:
             rc = steps.step_command(ctx, 1, "setup", path, cmd)
             if rc != 0:
-                return (False, f"SETUP failed in the trial worktree (exit {rc}):\n$ {cmd}\n{_output(u, 1)}", "env",
-                        "setup")
+                return (False, _failure(u, 1, "SETUP failed in the trial worktree", rc, cmd), "env", "setup")
         if job["suite"]:
             rc = steps.step_command(ctx, 2, "suite", path, job["suite"])
             if rc != 0:
-                return (False, f"suite fails on the newest base (exit {rc}):\n$ {job['suite']}\n{_output(u, 2)}",
-                        "attempt", "suite")
+                return (False, _failure(u, 2, "suite fails on the newest base", rc, job["suite"]), "sync", "suite")
         return True, base, None, None
     finally:
-        drop()
+        with core.locked(repo):
+            drop()
 
 
-def _trial(c, ctx, gates, seen):
-    """The trial hook handed to cmd_land: loop_trial, run only when (head, newest base, gates) differ from
+def _newest(c, ctx, job, head, gates):
+    """(newest base, probe of head on it, the stored probe): the base is read under the repo lock (it fetches)."""
+    with core.locked(job["repo"]):
+        base = ORK["fresh_base"](job)
+    probe = json.dumps({"head": head, "base": base, "gates": gates})
+    return base, probe, c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()[0]
+
+
+def _moved(c, ctx, job, head, gates, base):
+    """None when the probe of head on base is the stored one, else "base moved since the trial: <old> -> <new>"."""
+    probe = json.dumps({"head": head, "base": base, "gates": gates})
+    stored = c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()[0]
+    if stored == probe:
+        return None
+    old = (json.loads(stored) if stored else {}).get("base") or ""
+    return f"base moved since the trial: {old[:12]} -> {base[:12]}"
+
+
+def _pretrial(c, ctx, job, head, gates, seen):
+    """The loop's trial, with no lock held: loop_trial, run only when (head, newest base, gates) differ from
     loops.merge_probe; a passed trial records its probe (merge-probe event). seen gets kind and info."""
     lid = ctx["loop"]["id"]
+    base, probe, stored = _newest(c, ctx, job, head, gates)
+    if stored == probe:
+        seen["probe"] = "unchanged"
+        return True, base, None
+    ok, info, blame, kind = loop_trial(ctx, job, head, base)
+    seen.update(kind=kind, info=info)
+    with core.locked():
+        if ok:
+            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (probe, lid))
+        core.event(c, job["id"], f"L{lid}", "merge-probe",
+                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
+        c.commit()
+    return ok, info, blame
 
-    def trial(job, head):
+
+def _check(c, ctx, gates, seen):
+    """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
+    newest base and compares the probe the pre-trial recorded. A moved base is seen kind base-moved."""
+    def check(job, head):
         base = ORK["fresh_base"](job)
-        probe = json.dumps({"head": head, "base": base, "gates": gates})
-        if c.execute("SELECT merge_probe FROM loops WHERE id=?", (lid,)).fetchone()[0] == probe:
+        why = _moved(c, ctx, job, head, gates, base)
+        if why is None:
             seen["probe"] = "unchanged"
             return True, base, None
-        ok, info, blame, kind = loop_trial(ctx, job, head, base)
-        seen.update(kind=kind, info=info)
-        with core.locked():
-            if ok:
-                c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (probe, lid))
-            core.event(c, job["id"], f"L{lid}", "merge-probe",
-                       f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
-            c.commit()
-        return ok, info, blame
-    return trial
+        seen.update(kind="base-moved", info=why)
+        return False, why, "env"
+    return check
 
 
 def _cmd_land(c, ctx, at, gates, seen):
     """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed)."""
-    c.commit()  # no open transaction on this connection while cmd_land writes on its own
+    c.commit()
     out = io.StringIO()
-    args = argparse.Namespace(id=at["id"], squash=False, no_merge=False, body=None, trial=_trial(c, ctx, gates, seen))
+    squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
+        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
+    args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
+                              trial=_check(c, ctx, gates, seen), auto=False)
     try:
         with contextlib.redirect_stdout(out):
             ORK["cmd_land"](args)
     except core.Failed as e:
         return e, out.getvalue()
     return None, out.getvalue()
+
+
+def _network(text):
+    """The first line of text that holds a transient network or forge error pattern (NETWORK), else None."""
+    patterns = [p.lower() for p in NETWORK]
+    for line in text.splitlines():
+        low = line.lower()
+        if any(p in low for p in patterns):
+            return line
+    return None
+
+
+def _network_verdict(text):
+    """The merge-pending verdict for a transient network error in the full error text, else None."""
+    line = _network(text)
+    return None if line is None else {"event": "merge-pending", "detail": f"network: {line}"}
 
 
 def _refusal(c, u, text):
@@ -141,6 +206,11 @@ def _refusal(c, u, text):
 def _merged(c, loop, at, how):
     with core.locked():
         core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
+        if not c.execute("SELECT 1 FROM outbox WHERE kind='notify' AND loop=? AND json_extract(payload, '$.reason')="
+                         "'landed'", (loop["id"],)).fetchone():
+            post.outbox_add(c, "notify", loop["id"], {
+                "loop": loop["id"], "reason": "landed",
+                "text": f"L{loop['id']} {loop['job']} T{loop['n']} landed: {how}"})
         c.commit()
     return {"event": "merged", "detail": how}
 
@@ -152,34 +222,112 @@ def _settle(c, job, at):
     return state
 
 
-def _checks_failed(at, err):
-    """D15: the verdict for pr_merge's failed checks (ork land's "PR #<n> checks failed: ..."), else None."""
-    if str(err).startswith(f"PR #{at['pr']} checks failed: "):
-        return {"event": "land-ci-failed", "detail": str(err)}
+def _read_checks(out):
+    """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
+    text), else None."""
+    lines = [x for x in out.splitlines() if x.startswith("[")]
+    for text in (lines[0] if lines else out, out):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(data, list) and all(isinstance(x, dict) for x in data):
+            return data
     return None
 
 
+def _ids(pattern, link):
+    m = re.search(pattern, link or "")
+    return m.group(1) if m else None
+
+
+def _ci_rerun(c, ctx, job, at, verdict):
+    """One rerun of the failed jobs per head: the verdict is a land-ci-failed one, the result is that verdict, or
+    merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). No gh call runs under a
+    lock."""
+    loop, n, head = ctx["loop"], at["pr"], at["head"]
+    ref = f"L{loop['id']}"
+    code, out = ORK["gh"]("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
+    checks = _read_checks(out)
+    if checks is None:
+        return (_network_verdict(out) if code else None) or verdict
+    failed = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
+    if not failed:
+        return {"event": "merge-pending", "detail": f"PR #{n} checks changed since pr_merge read them"}
+    run_of = {id(x): _ids(r"/actions/runs/(\d+)", x.get("link")) for x in checks}
+    if any(run_of[id(x)] is None for x in failed):
+        return verdict
+    names = [str(x.get("name")) for x in failed]
+    runs = sorted({run_of[id(x)] for x in failed}, key=int)
+    jobs = sorted({j for j in (_ids(r"/job/(\d+)", x.get("link")) for x in failed) if j}, key=int)
+    earlier = [d for (d,) in c.execute("SELECT detail FROM events WHERE ref=? AND kind='ci-rerun'", (ref,))
+               if d.startswith(head + " ")]
+    if earlier:
+        m = re.search(r": runs ([\d, ]*) jobs ([\d, ]*)$", earlier[-1])
+        old_runs = set(m.group(1).split(", ")) if m else set()
+        old_jobs = set(m.group(2).split(", ")) if m else set()
+        seen_before = all(run_of[id(x)] in old_runs and _ids(r"/job/(\d+)", x.get("link")) in old_jobs
+                          for x in failed)
+        if seen_before:
+            return {"event": "merge-pending", "detail": f"PR #{n} rerun not visible yet"}
+        return {**verdict, "detail": verdict["detail"] + " (red again after one rerun)"}
+    waiting = [x for x in checks if x.get("bucket") == "pending" and run_of[id(x)] in runs]
+    if waiting:
+        return {"event": "merge-pending", "detail": f"PR #{n} CI failed ({', '.join(names)}); waiting for run "
+                                                    f"{', '.join(runs)} to finish before one rerun"}
+    accepted = []
+    for rid in runs:
+        code, out = ORK["gh"]("run", "rerun", rid, "--failed", repo=job["repo"], check=False)
+        if code == 0:
+            accepted.append(rid)
+            continue
+        if accepted:
+            break
+        if _network(out):
+            return _network_verdict(out)
+        last = out.strip().splitlines()[-1] if out.strip() else ""
+        return {**verdict, "detail": verdict["detail"] + f" (rerun failed: {last})"}
+    ids = ", ".join(accepted)
+    done_jobs = sorted({j for x in failed if run_of[id(x)] in accepted
+                        for j in [_ids(r"/job/(\d+)", x.get("link"))] if j}, key=int)
+    with core.locked():
+        core.event(c, loop["job"], ref, "ci-rerun",
+                   f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
+        c.commit()
+    text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
+            "If they pass, this was a flaky failure; if they fail again, the loop parks failed-ci.")
+    ORK["gh"]("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
+    return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
+                                                 f"reran runs {ids} once"}
+
+
 def _github(c, ctx, job, at, seen):
-    """design §14, GitHub pr_open (settled, still open): a trial merge if the probe changed, then pr_merge again
-    (D15: merged only once every check on the verified head passed)."""
-    with core.locked(job["repo"]):
-        ok, info, blame = _trial(c, ctx, None, seen)(job, at["head"])
-        if not ok:
-            if blame != "attempt":
-                raise core.Failed(f"TRIAL MERGE FAILED (not the attempt's fault; it stays pr_open)\n{info}")
+    """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
+    verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
+    since the pre-trial leaves the PR open (merge-pending) and the next step re-trials."""
+    def before_merge():
+        base = ORK["fresh_base"](job)
+        why = _moved(c, ctx, job, at["head"], None, base)
+        if why:
+            seen.update(kind="base-moved", info=why)
+        return why
+
+    try:
+        with core.locked(job["repo"]):
             with core.locked():
-                ORK["move"](c, core.get_attempt(c, at["id"]), "failed", info.splitlines()[0])
-                c.commit()
-            return None  # seen holds the verdict
-        try:
-            with core.locked():
-                how, pending = ORK["pr_merge"](c, job, at, "--merge")
-        except core.Failed as e:
-            return _checks_failed(at, e) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+                how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
+                                               else "--merge", before_merge=before_merge, auto=False)
+    except core.ChecksFailed as e:
+        failed = {"event": "land-ci-failed", "detail": str(e)}
+        return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
+    except core.Failed as e:
+        return _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+    if seen.get("kind") == "base-moved":
+        return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
     if how == "waiting":
-        return {"event": "merge-pending", "detail": f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"}
+        return {"event": "merge-pending", "detail": ORK["pr_waiting"](at, how, pending)}
     return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
 
 
@@ -198,34 +346,65 @@ def _land(c, ctx):
     elif at["state"] != "approved":
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
     seen = {}
-    if at["state"] == "pr_open" and job["landing"] != "gitea":
-        v, err, printed = _github(c, ctx, job, at, seen), None, ""
-    else:  # approved, or Gitea's re-entry path (cmd_land merges only once the gates hold)
-        err, printed = _cmd_land(c, ctx, at, None if at["state"] == "approved" else "green", seen)
-        v = None
-    if v is not None:
-        return v
-    if seen.get("kind") in ("conflict", "suite"):
-        return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": seen["info"]}
+    github = at["state"] == "pr_open" and job["landing"] != "gitea"
+    gates = None if github or at["state"] == "approved" else "green"
+    gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
+        ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:])
+    ok, info, blame = (True, None, None) if gated else _pretrial(c, ctx, job, at["head"], gates, seen)
+    if not ok:
+        if seen.get("kind") in ("conflict", "suite"):
+            return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
+        ORK["trial_gate"](c, job, at, lambda j, h: (ok, info, blame))
+    if github:
+        return _github(c, ctx, job, at, seen)
+    err, printed = _cmd_land(c, ctx, at, gates, seen)
+    if seen.get("kind") == "base-moved":
+        return {"event": "merge-pending", "detail": seen["info"]}
     at = core.get_attempt(c, at["id"])
     if at["state"] == "merged":
         return _merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")
     if err is None and at["state"] == "pr_open":
         return {"event": "merge-pending", "detail": core.tail(printed, 1)}
     if err is None or at["state"] != "pr_open" or seen.get("kind") == "setup":
-        raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
+        exc = err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
+        if seen.get("kind") == "setup":
+            exc.no_network = True
+        raise exc
     if job["landing"] == "gitea":
         pending, failed, missing = ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:]
         if failed:
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
             return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
-    return _checks_failed(at, err) or _refusal(c, u, core.tail(str(err), 1))
+    if isinstance(err, core.ChecksFailed):
+        failed = {"event": "land-ci-failed", "detail": str(err)}
+        return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
+    return _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
+
+
+def _transient(e):
+    """The network merge-pending verdict for an exception out of _land, else None: never for a failed trial merge
+    or an exception _land marked no_network (a SETUP failure)."""
+    if getattr(e, "no_network", False):
+        return None
+    text = str(e)
+    if isinstance(e, subprocess.CalledProcessError):
+        extra = [x.decode("utf-8", "replace") if isinstance(x, bytes) else x for x in (e.output, e.stderr) if x]
+        text = "\n".join([text, *extra])
+    if text.startswith("TRIAL MERGE FAILED"):
+        return None
+    return _network_verdict(text)
 
 
 def step_land(c, ctx):
-    """Design §14: the land step (see the module doc). Any verdict but merge-pending ends the merge wait."""
-    v = _land(c, ctx)
+    """Design §14: the land step (see the module doc). Any verdict but merge-pending ends the merge wait. A
+    transient network error out of the land is a merge-pending verdict (`network: <line>`), anything else is raised."""
+    try:
+        v = _land(c, ctx)
+    except (core.Failed, subprocess.CalledProcessError) as e:
+        v = _transient(e)
+        if v is None:
+            raise
     if v["event"] != "merge-pending":
         with core.locked():
             c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=? AND wait_kind="
@@ -234,32 +413,74 @@ def step_land(c, ctx):
     return v
 
 
-def archive(c, loop):
-    """M7: render the loop's dossier one last time (post.render_loop) and move it to the project's ork/archive/;
-    its pending render rows are done, so no later post step writes it back under tasks/."""
+def sync_due(c, loop):
+    """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, else a sync step."""
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+        return last["role"], last
+    return "sync", None
+
+
+def _sync_git(wt, *args):
+    return subprocess.run(["git", *git_safe_args(), "-C", wt, *args], capture_output=True, encoding="utf-8",
+                          errors="replace")
+
+
+def _synced(c, ctx, at, base, sha, detail):
+    loop, u = ctx["loop"], ctx["unit"]
     lid = loop["id"]
     with core.locked():
-        c.execute("UPDATE outbox SET state='done' WHERE loop=? AND kind='render' AND state='pending'", (lid,))
+        if sha:
+            c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
+                      (lid, u["id"], sha, "sync"))
+        c.execute("UPDATE attempts SET base_sha=?, head=? WHERE id=?", (base, sha or at["head"], at["id"]))
+        if sha and loop["red_head"]:
+            c.execute("UPDATE loops SET red_head=? WHERE id=?", (sha, lid))
+        if at["state"] != "live":
+            ORK["move"](c, core.get_attempt(c, at["id"]), "live", f"synced on {base[:12]} (L{lid} u{u['seq']})")
+        core.event(c, loop["job"], f"L{lid}", "synced", f"u{u['seq']} {base[:12]}: {detail}")
         c.commit()
-    src = post.render_loop(c, lid)
-    paths = queue.project_paths(queue.frozen(loop) or {}, *queue.project_name(c, loop["job"]))
-    os.makedirs(paths["archive"], exist_ok=True)
-    dst = os.path.join(paths["archive"], os.path.basename(src))
-    os.replace(src, dst)
-    with core.locked():
-        core.event(c, loop["job"], f"L{lid}", "distilled", f"dossier archived to {dst}")
-        c.commit()
-    return f"dossier archived to {dst}"
+    return {"event": "synced", "detail": detail}
 
 
-def step_collect(c, ctx):
-    """flow's collect step; after an accepted distill round it also archives the dossier (M7) before the loop
-    moves on to done."""
-    v = _collect(c, ctx)
-    rnd = steps.held_round(c, ctx["unit"])
-    if v["event"] != "pass" or rnd["role"] != "distill" or rnd["outcome"] != "ok":
-        return v
-    return {"event": "pass", "detail": f"{v['detail']}; {archive(c, ctx['loop'])}"}
+def step_sync(c, ctx):
+    """Merge the newest base into the attempt worktree (a --no-ff merge commit, recorded as an ork commit): the
+    attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict leaves the merge
+    in progress in the worktree: the attempt goes live with the new base_sha and sync-conflict sends the loop to a
+    green round that resolves the markers."""
+    loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
+    lid = loop["id"]
+    at = core.get_attempt(c, loop["attempt"])
+    job = core.get_job(c, loop["job"])
+    with core.locked(job["repo"]):
+        base = ORK["fresh_base"](job)
+        if not worktree_pointer_ok(wt, ctx["common"]):
+            return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
+        head = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
+        if head != at["head"]:
+            parents = _sync_git(wt, "rev-list", "--parents", "-n1", "HEAD").stdout.split()
+            if parents != [head, at["head"], base]:
+                return {"event": "sync-conflict", "detail": "worktree head moved"}
+            return _synced(c, ctx, at, base, head, f"merged {base[:12]} into {at['head'][:12]}: {head}")
+        if _sync_git(wt, "merge-base", "--is-ancestor", base, head).returncode == 0:
+            return _synced(c, ctx, at, base, None, f"{base[:12]} is already in {head[:12]}")
+        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "-m", f"L{lid} u{u['seq']} sync {base[:12]}", base)
+        if p.returncode:
+            files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            if not files:
+                _sync_git(wt, "merge", "--abort")
+                return {"event": "sync-conflict", "detail": "conflict in " + core.tail(p.stdout + p.stderr, 3)}
+            with core.locked():
+                c.execute("UPDATE attempts SET base_sha=? WHERE id=?", (base, at["id"]))
+                if at["state"] != "live":
+                    ORK["move"](c, core.get_attempt(c, at["id"]), "live",
+                                f"sync conflict on {base[:12]} (L{lid} u{u['seq']})")
+                core.event(c, loop["job"], f"L{lid}", "sync-conflict",
+                           f"u{u['seq']} {base[:12]}: conflict in {', '.join(files)}")
+                c.commit()
+            return {"event": "sync-conflict", "detail": "conflict in " + ", ".join(files), "files": files}
+        sha = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
+    return _synced(c, ctx, at, base, sha, f"merged {base[:12]} into {head[:12]}: {sha}")
 
 
-steps.STEP_KINDS.update(land=step_land, collect=step_collect)
+steps.STEP_KINDS.update(land=step_land, sync=step_sync)

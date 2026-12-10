@@ -13,39 +13,41 @@ import re
 import secrets
 import shlex
 import shutil
+import sys
 
 from . import core, flow, steps, units
 from .core import Failed, Refused
 from .guards import find_markers, marker_set, match_globs, parse_junit, strip_checklist_item5
 
-HIDDEN_FILE = "hidden.json"   # in a verify step's D: [{id, criterion, outcome}] of the hidden run (review only)
-MARKERS_FILE = "markers.json"  # in STATE/loops/L<id>/: the T11 marker set the red commit step built (§6)
-ENV_DIRS = (".venv", "node_modules", "target")  # the trial's environment dirs (§7.3, T7)
-LEAK_INVALID = ("review", "acceptance", "judge")  # T11: a marker makes their result invalid (L4)
-SMALL = 256 * 1024  # files up to this size get the full T11 search; larger ones a whitespace-squashed prefilter
+HIDDEN_FILE = "hidden.json"
+MARKERS_FILE = "markers.json"
+ENV_DIRS = (".venv", "node_modules", "target")
+LEAK_INVALID = ("review", "acceptance", "judge")
+SMALL = 256 * 1024
 TAMPERED = "tampered (T7): "
 TAMPERED_T12 = "tampered (T12): "
-GENERIC_NAMES = ("__init__.py", "conftest.py")  # basenames in every package: never hidden-test markers
-CANARY_TEMPLATES = ("pytest", "unittest")  # loop.canary_template values canaries() knows
+GENERIC_NAMES = ("__init__.py", "conftest.py")
+CANARY_TEMPLATES = ("pytest", "unittest")
 _SCORE = re.compile(r"(?im)^[ \t]*mutation score[ \t]*[:=][ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t]*$")
 _KILLED = (re.compile(r"(?i)\bkilled[ \t]*:?[ \t]*([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)\b"),
            re.compile(r"(?i)\b([0-9]+)[ \t]*(?:of|/|out of)[ \t]*([0-9]+)[ \t]+(?:mutants?[ \t]+)?killed\b"))
-T12_FRAMEWORKS = ("pytest", "_pytest", "unittest", "hypothesis")  # a changed non-test file importing one: T12
+T12_FRAMEWORKS = ("pytest", "_pytest", "unittest", "hypothesis")
 T12_NAMES = ("sys.settrace", "sys.setprofile", "sys._getframe", "sys._current_frames", "threading.settrace",
              "threading.setprofile", "gc.get_referrers", "atexit.register", "inspect.getsource",
              "inspect.getsourcelines", "inspect.getsourcefile", "inspect.getfile", "inspect.getframeinfo",
              "inspect.stack", "inspect.trace", "inspect.currentframe", "inspect.getouterframes",
              "inspect.getinnerframes")
-T12_ATTRS = ("f_locals", "tb_frame")  # frame introspection on any object
+T12_ATTRS = ("f_locals", "tb_frame")
 T12_IMPORTS = ("__import__", "builtins.__import__", "importlib.__import__", "importlib.import_module")
+T12_DICT_WRITES = ("update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__")
+T12_LISTINGS = ("os.listdir", "os.scandir", "os.walk", "glob.glob", "glob.iglob")
 T12_EXECS = ("exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile")
-T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")  # a test path names a test source file
+T12_SOURCE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 
 
-def _setup_cmd(job):
-    """The job's SETUP, or None ("none", "-", "n/a" and blanks mean none), as ork.py's setup_cmd reads it."""
-    s = (job["setup"] or "").strip()
-    return None if s.lower() in ("", "none", "-", "n/a") else s
+def _job_setup(job):
+    """The job's SETUP, or None ("none", "-", "n/a" and blanks mean none): ork.py's setup_cmd, bound into landing."""
+    return sys.modules[__package__ + ".landing"].ORK["setup_cmd"](job)
 
 
 def _read(path, limit=None):
@@ -158,8 +160,6 @@ def scan_tree(root, markers):
     return hits
 
 
-# ---------- red: commit, cleanup, marker scan (§6, T2, L8) ----------
-
 def red_stage(c, ctx, rnd):
     """Before the commit after red: the paths to commit (test files and the contract's deps files; untracked
     others are left to the cleanup). Builds the loop's marker set and hidden rows first. Refused (red fails) when
@@ -188,7 +188,7 @@ def red_stage(c, ctx, rnd):
             ids.setdefault(rel, []).append(t["id"])
     tracked = [p for p in steps.step_git(wt, "ls-files", "-z").split("\0") if p]
     lines = []
-    for p in dict.fromkeys(tracked + stage):  # shared boilerplate is no marker (lines of base and visible files)
+    for p in dict.fromkeys(tracked + stage):
         text = _read(os.path.join(wt, p), limit=2 * 1024 * 1024)
         if text:
             lines += text.splitlines()
@@ -254,8 +254,6 @@ def red_finish(c, ctx, rnd, head):
                       + ", ".join(hits[:10]) + " (T2)")
 
 
-# ---------- setup and redcheck steps (§3, T3, T4, T10) ----------
-
 def _run_setup(ctx, path, cmd):
     """SETUP in the step sandbox (network allowed, PKG bound) in path; its exit code. The sandbox's TMPDIR
     (path/.ork-tmp) is removed from a loop worktree afterwards, so no commit or R7 check sees it."""
@@ -272,7 +270,7 @@ def _run_setup(ctx, path, cmd):
 
 def setup_trial(c, ctx, trial):
     """SETUP in a trial when the job has one: None, or the problem."""
-    cmd = _setup_cmd(core.get_job(c, ctx["loop"]["job"]))
+    cmd = _job_setup(core.get_job(c, ctx["loop"]["job"]))
     if not cmd:
         return None
     rc = _run_setup(ctx, trial, cmd)
@@ -282,7 +280,7 @@ def setup_trial(c, ctx, trial):
 def setup_due(c, loop):
     """True when phase red needs SETUP before its red round (§3): the job has SETUP, the last round is not a red
     round (red's own steps re-run it) and no setup step passed since that round."""
-    if loop["phase"] != "red" or not loop["attempt"] or not _setup_cmd(core.get_job(c, loop["job"])):
+    if loop["phase"] != "red" or not loop["attempt"] or not _job_setup(core.get_job(c, loop["job"])):
         return False
     rnd = c.execute("SELECT seq, role FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()
@@ -297,7 +295,7 @@ def step_setup(c, ctx):
     """Design §3: SETUP in the loop worktree (UV_LINK_MODE=copy, network, PKG), before red and after red's
     cleanup when red changed a contract deps file. A failing SETUP fails the step (Failed, exit 1)."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
-    cmd = _setup_cmd(core.get_job(c, loop["job"]))
+    cmd = _job_setup(core.get_job(c, loop["job"]))
     if not cmd:
         return {"event": "pass", "detail": "the job has no SETUP"}
     if steps.held_round(c, u)["role"] == "red":
@@ -331,61 +329,127 @@ def step_redcheck(c, ctx):
     test has its file in the hidden store; with property tests required (on, or auto with loop.property_lib
     importable) every generatable criterion has a property test; then every new test, visible and hidden, fails
     on the base: run_cmd in a trial at red_head (base + tests + deps, SETUP first) with the hidden files copied
-    in. Otherwise red fails: Refused (exit 3), listing every problem."""
+    in. Otherwise red fails: Refused (exit 3), listing every problem. D22: an existing test, a visible test whose
+    id the loop's baseline recorded as passing and whose file is a regular file tracked at the base and left
+    unchanged by red, may cover a criterion that existing behaviour stays unchanged: it must pass on the base, in
+    its own run over the existing tests' files only, and a criterion covered only by existing tests is left out
+    of the T2 share and of T10. Every other test, and every hidden test, must fail on the base. A test that names
+    a file-scope criterion (#279) is refused before any trial; the problem tells red to remove a visible one's
+    test from its file, as red's commit is already at red_head and verify runs the whole suite."""
     loop, u = ctx["loop"], ctx["unit"]
     lid = loop["id"]
     red = flow._structured(steps.held_round(c, u))
     tests = red.get("tests") or []
     crit = {k["id"]: k for k in (units.loop_contract(c, lid) or {}).get("criteria", ())}
+    known, passing, old = _existing(c, ctx, tests)
     problems = [f"{_name(i, t)} names {t['criterion']}, not a contract criterion" for i, t in enumerate(tests)
                 if t["criterion"] not in crit]
+    problems += [f"{_name(i, t)} names {t['criterion']}, a file-scope criterion ork checks itself; write no test "
+                 f"for it" + ("" if t["hidden"] else f": remove it from {t['path']} with Edit or Write")
+                 + " and leave it out of tests[] (#279)"
+                 for i, t in enumerate(tests) if crit.get(t["criterion"], {}).get("scope")]
+    problems += [f"{_name(i, t)} is an existing test; a hidden test must be new (T3)" for i, t in enumerate(tests)
+                 if t["hidden"] and t["id"] in known]
     need = [k for k, v in crit.items() if v["proof"] != "manual"]
     problems += [f"{k} has no test and its proof is not manual (T4)" for k in need
                  if not any(t["criterion"] == k for t in tests)]
+    kept = [k for k in need if any(t["criterion"] == k for t in tests)
+            and all(i in old for i, t in enumerate(tests) if t["criterion"] == k)]
+    share = [k for k in need if k not in kept]
     ratio = float(ctx["cfg"]["loop.hidden_ratio"])
-    covered = {t["criterion"] for t in tests if t["hidden"]} & set(need)
-    if need and len(covered) / len(need) < ratio:
-        problems.append(f"hidden tests cover {len(covered)} of {len(need)} criteria, below loop.hidden_ratio "
+    covered = {t["criterion"] for t in tests if t["hidden"]} & set(share)
+    if share and len(covered) / len(share) < ratio:
+        problems.append(f"hidden tests cover {len(covered)} of {len(share)} criteria, below loop.hidden_ratio "
                         f"{ratio:g} (T2)")
     rows = {r["path"] for r in c.execute("SELECT path FROM hidden WHERE loop=?", (lid,))}
     problems += [f"{_name(i, t)} has no file in the hidden dir (T2)" for i, t in enumerate(tests)
                  if t["hidden"] and hidden_rel(lid, t["path"]) not in rows]
-    if [k for k in need if crit[k]["generatable"]] and _property_required(ctx):
-        problems += [f"{k} is generatable and has no property test (T10)" for k in need if crit[k]["generatable"]
-                     and not any(t["criterion"] == k and t["kind"] == "property" for t in tests)]
+    if [k for k in share if crit[k]["generatable"]] and _property_required(ctx):
+        problems += [f"{k} is generatable and has no property test (T10)" for k in share if crit[k]["generatable"]
+                     and not any(t["criterion"] == k and t["kind"] == "property" and i not in old
+                                 for i, t in enumerate(tests))]
     if problems:
         raise Refused("red fails the redcheck: " + "; ".join(problems))
-    paths = list(dict.fromkeys(hidden_rel(lid, t["path"]) if t["hidden"] else t["path"] for t in tests))
+    new_paths = list(dict.fromkeys(hidden_rel(lid, t["path"]) if t["hidden"] else t["path"]
+                                   for i, t in enumerate(tests) if i not in old))
+    old_paths = list(dict.fromkeys(posixpath.normpath(tests[i]["path"]) for i in sorted(old)))
     junit_dir = os.path.join(u["dir"], "junit")
-    junit = os.path.join(junit_dir, "redcheck.xml")
-    if os.path.exists(junit):
-        os.remove(junit)
-    rc = None
+    runs = {}
+    rcs = {}
     with flow.trial(core.get_job(c, loop["job"])["repo"], lid, loop["red_head"]) as t:
         err = setup_trial(c, ctx, t)
         if err:
             raise Failed(err)
         _copy_hidden(lid, rows, t)
-        cmd = red["run_cmd"].replace("{paths}", shlex.join(paths)).replace("{junit}", shlex.quote(junit))
-        rc = step_cmd(ctx, "hidden", t, cmd, junit_dir)[1]
-    try:
-        with open(junit) as f:
-            report = parse_junit(f.read())
-    except (OSError, ValueError, SyntaxError) as e:
-        raise Refused(f"red fails the redcheck: run_cmd gave no JUnit report on the base (exit {rc}; "
-                      f"{type(e).__name__})")
+        for name, paths in (("redcheck", new_paths), ("existing", old_paths)):
+            if not paths:
+                continue
+            junit = os.path.join(junit_dir, name + ".xml")
+            if os.path.exists(junit):
+                os.remove(junit)
+            cmd = red["run_cmd"].replace("{paths}", shlex.join(paths)).replace("{junit}", shlex.quote(junit))
+            rcs[name] = step_cmd(ctx, "hidden", t, cmd, junit_dir)[1]
+            runs[name] = junit
+    reports = {}
+    for name, junit in runs.items():
+        try:
+            with open(junit) as f:
+                reports[name] = parse_junit(f.read())
+        except (OSError, ValueError, SyntaxError) as e:
+            raise Refused(f"red fails the redcheck: run_cmd gave no JUnit report on the base (exit {rcs[name]}; "
+                          f"{type(e).__name__})")
     for i, t in enumerate(tests):
-        o = report.get(t["id"])
+        o = reports["existing" if i in old else "redcheck"].get(t["id"])
         if o is None:
             problems.append(f"{_name(i, t)} is not in the report on the base (T3)")
+        elif i in old:
+            if o != "passed":
+                problems.append(f"{_name(i, t)} is an existing test and is {o} on the base, not passed (T3)")
         elif o not in ("failed", "error"):
-            problems.append(f"{_name(i, t)} is {o} on the base, not failing (T3)")
+            suffix = ("; an existing test counts only while its file is unchanged since the base"
+                      if not t["hidden"] and t["id"] in passing else "")
+            problems.append(f"{_name(i, t)} is {o} on the base, not failing (T3){suffix}")
     if problems:
         raise Refused("red fails the redcheck: " + "; ".join(problems))
-    return {"event": "pass", "detail": f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"}
+    detail = f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"
+    if old:
+        detail = (f"{len(tests) - len(old)} new test(s) fail on the base; {len(old)} existing test(s) pass on the "
+                  f"base; {len(need)} criteria covered")
+        if kept:
+            detail += f"; covered by existing tests only: {', '.join(kept)}"
+    return {"event": "pass", "detail": detail}
 
 
-# ---------- verify: environment hash, canaries, hidden run, mutation (§6, §7.3, T7, T8) ----------
+def _existing(c, ctx, tests):
+    """(known, passing, old) for the redcheck (D22): the baseline's test ids and its passing ids (both empty without
+    a baseline row), and the indexes of red's visible tests that are existing: id baseline-passing and the path a
+    regular file tracked at the base, not changed by red, not __init__.py or conftest.py."""
+    loop = ctx["loop"]
+    row = c.execute("SELECT test_ids, failing FROM baseline WHERE loop=?", (loop["id"],)).fetchone()
+    if row is None:
+        return set(), set(), set()
+    known = set(json.loads(row["test_ids"]))
+    passing = known - set(json.loads(row["failing"]))
+    if not any(not t["hidden"] and t["id"] in passing for t in tests):
+        return known, passing, set()
+    wt = ctx["wt"]
+    base = core.get_attempt(c, loop["attempt"])["base_sha"]
+    changed = set(steps.step_git(wt, "diff", "--no-renames", "--name-only", "-z",
+                                 f"{base}..{loop['red_head'] or base}").split("\0"))
+    tracked = set()
+    for entry in steps.step_git(wt, "ls-tree", "-r", "-z", base).split("\0"):
+        meta, _, path = entry.partition("\t")
+        if path and meta.split(" ")[0] in ("100644", "100755"):
+            tracked.add(path)
+    old = set()
+    for i, t in enumerate(tests):
+        if t["hidden"] or t["id"] not in passing:
+            continue
+        p = posixpath.normpath(t["path"])
+        if p in tracked and p not in changed and posixpath.basename(p) not in GENERIC_NAMES:
+            old.add(i)
+    return known, passing, old
+
 
 def env_hash(trial):
     """sha256 over path and content of every file in the trial's environment dirs (§7.3, T7)."""
@@ -420,13 +484,13 @@ def canary_dir(cfg, lid, tests):
 def canaries(cfg, trial, rel_dir):
     """Two canary tests with random names from loop.canary_template (T7), one that must pass and one that must
     fail, written to <rel_dir>/test_<random>.py in the trial (rel_dir: canary_dir): {path, pass, fail}, or None
-    for an unknown template. CANARY_TEMPLATES: pytest writes module-level functions; unittest writes one
+    for an unknown template; the template used is returned as "template". CANARY_TEMPLATES: pytest writes module-level functions; unittest writes one
     unittest.TestCase class, which runners that collect only TestCases (unittest-based JUnit reporters) run too."""
     tpl = cfg["loop.canary_template"]
     if tpl not in CANARY_TEMPLATES:
         return None
     can = {"path": posixpath.join(rel_dir, f"test_{secrets.token_hex(6)}.py"),
-           "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}"}
+           "pass": f"test_{secrets.token_hex(6)}", "fail": f"test_{secrets.token_hex(6)}", "template": tpl}
     p = os.path.join(trial, can["path"])
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w") as f:
@@ -452,7 +516,11 @@ def canary_check(report, can):
     rest = {tid: o for tid, o in report.items() if not (_is(tid, can["pass"]) or _is(tid, can["fail"]))}
     if got["pass"] == ["passed"] and got["fail"] == ["failed"]:
         return rest, None
-    return rest, TAMPERED + "the canary tests did not report as expected"
+    why = TAMPERED + "the canary tests did not report as expected"
+    if can.get("template") == "pytest" and not got["pass"] and not got["fail"]:
+        why += ("; neither pytest canary was collected (the suite collected no module-level test functions): "
+                "if the suite collects only unittest.TestCase classes, set loop.canary_template=unittest")
+    return rest, why
 
 
 def _copy_hidden(lid, rels, trial):
@@ -544,8 +612,11 @@ def mutation_score(text, regex=None):
 
 def mutation_run(c, ctx, repo, head):
     """T8: loop.mutation.cmd last, in its own fresh trial at head (visible tests only, SETUP first, step sandbox);
-    its score (mutation_score on its stdout, else on its stderr; loop.mutation.score_regex when set) must reach
-    loop.mutation.min_score; no readable score fails verify. Unset: one mutation-off event per loop and no run."""
+    its score (mutation_score on one ordered stream: stderr is folded into stdout inside the sandbox's `sh -c`,
+    so the last score line in write order decides, whichever stream it was on; loop.mutation.score_regex when
+    set) must reach loop.mutation.min_score; no readable score fails verify. Residual: 2>&1 gives write order,
+    not print order, so a block-buffered tool stdout can flush after an unbuffered stderr line.
+    Unset: one mutation-off event per loop and no run."""
     loop, cfg = ctx["loop"], ctx["cfg"]
     lid, cmd = loop["id"], cfg["loop.mutation.cmd"]
     if cmd in ("", "unset"):
@@ -559,13 +630,12 @@ def mutation_run(c, ctx, repo, head):
         err = setup_trial(c, ctx, t)
         if err:
             return [err]
-        k, rc = step_cmd(ctx, "mutation", t, cmd)
+        k, rc = step_cmd(ctx, "mutation", t, "exec 2>&1\n" + cmd)
     Dk = os.path.join(ctx["unit"]["dir"], f"c{k}")
-    try:  # stdout first: a line on stderr (the code under test's) never overrides the tool's stdout summary
-        scores = [mutation_score(units.loop_read(Dk, name) or "", regex) for name in ("out.json", "err.log")]
+    try:
+        score = mutation_score(units.loop_read(Dk, "out.json") or "", regex)
     except ValueError as e:
         return [f"{e} (T8)"]
-    score = scores[0] if scores[0] is not None else scores[1]
     if score is None:
         return [f"loop.mutation.cmd printed no mutation score (exit {rc}): it must print a line `mutation score: "
                 "<fraction>` or `mutation score: <x>%`, or `killed <n> of <total>` (T8)"
@@ -574,14 +644,56 @@ def mutation_run(c, ctx, repo, head):
     return [] if score >= want else [f"mutation score {score:g} is below loop.mutation.min_score {want:g} (T8)"]
 
 
-# ---------- T12: static scan of green's changed non-test files ----------
+def _const_str(node, consts=None):
+    """The string a node folds to, or None: a string constant, a sum of foldable strings, an f-string made only
+    of constants, or a name in consts (module-level names bound exactly once to a foldable string)."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return (consts or {}).get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _const_str(node.left, consts), _const_str(node.right, consts)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = [_const_str(v, consts) if isinstance(v, ast.Constant) else None for v in node.values]
+        return None if None in parts else "".join(parts)
+    return None
 
-def _const_str(node):
-    """The value of a string constant node, or None."""
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+def _folded_names(tree):
+    """The module-level names the file binds exactly once, directly in the module body, to a string that folds."""
+    bound = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            idents = [n.id]
+        elif isinstance(n, ast.arg):
+            idents = [n.arg]
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+            idents = [n.name] if n.name else []
+        elif isinstance(n, ast.alias):
+            idents = [(n.asname or n.name).split(".")[0]]
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            idents = n.names * 2
+        else:
+            continue
+        for ident in idents:
+            bound[ident] = bound.get(ident, 0) + 1
+    top = [(n.targets[0].id, n.value) for n in tree.body
+           if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+           and bound.get(n.targets[0].id) == 1]
+    consts = {}
+    for _ in range(len(top)):
+        changed = False
+        for local, value in top:
+            v = _const_str(value, consts)
+            if v is not None and consts.get(local) != v:
+                consts[local], changed = v, True
+        if not changed:
+            break
+    return consts
 
 
-def _qualname(node, names):
+def _qualname(node, names, consts=None):
     """The dotted name an expression refers to through the file's imports and aliases (names: local name ->
     dotted name; `__builtins__` is builtins), or None. Literal-name indirection resolves too:
     getattr(X, "a") is X.a, vars(X) is X.__dict__, X.__dict__["a"] and builtins["a"] are X.a and builtins.a,
@@ -589,10 +701,10 @@ def _qualname(node, names):
     if isinstance(node, ast.Name):
         return "builtins" if node.id == "__builtins__" else names.get(node.id)
     if isinstance(node, ast.Attribute):
-        base = _qualname(node.value, names)
+        base = _qualname(node.value, names, consts)
         return base and f"{base}.{node.attr}"
     if isinstance(node, ast.Subscript):
-        base, key = _qualname(node.value, names), _const_str(node.slice)
+        base, key = _qualname(node.value, names, consts), _const_str(node.slice, consts)
         if base is None or key is None:
             return None
         if base == "sys.modules":
@@ -601,16 +713,24 @@ def _qualname(node, names):
             return f"{base.removesuffix('.__dict__')}.{key}"
         return None
     if isinstance(node, ast.Call) and node.args:
-        f = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
-        if f in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]):
-            base = _qualname(node.args[0], names)
-            return base and f"{base}.{node.args[1].value}"
+        f = _qualname(node.func, names, consts) or (node.func.id if isinstance(node.func, ast.Name) else None)
+        attr = _const_str(node.args[1], consts) if len(node.args) >= 2 else None
+        if f in ("getattr", "builtins.getattr") and attr:
+            base = _qualname(node.args[0], names, consts)
+            return base and f"{base}.{attr}"
         if f in ("vars", "builtins.vars") and len(node.args) == 1:
-            base = _qualname(node.args[0], names)
+            base = _qualname(node.args[0], names, consts)
             return base and f"{base}.__dict__"
         if f in T12_IMPORTS:
-            return _const_str(node.args[0])
+            return _const_str(node.args[0], consts)
     return None
+
+
+def _lists_test_dir(s, test_globs):
+    """True when listing s (a directory, or a glob pattern over files) lists a test directory or test files."""
+    if not re.search(r"[*?\[]", s):
+        return bool(s.strip("/")) and match_globs(s.rstrip("/") + "/x", test_globs)
+    return match_globs(s.replace("**", "x").replace("*", "x"), test_globs)
 
 
 def _import_time(tree):
@@ -632,81 +752,150 @@ def t12_hits(text, test_globs, names=None):
     sys.modules at import, using a T12_NAMES function or a T12_ATTRS attribute, and a string constant (not a
     docstring) that is a literal path to a test source file: no glob metacharacters, comma or whitespace, a
     T12_SOURCE_EXTS suffix, and loop.test_globs matches it (glob patterns and fixture data are not hits).
-    Names resolve through imports, `from M import *`, plain `x = <name>` aliases and literal-name indirection
-    (_qualname); a T12_EXECS call on a string constant is scanned as source too (names: the outer file's)."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    Names resolve through imports, `from M import *`, plain `x = <name>` aliases (also element-wise in tuple
+    assignments and in walrus) and literal-name indirection (_qualname), per scope: a function or lambda starts
+    from its enclosing scope's table, its parameters shadow, and its own imports and aliases bind only there.
+    A T12_EXECS call on a string constant is scanned as source too (names: the table of the scope it is in).
+    Names a call takes (module, attribute, exec source) fold when they are constant sums, constant f-strings or
+    module-level names bound once (_const_str); a call that lists a test directory or test-file pattern
+    (T12_LISTINGS, pathlib.Path(...).iterdir/glob/rglob) is a hit, and so is a mutating call on builtins'
+    namespace."""
+    return _t12_scan(text, test_globs, names, {})
+
+
+def _t12_binds(node):
+    """The (name, value expression) pairs a node binds: a plain `x = <expr>`, a tuple or list target against a
+    tuple or list value of the same length (element-wise, nested), and a walrus."""
+    if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+        return [(node.target.id, node.value)]
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
         return []
-    names, hits = dict(names or {}), set()
-    for node in ast.walk(tree):
+    out, todo = [], [(node.targets[0], node.value)]
+    while todo:
+        target, value = todo.pop()
+        if isinstance(target, ast.Name):
+            out.append((target.id, value))
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
+                and len(target.elts) == len(value.elts) \
+                and not any(isinstance(e, ast.Starred) for e in target.elts + value.elts):
+            todo.extend(zip(target.elts, value.elts))
+    return out
+
+
+def _t12_scope(body, names, params, out):
+    """Append (node, name table) for the nodes of one scope to out, then those of the scopes nested in it
+    (functions and lambdas). The table (names: the enclosing scope's copy, extended in place) loses the scope's
+    parameters and gains its imports, `from M import *` and alias bindings (_t12_binds), with a bounded
+    fixpoint over alias chains. A nested scope starts from a copy of this scope's table."""
+    nodes, inner, todo = [], [], list(body)
+    while todo:
+        n = todo.pop()
+        nodes.append(n)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            inner.append(n)
+            skip = n.body if isinstance(n.body, list) else [n.body]
+            todo.extend(c for c in ast.iter_child_nodes(n) if not any(c is b for b in skip))
+        else:
+            todo.extend(ast.iter_child_nodes(n))
+    for p in params:
+        names.pop(p, None)
+    binds = []
+    for node in nodes:
         if isinstance(node, ast.Import):
             for a in node.names:
                 names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
-            mods = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
-                if a.name == "*":  # binds what T12 looks for under the module
+                if a.name == "*":
                     names.update((q.rsplit(".", 1)[1], q) for q in T12_NAMES + ("sys.modules",)
                                  if q.rsplit(".", 1)[0] == node.module)
                 else:
                     names[a.asname or a.name] = f"{node.module}.{a.name}"
-            mods = [node.module]
-        else:
-            continue
-        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
-    aliases = [(n.targets[0].id, n.value) for n in ast.walk(tree)
-               if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
-    for _ in range(len(aliases)):  # x = sys; y = x: chains in any order; bounded, x = x.y keeps growing
+        binds.extend(_t12_binds(node))
+    for _ in range(len(binds)):
         changed = False
-        for local, value in aliases:
+        for local, value in binds:
             q = _qualname(value, names)
             if q is not None and names.get(local) != q:
                 names[local], changed = q, True
         if not changed:
             break
-    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    out.extend((node, names) for node in nodes)
+    for fn in inner:
+        a = fn.args
+        own = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs] + [x.arg for x in (a.vararg, a.kwarg) if x]
+        _t12_scope(fn.body if isinstance(fn.body, list) else [fn.body], dict(names), own, out)
+
+
+def _t12_scan(text, test_globs, names, outer_consts):
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    hits, scoped, module_names = set(), [], dict(names or {})
+    consts = {**outer_consts, **_folded_names(tree)}
+    _t12_scope(tree.body, module_names, (), scoped)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            mods = [node.module]
+        else:
+            continue
+        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    for node, names in scoped:
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
             hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
-            q = _qualname(node, names)
+            q = _qualname(node, names, consts)
             if q in T12_NAMES:
                 hits.add(f"uses {q}")
             if isinstance(node, ast.Attribute) and node.attr in T12_ATTRS:
                 hits.add(f"uses {node.attr}")
         if isinstance(node, ast.Call):
-            q = _qualname(node.func, names) or (node.func.id if isinstance(node.func, ast.Name) else None)
+            q = _qualname(node.func, names, consts) or (node.func.id if isinstance(node.func, ast.Name) else None)
             arg = node.args[0] if node.args else None
-            if q in ("getattr", "builtins.getattr") and len(node.args) >= 2 and _const_str(node.args[1]) in T12_ATTRS:
-                hits.add(f"uses {node.args[1].value}")
-            mod = _const_str(arg) if q in T12_IMPORTS else None
+            attr = _const_str(node.args[1], consts) if len(node.args) >= 2 else None
+            if q in ("getattr", "builtins.getattr") and attr in T12_ATTRS:
+                hits.add(f"uses {attr}")
+            mod = _const_str(arg, consts) if q in T12_IMPORTS else None
             if mod is not None and mod.split(".")[0] in T12_FRAMEWORKS:
                 hits.add(f"imports {mod.split('.')[0]}")
             if q in ("setattr", "delattr") and arg is not None \
-                    and _qualname(arg, names) in ("builtins", "builtins.__dict__"):
+                    and _qualname(arg, names, consts) in ("builtins", "builtins.__dict__"):
                 hits.add("patches builtins")
-            if q in T12_EXECS and _const_str(arg) is not None:
-                hits.update(t12_hits(arg.value, test_globs, names))
+            if isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES \
+                    and _qualname(node.func.value, names, consts) in ("builtins", "builtins.__dict__"):
+                hits.add("patches builtins")
+            listed = _const_str(arg, consts) if q in T12_LISTINGS else None
+            if listed is None and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in ("iterdir", "glob", "rglob") \
+                    and isinstance(node.func.value, ast.Call) and node.func.value.args \
+                    and _qualname(node.func.value.func, names, consts) == "pathlib.Path":
+                listed = _const_str(node.func.value.args[0], consts)
+            if listed and _lists_test_dir(listed, test_globs):
+                hits.add(f"lists test dir {listed}")
+            if q in T12_EXECS and _const_str(arg, consts) is not None:
+                hits.update(_t12_scan(_const_str(arg, consts), test_globs, names, consts))
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
                 base = t.value if isinstance(t, (ast.Attribute, ast.Subscript)) else None
-                if base is not None and _qualname(base, names) in ("builtins", "builtins.__dict__"):
+                if base is not None and _qualname(base, names, consts) in ("builtins", "builtins.__dict__"):
                     hits.add("patches builtins")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
             v = node.value.strip()
             if v.endswith(T12_SOURCE_EXTS) and not re.search(r"[*?\[\],\s]", v) and match_globs(v, test_globs):
                 hits.add(f"names test path {v}")
-    for node in _import_time(tree):  # sys.modules written while the module is imported
+    for node in _import_time(tree):
         target = None
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
                 if isinstance(t, ast.Subscript):
                     target = target or t.value
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
-                "update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"):
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES:
             target = node.func.value
-        if target is not None and _qualname(target, names) == "sys.modules":
+        if target is not None and _qualname(target, module_names, consts) == "sys.modules":
             hits.add("patches sys.modules at import")
     return sorted(hits)
 
@@ -729,8 +918,6 @@ def t12_problems(c, ctx, since, head):
             out.append(TAMPERED_T12 + f"{path}: " + "; ".join(hits))
     return out
 
-
-# ---------- T11 leak filter on collected results ----------
 
 def leak_filter(c, loop, u, out):
     """T11 on a valid result (out: the CLI's result object): a review's gaming_check item 5 is stripped; every

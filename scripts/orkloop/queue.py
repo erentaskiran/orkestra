@@ -11,10 +11,10 @@ from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
 from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state, loop_systemctl,
-                    loop_tdd)
+                    loop_tdd, state_is_default)
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
-MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"  # M1: no memory.root
+MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
 
 
 def loop_id(text):
@@ -48,6 +48,12 @@ def drain_flag():
 
 def draining():
     return os.path.exists(drain_flag())
+
+
+def refused_flag():
+    """STATE/loops/admission-refused: present while the last tick's admission refused a start (Q5); the runner
+    writes it on a refusal and removes it on a tick without one."""
+    return os.path.join(core.STATE, "loops", "admission-refused")
 
 
 def loop_create(c, job, n, start, state):
@@ -90,6 +96,16 @@ def queued_loops(c):
                                        " WHERE l.state='queued' ORDER BY q.prio DESC, l.id")]
 
 
+def deps_waiting(c, job, n):
+    """The --after tasks of task <job> T<n> that are not merged yet (ork.py task_merged: an implement attempt in
+    state merged or cleaned with a head); empty when there are none."""
+    row = c.execute("SELECT after FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    deps = [int(x) for x in (row["after"] or "").split(",") if x] if row else []
+    return [d for d in deps if not c.execute("SELECT 1 FROM attempts WHERE job=? AND n=? AND role='implement'"
+                                             " AND state IN ('merged', 'cleaned') AND head IS NOT NULL",
+                                             (job, d)).fetchone()]
+
+
 def cmd_loop_enqueue(a):
     start = loop_sets(a.set, "S")
     with core.locked():
@@ -114,21 +130,65 @@ def cmd_loop_pause(a):
     print(f"L{loop['id']} paused")
 
 
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min")
+
+
+def resume_sets(pairs):
+    """The --set pairs of `ork loop resume`, all checked before any is used: unknown key or a value that is
+    not a number above 0 -> Usage, a known key that is not a time limit -> Refused."""
+    sets = loop_sets(pairs, "S")
+    for key, value in sets.items():
+        if key not in RESUME_SET_KEYS:
+            raise Refused(f"{key} cannot be set by resume; only {' and '.join(RESUME_SET_KEYS)}")
+        try:
+            number = float(value)
+        except ValueError:
+            number = 0.0
+        if not 0 < number < float("inf"):
+            raise Usage(f"{key} needs a number above 0, got {value!r}")
+    return sets
+
+
+def apply_sets(config, sets):
+    """Write the checked time limits into a loop's frozen config at level resume; returns 'key old -> new'."""
+    changed = []
+    for key, value in sets.items():
+        changed.append(f"{key} {config[key]['value']} -> {value}")
+        config[key] = {"value": value, "level": "resume"}
+    return changed
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
     for one more round)."""
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
+    sets = resume_sets(a.set)
     with core.locked():
         c = core.db()
         loop = get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
+        if sets and loop["state"] in LIVE_STATES:
+            if a.phase or a.add_rounds is not None:
+                raise Refused(f"{ref} is {loop['state']}; --set alone changes its time limits, not --phase or"
+                              " --add-rounds")
+            config = json.loads(loop["config"])
+            changed = apply_sets(config, sets)
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+            core.event(c, loop["job"], ref, "loop-config", "; ".join(changed))
+            c.commit()
+            for key, value in sets.items():
+                print(f"{ref} {key} = {value}")
+            return
         if loop["state"] not in ("paused", "parked"):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
         config, raised = json.loads(loop["config"]), []
+        raised += apply_sets(config, sets)
+        if sets:
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
         if loop["state"] == "parked" or a.add_rounds is not None:
             for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
                 old = int(config[key]["value"])
@@ -146,6 +206,8 @@ def cmd_loop_resume(a):
                                                 else "resume", cfg))
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
         c.commit()
+    for key, value in sets.items():
+        print(f"{ref} {key} = {value}")
     print(f"{ref} resumed")
 
 
@@ -172,7 +234,7 @@ def cmd_loop_cancel(a):
                                               " AND unit IS NOT NULL", (lid,))]
         core.event(c, loop["job"], ref, "cancelled", detail)
         c.commit()
-    for unit in units:  # systemd-run --scope names it U.scope; the bare name reads as U.service (units.loop_scope)
+    for unit in units:
         loop_systemctl("stop", f"{unit}.scope", unit)
     print(f"{ref} cancelled" + (f"; stopped {', '.join(units)}" if units else ""))
 
@@ -250,8 +312,12 @@ def loop_summary(c, loop):
         ([] if loop_tdd(cfg, baseline) else ["tdd:off"])
     if loop["state"] == "waiting:admission":
         flags.append("waiting:admission")
-    if loop["state"] == "queued" and budget_today(c)["hit"]:  # B1: no new loop starts today
+    if loop["state"] == "queued" and deps_waiting(c, loop["job"], loop["n"]):
+        flags.append("waiting:deps")
+    if loop["state"] == "queued" and budget_today(c)["hit"]:
         flags.append("budget-stop")
+    if loop["state"] == "queued" and os.path.exists(refused_flag()):
+        flags.append("waiting:admission")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
             "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},
@@ -273,14 +339,18 @@ def project_paths(cfg, name, repo):
                and k[len("memory.project."):] in (name, repo)}
     root = cfg.get("memory.root", "unset")
     return memory_paths(name, memory_root=None if root in ("", "unset") else root, mapping=mapping,
-                        default_root=MEMORY_DEFAULT_ROOT)
+                        default_root=MEMORY_DEFAULT_ROOT if state_is_default()
+                        else os.path.join(os.path.abspath(core.STATE), "memory"))
 
 
-def dossier_path(c, loop):
-    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md."""
+def dossier_path(c, loop, done=None):
+    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md, and under ork/archive/ with the same name
+    once the loop's phase is done (done=False gives the tasks/ path regardless)."""
     paths = project_paths(frozen(loop) or {}, *project_name(c, loop["job"]))
     title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
-    return os.path.join(paths["tasks_dir"], f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-"))
+    name = f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-")
+    done = loop["phase"] == "done" if done is None else done
+    return os.path.join(paths["archive" if done else "tasks_dir"], name)
 
 
 def cmd_loops(a):

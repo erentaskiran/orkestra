@@ -23,25 +23,24 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import urllib.parse
 import uuid
 
-from . import admission, claims, core, post, queue, units
+from . import admission, claims, core, post, queue, tdd, units
 from .core import Refused, Usage
 from .prompt import build_prompt, load_schema, validate_result
 
-# ork.py's helpers (forge plumbing and briefs); ork.py calls bind() each time it is executed
 BOUND = ("gh", "Gitea", "is_gitea", "origin_parts", "gitea_env", "brief_file", "brief_paths")
 ORK = {}
 ROLE = "claim_verify"
-ENDED = ("done", "parked", "cancelled")  # I4: a claim's issue or comment waits for one of these loop states
-TRIES = 2  # claim-verify rounds per claim: a failed or invalid one is retried once (L4)
-NOT_ADMITTED = "not admitted: "  # verdict prefix of a claim refused or over budget when it was proposed (I6)
-CONTEXT = "context.json"   # in the claim's dir: what the fetch found
-APPROVED = "approved.json"  # in the claim's dir: the action, issue number and redacted text approve showed
+ENDED = ("done", "parked", "cancelled")
+TRIES = 2
+NOT_ADMITTED = "not admitted: "
+FETCH_FAILED = "fetch failed: "
+CONTEXT = "context.json"
+APPROVED = "approved.json"
 CITE = re.compile(r"(?<![\w./-])([\w.-][\w./-]*):(\d+)(?:-(\d+))?")
 CITE_MAX, CITE_AROUND, CITE_LINES, SEARCH_LIMIT = 10, 3, 40, 50
 
@@ -101,7 +100,95 @@ def pending_notice(c, lid, text):
     post.outbox_add(c, "notify", lid, {"loop": lid, "reason": "claim-pending", "text": text})
 
 
-# ---------- recording (runner, in the collect transaction) ----------
+def _round_name(u):
+    """The round in claim events: uN for a loop unit, claim<cid>-<try> for a claim-verify round."""
+    if "role" in u.keys() and u["role"] == ROLE:
+        return u["unit"].split("-", 2)[-1]
+    return f"u{u['seq']}"
+
+
+PLACEHOLDERS = ("{title}", "{body}", "{evidence}")
+NO_RULE = ("", "none", "unset")
+
+
+def _template(raw):
+    """The brief template loop.auto_approve names: (text, EDIT/CREATE entries, ACCEPT command), or ValueError
+    with the reason it cannot be used."""
+    path = os.path.expanduser(raw)
+    if not os.path.isabs(path):
+        raise ValueError(f"loop.auto_approve {raw!r} is not an absolute path")
+    try:
+        with open(path) as f:
+            text = f.read()
+    except (OSError, UnicodeError) as e:
+        raise ValueError(f"template {path} is unreadable: {getattr(e, 'strerror', None) or e}")
+    lines = text.splitlines()
+    fields = [x for x in lines if re.match(r"^(EDIT|CREATE|ACCEPT):", x)]
+    if any(p in x for x in fields for p in PLACEHOLDERS):
+        raise ValueError(f"template {path} has {{title}}, {{body}} or {{evidence}} in an EDIT, CREATE or ACCEPT line")
+    entries = ORK["brief_paths"](text)
+    if not entries:
+        raise ValueError(f"template {path} has no EDIT or CREATE entries")
+    accepts = [x for x in lines if x.startswith("ACCEPT:")]
+    if len(accepts) != 1:
+        raise ValueError(f"template {path} needs exactly one ACCEPT line, has {len(accepts)}")
+    accept = accepts[0][len("ACCEPT:"):].strip().strip("`").strip()
+    if not accept:
+        raise ValueError(f"template {path} has an empty ACCEPT line")
+    return text, entries, accept
+
+
+def _fill(text, claim):
+    def indent(v):
+        return "\n".join("  " + x for x in str(v).splitlines())
+    vals = {k: indent(claim[k]) for k in ("title", "body", "evidence")}
+    return re.sub(r"\{(title|body|evidence)\}", lambda m: vals[m.group(1)], text)
+
+
+def _auto_approve(c, cl, loop, cfg, job, n, claim):
+    """Loop.auto_approve (job decision 14): queue the proposed task claim from the brief template, within
+    loop.max_auto_tasks_per_day; otherwise it stays proposed with a claim-auto-skipped event naming why. Never
+    raises and never commits: it runs inside the collect transaction."""
+    raw = (cfg["loop.auto_approve"] or "").strip()
+    if raw in NO_RULE:
+        return
+    try:
+        template, entries, accept = _template(raw)
+        filled = _fill(template, claim)
+        if ORK["brief_paths"](filled) != entries:
+            raise ValueError("the filled brief's EDIT/CREATE entries differ from the template's")
+        try:
+            cap = int(cfg["loop.max_auto_tasks_per_day"])
+        except (TypeError, ValueError):
+            raise ValueError(f"loop.max_auto_tasks_per_day {cfg['loop.max_auto_tasks_per_day']!r} is not a number")
+        today = c.execute("SELECT COUNT(*) FROM events WHERE kind='claim-approved' AND detail LIKE 'claim %: auto:%'"
+                          " AND ts LIKE ?", (core.now()[:10] + "%",)).fetchone()[0]
+        new = claims.claim_next("proposed", "approve", {"kind": "task", "auto": True, "template": raw,
+                                                        "auto_today": today, "max_auto": cap})
+        if new == "proposed":
+            raise ValueError(f"loop.max_auto_tasks_per_day {cap} reached ({today} auto approvals today)")
+        path = ORK["brief_file"](job, n, filled)
+    except (OSError, ValueError) as e:
+        _event(c, cl, "claim-auto-skipped", f"loop.auto_approve left it proposed: {e}")
+        return
+    _queue_task(c, cl, loop, job, n, filled, accept, path, new, "auto: ")
+
+
+def _queue_task(c, cl, loop, job, n, brief, accept, path, new, how=""):
+    """The queueing tail of approving a task claim, shared by `ork claim approve` and loop.auto_approve."""
+    c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=?, state='queued' WHERE job=? AND n=?",
+              (brief, path, accept, job, n))
+    core.event(c, job, f"T{n}", "task-queued", f"claim {cl['id']} approved")
+    lid, _ = queue.loop_create(c, job, n, {}, "queued")
+    depth = (loop["depth"] or 0) + 1
+    c.execute("UPDATE loops SET depth=? WHERE id=?", (depth, lid))
+    c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job, n, core.now()))
+    core.event(c, job, f"L{lid}", "loop-enqueued", f"T{n} prio 0 (claim {cl['id']} of L{loop['id']}, depth "
+               f"{depth})")
+    c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
+    _event(c, cl, "claim-approved", f"{how}{job} T{n} queued as L{lid}")
+    return lid
+
 
 def record_claims(c, lid, u, out):
     """I1, I6: store a collected round's claims; see the module doc."""
@@ -110,8 +197,8 @@ def record_claims(c, lid, u, out):
         return
     loop = _loop(c, lid)
     cfg = units.loop_cfg(c, loop)
-    used = c.execute("SELECT COUNT(*) FROM claims WHERE loop=? AND (verdict IS NULL OR verdict NOT LIKE ?)",
-                     (lid, NOT_ADMITTED + "%")).fetchone()[0]
+    used = c.execute("SELECT COUNT(*) FROM claims WHERE loop=? AND (verdict IS NULL OR (verdict NOT LIKE ?"
+                     " AND verdict NOT LIKE ?))", (lid, NOT_ADMITTED + "%", FETCH_FAILED + "%")).fetchone()[0]
     depth, max_depth = (loop["depth"] or 0) + 1, int(cfg["loop.claim_depth"])
     self_job = cfg["loop.self_job"]
     admitted = claims.admit_claims(got, budget=int(cfg["loop.claim_budget"]) - used, depth=depth,
@@ -126,13 +213,18 @@ def record_claims(c, lid, u, out):
         elif claim["kind"] == "task" and claim["target"] == "orkestra" and not c.execute(
                 "SELECT 1 FROM jobs WHERE id=?", (self_job,)).fetchone():
             state, why = "refused", f"target orkestra and loop.self_job {self_job} names no job"
+        elif claim["kind"] == "issue":
+            repo = os.path.expanduser(cfg["loop.self_repo"]) if claim["target"] == "orkestra" else \
+                core.get_job(c, loop["job"])["repo"]
+            if not (ORK["origin_parts"](repo) if repo else None):
+                state, why = "refused", "origin names no forge"
         cid = c.execute("INSERT INTO claims(loop, kind, target, title, body, evidence, state, verdict, ts)"
                         " VALUES(?,?,?,?,?,?,?,?,?)",
                         (lid, claim["kind"], claim["target"], claim["title"], claim["body"], claim["evidence"],
                          state, why and NOT_ADMITTED + why, core.now())).lastrowid
         cl = _claim(c, cid)
         _event(c, cl, "claim-refused" if state == "refused" else "claim-proposed",
-               f"u{u['seq']} {claim['kind']} for {claim['target']}, {state}" + (f" ({why})" if why else ""))
+               f"{_round_name(u)} {claim['kind']} for {claim['target']}, {state}" + (f" ({why})" if why else ""))
         post.dossier_add(c, lid, "Claims", "ork", f"claim {cid} ({claim['kind']} for {claim['target']}, {state}"
                          + (f": {why}" if why else "") + f"): {claim['title']}")
         if state != "proposed":
@@ -148,12 +240,11 @@ def record_claims(c, lid, u, out):
         core.event(c, job, f"T{n}", "task", f"proposed by claim {cid} of L{lid}: {claim['title']}")
         pending_notice(c, lid, f"L{lid}: claim {cid} proposes {job} T{n}; `ork claim approve {cid} --brief <file>"
                        " --accept <cmd>` queues it")
+        _auto_approve(c, cl, loop, cfg, job, n, claim)
 
 
 post.RESULT_HOOKS.append(record_claims)
 
-
-# ---------- forge calls (post steps) ----------
 
 def _target(c, cl, loop, cfg):
     """The claim's target repo and its forge: target orkestra files on loop.self_repo (a checkout), project on
@@ -338,6 +429,29 @@ def forge_fetch(c, cl):
             f"{len(ctx['files'])} cited file(s)"), after
 
 
+def _duplicate_found(cl, f, num, issues):
+    """D6: (detail, after(c)) for an approved new-issue claim whose fresh search found open issue `num`: nothing is
+    posted; the claim goes back to confirmed-pending as a duplicate of it (verdict duplicate, ref its URL), the
+    stale approval is removed so it cannot be replayed, and the user is told to re-approve."""
+    ref = next((x["url"] for x in issues if x["number"] == num and x["url"]), f"#{num}")
+
+    def after(c):
+        cur = _claim(c, cl["id"])
+        new = claims.claim_next(cur["state"], "duplicate-found", {"kind": "issue"})
+        c.execute("UPDATE claims SET state=?, verdict='duplicate', ref=? WHERE id=?", (new, ref, cl["id"]))
+        try:
+            os.remove(os.path.join(claim_dir(cl["id"]), APPROVED))
+        except FileNotFoundError:
+            pass
+        _event(c, cur, "claim-duplicate", f"duplicate of {ref} (#{num}) found before posting ({f['slug']}); {new}")
+        post.dossier_add(c, cl["loop"], "Claims", "ork", f"claim {cl['id']} duplicate of {ref} found before "
+                         f"posting; back to {new}")
+        post.outbox_add(c, "notify", cl["loop"], {"loop": cl["loop"], "reason": "claim-duplicate", "text":
+                        f"L{cl['loop']}: claim {cl['id']} is a duplicate of {ref}, found before posting;"
+                        f" `ork claim approve {cl['id']}` shows the comment and needs your re-approval"})
+    return f"claim {cl['id']}: duplicate of {ref} found before posting; back to confirmed-pending", after
+
+
 def forge_post(c, cl):
     """I3, I4: comment on the open issue the claim duplicates (ork's own search, or the verdict's ref), else
     create the issue with label ork-found; an approved claim posts exactly what `ork claim approve` showed."""
@@ -350,8 +464,14 @@ def forge_post(c, cl):
             raise core.Failed(f"claim {cl['id']} is approved but its {APPROVED} is missing")
         if d["action"] == "comment":
             issues = (_read_json(cl["id"], CONTEXT) or {}).get("issues") or []
+            if _ref_number(cl["ref"], f["slug"]) == d["number"] and (cl["ref"] or "").startswith("http"):
+                issues = issues + [{"number": d["number"], "url": cl["ref"]}]
             ref, verdict = _comment(f, d["number"], d["text"], issues), "duplicate"
         else:
+            issues = _search(f, d["title"])
+            hit = claims.find_duplicate(d["title"], issues)
+            if hit is not None:
+                return _duplicate_found(cl, f, hit, issues)
             ref, verdict = _create(f, d["title"], d["body"]), "confirmed"
     else:
         t = texts(c, cl, loop, cfg)
@@ -387,7 +507,25 @@ def forge_row(c, r):
 post.OUTBOX_KINDS["forge"] = forge_row
 
 
-# ---------- state changes after a verdict or a loop's end (runner) ----------
+def forge_failed(c, r, detail):
+    """post.row_failed's hook for a forge row failed for the last time (#84): a fetch row ends its claim if it is
+    still proposed (rejected, verdict FETCH_FAILED + the error tail, freeing its loop.claim_budget slot). Runs in
+    the caller's transaction; does not commit."""
+    p = json.loads(r["payload"] or "{}")
+    if p.get("op") != "fetch":
+        return
+    cl = c.execute("SELECT * FROM claims WHERE id=?", (p.get("claim"),)).fetchone()
+    if cl is None or cl["state"] != "proposed":
+        return
+    new = claims.claim_next(cl["state"], "verified-rejected", {"kind": cl["kind"]})
+    why = f"forge fetch failed {post.MAX_ATTEMPTS} times: {core.tail(detail, 3)}"
+    c.execute("UPDATE claims SET state=?, verdict=? WHERE id=?", (new, FETCH_FAILED + why, cl["id"]))
+    _event(c, cl, "claim-rejected", f"{new}, {why}")
+    post.dossier_add(c, cl["loop"], "Claims", "ork", f"claim {cl['id']} {new}: {why}")
+
+
+post.OUTBOX_FAILED["forge"] = forge_failed
+
 
 def settle(c, cl, new):
     """Write the claim's new state: held waits for its loop (I4); confirmed-pending notifies (O3); confirmed and
@@ -412,14 +550,12 @@ def release(c):
                                                                 "verdict": cl["verdict"]}))
 
 
-# ---------- the claim-verify round (runner) ----------
-
 def verify_paths(lid, cid, n):
     """(D, C, CACHE) of try n of claim cid's claim-verify round (design §4, under its loop's directories)."""
     name = f"claim{cid}-{n}"
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", name),
             os.path.join(units.loop_sess(), f"L{lid}", name),
-            os.path.expanduser(f"~/.cache/orkestra/agent/L{lid}/{name}"))
+            os.path.join(units.loop_cache_root(), f"L{lid}", name))
 
 
 def _tries(c, cid):
@@ -463,7 +599,7 @@ def verify_start(c, cid, prof):
     if not os.path.isdir(wt):
         wt = core.get_job(c, loop["job"])["repo"]
     units.round_agent_files(c, loop, wt)
-    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-claim{cid}-{n}"
+    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), units.unit_name(f"L{lid}-claim{cid}-{n}")
     model = cfg[f"loop.{ROLE}.model"]
     claim_text = f"kind: issue\ntarget: {cl['target']}\ntitle: {cl['title']}\nbody:\n{cl['body']}"
     prompt = build_prompt(ROLE, {"loop": lid, "unit": f"claim{cid}-{n}",
@@ -475,12 +611,9 @@ def verify_start(c, cid, prof):
                    f"result without these errors:\n{prev['error']}")
     env = units.loop_round_env(cfg, C, cache, token)
     settings = units.loop_settings(c, loop, cfg, ROLE, wt, cache, C, unit, token)
-    argv = shlex.split(cfg[f"loop.{ROLE}.cmd"]) + [
-        "-p", "--model", model, "--effort", cfg[f"loop.{ROLE}.effort"], "--session-id", session,
-        "--output-format", "json", "--json-schema", json.dumps(load_schema(ROLE)),
-        "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user", "--strict-mcp-config",
-        "--disallowedTools", "WebFetch,WebSearch", "--permission-mode", "dontAsk",
-        "--max-budget-usd", cfg["budget.round_usd"]]
+    argv = units.round_argv(cfg, ROLE, model=model, effort=cfg[f"loop.{ROLE}.effort"], session=session,
+                            settings=os.path.join(C, "settings.json"), budget_usd=cfg["budget.round_usd"],
+                            schema=load_schema(ROLE))
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
     for p in (D, C, *(os.path.join(cache, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)
@@ -500,8 +633,7 @@ def verify_start(c, cid, prof):
         _event(c, cl, "unit-retry", f"claim-verify try {n} after {prev['outcome']}")
     _event(c, cl, "unit-start", f"claim-verify try {n} {model} session {session}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    units.loop_spawn(srun, D)
     return True
 
 
@@ -542,10 +674,12 @@ def verify_collect(c, prof):
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
                 "budget-hit": "budget-hit"}.get(outcome, "unit-end")
         _event(c, cl, kind, f"claim-verify {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
-        for d in units.loop_denials(r)[1]:  # D19: an expected guard hit, recorded, never a failure
+        for d in units.loop_denials(r)[1]:
             _event(c, cl, "permission-denied", f"claim-verify {d}")
+        if outcome == "ok":
+            record_claims(c, loop["id"], u, tdd.leak_filter(c, loop, u, r))
         if cl["state"] != "verifying":
-            continue  # refused while its round ran
+            continue
         if outcome != "ok":
             if len(_tries(c, cl["id"])) >= TRIES:
                 c.execute("UPDATE claims SET state='rejected', verdict=? WHERE id=?", (f"unverified: {outcome}",
@@ -560,8 +694,6 @@ def verify_collect(c, prof):
         settle(c, cl, claims.claim_next("verifying", f"verified-{verdict}", {
             "kind": "issue", "loop_running": loop["state"] not in ENDED, "needs_approval": needs_approval(cl["id"])}))
 
-
-# ---------- commands ----------
 
 def cmd_claim_list(a):
     c = core.db()
@@ -631,17 +763,7 @@ def cmd_claim_approve(a):
         except ValueError as e:
             raise Refused(f"claim {cl['id']}: {e}: give --brief <file with EDIT/CREATE lines> and --accept <cmd>")
         path = ORK["brief_file"](job, n, brief) if a.brief else task["brief"]
-        c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=?, state='queued' WHERE job=? AND n=?",
-                  (brief, path, accept, job, n))
-        core.event(c, job, f"T{n}", "task-queued", f"claim {cl['id']} approved")
-        lid, _ = queue.loop_create(c, job, n, {}, "queued")
-        depth = (loop["depth"] or 0) + 1
-        c.execute("UPDATE loops SET depth=? WHERE id=?", (depth, lid))
-        c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job, n, core.now()))
-        core.event(c, job, f"L{lid}", "loop-enqueued", f"T{n} prio 0 (claim {cl['id']} of L{loop['id']}, depth "
-                   f"{depth})")
-        c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
-        _event(c, cl, "claim-approved", f"{job} T{n} queued as L{lid}")
+        lid = _queue_task(c, cl, loop, job, n, brief, accept, path, new)
         c.commit()
     print(f"claim {cl['id']} approved: {job} T{n} queued as L{lid}")
 

@@ -3,13 +3,15 @@
 collect -> proofs -> acceptance -> land under the runner, with the judge, escalation and blocked rounds
 (V-R1, V-R3, V-R4, V-R6, V-A1-A3, V-E1-E3, V-L5, V-L7, V-L8, V-T5, V-T5b, V-T7c visible part, V-T9, V-Q9 c-e).
 Run: python3 -I tests/test_loop_flow.py -v"""
-import json, os, sys, unittest
+import json, os, shlex, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import result, run  # noqa: E402
-from test_loop_steps import JUNIT, Steps  # noqa: E402
+from test_loop import result, run
+import test_loop_land
+from test_loop_steps import JUNIT, Steps
+from orkloop import flow
 
 K1 = {"id": "K1", "text": "x is set", "proof": "cmd", "how": "run `cat src/x.py` and see x", "generatable": False}
 K2 = {"id": "K2", "text": "looks right", "proof": "manual", "how": "read src/x.py", "generatable": False}
@@ -70,7 +72,7 @@ class Flow(Steps):
 
 
 class HappyPath(Flow):
-    def test_tdd_off_reaches_land(self):  # V-R1, V-A1, V-L5, design §14
+    def test_tdd_off_reaches_land(self):
         aid, wt, base = self.started()[:3]
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass", finding("N1", blocks=False))])
@@ -84,7 +86,7 @@ class HappyPath(Flow):
         head = run("git", "-C", wt, "rev-parse", "HEAD")
         self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(head,)])
         self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("merged", head)])
-        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)  # landed: local merge
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)
         self.assertEqual(self.sql("SELECT kind FROM events WHERE ref=? AND kind IN ('verified', 'approved') "
                                   "ORDER BY rowid", aid), [("verified",), ("approved",)])
         self.assertEqual(self.sql("SELECT role, round, head FROM dispatches ORDER BY id"),
@@ -95,11 +97,9 @@ class HappyPath(Flow):
                          [("followup", "L1", "text of N1 (L1 u7 review N1)")])
         sessions = {c["role"]: c["session"] for c in self.calls("claude")}
         self.assertEqual(len(set(sessions.values())), 5)
-        # V-L5: the contract is in the dossier, with a render row, before green starts
         [(ctext, cunit)] = self.sql("SELECT text, unit FROM dossier WHERE section='Contract'")
         self.assertIn("K1 [cmd] x is set", ctext)
         self.assertEqual(json.loads(self.sql("SELECT payload FROM outbox WHERE kind='render'")[0][0]), {"loop": 1})
-        # the review sees the diff; acceptance sees changed files and the contract command's output, no brief
         [rp] = self.prompts("review")
         self.assertIn("+x = 1", rp)
         [ap] = self.prompts("acceptance")
@@ -112,9 +112,9 @@ class HappyPath(Flow):
         self.assertEqual(len(proofs), 1)
         self.assertIn(["--ro-bind", trial, trial], proofs[0]["options"])
         self.assertFalse(os.path.exists(trial))
-        self.assertEqual(self.notifies(), [])
+        self.assertEqual([n["reason"] for n in self.notifies()], ["landed"])
 
-    def test_acceptance_off_goes_to_land(self):  # V-A4
+    def test_acceptance_off_goes_to_land(self):
         self.started("loop.acceptance=off")
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
@@ -127,7 +127,7 @@ class HappyPath(Flow):
 
 
 class Verify(Flow):
-    def test_commit_not_made_by_ork_fails(self):  # V-L8
+    def test_commit_not_made_by_ork_fails(self):
         wt = self.started()[1]
         sneak = "git add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky && echo y > src/y.py"
         self.scenario("green", [dict(green(1), sh=sneak), {"hang": True}])
@@ -138,7 +138,7 @@ class Verify(Flow):
         self.assertIn(f"not made by ork (L8): {sneaky}", self.rounds()[0])
         self.assertIn(sneaky, self.prompts("green")[1])
 
-    def test_protected_and_test_files_fail(self):  # V-T5, V-T5b
+    def test_protected_and_test_files_fail(self):
         self.started()
         self.scenario("green", [{"write": {"src/x.py": "x\n", "tests/test_x.py": "t\n", "pyproject.toml": "p\n",
                                            "src/x.pth": "p\n", "AGENTS.md": "a\n"},
@@ -151,14 +151,26 @@ class Verify(Flow):
         self.assertNotIn("src/x.py,", r)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
-    def test_scope_from_the_brief(self):  # design §14: cmd_verify's scope check
+    def test_tdd_off_allows_brief_listed_test_files(self):
+        self.started()
+        self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1",
+                 "EDIT: src/x.py, tests/test_x.py, pyproject.toml\nCREATE: none\n")
+        self.scenario("green", [dict(green(1), write={"src/x.py": "x\n", "tests/test_x.py": "t\n",
+                                                       "pyproject.toml": "p\n"}), {"hang": True}])
+        self.drive(7)
+        [r] = self.rounds()
+        self.assertIn("(T5): pyproject.toml", r)
+        self.assertNotIn("tests/test_x.py", r)
+        self.assertIn("TDD IS OFF in this loop", self.prompts("green")[0])
+
+    def test_scope_from_the_brief(self):
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
         self.scenario("green", [dict(green(1), write={"src/x.py": "x\n", "a.txt": "b\n"}), {"hang": True}])
         self.drive(7)
         self.assertIn("files outside EDIT/CREATE: a.txt", self.rounds()[0])
 
-    def test_visible_report_against_baseline(self):  # V-T7c visible part, V-T9
+    def test_visible_report_against_baseline(self):
         suite = (f"if [ -e src/x.py ] && grep -q drop src/x.py; then printf '<testsuite><testcase classname=\"t\" "
                  f"name=\"a\"/></testsuite>' > {{junit}}; else {JUNIT}; fi")
         self.started("loop.tdd=off", f"loop.suite_junit_cmd={suite}")
@@ -240,7 +252,7 @@ class VerifyNoJunit(Flow):
 
 
 class Review(Flow):
-    def test_blockers_proofs_followups(self):  # V-R3, V-R4, V-R6
+    def test_blockers_proofs_followups(self):
         self.started()
         f1 = finding("F1")
         f2 = finding("F2", path="src/x.py", line=1, quote="not there")
@@ -275,7 +287,7 @@ class Review(Flow):
             self.assertIn(["--ro-bind", trial, trial], b["options"])
             self.assertIn("--unshare-net", [o[0] for o in b["options"]])
 
-    def test_dispute_goes_to_judge_before_verify(self):  # V-E2
+    def test_dispute_goes_to_judge_before_verify(self):
         self.started()
         self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "it is fine"}])])
         self.scenario("review", [review("block", finding("F1")), review("pass")])
@@ -292,7 +304,7 @@ class Review(Flow):
         self.assertIn("EVIDENCE: it is fine", jp)
         self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
 
-    def test_dispute_upheld_returns_to_green(self):  # V-E2 second scenario
+    def test_dispute_upheld_returns_to_green(self):
         self.started()
         self.scenario("green", [green(1), green(2, disputes=[{"finding_id": "F1", "evidence": "no"}]),
                                 {"hang": True}])
@@ -304,7 +316,7 @@ class Review(Flow):
         self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "green")])
         self.assertIn("F1 upheld: real", self.rounds()[-1])
 
-    def test_escalation_then_judge_upholds_at_max(self):  # V-E1, V-E3, V-L7 (a)
+    def test_escalation_then_judge_upholds_at_max(self):
         self.started()
         self.scenario("green", [green(i) for i in range(1, 4)])
         self.scenario("review", [review("block", finding("F1"))] * 3)
@@ -322,8 +334,30 @@ class Review(Flow):
         self.assertIn("F1", n["text"])
 
 
+class Issue78JudgeAtMaxAfterVerifyFail(Flow):
+    def test_verify_fail_at_max_shows_judge_every_open_blocker(self):
+        self.started("loop.max_rounds=2")
+        self.scenario("green", [green(1), dict(green(2), write={"src/x.py": "x = 2\n", "pyproject.toml": "p\n"})])
+        self.scenario("review", [review("block", finding("F1"), finding("F2"))])
+        self.scenario("judge", [{"out": result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "upheld", "reason": "real"},
+            {"finding_id": "F2", "ruling": "upheld", "reason": "real"}]})}])
+        self.drive()
+        roles = self.roles()
+        i = roles.index("judge")
+        self.assertEqual(roles[i - 1:i + 1], ["verify", "judge"])
+        self.assertEqual(roles.count("review"), 1)
+        self.assertEqual(roles.count("green"), 2)
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(2,)])
+        self.assertTrue(any("pyproject.toml" in r for r in self.rounds()), self.rounds())
+        [jp] = self.prompts("judge")
+        self.assertIn('FINDING: - {"id": "F1"', jp)
+        self.assertIn('FINDING: - {"id": "F2"', jp)
+        self.assertEqual(jp.count("DISPUTE: none: blocked rounds reached loop.max_rounds"), 2)
+
+
 class Acceptance(Flow):
-    def test_not_met_then_cannot_tell(self):  # V-A2
+    def test_not_met_then_cannot_tell(self):
         self.started()
         self.scenario("green", [green(1), green(2)])
         self.scenario("review", [review("pass")] * 2)
@@ -338,12 +372,12 @@ class Acceptance(Flow):
         [n] = self.notifies()
         self.assertEqual(n["reason"], "cannot-tell")
         ap = self.prompts("acceptance")
-        self.assertNotIn("the request wants y", ap[1])  # acceptance gets no dossier Rounds
+        self.assertNotIn("the request wants y", ap[1])
         reviews = {c["session"] for c in self.calls("claude") if c["role"] == "review"}
         self.assertFalse(reviews & {c["session"] for c in self.calls("claude") if c["role"] == "acceptance"})
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
 
-    def test_always_not_met_parks_without_judge(self):  # V-A3
+    def test_always_not_met_parks_without_judge(self):
         self.started()
         self.scenario("green", [green(i) for i in range(1, 4)])
         self.scenario("review", [review("pass")] * 3)
@@ -356,7 +390,7 @@ class Acceptance(Flow):
 
 
 class Limits(Flow):
-    def test_loop_usd_parks_before_the_next_round(self):  # V-L7 (c)
+    def test_loop_usd_parks_before_the_next_round(self):
         self.started("budget.loop_usd=2")
         self.scenario("contract", [{"out": result(CONTRACT, usd=1)}])
         self.scenario("green", [dict(green(1), out=result({"status": "done", "summary": "s", "disputes": []},
@@ -366,7 +400,7 @@ class Limits(Flow):
         self.assertEqual(self.roles()[-1], "verify")
         self.assertEqual(self.notifies()[0]["reason"], "loop-usd")
 
-    def test_max_total_rounds_counts_rounds_only(self):  # V-L7 (b)
+    def test_max_total_rounds_counts_rounds_only(self):
         self.started("loop.max_total_rounds=3")
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
@@ -374,17 +408,17 @@ class Limits(Flow):
         self.assertEqual(self.loop_row()[:4], ("acceptance", "parked", "max-total-rounds", 3))
         self.assertEqual(len(self.units()), 9)
 
-    def test_failed_twice_parks_through_the_table(self):  # D8
+    def test_failed_twice_parks_through_the_table(self):
         self.started()
         self.scenario("green", [{"out": "not json"}, {"out": "not json"}])
         self.drive()
         self.assertEqual(self.loop_row()[:3], ("green", "parked", "failed-twice"))
-        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice",)])
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked'"), [("failed-twice: u5 green: exit 0; no JSON result",)])
         self.assertEqual(self.notifies()[0]["reason"], "failed-twice")
 
 
 class Resume(Flow):
-    def test_resume_after_a_step_park_starts_a_round(self):  # a parking step is not re-run
+    def test_resume_after_a_step_park_starts_a_round(self):
         self.started()
         self.scenario("green", [dict(green(1), write={"src/x.py": "TOKEN = 'tok-123'\n"}), {"hang": True}])
         self.drive()
@@ -395,7 +429,7 @@ class Resume(Flow):
 
 
 class Questions(Flow):
-    def test_green_question_and_blocked(self):  # V-Q9 (c), (d)
+    def test_green_question_and_blocked(self):
         self.started()
         self.scenario("green", [{"out": result({"status": "blocked", "summary": "stuck on y", "disputes": []})},
                                 {"out": result({"status": "question", "summary": "s", "disputes": [],
@@ -408,13 +442,177 @@ class Questions(Flow):
         self.assertEqual([n["reason"] for n in self.notifies()], ["question"])
         self.assertIn("u4 green blocked: stuck on y", self.prompts("green")[1])
 
-    def test_review_question_is_invalid(self):  # V-Q9 (e)
+    def test_review_question_is_invalid(self):
         self.started()
         self.scenario("green", [green(1)])
         self.scenario("review", [{"out": result({"status": "question", "verdict": "pass", "findings": [],
                                                  "gaming_check": [], "coverage": COVER})}, {"hang": True}])
         self.drive(9)
         self.assertEqual(self.units()[-3:-1], [(7, "round", "review", "invalid"), (8, "step", "collect", "ok")])
+
+
+class Issue77DismissedBlockers(Flow):
+    """#77: a "block" review whose every blocker was dismissed under R3 is a passed review."""
+    F2 = finding("F2", path="src/x.py", line=1, quote="not there")
+    F3 = finding("F3", cmd="cat src/x.py", expect="never printed")
+
+    def scenario_all_dismissed(self):
+        self.scenario("green", [green(1), green(2), {"hang": True}])
+        self.scenario("review", [review("block", self.F2, self.F3, finding("N1", blocks=False)), {"hang": True}])
+
+    def test_all_dismissed_goes_to_acceptance(self):
+        self.started()
+        self.scenario_all_dismissed()
+        self.scenario("acceptance", [{"hang": True}])
+        self.drive(10)
+        self.assertEqual(self.roles()[-4:], ["review", "collect", "proofs", "acceptance"])
+        self.assertNotIn("green", self.roles()[7:])
+        self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds, open_blockers FROM loops"), [(0, "[]")])
+        notes = self.sql("SELECT source, text FROM notes ORDER BY id")
+        self.assertEqual([s for s, _ in notes], ["L1"] * 3)
+        self.assertEqual([t.split(" ")[2] for _, t in notes], ["F2", "F3", "N1"])
+        self.assertIn("blocker dismissed: the quote is not on src/x.py:1", notes[0][1])
+        self.assertIn("blocker dismissed: the output of `cat src/x.py`", notes[1][1])
+        self.assertEqual([d.split(":")[0] for (d,) in self.sql("SELECT detail FROM events WHERE kind='proof-dismissed'"
+                                                               " ORDER BY rowid")], ["u7 F2", "u7 F3"])
+        self.assertEqual(self.sql("SELECT verdict, blockers, followups, dismissed FROM reviews"),
+                         [("pass", 0, 1, 2)])
+        self.assertFalse([r for r in self.rounds() if "review blocked" in r])
+        ap = self.prompts("acceptance")[0]
+        self.assertIn("K1 $ cat src/x.py\nx = 1\nexit: 0", ap)
+        trial = os.path.join(self.state_dir, "trial", "L1")
+        runs = [b for b in self.calls("bwrap") if b["command"][-1] == "cat src/x.py"]
+        self.assertEqual(len(runs), 2)
+        for b in runs:
+            self.assertIn(["--ro-bind", trial, trial], b["options"])
+        with open(os.path.join(self.udir(1, 7), "out.json")) as f:
+            raw = json.load(f)["structured_output"]
+        self.assertEqual(raw["verdict"], "block")
+        self.assertEqual({f["id"]: f["blocks"] for f in raw["findings"]}, {"F2": True, "F3": True, "N1": False})
+
+    def test_acceptance_off_goes_to_land(self):
+        self.started("loop.acceptance=off")
+        self.scenario_all_dismissed()
+        self.scenario("distill", [{"hang": True}])
+        self.drive(11)
+        self.assertNotIn("acceptance", self.roles())
+        self.assertNotIn("green", self.roles()[7:])
+        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+
+
+RULE_EQ, RULE_DASH = "=" * 70, "-" * 70
+BLOCK_B = [
+    RULE_EQ, "FAIL: test_no_comments (__main__.NoComments.test_no_comments)", RULE_DASH,
+    "Traceback (most recent call last):",
+    '  File "tests/test_ork.py", line 10, in test_no_comments',
+    "AssertionError: 1 != 0 : comment lines are not allowed",
+    RULE_DASH, "Ran 112 tests in 3.2s", "", "FAILED (failures=1)"]
+ID_B = "test_no_comments (__main__.NoComments.test_no_comments)"
+ASSERT_B = "AssertionError: 1 != 0 : comment lines are not allowed"
+
+
+def xargs_output():
+    return "\n".join(["Ran 5 tests in 0.1s", "", "OK"] + BLOCK_B + ["." * 70] * 30 + ["Ran 48 tests in 1.0s", "", "OK"])
+
+
+class Issue182FailureExcerpt(Flow, test_loop_land.Land):
+    """#182: the text of a failed ACCEPT, SUITE or land trial suite names the failing tests and shows their
+    failure blocks, although the end of the output is other test files' OK lines."""
+
+    def suite_cmd(self, guard=""):
+        shown = "; ".join(f"printf '%s\\n' {shlex.quote(line)}" for line in BLOCK_B)
+        return guard + "{ { echo head-line; " + shown + "; for i in $(seq 40); do echo ok-$i; done; } >&2; exit 3; }"
+
+    def test_unit_xargs_shaped_output(self):
+        res = flow.failure_excerpt(xargs_output())
+        self.assertIsInstance(res, tuple)
+        ids, excerpt = res
+        self.assertIsInstance(ids, list)
+        self.assertIsInstance(excerpt, str)
+        self.assertEqual(ids, [ID_B])
+        self.assertIn("FAIL: " + ID_B, excerpt)
+        self.assertIn(ASSERT_B, excerpt)
+        self.assertLess(excerpt.index(ASSERT_B), excerpt.index("--- tail ---"))
+        self.assertLess(excerpt.index(ASSERT_B), excerpt.rindex("Ran 48 tests"))
+
+    def test_unit_error_blocks_and_duplicates(self):
+        text = "\n".join([
+            RULE_EQ, "FAIL: test_a (m.C.test_a)", RULE_DASH, "Traceback", "AssertionError: a-broke", RULE_DASH,
+            RULE_EQ, "ERROR: test_b (m.C.test_b)", RULE_DASH, "Traceback", "KeyError: b-broke", RULE_DASH,
+            "Ran 2 tests", "FAILED (failures=1, errors=1)", "FAIL: test_a (m.C.test_a)"])
+        ids, excerpt = flow.failure_excerpt(text)
+        self.assertEqual(ids, ["test_a (m.C.test_a)", "test_b (m.C.test_b)"])
+        self.assertIn("AssertionError: a-broke", excerpt)
+        self.assertIn("KeyError: b-broke", excerpt)
+        self.assertLess(excerpt.index("a-broke"), excerpt.index("b-broke"))
+
+    def test_unit_long_block_is_cut(self):
+        trace = [f"frame-{i}" for i in range(100)]
+        text = "\n".join([RULE_EQ, "FAIL: test_a (m.C.test_a)", RULE_DASH] + trace + [RULE_DASH, "Ran 1 test"] + [f"after-{i}" for i in range(20)])
+        ids, excerpt = flow.failure_excerpt(text)
+        self.assertEqual(ids, ["test_a (m.C.test_a)"])
+        self.assertIn("frame-0", excerpt)
+        self.assertNotIn("frame-99", excerpt)
+        self.assertIn("more lines)", excerpt)
+
+    def test_unit_pytest_output(self):
+        text = "\n".join(["E       assert 1 == 2", "FAILED tests/t.py::test_a - assert 1 == 2", "1 failed in 0.1s"])
+        ids, excerpt = flow.failure_excerpt(text)
+        self.assertEqual(ids, ["tests/t.py::test_a"])
+        self.assertIn("FAILED tests/t.py::test_a - assert 1 == 2", excerpt)
+        self.assertIn("E       assert 1 == 2", excerpt)
+
+    def test_unit_no_markers_is_the_tail(self):
+        ids, excerpt = flow.failure_excerpt("\n".join(f"line-{i}" for i in range(1, 51)))
+        self.assertEqual(ids, [])
+        self.assertIn("line-50", excerpt)
+        self.assertNotIn("line-1\n", excerpt + "\n")
+        self.assertNotIn("line-40", excerpt)
+
+    def test_unit_failed_files_line_is_kept(self):
+        text = "\n".join(["start", "failed: tests/test_ork.py"] + [f"ok-{i}" for i in range(30)])
+        ids, excerpt = flow.failure_excerpt(text)
+        self.assertEqual(ids, [])
+        self.assertIn("failed: tests/test_ork.py", excerpt)
+        self.assertLess(excerpt.index("failed: tests/test_ork.py"), excerpt.index("ok-29"))
+
+    def test_verify_names_the_failing_test(self):
+        self.accept, self.suite = "", self.suite_cmd()
+        self.started()
+        self.sql("UPDATE tasks SET accept='' WHERE job='j' AND n=1")
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", self.suite)
+        self.scenario("green", [green(1), {"hang": True}])
+        self.drive(7)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        [r] = self.rounds()
+        self.assertIn("- SUITE failed (exit 3): " + ID_B + "\n$ ", r)
+        self.assertIn("NoComments.test_no_comments", r)
+        self.assertIn(ASSERT_B, r)
+        self.assertIn(ASSERT_B, self.prompts("green")[1])
+        self.assertIn("NoComments.test_no_comments", self.prompts("green")[1])
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-fail%'")
+        self.assertIn("NoComments.test_no_comments", detail)
+        [(verify_dir,)] = self.sql("SELECT dir FROM loop_units WHERE role='verify'")
+        with open(os.path.join(verify_dir, flow.VERIFY_FILE)) as f:
+            problems = json.load(f)["problems"]
+        self.assertTrue(all(isinstance(p, str) for p in problems))
+        self.assertTrue(any(p.startswith("SUITE failed (exit 3): ") for p in problems))
+
+    def test_land_trial_names_the_failing_test(self):
+        self.ork("plan-set", "j", "--suite", self.suite_cmd("test ! -f src/land.txt || "))
+        self.approved("src/land.txt", "l\n", "loop.max_syncs=0")
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "red-suite"))
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok'")
+        with open(os.path.join(self.udir(1, seq), "out.json")) as f:
+            verdict = json.load(f)
+        self.assertEqual(verdict["event"], "land-suite-red")
+        detail = verdict["detail"]
+        self.assertIn("suite fails on the newest base (exit 3): " + ID_B, detail)
+        self.assertIn(ASSERT_B, detail)
 
 
 if __name__ == "__main__":

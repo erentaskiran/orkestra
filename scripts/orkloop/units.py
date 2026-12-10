@@ -1,5 +1,6 @@
 """ork loop: rounds (design §4): the round wrapper, launch, collect, classify and advance."""
 import calendar
+import hashlib
 import json
 import os
 import re
@@ -19,31 +20,31 @@ from .isolation import git_config_hash, git_safe_args, round_bwrap_argv
 from .phase import loop_transition
 from .prompt import build_prompt, load_schema, validate_result
 
-# phases whose unit is an agent round, and its role; start, verify and land are steps
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
                    "acceptance": "acceptance", "distill": "distill"}
-LOOP_WRITE_ROLES = ("red", "green")  # may edit the worktree (Edit allow rules); every other role is read-only
-LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")  # retried once (L4, B1, §4, Q3, Q7)
+LOOP_WRITE_ROLES = ("red", "green")
+ORK_BASH_DENY = ("Bash(*/ork.py*)", "Bash(ork.py*)", "Bash(* ork.py*)", "Bash(ork:*)", "Bash(* ork *)")
+LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
-COMPACTED = ".ork-compacted"  # D13: the PreCompact hook's marker in the round's cache dir
-# design §4; {cgroup} is ORK_CGROUP_ROOT (tests) or /sys/fs/cgroup, baked in because env -i drops ORK_*
+COMPACTED = ".ork-compacted"
 LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
                 '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
                 'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
                 'echo $r >"$D/rc"')
-# The agent token never reaches an argv, a systemd unit or the journal: below timeout(1) ROUND_TOKEN_FD opens
-# loop.auth_token_file on fd 3 outside the sandbox, and inside it ROUND_TOKEN_EXEC reads fd 3 into
-# CLAUDE_CODE_OAUTH_TOKEN, closes it and execs the CLI, so no file or fd holding the token is left in the sandbox.
 ROUND_TOKEN_FD = 'exec 3<"$1" || { echo "ork: cannot open the agent token file" >&2; exit 125; }; shift; exec "$@"'
 ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || '
                     '{ echo "ork: the agent token file is empty" >&2; exit 125; }; export CLAUDE_CODE_OAUTH_TOKEN; '
                     'exec "$@"')
-LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})  # D19
-LOOP_TRANSIENT_TICKS = 3  # Q8: ticks a transient error is retried before the loop parks with loop-error
+LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
+LOOP_TRANSIENT_TICKS = 3
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
+GIT_SCOPE_COMMANDS = ("status", "diff")
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
-LOOP_NO_SANDBOX = re.compile(r"sandbox\b[^\n]*\b(unavailable|not available|could not|cannot|can't|failed|unable)"
-                             r"|\b(unable|failed|could not|cannot|can't)\b[^\n]*\bsandbox", re.I)
+LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
+                             r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
+                             r"|the sandbox cannot run on this machine yet", re.I)
+LOOP_NO_SANDBOX_BWRAP = re.compile(r"^bwrap: .*", re.M)
 
 
 def loop_clock():
@@ -73,15 +74,85 @@ def loop_sess():
     return os.path.expanduser(os.environ.get("ORK_SESSIONS", "~/.local/share/orkestra-sessions"))
 
 
+DEFAULT_STATE = "~/.local/state/orkestra"
+
+
+def state_is_default():
+    return os.path.abspath(core.STATE) == os.path.abspath(os.path.expanduser(DEFAULT_STATE))
+
+
+def unit_tag():
+    env = os.environ.get("ORK_UNIT_TAG")
+    if env is not None:
+        if env and not re.fullmatch(r"[a-z0-9]{1,12}", env):
+            raise Usage("ORK_UNIT_TAG must match [a-z0-9]{1,12} (or be empty for no tag)")
+        return env
+    if state_is_default():
+        return ""
+    return hashlib.sha256(os.path.realpath(core.STATE).encode()).hexdigest()[:6]
+
+
+def unit_name(rest):
+    tag = unit_tag()
+    return f"ork-{tag}-{rest}" if tag else f"ork-{rest}"
+
+
+def loop_hidden_root():
+    """The directory holding every loop's HIDDEN dir: ORK_HIDDEN (refused unless its realpath is under $HOME, so the
+    hidden store stays inside the round sandbox's denied home), else <STATE>-hidden for a non-default STATE, else
+    ~/.local/share/orkestra-hidden."""
+    env = os.environ.get("ORK_HIDDEN")
+    if env:
+        root = os.path.abspath(os.path.expanduser(env))
+        home = os.path.realpath(os.path.expanduser("~"))
+        real = os.path.realpath(root)
+        if real == home or not real.startswith(home.rstrip(os.sep) + os.sep):
+            raise Usage(f"ORK_HIDDEN {env!r} must be under $HOME ({home}); the hidden tests must stay inside the "
+                        "sandbox's unreadable home")
+        return root
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-hidden"
+    return os.path.expanduser("~/.local/share/orkestra-hidden")
+
+
+def sandbox_masks():
+    """Realpaths of STATE, the hidden root, the agent-cache root and the sessions dir that exist and lie outside
+    $HOME, in that order without duplicates: each becomes an empty tmpfs in round and step sandboxes."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    prefix = home.rstrip(os.sep) + os.sep
+    out = []
+    for root in (core.STATE, loop_hidden_root(), loop_cache_root(), loop_sess()):
+        real = os.path.realpath(root)
+        if real in out or not os.path.isdir(real) or real == home or real.startswith(prefix):
+            continue
+        out.append(real)
+    return out
+
+
+def loop_cache_root():
+    """The directory holding L<id>/u<seq> round caches: ORK_AGENT_CACHE, else <STATE>-cache/agent for a non-default
+    STATE, else ~/.cache/orkestra/agent."""
+    env = os.environ.get("ORK_AGENT_CACHE")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-cache/agent"
+    return os.path.expanduser("~/.cache/orkestra/agent")
+
+
 def loop_hidden(lid):
-    return os.path.join(os.path.expanduser("~/.local/share/orkestra-hidden"), f"L{lid}")
+    return os.path.join(loop_hidden_root(), f"L{lid}")
+
+
+def loop_round_tmp(lid, role, cache):
+    return os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
 
 
 def loop_unit_paths(lid, seq):
     """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
             os.path.join(loop_sess(), f"L{lid}", f"u{seq}"),
-            os.path.expanduser(f"~/.cache/orkestra/agent/L{lid}/u{seq}"))
+            os.path.join(loop_cache_root(), f"L{lid}", f"u{seq}"))
 
 
 def loop_read(d, name):
@@ -124,12 +195,15 @@ def loop_state(c, loop, cfg):
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
     d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
     d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
+    d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
+                           "outcome='ok'", (loop["id"],)).fetchone()[0]
     d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
     return d
 
 
-def loop_apply(c, loop, new):
-    """Write a loop_transition result back to the loops row, with its phase and parked events."""
+def loop_apply(c, loop, new, detail=None):
+    """Write a loop_transition result back to the loops row, with its phase and parked events. A detail is
+    appended to the parked event's text; park_reason itself stays the bare reason."""
     c.execute("UPDATE loops SET phase=?, state=?, blocked_rounds=?, judged_at_max=?, open_blockers=?, park_reason=?,"
               " updated=? WHERE id=?", (new["phase"], new["state"], new.get("blocked_rounds") or 0,
                                         new.get("judged_at_max") or 0, json.dumps(new["open_blockers"]),
@@ -138,7 +212,8 @@ def loop_apply(c, loop, new):
     if new["phase"] != loop["phase"]:
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
     if new["state"] == "parked" and loop["state"] != "parked":
-        core.event(c, loop["job"], ref, "parked", new.get("park_reason") or "")
+        reason = new.get("park_reason") or ""
+        core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
     flow.applied(c, loop, new)
 
 
@@ -156,6 +231,41 @@ def loop_systemctl(*args):
     p = subprocess.run([os.environ.get("ORK_SYSTEMCTL", "systemctl"), "--user", *args], capture_output=True,
                        text=True, timeout=10)
     return p.returncode, p.stdout
+
+
+def loop_spawn(srun, D):
+    """Popen systemd-run with stdout and stderr appended to D/systemd-run.err, so a start that never happens
+    leaves its reason behind; the parent closes its descriptor at once."""
+    with open(os.path.join(D, "systemd-run.err"), "a") as f:
+        subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+
+
+def loop_waiting_job(unit):
+    """The id of a start job for U.scope (or U) that systemd lists as waiting, else None (a failing or empty
+    list-jobs means no job)."""
+    try:
+        rc, out = loop_systemctl("list-jobs", "--no-legend", "--no-pager")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[1] in (f"{unit}.scope", unit) and f[2] == "start" and f[3] == "waiting":
+            return f[0]
+    return None
+
+
+def loop_lost_error(u):
+    """The error of a lost unit: today's text, the waiting start job when systemd lists one, and the last 3
+    lines of the unit's systemd-run.err when it has any."""
+    err = "no rc and the scope is gone"
+    job = loop_waiting_job(u["unit"])
+    if job:
+        err = (f"no rc; systemd start job {job} for {u['unit']}.scope is still waiting (the user manager is not "
+               "running jobs; try systemctl --user daemon-reexec)")
+    spawn = core.tail(loop_read(u["dir"], "systemd-run.err") or "", 3)
+    return f"{err}\n{spawn}" if spawn else err
 
 
 def loop_scope(unit):
@@ -194,7 +304,7 @@ def classify_round(out, err, rc):
     term = str(d.get("terminal_reason") or "")
     if d.get("subtype") == "success" and "structured_output" in d:
         denied = loop_denials(r)[0]
-        if denied:  # #89, D19: a round whose file tools were denied worked blind
+        if denied:
             return "failed", r, "permission_denials: " + "; ".join(denied)
         return "ok", r, ""
     if d.get("subtype") == "error_max_budget_usd":
@@ -204,7 +314,7 @@ def classify_round(out, err, rc):
     if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
     said = "\n".join([err or "", str(d.get("result") or ""), term])
-    m = LOOP_NO_SANDBOX.search(said)
+    m = LOOP_NO_SANDBOX.search(said) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
     if m:
         return "no-sandbox", r, m.group(0)
     return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
@@ -240,17 +350,52 @@ def loop_usage(r):
     return (float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0), tokens
 
 
+def file_scope(k):
+    """Whether criterion k is about which files the change touches (#279): its proof is cmd or manual and the
+    first backticked span of its how is a git status or git diff command (git diff --no-index compares two
+    files, not the change)."""
+    if k.get("proof") not in ("cmd", "manual"):
+        return False
+    m = re.search(r"`([^`]+)`", k.get("how") or "")
+    if not m:
+        return False
+    try:
+        words = shlex.split(m.group(1))
+    except ValueError:
+        words = m.group(1).split()
+    if not words or os.path.basename(words[0]) != "git":
+        return False
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
+    return i < len(words) and words[i] in GIT_SCOPE_COMMANDS and "--no-index" not in words[i + 1:]
+
+
+def scope_criteria(criteria):
+    """The criteria with each file-scope one counted as manual and marked scope (#279); the others as they are."""
+    return [dict(k, proof="manual", scope=True) if file_scope(k) else k for k in criteria]
+
+
 def loop_contract(c, lid):
-    """The structured output of the loop's last accepted contract round, or None."""
+    """The structured output of the loop's last accepted contract round, or None. With TDD on (as loop_state
+    reads it) each file-scope criterion comes back as manual with scope true (#279)."""
     u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='contract' AND outcome='ok' ORDER BY seq DESC"
                   " LIMIT 1", (lid,)).fetchone()
-    return u and (loop_json(loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+    out = u and (loop_json(loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+    if not isinstance(out, dict) or not isinstance(out.get("criteria"), list):
+        return out
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop is None:
+        return out
+    base = c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None
+    return dict(out, criteria=scope_criteria(out["criteria"])) if loop_tdd(loop_cfg(c, loop), base) else out
 
 
 def loop_contract_text(contract):
     if not contract:
         return ""
-    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}] {k['text']} (how: {k['how']})"
+    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}"
+             f"{', file scope' if k.get('scope') else ''}] {k['text']} (how: {k['how']})"
              for k in contract["criteria"]]
     return "\n".join(lines + [f"deps: {d['file']}: {d['change']}" for d in contract.get("deps", [])])
 
@@ -267,7 +412,7 @@ def loop_ctx(c, loop):
 
 def loop_result_event(role, r, loop):
     """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]."""
-    if r["status"] == "question":  # the schemas allow it only for contract and green (Q9)
+    if r["status"] == "question":
         return "question"
     if role == "green":
         return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
@@ -294,6 +439,15 @@ def loop_cwd(c, loop):
     if not repo:
         raise Usage(f"job {loop['job']} has no repo")
     return repo
+
+
+def loop_round_cwd(c, loop):
+    """The working directory a launched round runs in: the loop attempt's worktree. A loop without an attempt
+    is refused, so a round never runs in the job's own checkout. The test-only environment variable
+    ORK_TEST_PARENT_CWD keeps the fallback to the job's repo (loop_cwd) and is honoured only when it equals "1"."""
+    if not loop["attempt"] and os.environ.get("ORK_TEST_PARENT_CWD") != "1":
+        raise Refused(f"loop L{loop['id']} has no attempt worktree; a round does not run in the job's checkout")
+    return loop_cwd(c, loop)
 
 
 def loop_auth_token_path(cfg):
@@ -325,6 +479,21 @@ def loop_round_env(cfg, C, tmp, token):
             "UV_CACHE_DIR": os.path.join(tmp, "uv"), "npm_config_cache": os.path.join(tmp, "npm")}
 
 
+TMP_DIRS = ("/tmp", "/var/tmp", "/dev/shm")
+
+
+def tmp_denies(paths):
+    """The Read deny rules for /tmp, /var/tmp and /dev/shm, minus the rule of each dir that one of paths equals or
+    lies under: a round must be able to read its own worktree, git dir and cache wherever they are."""
+    real = [os.path.realpath(p) for p in paths]
+    rules = []
+    for d in TMP_DIRS:
+        root = os.path.realpath(d)
+        if not any(p == root or p.startswith(root.rstrip(os.sep) + os.sep) for p in real):
+            rules.append(f"Read(/{d}/**)")
+    return rules
+
+
 def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
     Permission rules mark an absolute path with `//`. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes Claude Code 2.1.335
@@ -340,7 +509,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     ro = [os.path.expanduser(p.strip()) for p in cfg["loop.step_ro_paths"].split(",") if p.strip()]
     others = [r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
                                          " AND l.state NOT IN ('done','cancelled') AND a.wt IS NOT NULL", (lid,))]
-    if role == "red":  # every other loop's hidden dir instead of the whole store
+    if role == "red":
         hidden = [f"Read(/{os.path.join(hidden_root, n)}/**)" for n in sorted(os.listdir(hidden_root))
                   if n != f"L{lid}"] if os.path.isdir(hidden_root) else []
     else:
@@ -349,10 +518,11 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     deny = [f"Read(/{state}/**)", *hidden, f"Read(/{sess}/**)", "Read(~/.claude/**)", "Read(~/.config/**)",
             "Read(~/.ssh/**)", "Read(~/.gnupg/**)", "Read(~/.git-credentials)", "Read(~/.netrc)",
             *([f"Read(/{os.path.expanduser(mem)}/**)"] if mem not in ("", "unset") else []),
-            *(f"Read(/{w}/**)" for w in others), "Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)",
+            *(f"Read(/{w}/**)" for w in others),
             f"Edit(/{wt}/.git)", f"Write(/{wt}/.git)", f"Edit(/{wt}/.claude/**)", f"Write(/{wt}/.claude/**)",
-            f"Write(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/.mcp.json)", "Bash(*ork.py*)", "Bash(git commit:*)",
-            "Bash(git push:*)", "Bash(git config:*)", "WebFetch", "WebSearch"]
+            f"Edit(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/CLAUDE.local.md)", f"Edit(/{wt}/.mcp.json)",
+            f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)",
+            "WebFetch", "WebSearch"]
     allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
     if role == "red":
         allow_read.append(own_hidden)
@@ -365,14 +535,17 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     elif role not in LOOP_WRITE_ROLES:
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
         allow_write, edit = [tmp], []
-    allow = ["Bash", *(f"Edit(/{p}/**)" for p in edit)]
+    deny += tmp_denies(allow_read)
+    allow =["Bash", *(f"Edit(/{p}/**)" for p in edit)]
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
+    home = os.path.realpath(os.path.expanduser("~"))
+    outside = [] if os.path.realpath(hidden_root).startswith(home.rstrip(os.sep) + os.sep) else [hidden_root]
     sandbox = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                "autoAllowBashIfSandboxed": True,
                "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
-               "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state],
+               "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state, *outside],
                               "allowRead": allow_read, "allowWrite": allow_write,
                               "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
                                             f"{wt}/.mcp.json"]}}
@@ -384,6 +557,27 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             "hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": hook}]}]}}
 
 
+def resolve_text(c, loop):
+    """The RESOLVE section of a green prompt: the files a sync step left in conflict, while the loop's last step is
+    that sync step and no green round has completed since; "" otherwise."""
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
+    if last is None or last["role"] != "sync" or last["outcome"] != "ok":
+        return ""
+    out = loop_json(loop_read(last["dir"], "out.json") or "") or {}
+    files = out.get("files") or []
+    if out.get("event") != "sync-conflict" or not files:
+        return ""
+    if c.execute("SELECT 1 FROM loop_units WHERE loop=? AND role='green' AND outcome='ok' AND seq>?",
+                 (loop["id"], last["seq"])).fetchone():
+        return ""
+    base = core.get_attempt(c, loop["attempt"])["base_sha"]
+    return (f"ork merged the newest base {base} into this worktree and git left conflict markers (<<<<<<<, =======, "
+            f">>>>>>>) in these files:\n{chr(10).join('- ' + f for f in files)}\n"
+            "Resolve every hunk so the base's change and this task's change both survive, remove every marker, and "
+            "keep the task's ACCEPT passing. Do not run git; ork commits the merge.")
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far; a retry of an invalid result appends its validation
     errors (L4)."""
@@ -392,6 +586,12 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
               "hidden_dir": loop_hidden(loop["id"]),
               "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
               "findings": loop["open_blockers"], **flow.prompt_inputs(c, loop)}
+    if role == "green" and not loop["tdd"] and inputs["brief"]:
+        inputs["brief"] += ("\n\nTDD IS OFF in this loop (no red round): green rule 2 does not cover the test "
+                            "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
+                            "verify accepts them. Every other protected file stays off limits.")
+    if role == "green":
+        inputs["resolve"] = resolve_text(c, loop)
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "
@@ -399,9 +599,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     return text
 
 
-ROUND_AGENT_FILES = (".claude", "CLAUDE.local.md", ".mcp.json")  # design §4: refused unless in the base commit
-# design §4: the empty stubs Claude Code 2.1.335 creates in its starting directory (the worktree) when
-# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set, and the Write tool's staging dir; dirs listed children first
+ROUND_AGENT_FILES = (".claude", "CLAUDE.local.md", ".mcp.json")
 CLI_STUB_FILES = ("bunfig.toml", "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".gitmodules",
                   "package-lock.json", "yarn.lock", "pnpm-lock.yaml", ".env", ".env.local", ".env.development",
                   ".env.development.local", ".env.test", ".env.test.local", ".env.production",
@@ -436,7 +634,7 @@ def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
                           ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                           claude_paths=round_claude_paths(argv[0], env["PATH"]), cache=tmp, config_dir=C,
                           hidden_dir=loop_hidden(loop["id"]) if role == "red" else None, env=env,
-                          bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+                          masks=sandbox_masks(), bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     return ["sh", "-c", ROUND_TOKEN_FD, "sh", token_file, *bw, "--", "sh", "-c", ROUND_TOKEN_EXEC, "sh", *argv]
 
 
@@ -455,7 +653,7 @@ def round_cli_stubs(wt):
         if os.path.isdir(p) and not os.path.islink(p):
             try:
                 os.rmdir(p)
-            except OSError:  # not empty
+            except OSError:
                 pass
 
 
@@ -515,39 +713,47 @@ def loop_wrapper(env, d, cwd, timeout_bin, timeout_s, argv):
             str(timeout_s), *argv]
 
 
+def round_argv(cfg, role, *, model, effort, session, settings, budget_usd, schema, hidden_dir=None):
+    """The agent CLI argv of one round (design §4/§7.5/§7.6): loop rounds, claim-verify rounds and `runner --check`
+    probe rounds all build it here."""
+    return shlex.split(cfg[f"loop.{role}.cmd"]) + [
+        "-p", "--model", model, "--effort", effort, "--session-id", session,
+        "--output-format", "json", "--json-schema", json.dumps(schema),
+        "--settings", settings, "--setting-sources", "user", "--strict-mcp-config",
+        "--disallowedTools", "WebFetch,WebSearch",
+        "--permission-mode", "acceptEdits" if role in LOOP_WRITE_ROLES else "dontAsk",
+        "--max-budget-usd", budget_usd] + (["--add-dir", hidden_dir] if hidden_dir is not None else [])
+
+
 def loop_launch(c, loop, cfg, role, retry):
     """Start round u<seq+1> (design §4): write D/prompt.txt and C/settings.json, record the loop_units row and
     commit, then launch systemd-run detached (it only returns when the round ends; the runner never waits)."""
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
     D, C, cache = loop_unit_paths(lid, seq)
-    tmp = os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
-    wt = loop_cwd(c, loop)
+    tmp = loop_round_tmp(lid, role, cache)
+    wt = loop_round_cwd(c, loop)
     round_agent_files(c, loop, wt)
-    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), f"ork-L{lid}-u{seq}"
+    token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), unit_name(f"L{lid}-u{seq}")
     model = cfg[f"loop.{role}.model"]
     if role == "green" and (loop["blocked_rounds"] or 0) >= int(cfg["loop.escalate_after"]):
         model = cfg["loop.escalate_model"]
     prompt = loop_prompt(c, loop, cfg, role, seq, retry)
     env = loop_round_env(cfg, C, tmp, token)
     settings = loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token)
-    argv = shlex.split(cfg[f"loop.{role}.cmd"]) + [
-        "-p", "--model", model, "--effort", cfg[f"loop.{role}.effort"], "--session-id", session,
-        "--output-format", "json", "--json-schema", json.dumps(load_schema(role)),
-        "--settings", os.path.join(C, "settings.json"), "--setting-sources", "user", "--strict-mcp-config",
-        "--disallowedTools", "WebFetch,WebSearch",
-        "--permission-mode", "acceptEdits" if role in LOOP_WRITE_ROLES else "dontAsk",
-        "--max-budget-usd", cfg["budget.round_usd"]] + (["--add-dir", loop_hidden(lid)] if role == "red" else [])
+    argv = round_argv(cfg, role, model=model, effort=cfg[f"loop.{role}.effort"], session=session,
+                      settings=os.path.join(C, "settings.json"), budget_usd=cfg["budget.round_usd"],
+                      schema=load_schema(role), hidden_dir=loop_hidden(lid) if role == "red" else None)
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
     if role == "red":
         os.makedirs(loop_hidden(lid), mode=0o700, exist_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w") as f:
         f.write(prompt)
     with open(os.path.join(C, "settings.json"), "w") as f:
         json.dump(settings, f, indent=1)
-    if loop["attempt"]:  # S4: the hash the commit and collect steps compare against; a round that no step
-        # checked (a retried or red round) passes its own on, so a change it made is not taken as the baseline
+    if loop["attempt"]:
         last = c.execute("SELECT kind, dir FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1",
                          (lid,)).fetchone()
         h = (last["kind"] == "round" and loop_read(last["dir"], "githash")) if last else None
@@ -567,8 +773,7 @@ def loop_launch(c, loop, cfg, role, retry):
         core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
     core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} {role} {model} session {session}")
     c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    loop_spawn(srun, D)
 
 
 def round_steps(loop, u):
@@ -612,6 +817,7 @@ def loop_after(c, lid, u, outcome, result):
         return
     cfg = loop_cfg(c, loop)
     st = loop_state(c, loop, cfg)
+    detail = None
     if outcome == "ok":
         result = flow.checked(u, result)
         ev = loop_result_event(u["role"], result, st)
@@ -626,9 +832,10 @@ def loop_after(c, lid, u, outcome, result):
             chain.append(r["outcome"])
             uid = r["retry_of"]
         if chain.count(outcome) < 2:
-            return  # the start pass retries it
+            return
         ev = f"{outcome}-twice"
-    loop_apply(c, loop, loop_transition(st, ev, cfg))
+        detail = f"u{u['seq']} {u['role']}: {core.tail(u['error'] or '', 3)}"
+    loop_apply(c, loop, loop_transition(st, ev, cfg), detail)
 
 
 def loop_unit_gone(u, prof):
@@ -642,8 +849,9 @@ def loop_unit_gone(u, prof):
     if timed_out:
         for name in (f"{u['unit']}.scope", u["unit"]):
             loop_systemctl("reset-failed", name)
-    return ("timeout" if timed_out else "lost"), "no rc and the scope is " + (
-        "failed with Result=timeout" if timed_out else "gone")
+    if timed_out:
+        return "timeout", "no rc and the scope is failed with Result=timeout"
+    return "lost", loop_lost_error(u)
 
 
 def loop_collect(c, lid, prof):
@@ -655,7 +863,7 @@ def loop_collect(c, lid, prof):
             steps.step_collect_unit(c, lid, u, prof)
             continue
         D, rc, result, usd, tokens, r = u["dir"], loop_read(u["dir"], "rc"), None, 0.0, 0, None
-        if not (rc or "").strip():  # no rc yet (or the wrapper is still writing it)
+        if not (rc or "").strip():
             gone = loop_unit_gone(u, prof)
             if gone is None:
                 continue
@@ -671,27 +879,29 @@ def loop_collect(c, lid, prof):
                 if errs:
                     outcome, err = "invalid", "\n".join(errs)
                 else:
-                    result = tdd.leak_filter(c, loop, u, r)  # T11: drops notes/claims naming hidden tests
+                    result = tdd.leak_filter(c, loop, u, r)
         row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         job = row["job"]
         file_denied, other_denied = loop_denials(r)
-        if outcome == "failed" and file_denied:  # #89, D9: the next round reads why from the dossier
+        if outcome == "failed" and file_denied:
             flow.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} {u['role']} failed: {err}", u["id"])
-        for d in other_denied:  # D19: an expected guard hit, recorded, never a failure
+        for d in other_denied:
             core.event(c, job, f"L{lid}", "permission-denied", f"u{u['seq']} {u['role']} {d}")
-        if u["role"] in LOOP_WRITE_ROLES:  # design §4: the CLI's stubs never reach the commit step
+        if u["role"] in LOOP_WRITE_ROLES:
             wt = loop_cwd(c, row)
             if os.path.isdir(wt):
                 round_cli_stubs(wt)
         cache = loop_unit_paths(lid, u["seq"])[2]
-        marker = os.path.join(os.path.join(loop_hidden(lid), ".tmp") if u["role"] == "red" else cache, COMPACTED)
-        if os.path.lexists(marker):  # D13: the hook ran inside the sandbox; recorded once, a retry starts clean
+        marker = os.path.join(loop_round_tmp(lid, u["role"], cache), COMPACTED)
+        if os.path.lexists(marker):
             os.remove(marker)
             if not u["compacted"]:
                 c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
                 core.event(c, job, f"L{lid}", "compacted", f"u{u['seq']} {u['role']}")
-        shutil.rmtree(cache, ignore_errors=True)  # the round's CACHE (§4, V-T2b)
-        peak = (loop_read(D, "peak") or "").strip()
+        shutil.rmtree(cache, ignore_errors=True)
+        if u["role"] == "red":
+            shutil.rmtree(os.path.join(loop_hidden(lid), ".tmp"), ignore_errors=True)
+        peak =(loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, loop_ts(loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
                    u["id"]))
@@ -702,6 +912,12 @@ def loop_collect(c, lid, prof):
                 "budget-hit": "budget-hit"}.get(outcome, "unit-end")
         core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
         loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
+
+
+def loop_park_due(loop, cfg):
+    """The park reason a loop has reached before its next round (max-total-rounds, then loop-usd), else None."""
+    return ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
+            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)
 
 
 def loop_start_next(c, lid, prof):
@@ -720,8 +936,7 @@ def loop_start_next(c, lid, prof):
     role = LOOP_PHASE_ROLE.get(loop["phase"])
     if role is None:
         return
-    park = ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
-            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)  # L7, before a round only
+    park = loop_park_due(loop, cfg)
     if park:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
         return

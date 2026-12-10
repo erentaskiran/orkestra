@@ -80,10 +80,10 @@ class Version(unittest.TestCase):
     def test_base_moved_after_merge_renumbers(self):
         self.write("### Added\n\n- a command.\n")
         base = os.path.join(self.d, "base.md")
-        with open(base, "w") as f:  # main after another PR released 0.2.0 first
+        with open(base, "w") as f:
             f.write(CHANGELOG.format(unreleased="").replace(
                 "## [0.1.0]", "## [0.2.0] - 2026-12-02\n\n### Added\n\n- theirs.\n\n## [0.1.0]"))
-        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")  # 0.2.0, ours
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")
         self.run_("apply", "--base", "0.2.0", "--base-changelog", base, "--date", "2026-12-03")
         self.assertEqual(self.read("VERSION"), "0.3.0\n")
         log = self.read("CHANGELOG.md")
@@ -96,6 +96,59 @@ class Version(unittest.TestCase):
 
     def test_check_needs_a_bump(self):
         self.assertIn("not above", self.run_("check", "--base", "0.1.0", code=1))
+
+
+class Issue232PrCheck(Version):
+    def snapshot(self):
+        return self.read("VERSION"), self.read("CHANGELOG.md")
+
+    def pr(self, *a, code=0):
+        before = self.snapshot()
+        out = self.run_("pr", *a, code=code)
+        self.assertEqual(self.snapshot(), before)
+        return out
+
+    def test_equal_to_base_passes(self):
+        out = self.pr("--base", "0.1.0")
+        self.assertEqual(len(out.strip().splitlines()), 1)
+
+    def test_equal_to_base_needs_no_changelog_section(self):
+        self.write("")
+        self.assertEqual(len(self.pr("--base", "0.1.0").strip().splitlines()), 1)
+
+    def test_above_base_with_section_passes(self):
+        self.run_("apply", "--base", "0.1.0", "--date", "2026-12-02")
+        self.assertEqual(self.read("VERSION"), "0.1.1\n")
+        out = self.pr("--base", "0.1.0")
+        self.assertEqual(len(out.strip().splitlines()), 1)
+
+    def test_above_base_without_section_fails(self):
+        self.write("### Fixed\n\n- a bug.\n", "0.1.1")
+        out = self.pr("--base", "0.1.0", code=1)
+        self.assertIn("CHANGELOG.md", out)
+        self.assertIn("0.1.1", out)
+
+    def test_below_base_fails(self):
+        self.write("### Fixed\n\n- a bug.\n", "0.0.9")
+        out = self.pr("--base", "0.1.0", code=1)
+        self.assertIn("below", out)
+        self.assertNotIn("every PR bumps it", out)
+
+    def test_compares_numerically(self):
+        self.write("### Fixed\n\n- a bug.\n", "0.1.9")
+        self.assertIn("below", self.pr("--base", "0.1.10", code=1))
+        self.write("### Fixed\n\n- a bug.\n", "0.1.10")
+        out = self.pr("--base", "0.1.9", code=1)
+        self.assertNotIn("below", out)
+        self.assertIn("0.1.10", out)
+
+    def test_requires_base_and_takes_no_label(self):
+        self.pr(code=2)
+        self.pr("--base", "0.1.0", "--label", "minor", code=2)
+
+    def test_malformed_version_fails(self):
+        self.write("### Fixed\n\n- a bug.\n", "x")
+        self.assertIn("not a version", self.pr("--base", "0.1.0", code=1))
 
 
 if __name__ == "__main__":

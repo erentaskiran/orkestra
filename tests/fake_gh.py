@@ -10,8 +10,13 @@ second open PR for the same head branch.
 `pr checks <n> --json ...` prints the PR's "checks" list, else the state file's "checks", else one passing check
 named CI; an empty list answers like gh does with no checks ("no checks reported on the '<branch>' branch", exit 1).
 Issues (ork's claims, design §10) live in the same state file: "issues" {n: {title, body, labels, state, comments}},
-"labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text.
-Every issue and label call is logged to "issue_log" as its argv."""
+"labels" [name], "visibility" (PUBLIC by default); "refuse_issue_create": every `issue create` fails with that text; "refuse_fetch": every `repo view` and
+`issue list` (a claim's fetch) fails with that text.
+"push_base_on_checks": the first `pr checks` call adds an empty-change commit on the PR's base branch in the origin and clears the knob.
+Every issue and label call is logged to "issue_log" as its argv.
+`run rerun <id> [--failed]` appends [id, "--failed" in args] to "reruns"; "refuse_rerun" makes it print that text to
+stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
+`pr comment <n> --body <text>` appends the text to that PR's "comments"."""
 import json, os, subprocess, sys, tempfile, time
 
 STATE = os.environ["FAKE_GH_STATE"]
@@ -103,11 +108,36 @@ def main(a):
         return 0
     if a[:2] == ["pr", "checks"]:
         pr = s["prs"][a[2]]
+        if s.get("push_base_on_checks"):
+            git = lambda *g: subprocess.run(["git", "--git-dir", ORIGIN, *g], check=True, capture_output=True,
+                                            text=True).stdout.strip()
+            tip = head_of(pr["base"])
+            new = git("-c", "user.name=gh", "-c", "user.email=gh@x", "commit-tree", f"{tip}^{{tree}}", "-p", tip,
+                      "-m", "base moved")
+            git("update-ref", f"refs/heads/{pr['base']}", new)
+            s["push_base_on_checks"] = False
+            save(s)
         checks = pr.get("checks", s.get("checks", [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]))
         if not checks:
             print(f"no checks reported on the '{pr['head']}' branch", file=sys.stderr)
             return 1
         print(json.dumps(checks))
+        return 0
+    if a[:2] == ["run", "rerun"]:
+        s.setdefault("reruns", []).append([a[2], "--failed" in a])
+        if s.get("refuse_rerun"):
+            print(s["refuse_rerun"], file=sys.stderr)
+            save(s)
+            return 1
+        if isinstance(s.get("after_rerun"), list):
+            for pr in s["prs"].values():
+                if pr["state"] == "OPEN":
+                    pr["checks"] = s["after_rerun"]
+        save(s)
+        return 0
+    if a[:2] == ["pr", "comment"]:
+        s["prs"][a[2]].setdefault("comments", []).append(opt(a, "--body"))
+        save(s)
         return 0
     if a[:2] == ["pr", "close"]:
         s["prs"][a[2]]["state"] = "CLOSED"
@@ -116,6 +146,9 @@ def main(a):
     if a[0] in ("issue", "label", "repo"):
         s.setdefault("issue_log", []).append(a)
         save(s)
+    if a[:2] in (["repo", "view"], ["issue", "list"]) and s.get("refuse_fetch"):
+        print(s["refuse_fetch"], file=sys.stderr)
+        return 1
     if a[:2] == ["repo", "view"]:
         print(json.dumps({"visibility": s.get("visibility", "PUBLIC")}))
         return 0

@@ -2,15 +2,17 @@
 """Tests for scripts/orkloop/isolation.py: step and round bwrap argv (design §7.3, §7.6) and git hardening
 (§7.2). RealBwrap runs the argv under the host's bwrap and skips when bwrap does not work.
 Run: python3 -I tests/test_loop_isolation.py -v"""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import glob, inspect, json, os, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 sys.path.insert(0, HERE)
-from orkloop import isolation  # noqa: E402
-from test_loop import Sim, result  # noqa: E402
-import test_loop_claimflow, test_loop_sandbox  # noqa: E402
+from orkloop import check, isolation, units
+from orkloop.config import LOOP_KEYS, LOOP_ROLES
+from orkloop.prompt import load_schema
+from test_loop import Sim, result
+import test_loop_claimflow, test_loop_sandbox
 
 H = "/home/u"
 RO = ["~/.local/bin", "/opt/tools"]
@@ -55,7 +57,7 @@ class StepArgv(unittest.TestCase):
             self.assertIn(("/repo/.git", "/repo/.git"), triples(a, "--ro-bind"), kind)
             self.assertEqual(a[-3:], ["--", "sh", "-c"], kind)
 
-    def test_unshare_net_except_setup(self):  # V-S6 UNIT
+    def test_unshare_net_except_setup(self):
         for kind in ("suite", "hidden", "mutation", "proofs"):
             self.assertIn("--unshare-net", step(kind), kind)
         self.assertNotIn("--unshare-net", step("setup"))
@@ -168,6 +170,46 @@ class RoundArgv(unittest.TestCase):
             rnd("red", hidden_dir=None)
 
 
+BIND_FLAGS = ("--bind", "--ro-bind", "--ro-bind-try")
+
+
+def explicit_binds(argv):
+    return [i for i, a in enumerate(argv) if a in BIND_FLAGS and argv[i + 1] != "/"]
+
+
+class Masks(unittest.TestCase):
+    def test_signatures(self):
+        for fn in (isolation.step_bwrap_argv, isolation.round_bwrap_argv):
+            params = inspect.signature(fn).parameters
+            self.assertEqual(params["masks"].kind, inspect.Parameter.KEYWORD_ONLY)
+            self.assertEqual(params["masks"].default, ())
+            names = list(params)
+            self.assertEqual(names.index("bwrap"), names.index("masks") + 1)
+
+    def test_empty_masks_leave_the_argv_alone(self):
+        for kind in isolation.STEP_KINDS:
+            self.assertEqual(step(kind, masks=()), step(kind), kind)
+        for role in LOOP_ROLES:
+            self.assertEqual(rnd(role, masks=()), rnd(role), role)
+
+    def test_masks_follow_the_base_mounts(self):
+        want = ["--tmpfs", H, "--tmpfs", "/m1", "--tmpfs", "/m2"]
+        argvs = [(kind, step(kind, masks=["/m1", "/m2"])) for kind in isolation.STEP_KINDS]
+        argvs += [(role, rnd(role, masks=["/m1", "/m2"])) for role in LOOP_ROLES]
+        for name, argv in argvs:
+            at = [i for i in range(len(argv) - 5) if argv[i:i + 6] == want]
+            self.assertEqual(len(at), 1, name)
+            last = at[0] + 5
+            binds = explicit_binds(argv)
+            self.assertTrue(binds, name)
+            self.assertTrue(all(i > last for i in binds), name)
+            self.assertEqual(argv.count("--tmpfs"), 5, name)
+
+    def test_masks_keep_their_order(self):
+        argv = rnd("review", masks=["/m2", "/m1"])
+        self.assertLess(argv.index("/m2"), argv.index("/m1"))
+
+
 class GitHardening(Sim):
     """Sim gives the temp HOME and a committed repo; the loop worktree is added here."""
 
@@ -188,7 +230,7 @@ class GitHardening(Sim):
         self.assertEqual(isolation.git_safe_args(),
                          ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
 
-    def test_hash_stable_and_branch_keys_ignored(self):  # V-S4b: branch.* only -> no park
+    def test_hash_stable_and_branch_keys_ignored(self):
         before = self.h()
         self.assertEqual(before, self.h())
         self.git("config", "branch.loop.remote", "origin")
@@ -226,7 +268,7 @@ class GitHardening(Sim):
     def test_pointer_ok_real_worktree(self):
         self.assertTrue(isolation.worktree_pointer_ok(self.wt, self.common))
 
-    def test_pointer_rewritten(self):  # V-S4b pointer rewrite
+    def test_pointer_rewritten(self):
         other = os.path.join(self.d, "other")
         self.git("init", "-q", other)
         dotgit = os.path.join(self.wt, ".git")
@@ -258,7 +300,7 @@ class GitHardening(Sim):
         self.assertFalse(isolation.worktree_pointer_ok(self.wt, self.common))
 
 
-SHELL_VARS = ("PWD", "SHLVL", "_")  # set by sh itself, not passed in
+SHELL_VARS = ("PWD", "SHLVL", "_")
 
 
 def bwrap_works():
@@ -406,6 +448,21 @@ class RealBwrap(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(hidden, "h")))
 
 
+    def test_mask_hides_a_root_outside_home_but_not_its_binds(self):
+        outer = os.path.join(self.d, "outer")
+        trial = os.path.join(outer, "trial")
+        os.makedirs(trial)
+        for p in (os.path.join(outer, "canary"), os.path.join(trial, "f")):
+            with open(p, "w") as f:
+                f.write("seen\n")
+        pkg = os.path.join(outer, "pkgcache")
+        os.makedirs(pkg)
+        argv = isolation.step_bwrap_argv("proofs", trial, home=self.home, git_common=self.common, ro_paths=[],
+                                         path="/usr/bin:/bin", pkg=pkg, masks=[outer])
+        r = subprocess.run(argv + [f"cat {outer}/canary 2>/dev/null && echo LEAK; cat {trial}/f"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(self.ok(r), "seen\n")
+
 
 class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
     """The agent token never reaches an argv (ps, the systemd unit's ExecStart, the journal): a loop round, a
@@ -425,11 +482,11 @@ class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
                 self.assertNotIn(self.SECRET, json.dumps(call), name)
         calls = self.calls("claude")
         self.assertEqual(len(calls), n_claude)
-        for call in calls:  # the positive control: the CLI got the token, and only in its environment
+        for call in calls:
             self.assertEqual(call["env"]["CLAUDE_CODE_OAUTH_TOKEN"], self.SECRET)
             self.assertNotIn(self.SECRET, json.dumps({k: v for k, v in call.items() if k != "env"}))
             self.assertEqual(call["violations"], [])
-        for name in ("timeout", "bwrap"):  # steps (collect, post) run through them too
+        for name in ("timeout", "bwrap"):
             self.assertGreaterEqual(len(self.calls(name)), n_claude, name)
 
     def test_loop_and_claim_verify_rounds(self):
@@ -455,6 +512,184 @@ class TokenNotInArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
         self.tick()
         self.assertEqual(self.calls("systemd_run"), [])
         self.assertEqual(self.show()["units"], [])
+
+
+class Issue81RoundArgv(test_loop_sandbox.CheckRounds, test_loop_claimflow.Claims):
+    """#81: the round's agent CLI argv is built by units.round_argv only; loop rounds, claim-verify rounds and
+    `runner --check` probe rounds record exactly what it returns."""
+    def cfg(self, lid=None):
+        cfg = {k: v[0] for k, v in LOOP_KEYS.items()}
+        for (raw,) in self.sql("SELECT config FROM loops WHERE id=?", lid):
+            cfg.update({k: v["value"] for k, v in json.loads(raw).items()})
+        for role in LOOP_ROLES:
+            cfg[f"loop.{role}.cmd"] = "claude"
+        return cfg
+
+    def recorded(self, call):
+        return call["argv"]
+
+    def arg(self, call, flag):
+        argv = self.recorded(call)
+        return argv[argv.index(flag) + 1]
+
+    def expected(self, cfg, role, call, **kw):
+        settings = self.arg(call, "--settings")
+        self.assertEqual(os.path.basename(settings), "settings.json")
+        return units.round_argv(cfg, role, session=call["session"], settings=settings, **kw)[1:]
+
+    def loop_call(self, role, **kw):
+        lid = self.start(1, role, "--set", "loop.tdd=on")
+        for k, v in kw.items():
+            self.sql(f"UPDATE loops SET {k}=? WHERE id=?", v, lid)
+        self.tick()
+        self.until(lambda: self.calls("claude"), f"{role} round")
+        [call] = self.calls("claude")
+        self.assertEqual(call["role"], role)
+        return lid, call
+
+    def check_loop_round(self, role, model_key=None, **kw):
+        lid, call = self.loop_call(role, **kw)
+        cfg = self.cfg(lid)
+        hidden = os.path.join(self.hidden_root(), f"L{lid}") if role == "red" else None
+        model = cfg[model_key or f"loop.{role}.model"]
+        self.assertEqual(self.recorded(call), self.expected(
+            cfg, role, call, model=model, effort=cfg[f"loop.{role}.effort"], budget_usd=cfg["budget.round_usd"],
+            schema=load_schema(role), hidden_dir=hidden))
+        self.assertEqual(self.arg(call, "--model"), model)
+        self.assertEqual("--add-dir" in self.recorded(call), role == "red")
+        self.assertEqual(self.arg(call, "--permission-mode"), "acceptEdits" if role in ("red", "green") else "dontAsk")
+
+    def test_signature(self):
+        params = list(inspect.signature(units.round_argv).parameters.values())
+        self.assertEqual([p.name for p in params], ["cfg", "role", "model", "effort", "session", "settings",
+                                                    "budget_usd", "schema", "hidden_dir"])
+        self.assertEqual([p.kind for p in params[2:]], [inspect.Parameter.KEYWORD_ONLY] * 7)
+        self.assertIsNone(params[-1].default)
+
+    def test_round_argv_shape(self):
+        cfg = self.cfg() | {"loop.green.cmd": "claude --x 1"}
+        schema = {"type": "object"}
+        for role in LOOP_ROLES:
+            for hidden in (None, "/h/L1"):
+                argv = units.round_argv(cfg, role, model="m", effort="e", session="s", settings="/c/settings.json",
+                                        budget_usd="2", schema=schema, hidden_dir=hidden)
+                self.assertTrue(all(isinstance(a, str) for a in argv))
+                mode = "acceptEdits" if role in ("red", "green") else "dontAsk"
+                want = (["claude", "--x", "1"] if role == "green" else ["claude"]) + [
+                    "-p", "--model", "m", "--effort", "e", "--session-id", "s", "--output-format", "json",
+                    "--json-schema", json.dumps(schema), "--settings", "/c/settings.json", "--setting-sources",
+                    "user", "--strict-mcp-config", "--disallowedTools", "WebFetch,WebSearch", "--permission-mode",
+                    mode, "--max-budget-usd", "2"] + (["--add-dir", hidden] if hidden else [])
+                self.assertEqual(argv, want, role)
+
+    def test_contract_round(self):
+        self.check_loop_round("contract")
+
+    def test_red_round(self):
+        self.check_loop_round("red")
+
+    def test_green_round(self):
+        self.check_loop_round("green")
+
+    def test_review_round(self):
+        self.check_loop_round("review")
+
+    def test_acceptance_round(self):
+        self.check_loop_round("acceptance")
+
+    def test_judge_round(self):
+        self.check_loop_round("judge")
+
+    def test_distill_round(self):
+        self.check_loop_round("distill")
+
+    def test_escalated_green_round(self):
+        self.check_loop_round("green", "loop.escalate_model", blocked_rounds=2)
+
+    def test_claim_verify_round(self):
+        self.start()
+        self.scenario("claim-verify", [test_loop_claimflow.verdict("confirmed")])
+        self.proposed(test_loop_claimflow.claim())
+        self.drive()
+        [call] = self.verify_calls()
+        cfg = self.cfg(1)
+        self.assertEqual(self.recorded(call), self.expected(
+            cfg, "claim_verify", call, model=cfg["loop.claim_verify.model"],
+            effort=cfg["loop.claim_verify.effort"], budget_usd=cfg["budget.round_usd"],
+            schema=load_schema("claim_verify")))
+        self.assertNotIn("--add-dir", self.recorded(call))
+        self.assertEqual(self.arg(call, "--permission-mode"), "dontAsk")
+
+    def test_probe_rounds(self):
+        self.sealed()
+        self.check(0)
+        probes = [c for c in self.calls("claude") if (c["role"] or "").startswith("probe-")]
+        self.assertEqual(len(probes), len(LOOP_ROLES))
+        cfg = self.cfg()
+        for call in probes:
+            role = call["role"][len("probe-"):]
+            hidden = None
+            if role == "red":
+                hidden = self.arg(call, "--add-dir")
+                self.assertEqual(os.path.dirname(hidden), self.hidden_root())
+                self.assertTrue(os.path.basename(hidden).startswith("L-"))
+            n = sum(1 for ln in call["prompt"].splitlines() if ln.startswith("- "))
+            with self.subTest(role=role):
+                self.assertEqual(self.recorded(call), self.expected(
+                    cfg, role, call, model=check.PROBE_MODEL, effort=check.PROBE_EFFORT,
+                    budget_usd=check.PROBE_USD, schema=check.probe_schema(n), hidden_dir=hidden))
+                self.assertEqual("--add-dir" in self.recorded(call), role == "red")
+
+    def test_flag_list_spelled_once(self):
+        sources = {}
+        for p in sorted(glob.glob(os.path.join(HERE, os.pardir, "scripts", "orkloop", "*.py"))):
+            with open(p) as f:
+                sources[os.path.basename(p)] = f.read()
+        body = inspect.getsource(units.round_argv)
+        alltext = "".join(sources.values())
+        for flag in ("--strict-mcp-config", "--disallowedTools", "--setting-sources", "--output-format",
+                     "--json-schema", "--session-id", "WebFetch,WebSearch"):
+            self.assertEqual(alltext.count(flag), 1, flag)
+            self.assertIn(flag, body, flag)
+        self.assertIn("units.round_argv(", sources["check.py"])
+        self.assertIn("units.round_argv(", sources["claimflow.py"])
+
+
+class Issue76RedCacheDir(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="ork-tmp-test-")
+        self.had = hasattr(units.core, "STATE")
+        self.old = getattr(units.core, "STATE", None)
+        units.core.STATE = self.state
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        if self.had:
+            units.core.STATE = self.old
+        else:
+            del units.core.STATE
+        shutil.rmtree(self.state, ignore_errors=True)
+
+    def test_red_gets_hidden_tmp(self):
+        for cache in ("/c", "/other"):
+            got = units.loop_round_tmp(3, "red", cache)
+            self.assertIsInstance(got, str)
+            self.assertEqual(got, os.path.join(units.loop_hidden(3), ".tmp"))
+
+    def test_other_roles_get_cache(self):
+        roles = [r for r in LOOP_ROLES if r != "red"]
+        self.assertIn("green", roles)
+        for role in roles:
+            self.assertEqual(units.loop_round_tmp(3, role, "/c"), "/c", role)
+
+    def test_expression_spelled_once(self):
+        with open(units.__file__) as f:
+            usrc = f.read()
+        with open(check.__file__) as f:
+            csrc = f.read()
+        self.assertEqual(usrc.count('".tmp") if role == "red"'), 1)
+        self.assertEqual(csrc.count('".tmp") if role == "red"'), 0)
+        self.assertNotIn('".tmp") if u["role"] == "red"', usrc)
 
 
 if __name__ == "__main__":

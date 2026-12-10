@@ -21,7 +21,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 
 from . import core, queue, steps, units
 from .admission import step_peak
@@ -29,15 +28,13 @@ from .config import LOOP_KEYS
 from .core import Refused, Usage
 from .dossier import SECTIONS, note_allowed, render_dossier, update_memory_file, write_render
 
-MAX_ATTEMPTS = 5  # design §2
-# fn(c, lid, unit, structured_output) run for each round collected as ok (claimflow records its claims[] here)
+MAX_ATTEMPTS = 5
 RESULT_HOOKS = []
-# outbox kind -> fn(c, row) -> (detail, after(c) or None), run by the post step outside the lock; after(c) runs in
-# the transaction that marks the row done (claimflow registers forge)
 OUTBOX_KINDS = {}
+OUTBOX_FAILED = {}
 MEMORY_FILES = ("lessons", "reviewer")
-USER_SECTION = "Decisions"  # where `ork loop say` notes and imported hand edits go (author user)
-_FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")  # an entry's footer line in a render (dossier._quote)
+USER_SECTION = "Decisions"
+_FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")
 
 
 def clock():
@@ -58,15 +55,24 @@ def outbox_add(c, kind, loop, payload):
                      " VALUES(?,?,?,'pending',0,?,?)", (kind, loop, json.dumps(payload), clock(), core.now())).lastrowid
 
 
-def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, external=0):
-    """M3: append an entry to loop L<id>'s dossier and queue its render (the caller commits)."""
+def dossier_add(c, lid, section, author, text, *, unit=None, replaces=None, external=0, payload=None, once=False):
+    """M3: append an entry to loop L<id>'s dossier and queue its render (the caller commits). The render row
+    carries payload (default {"what": "dossier"}); with once, none is added while one for the loop is pending."""
     if section not in SECTIONS:
         raise Usage(f"unknown dossier section {section!r}")
     eid = c.execute("INSERT INTO dossier(loop, section, author, text, replaces, unit, external, ts)"
                     " VALUES(?,?,?,?,?,?,?,?)",
                     (lid, section, author, text, replaces, unit, external, core.now())).lastrowid
-    outbox_add(c, "render", lid, {"what": "dossier"})
+    render_row(c, lid, payload or {"what": "dossier"}, once)
     return eid
+
+
+def render_row(c, lid, payload, once=False):
+    """A render outbox row for loop L<id>; with once, none when one for the loop is already pending."""
+    if once and c.execute("SELECT 1 FROM outbox WHERE loop=? AND kind='render' AND state='pending'",
+                          (lid,)).fetchone():
+        return
+    outbox_add(c, "render", lid, payload)
 
 
 def record_results(c, lid, rounds):
@@ -88,15 +94,22 @@ def record_results(c, lid, rounds):
         project = queue.project_name(c, loop["job"])[0]
         auto = profile_cfg(c)["memory.auto_accept"] == "on"
         n = 0
+        waiting = 0
         for file, key in (("lessons", "lessons"), ("reviewer", "reviewer_patterns")):
             for text in out.get(key) or ():
                 state = "accepted" if auto and file == "lessons" else "proposed"
                 c.execute("INSERT INTO memory_entries(project, file, loop, text, state, ts) VALUES(?,?,?,?,?,?)",
                           (project, file, lid, text, state, core.now()))
                 n += 1
+                waiting += state == "proposed"
         if n:
             core.event(c, loop["job"], f"L{lid}", "memory-proposed", f"u{u['seq']}: {n} entries for {project}")
             outbox_add(c, "render", None, {"what": "memory", "project": project})
+        if waiting:
+            outbox_add(c, "notify", lid, {
+                "loop": lid, "reason": "memory-proposed",
+                "text": f"L{lid} {loop['job']} T{loop['n']}: {waiting} memory entries proposed for {project}"
+                        " (ork memory list)"})
 
 
 def collect_recording(collect):
@@ -111,8 +124,6 @@ def collect_recording(collect):
     return run
 
 
-# ---------- the runner side: start and collect post steps ----------
-
 def post_open(c):
     return c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND role='post' AND outcome IS NULL").fetchall()
 
@@ -125,56 +136,53 @@ def claim(c, ids):
         c.execute("UPDATE outbox SET attempts=?, next_at=? WHERE id=?", (n, units.loop_ts(t + 60 * 2 ** (n - 1)), i))
 
 
-def post_start(c, prof):
+def post_start(c, prof, closed=False):
     """Design §15: start a post step when an outbox row is due and none is open. Run under core.locked(); it
-    commits before the launch, as steps.step_launch does."""
+    commits before the launch, as steps.step_launch does. With the runner gate closed only due notify rows are
+    handed over and the step runs no sync rows."""
     if post_open(c):
         return
-    due = [r["id"] for r in c.execute("SELECT id FROM outbox WHERE state='pending' AND next_at<=? ORDER BY id",
-                                      (clock(),))]
+    only = " AND kind='notify'" if closed else ""
+    due = [r["id"] for r in c.execute(f"SELECT id FROM outbox WHERE state='pending' AND next_at<=?{only}"
+                                      " ORDER BY id", (clock(),))]
     if not due:
         return
     cfg = profile_cfg(c)
     seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM loop_units WHERE loop IS NULL AND role='post'"
                     ).fetchone()[0]
-    D = units.loop_unit_paths(0, seq)[0]
-    unit, t = f"ork-L0-u{seq}", steps.step_timeout(cfg)
-    env = steps.step_env(cfg, 0)
-    for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
-        os.makedirs(p, exist_ok=True)
-    with open(os.path.join(D, "prompt.txt"), "w"):
-        pass
-    with open(os.path.join(D, "rows.json"), "w") as f:
-        json.dump(due, f)
-    claim(c, due)
-    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", "L0", "post", "--unit", str(seq)]
-    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={steps.STEP_SLICE}",
-            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
-            *units.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
-    c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started) VALUES(NULL,?,'step','post',?,?,?)",
-              (seq, unit, D, clock()))
-    core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
-    c.commit()
-    subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+
+    def record(D, unit):
+        with open(os.path.join(D, "rows.json"), "w") as f:
+            json.dump(due, f)
+        if closed:
+            open(os.path.join(D, "gate_closed"), "w").close()
+        claim(c, due)
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started)"
+                  " VALUES(NULL,?,'step','post',?,?,?)", (seq, unit, D, clock()))
+        core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
+        c.commit()
+    steps.unit_launch(cfg, 0, seq, "post", record)
 
 
 def row_failed(c, r, detail):
     """A failed attempt on outbox row r (its next_at was set when it was claimed); the 5th fails the row with
-    one notification. A sync failure is a sync-failed event."""
+    one notification and runs the row kind's OUTBOX_FAILED hook (in the caller's transaction). A sync failure is
+    a sync-failed event."""
     if r["kind"] == "sync":
         core.event(c, None, "outbox", "sync-failed", f"attempt {r['attempts']}: {core.tail(detail, 3)}")
     if (r["attempts"] or 0) < MAX_ATTEMPTS:
         return
     c.execute("UPDATE outbox SET state='failed' WHERE id=?", (r["id"],))
+    if r["kind"] in OUTBOX_FAILED:
+        OUTBOX_FAILED[r["kind"]](c, r, detail)
     if r["kind"] == "sync":
         prev = c.execute("SELECT state FROM outbox WHERE kind='sync' AND id<? ORDER BY id DESC LIMIT 1",
                          (r["id"],)).fetchone()
         if prev is not None and prev["state"] == "failed":
-            return  # the same run of failures as the row before: notified once already
+            return
         reason = f"memory.sync_cmd failed {MAX_ATTEMPTS} times in a row: {core.tail(detail, 3)}"
     elif json.loads(r["payload"] or "{}").get("outbox_failed"):
-        return  # an outbox-failed notice that failed itself: no notice about the notice
+        return
     else:
         reason = f"outbox-failed: row {r['id']} ({r['kind']}) failed {MAX_ATTEMPTS} times: {core.tail(detail, 3)}"
     outbox_add(c, "notify", r["loop"], {"reason": reason, "outbox_failed": r["id"]})
@@ -191,13 +199,7 @@ def post_collect(c, prof):
                 continue
             outcome, err = gone
         else:
-            code = int(rc) if rc.lstrip("-").isdigit() else None
-            if code in (124, 137):
-                outcome, err = "timeout", f"timeout(1) exit {code}"
-            elif code == 0:
-                outcome, err = "ok", None
-            else:
-                outcome, err = "failed", f"exit {rc}; {core.tail(units.loop_read(D, 'err.log') or '', 3)}"
+            outcome, err = steps.unit_outcome(D, rc, False)
         c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, clock(), step_peak(D) or None, err, u["id"]))
         kind = {"lost": "unit-lost", "timeout": "timeout"}.get(outcome, "unit-end")
@@ -210,8 +212,6 @@ def post_collect(c, prof):
             if r is not None and r["state"] == "pending" and str(i) not in handled:
                 row_failed(c, r, f"post step u{u['seq']} {outcome}: {err}")
 
-
-# ---------- the step side: `ORK loop step L0 post --unit <seq>` ----------
 
 def _handled(u, ids):
     with open(os.path.join(u["dir"], "handled"), "a") as f:
@@ -233,6 +233,27 @@ def _finish(c, u, rows, err=None, after=None):
     _handled(u, [r["id"] for r in rows])
 
 
+def _archive_dossier(c, loop, src, dst):
+    """M7: a done loop's dossier moves from tasks/ to ork/archive/ with its renders row (so the move is not read as
+    a hand edit); the "distilled" event is written once per archive path."""
+    lid = loop["id"]
+    if os.path.exists(src):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+        with core.locked():
+            row = c.execute("SELECT hash FROM renders WHERE path=?", (src,)).fetchone()
+            if row:
+                c.execute("INSERT OR REPLACE INTO renders(path, hash, ts) VALUES(?,?,?)",
+                          (dst, row["hash"], core.now()))
+                c.execute("DELETE FROM renders WHERE path=?", (src,))
+            c.commit()
+    detail = f"dossier archived to {dst}"
+    if not c.execute("SELECT 1 FROM events WHERE kind='distilled' AND detail=?", (detail,)).fetchone():
+        with core.locked():
+            core.event(c, loop["job"], f"L{lid}", "distilled", detail)
+            c.commit()
+
+
 def render_loop(c, lid):
     """Render loop L<id>'s dossier (§9, M2-M4): rows -> text, hash check against the last render, atomic write,
     renders updated. A hand edit is kept as .edited-<ts>.md and its added lines become an external user entry
@@ -241,6 +262,8 @@ def render_loop(c, lid):
     if loop is None:
         return f"L{lid}: no such loop"
     path = queue.dossier_path(c, loop)
+    if loop["phase"] == "done":
+        _archive_dossier(c, loop, queue.dossier_path(c, loop, done=False), path)
     title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
     meta = {"id": lid, "job": loop["job"], "n": loop["n"], "title": title, "phase": loop["phase"],
             "state": loop["state"], "total_rounds": loop["total_rounds"] or 0,
@@ -289,7 +312,7 @@ def render_memory(c, project, cfg):
         moved = update_memory_file(paths[name], [line[r["id"]] for r in mine["proposed"]],
                                    [line[r["id"]] for r in mine["accepted"]], max_lines=int(cfg["memory.max_lines"]),
                                    archive_dir=paths["archive"], lock_path=paths["lock"])
-        left = mine["accepted"] + mine["proposed"]  # the order update_memory_file moves them in
+        left = mine["accepted"] + mine["proposed"]
         for t in moved:
             r = next(r for r in left if line[r["id"]] == t)
             left.remove(r)
@@ -339,16 +362,16 @@ def step_post(c, ctx):
     for (what, ref), rs in targets.items():
         try:
             done.append(render_memory(c, ref, cfg) if what == "memory" else render_loop(c, ref))
-        except Exception as e:  # one target's failure is that target's rows' failure, never the others'
+        except Exception as e:
             _finish(c, u, rs, err=f"{type(e).__name__}: {e}")
             continue
         _finish(c, u, rs, after=(lambda c: sync_request(c, handed)) if sync_cmd else None)
     for r in (r for r in rows if r["kind"] in OUTBOX_KINDS):
         try:
             detail, after = OUTBOX_KINDS[r["kind"]](c, r)
-        except Exception as e:  # a forge failure is this row's attempt (backoff, then failed with one notice)
+        except Exception as e:
             _finish(c, u, [r], err=f"{type(e).__name__}: {e}")
-            done.append(f"{r['kind']} {r['id']} failed")
+            done.append(f"{r['kind']} {r['id']} failed: {core.tail(str(e), 3)}")
             continue
         _finish(c, u, [r], after=after)
         done.append(detail)
@@ -361,13 +384,14 @@ def step_post(c, ctx):
         rc, out = run_shell(notify_cmd, dict(os.environ, ORK_NOTIFY_REASON=reason))
         _finish(c, u, [r], err=None if rc == 0 else f"notify.cmd exit {rc}; {core.tail(out, 3)}")
         done.append(f"notify {r['id']}" + ("" if rc == 0 else f" exit {rc}"))
-    with core.locked():  # the sync rows handed over, plus the one the renders above made due
-        syncs = [r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
-                 if r["id"] in handed or r["next_at"] <= clock()]
+    with core.locked():
+        syncs = [] if units.loop_read(u["dir"], "gate_closed") is not None else [
+            r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")
+            if r["id"] in handed or r["next_at"] <= clock()]
         claim(c, [r["id"] for r in syncs if r["id"] not in handed])
         c.commit()
     if syncs:
-        with open(os.path.join(u["dir"], "rows.json"), "w") as f:  # the collector fails them if the step dies
+        with open(os.path.join(u["dir"], "rows.json"), "w") as f:
             json.dump(sorted({r["id"] for r in rows} | {r["id"] for r in syncs}), f)
         if not sync_cmd:
             _finish(c, u, syncs)
@@ -402,8 +426,6 @@ def cmd_step(a):
     print(json.dumps(steps.STEP_KINDS["post"](c, {"unit": u, "cfg": profile_cfg(c)})))
 
 
-# ---------- commands ----------
-
 def cmd_loop_say(a):
     """O4: a user note in the loop's dossier (non-external), for the next round whose role takes user notes."""
     text = a.text.strip()
@@ -424,11 +446,19 @@ def cmd_loop_event(a):
         u = c.execute("SELECT * FROM loop_units WHERE unit=? AND kind='round'", (a.unit,)).fetchone()
         if u is None or not hmac.compare_digest((u["token"] or "").encode(), a.token.encode()):
             raise Refused(f"no round {a.unit} with that token")
+        claim_round = u["loop"] is None and u["role"] == "claim_verify"
+        lid = u["loop"]
+        if claim_round:
+            cl = c.execute("SELECT loop FROM claims WHERE id=?", (u["seq"],)).fetchone()
+            if cl is None:
+                raise Refused(f"no claim {u['seq']} for round {a.unit}")
+            lid = cl["loop"]
         c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
-        job = c.execute("SELECT job FROM loops WHERE id=?", (u["loop"],)).fetchone()["job"]
-        core.event(c, job, f"L{u['loop']}", "compacted", f"u{u['seq']} {u['role']}")
+        job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
+        what = f"claim{u['seq']} claim_verify" if claim_round else f"u{u['seq']} {u['role']}"
+        core.event(c, job, f"L{lid}", "compacted", what)
         c.commit()
-    print(f"L{u['loop']} u{u['seq']} compacted")
+    print(f"L{lid} {what.split()[0]} compacted")
 
 
 def cmd_memory_list(a):

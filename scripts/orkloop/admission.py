@@ -30,7 +30,7 @@ def _val(cfg, key):
     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "unset")):
         return DEFAULTS.get(key)
     try:
-        return float(v)  # ork.py stores config values as strings
+        return float(v)
     except (TypeError, ValueError):
         return v
 

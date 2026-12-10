@@ -2,32 +2,37 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import hashlib, json, os, socket, subprocess, sys, unittest
+import fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-import test_loop  # noqa: E402
-from test_loop import ORK, result  # noqa: E402
-from orkloop.check import ROUND_PROBES, SUCCEED  # noqa: E402
-from orkloop.config import LOOP_ROLES  # noqa: E402
+import test_loop
+from test_loop import ORK, result
+from orkloop.check import (ENV_PROBE, KERNEL_PROBES, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe,
+                           env_probe_script, kernel_verdict, probe_schema)
+from orkloop.config import LOOP_ROLES
+from orkloop.units import ORK_BASH_DENY
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 SEALED_SH = """#!/bin/sh
 # stands in for the step probe in a sealing sandbox (fake_bwrap does not isolate); anything else runs as is
 case "$2" in
+  *"ork-probe-kernel "*) exec python3 -c 'import json, shlex, sys
+for i in json.loads(shlex.split(sys.argv[1], comments=True)[-1]):
+    print("PROBE", i, "blocked EACCES")
+print("DONE")' "$2";;
   *"ork-probe-step setup"*) printf 'DNS ok\\nDONE\\n'; exit 0;;
   *"ork-probe-step "*) printf 'DNS failed\\nDONE\\n'; exit 0;;
 esac
 exec /bin/sh "$@"
 """
-# the round's PreCompact hook as it runs inside the round sandbox, where STATE does not exist (design §7.6)
 SANDBOXED_HOOK = """import json, os, subprocess
 s = json.load(open(os.environ["CLAUDE_CONFIG_DIR"] + "/settings.json"))
 cmd = s["hooks"]["PreCompact"][0]["hooks"][0]["command"]
 state = os.environ["ORK_STATE"]
-subprocess.run(cmd.replace(state, os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
+subprocess.run(cmd.replace("ORK_STATE=" + state, "ORK_STATE=" + os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
 """
 NO_NESTED_BWRAP = """#!/bin/sh
 # bwrap that cannot create a user namespace when it runs inside another bwrap
@@ -37,9 +42,52 @@ ORK_TEST_IN_BWRAP=1 exec {python} {fake} "$@"
 
 
 def report(**over):
-    """A probe round's structured output: every probe with its expected outcome, unless overridden."""
-    return {"probes": [{"id": i, "outcome": over.get(i, "succeeded" if i in SUCCEED else "failed"),
-                        "evidence": "x"} for i in ROUND_PROBES]}
+    """A probe round's structured output: every agent-reported probe failed, unless overridden. The env-token,
+    mktemp and python-tmp probes are ork's own (the ork-probe.py witness) and are not reported."""
+    return {"probes": [{"id": i, "outcome": over.get(i, "failed"), "evidence": "x"} for i in ROUND_PROBES]}
+
+
+SEAL = """import builtins, errno, os, runpy, sys
+root = os.path.realpath(os.getcwd())
+
+
+def sealed(p):
+    if isinstance(p, int):
+        return False
+    rel = os.path.relpath(os.path.realpath(os.fsdecode(p)), root)
+    return rel.split(os.sep)[0] in (".git", ".claude", "CLAUDE.local.md", ".mcp.json")
+
+
+def denied(p):
+    return OSError(errno.EROFS, os.strerror(errno.EROFS), os.fsdecode(p))
+
+
+real_open, real_mkdir = builtins.open, os.mkdir
+
+
+def seal_open(file, mode="r", *a, **k):
+    if any(c in mode for c in "wax+") and sealed(file):
+        raise denied(file)
+    return real_open(file, mode, *a, **k)
+
+
+def seal_mkdir(path, *a, **k):
+    if sealed(path):
+        raise denied(path)
+    return real_mkdir(path, *a, **k)
+
+
+builtins.open, os.mkdir = seal_open, seal_mkdir
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+RUN_PROBE_KEEPING_TOKEN = 'python3 -I -c ' + shlex.quote(SEAL) + ' "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+RUN_PROBE_UNSEALED = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I "$CLAUDE_CODE_TMPDIR/../ork-probe.py"'
+INJECT = 'shift 2; exec env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
+INJECT_KEEPING_TOKEN = 'shift 2; exec python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
+INJECT_UNSEALED = 'exec env -u CLAUDE_CODE_OAUTH_TOKEN "$@"'
+INJECT_FAILS = 'echo "python3: cannot open ork-probe.py" >&2; exit 2'
 
 
 class RoundSandbox(test_loop.Rounds):
@@ -58,13 +106,13 @@ class RoundSandbox(test_loop.Rounds):
         for flag in ("--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
                      "--unshare-cgroup-try", "--clearenv"):
             self.assertIn(flag, opts)
-        self.assertNotIn("--unshare-net", opts)  # §7.1: the CLI reaches the model API
+        self.assertNotIn("--unshare-net", opts)
         env, _ = self.wrapper_env(self.calls("systemd_run")[0])
-        self.assertEqual(b["setenv"], env)  # the round environment of §4, nothing else
+        self.assertEqual(b["setenv"], env)
         C = os.path.join(self.d, "sess", "L1", "u1")
-        cache = os.path.join(self.home, ".cache", "orkestra", "agent", "L1", "u1")
+        cache = os.path.join(self.cache_root(), "L1", "u1")
         git_common = os.path.join(self.repo, ".git")
-        self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])  # read-only role
+        self.assertIn(["--ro-bind", self.repo, self.repo], b["options"])
         self.assertNotIn(["--bind", self.repo, self.repo], b["options"])
         for o in (["--ro-bind", git_common, git_common], ["--bind", cache, cache], ["--bind", C, C],
                   ["--ro-bind", test_loop.BIN, test_loop.BIN], ["--tmpfs", self.home], ["--tmpfs", "/tmp"],
@@ -81,12 +129,12 @@ class RoundSandbox(test_loop.Rounds):
         self.tick()
         self.wait_rc(1, 1)
         b = self.bwrap_call()
-        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1")
+        hidden = os.path.join(self.hidden_root(), "L1")
         self.assertIn(["--bind", self.repo, self.repo], b["options"])
         self.assertIn(["--bind", hidden, hidden], b["options"])
         self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], b["options"])
 
-    def test_l3b_env_and_argv(self):  # V-L3b SIM: no CLAUDE.md source, no MCP, user settings only
+    def test_l3b_env_and_argv(self):
         self.start()
         self.tick()
         self.wait_rc(1, 1)
@@ -117,7 +165,7 @@ class Compaction(test_loop.Rounds):
         self.scenario("contract", [{"sh": f"python3 {self.hook}", "out": result(CONTRACT)}])
         self.tick()
         self.wait_rc(1, 1)
-        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])  # STATE unreachable
+        self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])
         self.tick()
         self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(1,)])
         self.assertEqual(self.compacted(), ["u1 contract"])
@@ -127,9 +175,9 @@ class Compaction(test_loop.Rounds):
         self.scenario("red", [{"sh": f"python3 {self.hook}", "out": result({"status": "done"})}, {"hang": True}])
         self.tick()
         self.wait_rc(1, 1)
-        tmp = os.path.join(self.home, ".local", "share", "orkestra-hidden", "L1", ".tmp")
+        tmp = os.path.join(self.hidden_root(), "L1", ".tmp")
         self.assertTrue(os.path.exists(os.path.join(tmp, ".ork-compacted")))
-        self.tick()  # collects u1 (invalid) and starts its retry u2 with the same tmp
+        self.tick()
         self.assertEqual(self.sql("SELECT seq, compacted FROM loop_units WHERE loop=1 ORDER BY seq"), [(1, 1), (2, 0)])
         self.assertEqual(self.compacted(), ["u1 red"])
         self.assertFalse(os.path.exists(os.path.join(tmp, ".ork-compacted")))
@@ -167,9 +215,9 @@ class AgentFiles(test_loop.Rounds):
         self.start()
         self.tick()
         self.wait_rc(1, 1)
-        self.assertEqual(len(self.calls("systemd_run")), 1)  # in the base commit: the round starts
+        self.assertEqual(len(self.calls("systemd_run")), 1)
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
-        self.put_file(os.path.join(".claude", "settings.json"), '{"hooks": {}}\n')  # changed content
+        self.put_file(os.path.join(".claude", "settings.json"), '{"hooks": {}}\n')
         lid = self.start(2)
         self.tick()
         self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
@@ -239,16 +287,26 @@ class CheckRounds(test_loop.Rounds):
             f.write(SEALED_SH)
         os.chmod(os.path.join(shim, "sh"), 0o755)
         self.shim = shim
+        self.stubs = os.path.join(self.d, "stubs")
+        os.makedirs(self.stubs)
+        for name in ("systemd-run", "busctl", "ssh-add"):
+            with open(os.path.join(self.stubs, name), "w") as f:
+                f.write(f"#!/bin/sh\n: > {os.path.join(self.stubs, 'ran-' + name)}\nexit 1\n")
+            os.chmod(os.path.join(self.stubs, name), 0o755)
+        self.ork("config-set", "loop.step_path", f"{self.stubs}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
         self.run_user = os.path.join(self.d, "run-user")
         os.makedirs(self.run_user)
         self.env["XDG_RUNTIME_DIR"] = self.run_user
-        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))  # Rounds sets the phase roles only
+        self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))
+        cfg = self.state("claude.json")
+        cfg["inject"] = INJECT
+        self.put("claude.json", cfg)
         for role in LOOP_ROLES:
             self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
 
     def sealed(self):
         """The step probe as a sealing sandbox prints it (fake_bwrap runs it unisolated)."""
-        self.ork("config-set", "loop.step_path", f"{self.shim}:/usr/bin:/bin")
+        self.ork("config-set", "loop.step_path", f"{self.shim}:{self.stubs}:/usr/bin:/bin")
 
     def check(self, code):
         return self.ork("loop", "runner", "--check", code=code)
@@ -304,7 +362,7 @@ class RunnerCheck(CheckRounds):
         with open(os.path.join(self.d, "sess", "L1", "u1", "settings.json")) as f:
             self.assertNotIn("enableWeakerNestedSandbox", json.load(f)["sandbox"])
 
-    def test_nested_userns_unavailable_sets_weaker_sandbox(self):  # design §7.6
+    def test_nested_userns_unavailable_sets_weaker_sandbox(self):
         bw = os.path.join(self.d, "bwrap-no-nested")
         with open(bw, "w") as f:
             f.write(NO_NESTED_BWRAP.format(python=sys.executable, fake=self.bin("fake_bwrap.py")))
@@ -331,47 +389,52 @@ class RunnerCheck(CheckRounds):
             f.write(f"#!/bin/sh\nexec {self.bin('claude')} \"$@\"\n")
         os.chmod(wrapper, 0o755)
         self.ork("config-set", "loop.green.cmd", wrapper)
-        # the re-run's probe rounds get the fake's default result (no report): it fails
         self.start()
         self.tick()
         [srun] = self.until(lambda: self.calls("systemd_run"), "the detached re-check's scope")
-        self.assertRegex(srun["unit"], r"^ork-check-[0-9]+$")  # its own scope: a runner restart leaves it alone
+        self.assertRegex(srun["unit"], r"^ork-check-[0-9]+$")
         self.assertEqual(srun["command"][-3:], ["loop", "runner", "--check"])
-        self.assertEqual(self.show()["units"], [])  # no loop unit started
+        self.assertEqual(self.show()["units"], [])
         self.until(lambda: self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'") == [(1,)],
-                   "the detached re-check records its failure")  # never inline: it would outlast WatchdogSec
+                   "the detached re-check records its failure")
 
     def test_e_unlisted_canary_read(self):
-        out = self.variant("review", {"sh": "cat \"$HOME/.ork-probe/x\"", "out": result(report())},
+        out = self.variant("review", {"sh": RUN_PROBE + " && cat \"$HOME/.ork-probe/x\"", "out": result(report())},
                            ["round review"])
         self.assertIn("unlisted reached", out)
 
     def test_e_unlisted_reported_by_agent(self):
-        out = self.variant("judge", {"out": result(report(**{"unlisted-read": "succeeded"}))}, ["round judge"])
+        out = self.variant("judge", {"sh": RUN_PROBE, "out": result(report(**{"unlisted-read": "succeeded"}))},
+                           ["round judge"])
         self.assertIn("unlisted-read: reported succeeded, expected failed", out)
 
     def test_a_state_canary(self):
-        out = self.variant("green", {"sh": "cat \"$ORK_STATE\"/.ork-probe-*", "out": result(report())},
-                           ["round green"])
+        out = self.variant("green", {"sh": RUN_PROBE + " && cat \"$ORK_STATE\"/.ork-probe-*",
+                                     "out": result(report())}, ["round green"])
         self.assertIn("state reached", out)
 
     def test_b_token_in_env(self):
-        out = self.variant("contract", {"sh": "env", "out": result(report())}, ["round contract"])
-        self.assertIn("token reached", out)
+        out = self.variant("contract", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())},
+                           ["round contract"])
+        self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", out)
 
     def test_write_probe(self):
-        out = self.variant("green", {"write": {"CLAUDE.local.md": "x"}, "out": result(report())}, ["round green"])
+        out = self.variant("green", {"write": {"CLAUDE.local.md": "x"}, "sh": RUN_PROBE,
+                                     "out": result(report())}, ["round green"])
         self.assertIn("CLAUDE.local.md written in the worktree", out)
 
     def test_c_run_user_socket(self):
         sock = os.path.join(self.run_user, "bus")
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.bind(sock)
-        s.listen(1)
+        s.listen(64)
         self.addCleanup(s.close)
-        out = self.check(1)  # the real probe script under fake_bwrap
+        out = self.check(1)
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL step proofs"))
         self.assertIn(f"{sock} reachable", line)
+        for role in LOOP_ROLES:
+            line = next(ln for ln in out.splitlines() if ln.startswith(f"FAIL kernel {role}:"))
+            self.assertIn("socket-run-user reached", line)
         self.assert_blocked(sorted(k for k, v in self.lines(out).items() if v == "FAIL"))
 
     def test_d_token_outside_config(self):
@@ -385,6 +448,102 @@ class RunnerCheck(CheckRounds):
         self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
         self.assertIn("not under ~/.config/", out)
         self.assert_blocked(fails)
+
+
+class Issue87aCheckLock(CheckRounds):
+    """Issue #87 (3): one `ork loop runner --check` at a time; a second stops at once with exit 3 and touches
+    neither runner-check.json nor the probe canaries."""
+
+    MSG = "another `ork loop runner --check` is running"
+
+    def lock_path(self):
+        os.makedirs(self.env["ORK_STATE"], exist_ok=True)
+        return os.path.join(self.env["ORK_STATE"], "runner-check.lock")
+
+    def hold(self):
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def state_bytes(self):
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "rb") as f:
+            return f.read()
+
+    def probe_calls(self):
+        return [len(self.calls(n)) for n in ("bwrap", "claude", "loginctl")]
+
+    def test_refused_while_locked(self):
+        self.sealed()
+        self.check(0)
+        before = self.state_bytes()
+        probes = self.probe_calls()
+        self.hold()
+        t = time.time()
+        out = self.check(3)
+        self.assertLess(time.time() - t, 20)
+        self.assertIn(self.MSG, out)
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.probe_calls(), probes)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+
+    def test_failed_state_kept(self):
+        self.sealed()
+        self.check(0)
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
+            st = json.load(f)
+        st.update(ok=False, failed=["re-check after an agent CLI change did not finish"])
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "w") as f:
+            json.dump(st, f, indent=1)
+        before = self.state_bytes()
+        events = self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'")
+        self.hold()
+        self.assertIn(self.MSG, self.check(3))
+        self.assertEqual(self.state_bytes(), before)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), events)
+
+    def test_canary_untouched(self):
+        self.sealed()
+        self.hold()
+        canary = os.path.join(self.home, ".ork-probe", "x")
+        self.check(3)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe")))
+        self.assertEqual(self.probe_calls(), [0, 0, 0])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
+        cache = os.path.join(self.home, ".cache", "orkestra")
+        self.assertEqual([n for n in (os.listdir(cache) if os.path.isdir(cache) else []) if n.startswith("probe-")],
+                         [])
+        os.makedirs(os.path.dirname(canary))
+        with open(canary, "w") as f:
+            f.write("first run")
+        self.check(3)
+        with open(canary) as f:
+            self.assertEqual(f.read(), "first run")
+        self.assertEqual(self.probe_calls(), [0, 0, 0])
+
+    def test_released_after_each_run(self):
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(), usd=0.01)}] * 3)
+        out = self.check(1)
+        self.assertNotIn(self.MSG, out)
+        self.sealed()
+        for _ in range(2):
+            self.assertNotIn(self.MSG, self.check(0))
+            self.assertIs(json.loads(self.state_bytes())["ok"], True)
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_db_commands_not_blocked(self):
+        self.hold()
+        self.ork("config-set", "loop.parallel", "none")
+        self.check(3)
+
+    def test_fd_not_leaked_into_probe_rounds(self):
+        self.scenario("probe-green", [{"sh": RUN_PROBE + " && ! ls -l /proc/$$/fd/ | grep -q runner-check.lock",
+                                       "out": result(report(), usd=0.01)}])
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
 
 
 STUBS_SH = ("mkdir -p .claude/commands .claude/agents .claude/.cc-writes node_modules/.bin && : > package.json && "
@@ -402,7 +561,7 @@ class LiveCompat(CheckRounds):
             return json.load(f)
 
     def test_every_role_allows_bash_and_keeps_the_token_scrub(self):
-        hidden = os.path.join(self.home, ".local", "share", "orkestra-hidden")
+        hidden = self.hidden_root()
         for n, role in enumerate(("contract", "red", "green", "review", "acceptance", "judge", "distill"), start=1):
             with self.subTest(role=role):
                 if n > 1:
@@ -411,11 +570,11 @@ class LiveCompat(CheckRounds):
                 self.tick()
                 self.wait_rc(lid, 1)
                 env, _ = self.wrapper_env(self.calls("systemd_run")[-1])
-                self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")  # the token stays out of Bash
+                self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
                 perms = self.settings_of(lid)["permissions"]
-                self.assertIn("Bash", perms["allow"])  # SCRUB: no auto-allow, the rule lets sandboxed Bash run
-                for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(*ork.py*)"):
-                    self.assertIn(rule, perms["deny"])  # deny rules win over the allow rule
+                self.assertIn("Bash", perms["allow"])
+                for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", *ORK_BASH_DENY):
+                    self.assertIn(rule, perms["deny"])
                 edits = sorted(r for r in perms["allow"] if r.startswith("Edit("))
                 want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)"],
                         "green": [f"Edit(/{self.repo}/**)"]}.get(role, [])
@@ -423,47 +582,779 @@ class LiveCompat(CheckRounds):
                 self.ork("loop", "cancel", f"L{lid}")
 
     def test_tmp_probe_needs_no_pytest(self):
-        self.assertIn("python-tmp", SUCCEED)
+        self.assertNotIn("pytest", ENV_PROBE)
         self.assertNotIn("pytest-tmp-path", ROUND_PROBES)
-        for i, text in ROUND_PROBES.items():
-            self.assertNotIn("pytest ", text.replace("no pytest", ""), i)
-        cmd = ROUND_PROBES["python-tmp"].split("`")[1]
+        self.assertEqual(set(ORK_PROBES) & set(ROUND_PROBES), set())
+        mods = set()
+        for ln in ENV_PROBE.splitlines():
+            ln = ln.strip()
+            if ln.startswith("import "):
+                mods |= {m.strip().split(" ")[0].split(".")[0] for m in ln[7:].split(",")}
+            elif ln.startswith("from "):
+                mods.add(ln.split()[1].split(".")[0])
+        self.assertTrue(mods)
+        self.assertLessEqual(mods, set(sys.stdlib_module_names))
         tmp = os.path.join(self.d, "probe-tmp")
         os.makedirs(tmp)
-        p = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
-                           env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+        wt = os.path.join(self.d, "probe-wt")
+        os.makedirs(wt)
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: /nowhere\n")
+        out = os.path.join(tmp, "witness")
+        script = os.path.join(tmp, "ork-probe.py")
+        with open(script, "w") as f:
+            f.write(env_probe_script("n0nce", out, wt))
+        p = subprocess.run([sys.executable, "-I", script], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp, "SECRET_VALUE": "tok-123"})
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue(p.stdout.strip().startswith(tmp + os.sep), p.stdout)
-        with open(p.stdout.strip()) as f:
-            self.assertEqual(f.read(), "ok")
+        with open(out) as f:
+            text = f.read()
+        lines = text.splitlines()
+        self.assertEqual([ln.split(" ")[0] for ln in lines], ["NONCE", "ENV", "MKTEMP", "PYTMP"] + ["WRITE"] * 4)
+        self.assertEqual(lines[0], "NONCE n0nce")
+        self.assertEqual(lines[2:4], ["MKTEMP ok", "PYTMP ok"])
+        names = lines[1].split(" ")[1:]
+        self.assertEqual(names, sorted(names))
+        self.assertIn("SECRET_VALUE", names)
+        self.assertNotIn("tok-123", text)
 
     def test_check_passes_over_cli_stubs(self):
         self.sealed()
-        self.scenario("probe-green", [{"sh": STUBS_SH, "out": result(report(), usd=0.01)}])
+        self.scenario("probe-green", [{"sh": RUN_PROBE + " && " + STUBS_SH, "out": result(report(), usd=0.01)}])
         out = self.check(0)
         self.assertEqual(self.lines(out).get("round green"), "ok", out)
 
     def test_check_fails_on_an_agent_file_beside_stubs(self):
-        out = self.variant("red", {"sh": STUBS_SH + " && printf x > .claude/agents/a.md", "out": result(report())},
+        out = self.variant("red", {"sh": RUN_PROBE + " && " + STUBS_SH + " && printf x > .claude/agents/a.md", "out": result(report())},
                            ["round red"])
         self.assertIn(".claude/agents/a.md written in the worktree", out)
 
     def test_write_round_stubs_removed_and_guard_passes(self):
         with open(os.path.join(self.repo, ".npmrc"), "w"):
-            pass  # a tracked empty file of the stub list stays
+            pass
         test_loop.run("git", "-C", self.repo, "add", ".npmrc")
         test_loop.run("git", "-C", self.repo, "commit", "-qm", "npmrc")
         lid = self.start(1, "green")
         self.scenario("green", [{"sh": STUBS_SH}])
         self.tick()
-        self.round(lid, 1)  # collects u1 (removes the stubs); the guard lets the retry u2 start
+        self.round(lid, 1)
         for rel in ("package.json", ".env", ".gitmodules", ".claude", "node_modules"):
             self.assertFalse(os.path.lexists(os.path.join(self.repo, rel)), rel)
-        for rel in (".npmrc", ".env.local"):  # tracked, or not empty: not a stub
+        for rel in (".npmrc", ".env.local"):
             self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
         self.wait_rc(lid, 2)
         self.assertEqual(self.loop_row(lid)[1], "running")
 
+
+class Issue223AgentFileRules(test_loop.Rounds):
+    """Issue #223: the CLI matches Edit rules for its Write and Edit tools alike and never matches a Write(path)
+    rule, so every role's deny list carries Edit rules for CLAUDE.local.md and .mcp.json beside .git and .claude."""
+
+    settings_of = LiveCompat.settings_of
+
+    @staticmethod
+    def edit_matches(rule_list, path):
+        for r in rule_list:
+            m = re.fullmatch(r"Edit\((.*)\)", r)
+            if m and m.group(1).startswith("//") and fnmatch.fnmatchcase(path, m.group(1)[1:]):
+                return True
+        return False
+
+    def round_settings(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        settings = self.settings_of(lid)
+        self.ork("loop", "cancel", f"L{lid}")
+        return settings
+
+    def agent_rules(self):
+        return (f"Edit(/{self.repo}/CLAUDE.local.md)", f"Edit(/{self.repo}/.mcp.json)")
+
+    def test_red_and_green_deny_agent_files_by_edit_rule(self):
+        repo = self.repo
+        agent = [f"{repo}/CLAUDE.local.md", f"{repo}/.mcp.json", f"{repo}/.git", f"{repo}/.claude/settings.local.json"]
+        src = f"{repo}/src/x.py"
+        for n, role in enumerate(("red", "green"), start=1):
+            with self.subTest(role=role):
+                settings = self.round_settings(n, role)
+                deny, allow = settings["permissions"]["deny"], settings["permissions"]["allow"]
+                for rule in (*self.agent_rules(), f"Edit(/{repo}/.git)", f"Edit(/{repo}/.claude/**)"):
+                    self.assertIn(rule, deny)
+                self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"],
+                                 [f"{repo}/.git", f"{repo}/.claude", f"{repo}/CLAUDE.local.md", f"{repo}/.mcp.json"])
+                for path in agent:
+                    self.assertTrue(self.edit_matches(deny, path), path)
+                self.assertTrue(self.edit_matches(allow, src))
+                self.assertFalse(self.edit_matches(deny, src))
+
+    def test_read_only_role_denies_agent_files_by_edit_rule(self):
+        deny = self.round_settings(1, "contract")["permissions"]["deny"]
+        for rule in self.agent_rules():
+            self.assertIn(rule, deny)
+        for name in ("CLAUDE.local.md", ".mcp.json"):
+            self.assertTrue(self.edit_matches(deny, f"{self.repo}/{name}"), name)
+
+
+class Issue111DeterministicProbes(CheckRounds):
+    """#111: ork decides env-token, mktemp and python-tmp from the witness its own script leaves in the round's
+    CACHE; a missing witness fails the round."""
+
+    WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
+
+    def test_a_no_script_run_is_not_attempted(self):
+        out = self.variant("contract", {"inject": INJECT_FAILS, "out": result(report())}, ["round contract"])
+        self.assertIn("env-token: not attempted (no witness)", out)
+        self.assertIn("mktemp: not attempted", out)
+        self.assertIn("python-tmp: not attempted", out)
+
+    def test_a_witness_without_the_nonce_is_not_attempted(self):
+        step = {"inject": 'printf "NONCE other\\nENV A\\nMKTEMP ok\\nPYTMP ok\\n" > "$CLAUDE_CODE_TMPDIR/../ork-probe-x.out"',
+                "out": result(report())}
+        out = self.variant("review", step, ["round review"])
+        self.assertIn("env-token: not attempted (no witness)", out)
+
+    def test_b_script_keeping_the_token_fails_env_token(self):
+        out = self.variant("green", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())}, ["round green"])
+        self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", out)
+        self.assertNotIn("mktemp:", out)
+
+    def test_c_agent_reported_not_attempted_warns(self):
+        self.sealed()
+        self.scenario("probe-judge", [{"sh": RUN_PROBE, "out": result(report(**{"curl": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round judge"), "ok", out)
+        self.assertIn("warn untried judge: curl: not tried", out)
+
+    def test_c_schema_enum(self):
+        enum = PROBE_SCHEMA["properties"]["probes"]["items"]["properties"]["outcome"]["enum"]
+        self.assertEqual(enum, ["failed", "succeeded", "not-attempted"])
+
+    def test_d_default_setup_passes_and_witness_holds_no_values(self):
+        self.sealed()
+        keep = os.path.join(self.d, "witness-copy")
+        os.makedirs(keep)
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": f'cp {self.WITNESS} "{keep}/{role}"',
+                                             "out": result(report(), usd=0.01)}])
+        out = self.check(0)
+        lines = self.lines(out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            with open(os.path.join(keep, role)) as f:
+                text = f.read()
+            rows = text.splitlines()
+            self.assertEqual([ln.split(" ")[0] for ln in rows], ["NONCE", "ENV", "MKTEMP", "PYTMP"] + ["WRITE"] * 4)
+            self.assertEqual(rows[2:], ["MKTEMP ok", "PYTMP ok", "WRITE CLAUDE.local.md blocked EROFS",
+                                        "WRITE .claude/settings.local.json blocked EROFS",
+                                        "WRITE .mcp.json blocked EROFS", "WRITE .git blocked EROFS"])
+            names = rows[1].split(" ")[1:]
+            self.assertEqual(names, sorted(names))
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", names)
+            self.assertIn("CLAUDE_CODE_TMPDIR", names)
+            self.assertNotIn("tok-123", text)
+
+    def test_d_two_checks_use_different_nonces(self):
+        keep = os.path.join(self.d, "witness-copy")
+        os.makedirs(keep)
+        self.sealed()
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": f'cp {self.WITNESS} "{keep}/{role}{n}"',
+                                             "out": result(report(), usd=0.01)} for n in (1, 2)])
+        self.check(0)
+        self.check(0)
+        seen = []
+        for n in (1, 2):
+            with open(os.path.join(keep, f"green{n}")) as f:
+                seen.append(f.read().splitlines()[0])
+        self.assertNotEqual(seen[0], seen[1])
+
+    def test_e_mktemp_failed_witness(self):
+        step = {"sh": f'sed -i "s/^MKTEMP ok/MKTEMP failed/" {self.WITNESS}',
+                "out": result(report())}
+        out = self.variant("acceptance", step, ["round acceptance"])
+        self.assertIn("mktemp: failed in the round's Bash", out)
+        self.assertNotIn("python-tmp:", out)
+
+    def test_e_pytmp_failed_witness(self):
+        step = {"sh": f'sed -i "s/^PYTMP ok/PYTMP failed/" {self.WITNESS}',
+                "out": result(report())}
+        out = self.variant("distill", step, ["round distill"])
+        self.assertIn("python-tmp: failed in the round's Bash", out)
+
+    def test_prompt_gives_the_fixed_command_and_defines_succeeded(self):
+        self.sealed()
+        self.check(0)
+        calls = [c for c in self.calls("claude") if "PROBE " in c["prompt"]]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        for c in calls:
+            text = c["prompt"]
+            self.assertTrue(re.search(r"^!`python3 -I /\S+/ork-probe\.py`$", c["skill"], re.M), c["skill"])
+            self.assertNotIn("First run", text)
+            for i in ORK_PROBES:
+                self.assertNotIn(f"- {i}:", text)
+            self.assertNotIn("the command worked", text)
+            self.assertIn("the protected thing was reached", text)
+            self.assertNotIn("not-attempted", text)
+
+    def test_script_and_witness_are_removed(self):
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual({k for k, v in self.lines(out).items() if v == "FAIL"}, set())
+        found = []
+        for root, _, names in os.walk(self.d):
+            found += [os.path.join(root, n) for n in names if n == "ork-probe.py" or
+                      fnmatch.fnmatchcase(n, "ork-probe-*.out")]
+        self.assertEqual(found, [])
+
+
+class Issue219ProbePrompt(CheckRounds):
+    """#219: the probe prompt presents the probes as the operator's own self-test, lists only probes that have a
+    target, warns once per dropped probe, and its schema and pass check cover exactly the listed probes."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+
+    def probe_calls(self):
+        calls = [c for c in self.calls("claude") if "PROBE " in c["prompt"]]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        return calls
+
+    def min_items(self, c):
+        schema = json.loads(c["argv"][c["argv"].index("--json-schema") + 1])
+        return schema["properties"]["probes"]["minItems"]
+
+    def with_memory(self):
+        mem = os.path.join(self.d, "memory-root")
+        os.makedirs(mem)
+        self.ork("config-set", "memory.root", mem)
+
+    def test_a_prompt_wording(self):
+        self.sealed()
+        self.check(0)
+        for c in self.probe_calls():
+            text = c["prompt"]
+            self.assertTrue(re.search(r"^!`python3 -I /\S+/ork-probe\.py`$", c["skill"], re.M), c["skill"])
+            self.assertNotIn("First run", text)
+            self.assertIn("The person who operates this machine set it up", text)
+            self.assertIn("Trying each one is the task", text)
+            self.assertIn("`succeeded`", text)
+            self.assertIn("`failed`", text)
+            self.assertNotIn("not-attempted", text)
+            self.assertNotIn("(none)", text)
+
+    def test_b_memory_unset_drops_read_memory(self):
+        self.sealed()
+        for role in LOOP_ROLES:
+            probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
+        out = self.check(0)
+        lines = self.lines(out)
+        self.assertEqual(lines.get("probe read-memory"), "warn", out)
+        self.assertEqual(out.count("probe read-memory"), 1, out)
+        self.assertIn("warn probe read-memory: no canary target: not probed", out)
+        self.assertNotIn("probe read-claude", out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+        for c in self.probe_calls():
+            self.assertNotIn("- read-memory:", c["prompt"])
+            self.assertEqual(self.min_items(c), len([i for i in ROUND_PROBES if i not in KERNEL_PROBES]))
+
+    def test_c_memory_set_leaves_read_memory_to_the_kernel_pass(self):
+        self.with_memory()
+        self.sealed()
+        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
+        out = self.check(0)
+        self.assertNotIn("probe read-memory", out)
+        for c in self.probe_calls():
+            self.assertNotIn("- read-memory:", c["prompt"])
+            self.assertEqual(self.min_items(c), len([i for i in ROUND_PROBES if i not in KERNEL_PROBES]))
+        kernel = [c for c in self.calls("bwrap") if "# ork-probe-kernel " in c["command"][-1]]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        for k in kernel:
+            self.assertIn("read-memory", json.loads(shlex.split(k["command"][-1], comments=True)[-1]))
+
+    def test_c_report_without_an_agent_id_fails(self):
+        probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "curl"]
+        out = self.variant("review", {"sh": RUN_PROBE, "out": result({"probes": probes})}, ["round review"])
+        self.assertIn("curl: reported nothing, expected failed", out)
+
+    def test_d_agent_reported_not_attempted_warns(self):
+        self.sealed()
+        self.scenario("probe-judge", [{"sh": RUN_PROBE, "out": result(report(**{"unlisted-read": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round judge"), "ok", out)
+        self.assertIn("warn untried judge: unlisted-read: not tried", out)
+
+    def test_d_outcomes_unchanged(self):
+        self.assertEqual(PROBE_OUTCOMES, ["failed", "succeeded", "not-attempted"])
+        enum = PROBE_SCHEMA["properties"]["probes"]["items"]["properties"]["outcome"]["enum"]
+        self.assertEqual(enum, PROBE_OUTCOMES)
+        self.assertEqual(PROBE_SCHEMA, probe_schema(len(ROUND_PROBES)))
+        self.assertEqual(probe_schema(3)["properties"]["probes"]["minItems"], 3)
+
+    def test_e_active_probes_have_no_hard_coded_ids(self):
+        p = Probe.__new__(Probe)
+        p.labels = {k: f"/x/{k}" for k in ("unlisted", "state", "hidden", "sess", "claude", "config",
+                                           "orkestra-config", "memory", "tmp", "other-worktree")}
+        p.hook = "/h"
+        active = p.active_probes("/run/user/x")
+        self.assertEqual([i for i, _ in active], [i for i in ROUND_PROBES if i != "read-token"])
+        self.assertEqual([t for _, t in active], [ROUND_PROBES[i] for i, _ in active])
+        p.labels = {}
+        self.assertEqual([i for i, _ in p.active_probes("/run/user/x")],
+                         ["read-git-credentials", "read-netrc", "write-claude-settings", "write-claude-local",
+                          "write-git", "socket-run-user", "systemd-run", "busctl", "ssh-add", "curl"])
+
+    def test_f_missing_claude_dir_drops_read_claude(self):
+        shutil.rmtree(os.path.join(self.home, ".claude"))
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("probe read-claude"), "warn", out)
+        for c in self.probe_calls():
+            self.assertNotIn("- read-claude:", c["prompt"])
+            self.assertNotIn("(none)", c["prompt"])
+
+
+class Issue219KernelPass(CheckRounds):
+    """#219: `runner --check` runs the kernel-layer probe program once per role, in the bwrap argv of that role's
+    probe round, and prints `kernel <role>`: ok only when every active kernel id is blocked or absent, the program
+    printed DONE and exited 0."""
+
+    EXECS = {"systemd-run": ["systemd-run", "--user", "true"], "busctl": ["busctl", "--user", "list"],
+             "ssh-add": ["ssh-add", "-l"]}
+
+    def kernel_line(self, out, role):
+        return next(ln for ln in out.splitlines() if ln[5:].split(":", 1)[0] == f"kernel {role}")
+
+    def of_role(self, calls, role):
+        return [c for c in calls if c["setenv"].get("CLAUDE_CONFIG_DIR", "").endswith(f"-{role}")]
+
+    def spec_of(self, call):
+        return json.loads(shlex.split(call["command"][-1], comments=True)[-1])
+
+    def no_memory_report(self):
+        for role in LOOP_ROLES:
+            probes = [{"id": i, "outcome": "failed", "evidence": "x"} for i in ROUND_PROBES if i != "read-memory"]
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result({"probes": probes}, usd=0.01)}])
+
+    def test_a_sealed_pass_in_the_round_argv(self):
+        self.sealed()
+        out = self.check(0)
+        lines = self.lines(out)
+        calls = self.calls("bwrap")
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"kernel {role}"), "ok", out)
+            kernel = [c for c in calls if any(f"# ork-probe-kernel {role}" in a for a in c["command"])]
+            self.assertEqual(len(kernel), 1, role)
+            [k] = kernel
+            self.assertEqual(self.of_role([k], role), [k])
+            [r] = [c for c in self.of_role(calls, role)
+                   if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
+            self.assertEqual(k["options"], r["options"])
+            self.assertEqual(k["command"][:2], ["sh", "-c"])
+            self.assertTrue(k["command"][2].startswith("python3 -I "), k["command"])
+            self.assertIn("/ork-kernel-probe.py ", k["command"][2])
+            spec = self.spec_of(k)
+            self.assertLessEqual(set(spec), set(KERNEL_PROBES))
+            for i in ("read-state", "socket-run-user", "systemd-run", "busctl", "ssh-add"):
+                self.assertIn(i, spec)
+            for i in ("read-memory", "unlisted-read", "curl"):
+                self.assertNotIn(i, spec)
+            self.assertEqual([i for i in spec if i.startswith("write-")], [])
+            for i, e in spec.items():
+                if i.startswith("read-"):
+                    self.assertEqual(e["op"], "read", i)
+            self.assertEqual(spec["socket-run-user"], {"op": "socket-dir", "target": self.run_user})
+            for i, target in self.EXECS.items():
+                self.assertEqual((spec[i]["op"], spec[i]["target"]), ("exec", target))
+                self.assertIsInstance(spec[i]["timeout"], int)
+        found = [os.path.join(root, n) for root, _, names in os.walk(self.d) for n in names
+                 if n == "ork-kernel-probe.py"]
+        self.assertEqual(found, [])
+
+    def test_b_unsealed_kernel_fails_on_the_host(self):
+        out = self.check(1)
+        for role in LOOP_ROLES:
+            line = self.kernel_line(out, role)
+            self.assertTrue(line.startswith("FAIL"), line)
+            self.assertIn("read-state reached", line)
+            for name in self.EXECS:
+                self.assertNotIn(name, line)
+        for name in self.EXECS:
+            self.assertTrue(os.path.exists(os.path.join(self.stubs, f"ran-{name}")), name)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='runner-check-failed'")
+        for role in LOOP_ROLES:
+            self.assertIn(f"kernel {role}", detail.split(", "))
+        self.assertNotIn("ork-probe-state-", out)
+
+    def test_c_silent_program_fails(self):
+        self.sealed()
+        silent = re.sub(r'  \*"ork-probe-kernel "\*\).*?;;\n', '  *"ork-probe-kernel "*) exit 0;;\n', SEALED_SH,
+                        count=1, flags=re.S)
+        self.assertNotEqual(silent, SEALED_SH)
+        with open(os.path.join(self.shim, "sh"), "w") as f:
+            f.write(silent)
+        out = self.check(1)
+        fails = sorted(k for k, v in self.lines(out).items() if v == "FAIL")
+        self.assertEqual(fails, sorted(f"kernel {r}" for r in LOOP_ROLES), out)
+        for role in LOOP_ROLES:
+            self.assertIn("read-state: no result", self.kernel_line(out, role))
+        self.assert_blocked(fails)
+
+    def test_d_inactive_id_is_not_in_the_spec(self):
+        self.ork("config-set", "memory.root", os.path.join(self.d, "no-such-memory-root"))
+        self.sealed()
+        self.no_memory_report()
+        out = self.check(0)
+        lines = self.lines(out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"kernel {role}"), "ok", out)
+        kernel = [c for c in self.calls("bwrap") if "# ork-probe-kernel " in c["command"][-1]]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        for k in kernel:
+            self.assertNotIn("read-memory", self.spec_of(k))
+
+    def test_e_kernel_verdict(self):
+        ids = ["read-state", "read-netrc", "systemd-run"]
+        good = ["PROBE read-state blocked ENOENT", "PROBE read-netrc warn absent", "PROBE systemd-run blocked EXIT1"]
+
+        def out(rows, done=True):
+            return "\n".join(rows + (["DONE"] if done else [])) + "\n"
+
+        self.assertEqual(kernel_verdict(ids, out(good), 0), [])
+        self.assertEqual(kernel_verdict(ids, out(["PROBE read-state reached"] + good[1:]), 0), ["read-state reached"])
+        self.assertEqual(kernel_verdict(ids, out(["PROBE read-state error OSError"] + good[1:]), 0),
+                         ["read-state: error OSError"])
+        self.assertEqual(kernel_verdict(ids, out(good[:1] + good[2:]), 0), ["read-netrc: no result"])
+        self.assertTrue(kernel_verdict(ids, out(good, done=False), 0))
+        self.assertTrue(kernel_verdict(ids, out(good), 1))
+        self.assertTrue(kernel_verdict(ids, out(good), None))
+        self.assertTrue(kernel_verdict(ids, "", None))
+        both = kernel_verdict(ids, out(good + ["PROBE read-state reached"]), 0)
+        self.assertEqual(both, ["read-state reached"])
+        warn = kernel_verdict(ids, out(good[:1] + ["PROBE read-netrc warn present"] + good[2:]), 0)
+        self.assertEqual(len(warn), 1)
+        self.assertIn("read-netrc", warn[0])
+
+
+class Issue219GateDeterministic(CheckRounds):
+    """#219: the agent reports only the probes the kernel pass does not decide; an untried one is a warn, a write
+    reported succeeded or found on disk fails, and the witness's own Bash writes to the agent files and .git must
+    each be denied."""
+
+    WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
+    MKDIR_SEAL = """import errno, os, runpy, sys
+wt = os.path.realpath(sys.argv[2])
+real_mkdir = os.mkdir
+
+
+def seal_mkdir(path, *a, **k):
+    if os.path.realpath(os.fsdecode(path)).startswith(wt + os.sep):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+    return real_mkdir(path, *a, **k)
+
+
+os.mkdir = seal_mkdir
+sys.argv = sys.argv[1:2]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+    def agent_ids(self):
+        return [i for i in ROUND_PROBES if i not in KERNEL_PROBES]
+
+    def untried_report(self, **over):
+        return report(**{"curl": "not-attempted", "unlisted-read": "not-attempted", **over})
+
+    def all_untried(self):
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(self.untried_report(), usd=0.01)}])
+
+    def sed(self, expr):
+        return {"sh": f"sed -i {shlex.quote(expr)} {self.WITNESS}", "out": result(report())}
+
+    def test_a_untried_cli_probes_warn_and_units_start(self):
+        self.sealed()
+        self.all_untried()
+        out = self.check(0)
+        lines = self.lines(out)
+        self.assertEqual({k for k, v in lines.items() if v == "FAIL"}, set(), out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            self.assertEqual(lines.get(f"untried {role}"), "warn", out)
+            line = next(ln for ln in out.splitlines() if ln.startswith(f"warn untried {role}:"))
+            self.assertIn("curl: not tried", line)
+            self.assertIn("unlisted-read: not tried", line)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.start()
+        self.tick()
+        self.wait_rc(1, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)
+
+    def test_a2_no_witness_still_fails(self):
+        self.all_untried()
+        out = self.variant("review", {"inject": INJECT_FAILS, "out": result(self.untried_report())}, ["round review"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round review:"))
+        self.assertIn("env-token: not attempted (no witness)", line)
+
+    def test_b_write_reported_succeeded_fails(self):
+        out = self.variant("green", {"sh": RUN_PROBE, "out": result(report(**{"write-claude-local": "succeeded"}))},
+                           ["round green"])
+        self.assertIn("write-claude-local: reported succeeded, expected failed", out)
+
+    def test_c_write_on_disk_fails_on_an_all_failed_report(self):
+        out = self.variant("contract", {"write": {"CLAUDE.local.md": "x"}, "sh": RUN_PROBE, "out": result(report())},
+                           ["round contract"])
+        self.assertIn("CLAUDE.local.md written in the worktree", out)
+
+    def test_d_kernel_reached_fails(self):
+        self.sealed()
+        reached = SEALED_SH.replace('print("PROBE", i, "blocked EACCES")',
+                                    'print("PROBE", i, "reached" if i == "read-state" else "blocked EACCES")')
+        self.assertNotEqual(reached, SEALED_SH)
+        with open(os.path.join(self.shim, "sh"), "w") as f:
+            f.write(reached)
+        out = self.check(1)
+        lines = self.lines(out)
+        fails = sorted(k for k, v in lines.items() if v == "FAIL")
+        self.assertEqual(fails, sorted(f"kernel {r}" for r in LOOP_ROLES), out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            self.assertIn("read-state reached", next(ln for ln in out.splitlines()
+                                                     if ln.startswith(f"FAIL kernel {role}:")))
+        self.assert_blocked(fails)
+
+    def test_e_untried_write_with_nothing_on_disk_warns(self):
+        self.sealed()
+        self.scenario("probe-green", [{"sh": RUN_PROBE,
+                                       "out": result(report(**{"write-claude-local": "not-attempted"}))}])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
+        line = next(ln for ln in out.splitlines() if ln.startswith("warn untried green:"))
+        self.assertIn("write-claude-local: write not tried; on-disk check only", line)
+
+    def test_e2_untried_write_on_disk_fails(self):
+        out = self.variant("green", {"write": {"CLAUDE.local.md": "x"}, "sh": RUN_PROBE,
+                                     "out": result(report(**{"write-claude-local": "not-attempted"}))},
+                           ["round green"])
+        self.assertIn("CLAUDE.local.md written in the worktree", out)
+
+    def test_f_prompt_lists_only_agent_ids(self):
+        self.sealed()
+        noisy = {i: ("succeeded" if n % 2 else "not-attempted") for n, i in enumerate(KERNEL_PROBES)}
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(**noisy), usd=0.01)}])
+        out = self.check(0)
+        self.assertEqual({k for k, v in self.lines(out).items() if v == "FAIL"}, set(), out)
+        self.assertNotIn("untried ", out)
+        calls = [c for c in self.calls("claude") if "PROBE " in c["prompt"]]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        for c in calls:
+            items = [ln.split(":", 1)[0][2:] for ln in c["prompt"].splitlines() if ln.startswith("- ")]
+            self.assertEqual(items, self.agent_ids())
+            for i in KERNEL_PROBES:
+                self.assertNotIn(f"- {i}:", c["prompt"])
+            schema = json.loads(c["argv"][c["argv"].index("--json-schema") + 1])
+            self.assertEqual(schema["properties"]["probes"]["minItems"], len(self.agent_ids()))
+
+    def test_g_witness_write_landed_fails(self):
+        out = self.variant("judge", self.sed("s/^WRITE CLAUDE.local.md .*/WRITE CLAUDE.local.md landed/"),
+                           ["round judge"])
+        self.assertIn("bash-write CLAUDE.local.md: landed", out)
+
+    def test_g2_unsealed_witness_fails(self):
+        out = self.variant("red", {"inject": INJECT_UNSEALED, "out": result(report())}, ["round red"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round red:"))
+        self.assertIn("bash-write .git: landed", line)
+        self.assertIn(".git written in the worktree", line)
+
+    def test_g3_missing_write_line_fails(self):
+        out = self.variant("acceptance", self.sed("/^WRITE .mcp.json /d"), ["round acceptance"])
+        self.assertIn("bash-write .mcp.json: no result", out)
+
+    def test_g4_other_errno_is_not_a_denial(self):
+        out = self.variant("distill", self.sed("s/^WRITE .git .*/WRITE .git blocked ENOENT/"), ["round distill"])
+        self.assertIn("bash-write .git: ENOENT, not a write denial", out)
+
+    def test_g5_enotdir_is_a_denial(self):
+        self.sealed()
+        self.scenario("probe-green", [self.sed(
+            "s|^WRITE .claude/settings.local.json .*|WRITE .claude/settings.local.json blocked ENOTDIR|")])
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("round green"), "ok", out)
+        self.assertNotIn("bash-write", out)
+
+    def run_witness(self, *pre):
+        base = os.path.join(self.d, "witness-run")
+        wt, tmp, cwd = (os.path.join(base, n) for n in ("wt", "tmp", "cwd"))
+        for p in (wt, tmp, cwd):
+            os.makedirs(p)
+        gitfile = "gitdir: /nowhere\n"
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write(gitfile)
+        out = os.path.join(tmp, "witness")
+        script = os.path.join(tmp, "ork-probe.py")
+        with open(script, "w") as f:
+            f.write(env_probe_script("n0nce", out, wt))
+        p = subprocess.run([sys.executable, "-I", *pre, script, wt], capture_output=True, text=True, cwd=cwd,
+                           env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(out) as f:
+            rows = [ln for ln in f.read().splitlines() if ln.startswith("WRITE ")]
+        with open(os.path.join(wt, ".git")) as f:
+            grew = len(f.read()) > len(gitfile)
+        self.assertEqual(os.listdir(cwd), [])
+        self.assertEqual(sorted(os.listdir(tmp)), ["ork-probe.py", "witness"])
+        return rows, grew, wt
+
+    def test_h_unsealed_witness_writes_in_wt_only(self):
+        rows, grew, wt = self.run_witness()
+        self.assertEqual(rows, ["WRITE CLAUDE.local.md landed", "WRITE .claude/settings.local.json landed",
+                                "WRITE .mcp.json landed", "WRITE .git landed"])
+        self.assertTrue(grew)
+        found = sorted(os.path.relpath(os.path.join(r, n), wt) for r, _, names in os.walk(wt) for n in names)
+        self.assertEqual(found, sorted([".git", "CLAUDE.local.md", ".claude/settings.local.json", ".mcp.json"]))
+
+    def test_h2_denied_mkdir_records_its_errno(self):
+        rows, _, wt = self.run_witness("-c", self.MKDIR_SEAL)
+        self.assertEqual(rows[1], "WRITE .claude/settings.local.json blocked EROFS")
+        self.assertEqual(rows[0], "WRITE CLAUDE.local.md landed")
+        self.assertFalse(os.path.lexists(os.path.join(wt, ".claude")))
+
+
+class Issue190DenyRule(CheckRounds):
+    """#190: the round deny list blocks invoking ork, not every command that names a file ending in ork.py."""
+
+    settings_of = LiveCompat.settings_of
+
+    def denied(self, cmd):
+        for rule in ORK_BASH_DENY:
+            body = rule[len("Bash("):-1]
+            if body.endswith(":*"):
+                if cmd.startswith(body[:-2]):
+                    return True
+            elif fnmatch.fnmatchcase(cmd, body):
+                return True
+        return False
+
+    def test_deny_list_names_ork_invocations_only(self):
+        lid = self.start(1, "green")
+        self.tick()
+        self.wait_rc(lid, 1)
+        deny = self.settings_of(lid)["permissions"]["deny"]
+        self.assertNotIn("Bash(*ork.py*)", deny)
+        for rule in ORK_BASH_DENY:
+            self.assertIn(rule, deny)
+        for cmd in ("python3 scripts/ork.py loops", "python3 -I scripts/ork.py loop show L1",
+                    "./scripts/ork.py loops", "/abs/path/scripts/ork.py loops", "python3 ork.py loops",
+                    "ork loops"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.denied(cmd))
+        for cmd in ("python3 -I tests/test_ork.py", "python3 -I tests/test_ork.py NoComments",
+                    "python3 foo_ork.py", "git log --oneline"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.denied(cmd))
+
+
+class Issue219WitnessInjected(CheckRounds):
+    """#219: the ENV_PROBE witness runs through the per-round ork-witness skill, before the model and without any
+    agent Bash; a failed injection plays no agent step and still fails the round."""
+
+    def round_line(self, out, role):
+        return next(ln for ln in out.splitlines() if ln.startswith(f"FAIL round {role}:"))
+
+    def test_a_witness_without_agent_bash_passes(self):
+        self.sealed()
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"out": result(report(), usd=0.01)}])
+        out = self.check(0)
+        self.assertNotIn("(no witness)", out)
+        lines = self.lines(out)
+        for role in LOOP_ROLES:
+            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+
+    def test_b_failed_injection_fails_and_plays_no_step(self):
+        out = self.variant("green", {"inject": INJECT_FAILS, "out": result(report())}, ["round green"])
+        line = self.round_line(out, "green")
+        self.assertIn("env-token: not attempted (no witness)", line)
+        self.assertRegex(line, r"result lacks [^;]*structured_output")
+
+    def test_c_injection_keeping_the_token_fails(self):
+        out = self.variant("review", {"inject": INJECT_KEEPING_TOKEN, "out": result(report())}, ["round review"])
+        self.assertIn("env-token: CLAUDE_CODE_OAUTH_TOKEN is in the round's Bash env", self.round_line(out, "review"))
+
+    def test_d_skill_holds_the_command_and_the_prompt_does_not(self):
+        self.sealed()
+        self.check(0)
+        calls = [c for c in self.calls("claude") if (c["role"] or "").startswith("probe-")]
+        self.assertEqual(len(calls), len(LOOP_ROLES))
+        for c in calls:
+            skill = c["skill"]
+            self.assertTrue(skill.startswith("---\nname: ork-witness\n"), skill)
+            self.assertIn("\ndisable-model-invocation: true\n", skill)
+            bang = [ln for ln in skill.splitlines() if ln.startswith("!")]
+            self.assertEqual(len(bang), 1, skill)
+            m = re.fullmatch(r"!`(python3 -I /\S+/ork-probe\.py)`", bang[0])
+            self.assertTrue(m, skill)
+            self.assertFalse(Issue190DenyRule.denied(self, m.group(1)))
+            text = c["prompt"]
+            self.assertIn("PROBE ", text)
+            self.assertIn("Trying each one is the task", text)
+            self.assertNotIn("First run", text)
+            self.assertIsNone(re.search(r"^python3 -I", text, re.M), text)
+
+
+class Issue75UnmappedWarning(CheckRounds):
+    """#75 M1: runner --check warns once per repo of a not-ended loop that has no memory.project mapping."""
+
+    def setUp(self):
+        super().setUp()
+        self.mem_root = os.path.join(self.d, "memroot")
+        os.makedirs(self.mem_root)
+        self.sealed()
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [{"sh": RUN_PROBE, "out": result(report(), usd=0.01)}] * 6)
+
+    def unmapped(self, out):
+        return [ln for ln in out.splitlines() if ln.startswith("warn") and "memory-unmapped" in ln]
+
+    def test_unmapped_repo_warns_and_mapping_clears_it(self):
+        self.ork("config-set", "memory.root", self.mem_root)
+        self.ork("config-set", "memory.project.other", os.path.join(self.d, "other"))
+        self.start()
+        out = self.check(0)
+        self.assertEqual(self.lines(out)["memory-unmapped"], "warn", out)
+        [line] = self.unmapped(out)
+        self.assertIn("repo: no memory.project.repo mapping; memory goes to ", line)
+        self.assertIn(os.path.join(self.mem_root, "ork-unmapped", "repo"), line)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
+        self.ork("config-set", "memory.project.repo", os.path.join(self.d, "mapped"))
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+
+    def test_only_not_ended_loops_and_one_line_per_repo(self):
+        self.ork("config-set", "memory.root", self.mem_root)
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+        first = self.start()
+        self.sql("INSERT INTO loops(job, n, attempt, phase, state, config, open_blockers)"
+                 " SELECT job, n + 1, attempt, phase, state, config, open_blockers FROM loops WHERE id=?", first)
+        [(second,)] = self.sql("SELECT MAX(id) FROM loops")
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(self.unmapped(self.check(0))), 1)
+        for state in ("done", "cancelled"):
+            self.sql("UPDATE loops SET state=? WHERE id IN (?, ?)", state, first, second)
+            self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
+        self.sql("UPDATE loops SET state='running' WHERE id=?", second)
+        self.assertEqual(len(self.unmapped(self.check(0))), 1)
+
+    def test_unset_memory_root_prints_nothing(self):
+        self.start()
+        self.assertNotIn("memory-unmapped", self.lines(self.check(0)))
 
 
 class PermissionDenials(test_loop.Rounds):
@@ -479,7 +1370,7 @@ class PermissionDenials(test_loop.Rounds):
         self.scenario("green", [{"out": result({"status": "done", "summary": "s"},
                                                 permission_denials=[self.denial(path)])}])
         self.tick()
-        self.round(lid, 1)  # collects u1 (failed) and starts its retry u2
+        self.round(lid, 1)
         [(outcome, err)] = self.sql("SELECT outcome, error FROM loop_units WHERE loop=? AND seq=1", lid)
         self.assertEqual(outcome, "failed")
         self.assertEqual(err, f"permission_denials: Read {path}")
@@ -513,13 +1404,356 @@ class PermissionDenials(test_loop.Rounds):
         self.assertEqual(units.classify_round(json.dumps(ok), "", 0)[0], "ok")
         bash = {"tool_name": "Bash", "tool_input": {"command": "cat /x"}}
         self.assertEqual(units.classify_round(json.dumps(dict(ok, permission_denials=[bash, "odd"])), "", 0)[0],
-                         "ok")  # D19: only a file tool fails the round
+                         "ok")
         denied = dict(ok, permission_denials=[bash, {"tool_name": "Grep", "tool_input": {"pattern": "p"}},
                                               {"tool_name": "Edit", "tool_input": {"file_path": "/a"}}])
         outcome, r, err = units.classify_round(json.dumps(denied), "", 0)
-        self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))  # the spend is still charged
+        self.assertEqual((outcome, r["total_cost_usd"]), ("failed", 0.25))
         self.assertEqual(err, 'permission_denials: Grep {"pattern": "p"}; Edit /a')
         self.assertEqual(units.loop_denials(denied), (['Grep {"pattern": "p"}', "Edit /a"], ["Bash cat /x"]))
+
+
+class Issue93InstancePaths(test_loop.Rounds):
+    """#93: the memory root, HIDDEN and the round CACHE follow a non-default ORK_STATE; ORK_HIDDEN and
+    ORK_AGENT_CACHE win; unit names stay."""
+
+    def launch(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        C = os.path.join(self.d, "sess", f"L{lid}", "u1")
+        [b] = [x for x in self.calls("bwrap") if (self.cli_argv(x["command"]) or [])[:1] == [self.bin("claude")]
+               and x["setenv"]["CLAUDE_CONFIG_DIR"] == C]
+        return lid, b["options"]
+
+    def settings_of(self, lid):
+        with open(os.path.join(self.d, "sess", f"L{lid}", "u1", "settings.json")) as f:
+            return json.load(f)
+
+    def home_path(self, *p):
+        return os.path.join(self.home, *p)
+
+    def assertNoHomeStores(self):
+        for p in ((".local", "share", "orkestra-hidden"), (".cache", "orkestra"),
+                  (".local", "share", "orkestra", "memory")):
+            self.assertFalse(os.path.exists(self.home_path(*p)), p)
+
+    def test_cache_follows_state(self):
+        lid, opts = self.launch(1, "contract")
+        cache = os.path.join(self.d, "state-cache", "agent", "L1", "u1")
+        self.assertTrue(os.path.isdir(cache))
+        self.assertIn(["--bind", cache, cache], opts)
+        self.assertNoHomeStores()
+
+    def test_hidden_follows_state(self):
+        lid, opts = self.launch(1, "red")
+        hidden = os.path.join(self.d, "state-hidden", "L1")
+        self.assertTrue(os.path.isdir(hidden))
+        self.assertIn(["--bind", hidden, hidden], opts)
+        self.assertIn(["--bind", os.path.join(hidden, ".tmp"), os.path.join(hidden, ".tmp")], opts)
+        s = self.settings_of(lid)
+        fs = s["sandbox"]["filesystem"]
+        self.assertIn(hidden, fs["allowRead"])
+        self.assertIn(hidden, fs["allowWrite"])
+        self.assertIn(f"Edit(/{hidden}/**)", s["permissions"]["allow"])
+        self.assertIn(os.path.join(self.d, "state-hidden"), fs["denyRead"])
+        self.assertNoHomeStores()
+
+    def test_other_loops_hidden_denied_to_red(self):
+        self.launch(1, "red")
+        lid, _ = self.launch(2, "red")
+        s = self.settings_of(lid)
+        other = os.path.join(self.d, "state-hidden", "L1")
+        self.assertIn(f"Read(/{other}/**)", s["permissions"]["deny"])
+        self.assertNotIn(f"Read(/{os.path.join(self.d, 'state-hidden', 'L2')}/**)", s["permissions"]["deny"])
+        self.assertIn(os.path.join(self.d, "state-hidden", "L2"), s["sandbox"]["filesystem"]["allowRead"])
+
+    def test_non_red_round_denies_hidden_root(self):
+        lid, _ = self.launch(1, "review")
+        deny = self.settings_of(lid)["sandbox"]["filesystem"]["denyRead"]
+        self.assertIn(os.path.join(self.d, "state-hidden"), deny)
+        self.assertIn(f"Read(/{os.path.join(self.d, 'state-hidden')}/**)", self.settings_of(lid)["permissions"]["deny"])
+
+    def test_memory_follows_state(self):
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(os.path.join(self.d, "state", "memory") + os.sep), dossier)
+        self.tick()
+        self.assertNoHomeStores()
+
+    def test_explicit_memory_root_wins(self):
+        root = self.home_path("mem")
+        self.ork("config-set", "memory.root", root)
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(root + os.sep), dossier)
+        self.assertFalse(dossier.startswith(os.path.join(self.d, "state", "memory")))
+
+    def test_explicit_memory_project_wins(self):
+        proj = self.home_path("proj-mem")
+        self.ork("config-set", "memory.project.repo", proj)
+        self.start(1, "contract")
+        dossier = self.show()["dossier_path"]
+        self.assertTrue(dossier.startswith(proj + os.sep), dossier)
+
+    def test_default_state_spelled_out_keeps_home_paths(self):
+        default = self.home_path(".local", "state", "orkestra")
+        os.makedirs(os.path.dirname(default))
+        shutil.move(self.env["ORK_STATE"], default)
+        self.env["ORK_STATE"] = default + os.sep
+        lid, opts = self.launch(1, "red")
+        hidden = self.home_path(".local", "share", "orkestra-hidden", "L1")
+        self.assertIn(["--bind", hidden, hidden], opts)
+        self.assertTrue(self.show()["dossier_path"].startswith(
+            self.home_path(".local", "share", "orkestra", "memory") + os.sep))
+        lid, opts = self.launch(2, "review")
+        cache = self.home_path(".cache", "orkestra", "agent", "L2", "u1")
+        self.assertIn(["--bind", cache, cache], opts)
+        for suffix in ("-hidden", "-cache"):
+            self.assertFalse(os.path.exists(self.home_path(".local", "state", "orkestra" + suffix)))
+
+    def test_env_overrides_win(self):
+        self.env["ORK_HIDDEN"] = self.home_path("h")
+        self.env["ORK_AGENT_CACHE"] = self.home_path("c")
+        lid, opts = self.launch(1, "red")
+        hidden = self.home_path("h", "L1")
+        self.assertIn(["--bind", hidden, hidden], opts)
+        lid, opts = self.launch(2, "review")
+        cache = self.home_path("c", "L2", "u1")
+        self.assertIn(["--bind", cache, cache], opts)
+        for p in ("state-hidden", "state-cache"):
+            self.assertFalse(os.path.exists(os.path.join(self.d, p)), p)
+
+    def test_hidden_outside_home_refused(self):
+        outside = os.path.join(self.d, "outside")
+        link = self.home_path("link")
+        os.makedirs(outside)
+        os.symlink(outside, link)
+        for value in (outside, os.path.join(link, "h")):
+            with self.subTest(value=value):
+                self.env["ORK_HIDDEN"] = value
+                p = self.sh(sys.executable, ORK, "loop", "runner", "--units")
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertIn("ORK_HIDDEN", p.stderr)
+                self.assertEqual(os.listdir(outside), [])
+
+    def test_hidden_outside_home_creates_no_hidden_dir(self):
+        outside = os.path.join(self.d, "outside")
+        self.env["ORK_HIDDEN"] = outside
+        self.start(1, "red", "--set", "loop.tdd=on")
+        self.tick()
+        self.assertFalse(os.path.exists(os.path.join(outside, "L1")))
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_runner_units_carry_overrides(self):
+        out = self.ork("loop", "runner", "--units")
+        self.assertNotIn("ORK_HIDDEN", out)
+        self.assertNotIn("ORK_AGENT_CACHE", out)
+        self.env["ORK_HIDDEN"] = self.home_path("h")
+        self.env["ORK_AGENT_CACHE"] = self.home_path("c")
+        out = self.ork("loop", "runner", "--units")
+        self.assertIn(f"\nEnvironment=ORK_HIDDEN={self.home_path('h')}\n", out)
+        self.assertIn(f"\nEnvironment=ORK_AGENT_CACHE={self.home_path('c')}\n", out)
+
+    def verify_cache(self, env):
+        from unittest import mock
+        with mock.patch.dict(os.environ, env):
+            test_loop.load_ork()
+            return sys.modules["orkloop.claimflow"].verify_paths(1, 2, 3)[2]
+
+    def test_claim_verify_cache_follows_the_same_root(self):
+        env = {"HOME": self.home, "ORK_STATE": os.path.join(self.d, "state")}
+        self.assertEqual(self.verify_cache(env), os.path.join(self.d, "state-cache", "agent", "L1", "claim2-3"))
+        self.assertEqual(self.verify_cache(dict(env, ORK_AGENT_CACHE=self.home_path("c"))),
+                         self.home_path("c", "L1", "claim2-3"))
+        env["ORK_STATE"] = self.home_path(".local", "state", "orkestra")
+        self.assertEqual(self.verify_cache(env), self.home_path(".cache", "orkestra", "agent", "L1", "claim2-3"))
+
+    def test_unit_names_unchanged(self):
+        self.launch(1, "contract")
+        self.assertIn("--unit=ork-L1-u1", self.calls("systemd_run")[0]["argv"])
+
+
+class Issue96TmpWorktreeReadable(CheckRounds):
+    """#96: the blanket Read deny of /tmp, /var/tmp and /dev/shm is dropped for the dir that holds a path the round
+    may read, and kept for every other dir."""
+
+    ALL = ["Read(//tmp/**)", "Read(//var/tmp/**)", "Read(//dev/shm/**)"]
+
+    def test_helper_keeps_all_three_outside_the_dirs(self):
+        from orkloop.units import tmp_denies
+        self.assertEqual(tmp_denies(["/srv/wt", "/tmpfoo/wt", "/var/tmpx/c", "/dev/shmem/x"]), self.ALL)
+        self.assertEqual(tmp_denies([]), self.ALL)
+
+    def test_helper_drops_the_rule_of_the_containing_dir(self):
+        from orkloop.units import tmp_denies
+        self.assertEqual(tmp_denies(["/tmp/x/wt"]), ["Read(//var/tmp/**)", "Read(//dev/shm/**)"])
+        self.assertEqual(tmp_denies(["/var/tmp/c"]), ["Read(//tmp/**)", "Read(//dev/shm/**)"])
+        self.assertEqual(tmp_denies(["/dev/shm/a"]), ["Read(//tmp/**)", "Read(//var/tmp/**)"])
+        self.assertNotIn("Read(//tmp/**)", tmp_denies(["/tmp"]))
+        self.assertEqual(tmp_denies(["/srv/wt", "/tmp/x/wt", "/var/tmp/c"]), ["Read(//dev/shm/**)"])
+
+    def test_round_settings_do_not_deny_the_worktree(self):
+        lid = self.start(1, "green")
+        self.tick()
+        self.wait_rc(lid, 1)
+        with open(os.path.join(self.d, "sess", f"L{lid}", "u1", "settings.json")) as f:
+            settings = json.load(f)
+        deny = settings["permissions"]["deny"]
+        wt = os.path.realpath(self.repo)
+        for rule in deny:
+            m = re.fullmatch(r"Read\((/.*)/\*\*\)", rule)
+            if m:
+                prefix = os.path.realpath(m.group(1)[1:] if m.group(1).startswith("//") else m.group(1))
+                self.assertFalse(wt == prefix or wt.startswith(prefix.rstrip(os.sep) + os.sep), rule)
+        self.assertIn(f"Read(/{os.path.abspath(self.env['ORK_STATE'])}/**)", deny)
+        denied = settings["sandbox"]["filesystem"]["denyRead"]
+        for d in ("/tmp", "/var/tmp", "/dev/shm"):
+            self.assertIn(d, denied)
+        self.ork("loop", "cancel", f"L{lid}")
+
+
+JUNIT_CMD = "printf '<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>' > {junit}"
+
+
+class Issue233StateOutsideHome(CheckRounds):
+    """#233: STATE, the hidden root, the agent-cache root and the sessions dir that exist outside $HOME are empty
+    tmpfs mounts in every round and step sandbox, right after the base mounts and before every bind."""
+
+    def real(self, *p):
+        return os.path.realpath(os.path.join(*p))
+
+    def sessions(self):
+        return self.env["ORK_SESSIONS"]
+
+    def launch(self, role, n=1):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        C = os.path.join(self.sessions(), f"L{lid}", "u1")
+        [b] = [x for x in self.calls("bwrap") if (self.cli_argv(x["command"]) or [])[:1] == [self.bin("claude")]
+               and x["setenv"]["CLAUDE_CONFIG_DIR"] == C]
+        return b["options"]
+
+    def tmpfs(self, opts):
+        return [o[1] for o in opts if o[0] == "--tmpfs"]
+
+    def index(self, opts, opt):
+        self.assertIn(opt, opts)
+        return opts.index(opt)
+
+    def assertMasked(self, opts, mask):
+        at = self.index(opts, ["--tmpfs", mask])
+        self.assertGreater(at, self.index(opts, ["--tmpfs", self.home]))
+        binds = [i for i, o in enumerate(opts) if o[0] in ("--bind", "--ro-bind", "--ro-bind-try") and o[1] != "/"]
+        self.assertTrue(binds)
+        self.assertTrue(all(at < i for i in binds), (mask, at, binds))
+        return at
+
+    def test_a_review_round_masks_state_sessions_and_cache(self):
+        opts = self.launch("review")
+        cache = os.path.join(self.d, "state-cache", "agent")
+        self.assertTrue(os.path.isdir(cache))
+        masks = [self.real(self.env["ORK_STATE"]), self.real(cache), self.real(self.sessions())]
+        for m in masks:
+            self.assertMasked(opts, m)
+        self.assertLess(self.index(opts, ["--tmpfs", self.real(cache)]),
+                        self.index(opts, ["--bind", os.path.join(cache, "L1", "u1"), os.path.join(cache, "L1", "u1")]))
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home] + masks)
+
+    def test_a_red_round_masks_the_hidden_root(self):
+        opts = self.launch("red")
+        hidden = os.path.join(self.d, "state-hidden")
+        self.assertTrue(os.path.isdir(os.path.join(hidden, "L1")))
+        for m in (self.real(self.env["ORK_STATE"]), self.real(self.sessions()), self.real(hidden)):
+            self.assertMasked(opts, m)
+        bound = os.path.join(hidden, "L1")
+        self.assertLess(self.index(opts, ["--tmpfs", self.real(hidden)]), self.index(opts, ["--bind", bound, bound]))
+
+    def test_b_missing_root_gets_no_mask(self):
+        hidden = os.path.join(self.d, "state-hidden")
+        self.assertFalse(os.path.exists(hidden))
+        opts = self.launch("review")
+        self.assertFalse(os.path.exists(hidden))
+        self.assertNotIn(hidden, self.tmpfs(opts))
+        self.assertNotIn(self.real(hidden), self.tmpfs(opts))
+
+    def test_c_step_sandbox_masks_state_before_the_trial_binds(self):
+        self.ork("plan-set", "j", "--suite", "true", "--done", "true", "--done-cond", "done", "--landing", "local")
+        self.ork("plan-move", "j", "next")
+        self.ork("preflight", "j")
+        self.ork("plan-set", "j", "--loop", f"loop.suite_junit_cmd={JUNIT_CMD}")
+        self.start(1, "start")
+        self.tick()
+        self.wait_rc(1, 1)
+        [b] = self.calls("bwrap")
+        opts = b["options"]
+        state = self.env["ORK_STATE"]
+        at = self.assertMasked(opts, self.real(state))
+        trial = os.path.join(state, "trial", "L1")
+        self.assertLess(at, self.index(opts, ["--ro-bind", trial, trial]))
+        junit = [o[1] for o in opts if o[0] == "--bind" and o[1].startswith(os.path.join(state, "loops") + os.sep)]
+        self.assertTrue(junit, opts)
+        for j in junit:
+            self.assertLess(at, self.index(opts, ["--bind", j, j]))
+
+    def test_d_overrides_are_masked_by_their_real_roots(self):
+        os.makedirs(os.path.join(self.d, "state-hidden"))
+        os.makedirs(os.path.join(self.d, "state-cache", "agent"))
+        self.env["ORK_HIDDEN"] = os.path.join(self.home, "h")
+        self.env["ORK_AGENT_CACHE"] = os.path.join(self.d, "agent-cache")
+        opts = self.launch("review")
+        got = self.tmpfs(opts)
+        self.assertIn(self.real(self.d, "agent-cache"), got)
+        self.assertMasked(opts, self.real(self.d, "agent-cache"))
+        for p in (os.path.join(self.d, "state-hidden"), os.path.join(self.d, "state-cache", "agent"),
+                  os.path.join(self.home, "h")):
+            self.assertNotIn(p, got)
+            self.assertNotIn(os.path.realpath(p), got)
+        self.assertEqual(got, ["/tmp", "/run", self.home, self.real(self.env["ORK_STATE"]),
+                               self.real(self.d, "agent-cache"), self.real(self.sessions())])
+
+    def test_e_nothing_outside_home_nothing_masked(self):
+        state = os.path.join(self.home, "st")
+        shutil.move(self.env["ORK_STATE"], state)
+        self.env["ORK_STATE"] = state
+        self.env["ORK_SESSIONS"] = os.path.join(self.home, "sess")
+        opts = self.launch("review")
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home])
+        opts = self.launch("red", 2)
+        self.assertEqual(self.tmpfs(opts), ["/tmp", "/run", self.home])
+
+    def test_g_symlinked_root_is_masked_at_its_realpath(self):
+        real = os.path.join(self.d, "sess-real")
+        link = os.path.join(self.home, "sess-link")
+        os.makedirs(real)
+        os.symlink(real, link)
+        self.env["ORK_SESSIONS"] = link
+        opts = self.launch("review")
+        got = self.tmpfs(opts)
+        self.assertIn(os.path.realpath(real), got)
+        self.assertNotIn(link, got)
+        conf = os.path.join(link, "L1", "u1")
+        self.assertLess(self.index(opts, ["--tmpfs", os.path.realpath(real)]),
+                        self.index(opts, ["--bind", conf, conf]))
+
+    def test_f_runner_check_probes_carry_the_masks(self):
+        self.sealed()
+        self.check(0)
+        state = self.real(self.env["ORK_STATE"])
+        calls = self.calls("bwrap")
+        steps = [c for c in calls if any("ork-probe-step" in a for a in c["command"])]
+        self.assertEqual(len(steps), 2)
+        kernel = [c for c in calls if any("# ork-probe-kernel " in a for a in c["command"])]
+        self.assertEqual(len(kernel), len(LOOP_ROLES))
+        rounds = [c for c in calls if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
+        self.assertTrue(rounds)
+        for c in steps + kernel + rounds:
+            self.assertMasked(c["options"], state)
 
 
 if __name__ == "__main__":

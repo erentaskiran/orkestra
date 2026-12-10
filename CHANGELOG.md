@@ -7,6 +7,70 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+Hardening release for `ork loop` covering automatic conflict resolution, CI flake recovery, deterministic sandbox probing, stricter isolation, admission and status reliability, and claim automation.
+
+### Added
+
+- Automatic base synchronization (`sync` step) when a landing pull request conflicts with the updated base or fails the suite on it: merge conflicts are handed to a `green` round to resolve, verification rejects leftover conflict markers, and the loop parks only after `loop.max_syncs` syncs (default 2). (#164)
+- `loop.merge_method` configuration (`merge` or `squash`) so `land` steps can squash-merge GitHub pull requests.
+- Implemented `loop.auto_approve`: when it names a brief template with `EDIT`/`CREATE` lines and one `ACCEPT` line, a loop's proposed task claims are queued automatically up to `loop.max_auto_tasks_per_day`; claim-verify rounds now also record their own claims, appear in `ork loop show` (`claim_rounds` in `--json`), and count toward admission. (#99)
+- Automatic single rerun of failed GitHub CI jobs during `land` before parking a loop as `failed-ci`, preventing one-off CI flakes from aborting a run. (#214)
+- Outbox notifications when a loop lands or leaves memory entries proposed for review, `runner --check` warnings (when `memory.root` is set) for repositories with active loops lacking a `memory.project.<name>` mapping, and dropping of note sections a role may not write during result validation instead of rejecting the result. (#75)
+- Single-command live release scenario suite (`tests/live/run.sh`, `tests/live/scenarios.py`) with extended test doubles to exercise `ork loop` workflows end to end. (#98)
+- `ork brief-check` warning when a task's `ACCEPT` command repeats the job's `SUITE`, avoiding redundant full-suite runs during `verify`. (#118)
+
+### Changed
+
+- Raised default `loop.round_timeout_min` from 45 to 120 and `loop.step_timeout_min` from 30 to 60, and added `ork loop resume --set` to change either timeout on running, waiting, paused, or parked loops. (#117)
+- Reduced the merge-wait polling backoff cap from 15 minutes to 60 seconds so pending pull requests are checked at least once a minute.
+- Released the repository lock while `land` runs its trial suite so ready pull requests no longer wait behind other loops' trial runs, re-read the base right before merging (waiting if it moved), and stopped loop `land` steps from falling back to GitHub auto-merge. (#172)
+- Scoped systemd unit names per `ork` instance so multiple instances on the same host do not collide on shared unit names. (#114)
+- Appended all loop flags (such as `tdd:off` and `mutation:off`) to the `ork loop show` header line to match `ork loops`, and clarified in `references/loop-roles.md` that every criterion whose proof is `test`, `cmd`, or `output` needs a test, or `redcheck` refuses the `red` round. (#108)
+- Added `scripts/version.py pr` check mode for non-release pull requests, switched `.github/workflows/version.yml` to check-only validation, and documented the release pull request workflow in `CONTRIBUTING.md`. (#232)
+- Deduplicated shared helper logic across `scripts/orkloop/` (`post`, `flow`, `steps`, `landing`, `tdd`, and `units`). (#76)
+- Consolidated command-line construction for loop, claim-verify, and probe rounds into a single `round_argv()` helper.
+- Removed comment lines and trailing comments from the repository's Python, shell, and YAML files, enforced by `scripts/check_comments.py` through an opt-in `.githooks/pre-commit` hook (`git config core.hooksPath .githooks`) and a test in `tests/test_ork.py`. (#160)
+- Parallelized CI test file execution (running Python 3.10 and 3.14 on pull requests into integration branches, and all five versions on `main` and pull requests into `main`) with superseded-run cancellation and failure log artifact uploads, fixed simulator fake-clock synchronization and other test flakes, added a regression test ensuring the judge sees every open blocker after a verify failure at `loop.max_rounds`, and extended `fake_systemctl` to reach the scope units of a lost step. (#74, #78, #113, #175)
+
+### Fixed
+
+- Loop queue now enforces task `--after` dependencies so dependent loops wait until prerequisite tasks have merged before starting. (#121)
+- Per-loop park checks now run before admission control and are no longer skipped for remaining loops after an admission refusal or a full runner tick. (#80, #217)
+- Failed admission measurements now count as admission refusals and record one runner-wide `admission-wait` event per failure streak, and `ork loops` flags queued loops as `waiting:admission` after any refusal instead of stalling starts without a trace. (#79)
+- Admission refusals on a `land` step no longer reset the merge-wait timeout clock. (#83)
+- Transient network errors during `land` now retry with backoff instead of parking the loop after two failures. (#197)
+- `ork reconcile` now runs a fresh trial merge against the current base before merging an open pull request. (#86)
+- Verification feedback now preserves failing test details instead of tail-truncating `SUITE` output, preventing subsequent `green` rounds from retrying blind. (#182)
+- Reviews whose blockers were all dismissed no longer count as blocked rounds against `loop.max_rounds`. (#77)
+- Tightened no-sandbox failure detection so ordinary round output mentioning sandbox errors is not misclassified as a sandbox launch failure. (#73)
+- Uncollected default `pytest` canary failures now include a hint recommending `loop.canary_template=unittest` for `unittest`-only repositories. (#102)
+- Mutation score parsing now merges `stderr` into `stdout` in write order so stdout output no longer masks a score written to `stderr`. (#85)
+- With TDD off, verification no longer rejects a `green` round for modifying test files listed under `EDIT` or `CREATE` in its brief, and the `green` prompt states this rule. (#92)
+- TDD `redcheck` now accepts an existing baseline-passing test for contract criteria asserting unchanged behavior. (#273)
+- Contract criteria about file scope (`git status` or `git diff`) now count as `manual` under TDD and are verified by `ork` rather than blocking `red`, `review`, or `acceptance`. (#279)
+- Excluded commit and pull request text from `contract` criteria and updated `review` and `acceptance` rules so those items never cause `acceptance` to answer `cannot tell`. (#202)
+- Updated `red` and `green` role instructions to use the Edit and Write tools when Bash sees worktree paths as read-only instead of reporting `blocked`. (#122)
+- Narrowed the round Bash deny rules for `ork.py` and the `ork` command so rounds can run `tests/test_ork.py`, and updated `ork brief-check` to warn when an `EDIT` or `CREATE` path matches `loop.protected_globs`. (#190)
+- Rounds whose worktree, git directory, or cache resides under `/tmp`, `/var/tmp`, or `/dev/shm` can now read those paths by dropping the read deny rule for that temporary directory. (#96)
+- Issue claims whose forge fetch fails no longer remain `proposed` or count against `loop.claim_budget`. (#84)
+- Issue claims on repositories whose `origin` is not a forge are now refused immediately instead of staying `proposed`, and failed post outbox rows report error details. (#94)
+- Approved public confirmed issue claims now run a fresh duplicate search on the forge before filing. (#95)
+- With a non-default `ORK_STATE`, the default memory root (and dossiers), hidden-test store, and agent cache now move to `<STATE>/memory`, `<STATE>-hidden`, and `<STATE>-cache/agent` instead of the default home paths; explicit `memory.root` and `memory.project.<name>` settings still take precedence, while `ORK_HIDDEN` (which must be under `$HOME`) and `ORK_AGENT_CACHE` override the other two and are passed on by the runner's systemd unit. (#93)
+- Captured `systemd-run` output in `systemd-run.err` and inspected waiting systemd start jobs so loops parked after stalled starts report why they were lost. (#116)
+- Serialized `ork loop runner --check` with `runner-check.lock` so concurrent check invocations fail cleanly instead of racing. (#87)
+- `ork loop show` no longer prints `None` model, session, or config-dir fields for step units and displays unit start and end times in local time; `ork status` lists loops and shows parked ones under `Waiting on you` instead of their attempts under `Running`, and a loop's dossier now moves to the archive only once the loop is done. (#97)
+
+### Security
+
+- Closed the `ork loop runner --check` gate by default until a passing check is recorded; while it is closed, only notification post steps run and `ork` sends a one-time notification reporting the closed gate. (#81, #91)
+- `ork loop runner --check` no longer relies on agent self-reports for file, socket, and command probes—running them inside each round's sandbox via a standard-library probe program (`scripts/orkloop/check_probe.py`)—and checks the token environment, temp directories, and Bash writes to agent files via a skill-injected witness script, while the agent still runs and reports on the remaining probes (logging untried probes as warnings). (#111, #219)
+- Added `Edit` deny rules for `CLAUDE.local.md` and `.mcp.json` in round settings to prevent rounds from modifying local agent or MCP configuration. (#223)
+- Masked the state, hidden-test, agent-cache, and session directories behind empty mounts inside round and step `bwrap` sandboxes when those directories are outside `$HOME`. (#233)
+- Round launches now refuse to run inside the parent repository checkout instead of an isolated task worktree. (#72)
+- Closed gaps in the TDD static anti-tamper scanner (constant string folding, scope-aware alias tracking, `builtins` dictionary mutation, and test-directory listing detection), and ensured `red` rounds no longer leave a temporary directory behind in the hidden-test store. (#82)
+
 ## [0.4.2] - 2026-12-05
 
 ### Changed
@@ -208,7 +272,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/erentaskiran/orkestra/compare/v0.3.0...v0.4.0

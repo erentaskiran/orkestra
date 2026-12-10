@@ -14,6 +14,8 @@ for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
 python3 -I tests/test_version.py -v
 ```
 
+Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/test_ork.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
+
 CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tests/test_ork.py -v`, all `tests/test_loop*.py` files, and `python3 -I tests/test_version.py -v` on Ubuntu across Python 3.10 through 3.14.
 
 ## Design constraints
@@ -36,16 +38,16 @@ CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tes
 
 - Keep each pull request focused on one topic.
 - Explain what changed, why, and the exact commands you ran to verify it.
-- Add a concise entry under `## [Unreleased]` in `CHANGELOG.md`.
+- Include `Fixes #n` in the description when fixing an issue so the release PR can list it.
+- Do not edit `VERSION` or `CHANGELOG.md`; only the maintainer's release PR updates them (see [Releases](#releases)).
 
 ## Releases
 
-Every merged pull request is a release; nobody tags by hand.
+Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG.md`; nobody adds `## [Unreleased]` entries. A release is cut only by a deliberate release pull request to `main` made by the maintainer; nobody tags by hand.
 
-1. Describe your change under `## [Unreleased]` in `CHANGELOG.md`.
-2. Open the pull request. The `version` workflow (`.github/workflows/version.yml`) bumps `VERSION` relative to `main` and moves your entries into a `## [x.y.z] - YYYY-MM-DD` section, then commits that to your branch. The level comes from a `major`, `minor` or `patch` label on the PR; without one, `### Added`, `### Changed` or `### Removed` entries mean minor and anything else patch. Change the label and it renumbers. From a fork, run `python3 scripts/version.py apply --base <main's VERSION>` yourself; the workflow then only checks.
-3. If `main` moved on while your PR was open, update your branch from `main`; the workflow renumbers your section above the new base. On a `CHANGELOG.md` conflict keep `main`'s sections and put yours back under `## [Unreleased]`.
-4. After the merge, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section, builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag.
+1. The maintainer opens a release pull request to `main` that bumps `VERSION` (major, minor, or patch relative to `main`'s `VERSION`) and adds a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` written from the pull requests merged since the last release (they say `Fixes #n`).
+2. The `version` workflow (`.github/workflows/version.yml`) runs `python3 scripts/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
+3. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 scripts/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
 
 ## Reporting bugs
 

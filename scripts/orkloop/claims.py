@@ -7,15 +7,14 @@ import re
 STATES = ("proposed", "verifying", "confirmed", "held", "confirmed-pending", "rejected", "duplicate",
           "filed", "over-budget", "refused", "approved")
 EVENTS = ("verified-confirmed", "verified-rejected", "verified-duplicate", "loop-ended", "approve",
-          "refuse", "filed", "over-budget", "refused-self")
+          "refuse", "filed", "over-budget", "refused-self", "duplicate-found")
 LABEL = "ork-found"
 
-# The drawn edges: (state, event) -> the states the edge may lead to; ctx picks one (see claim_next).
 EDGES = {
     ("proposed", "over-budget"): ("over-budget",),
     ("proposed", "refused-self"): ("refused",),
     ("proposed", "refuse"): ("refused",),
-    ("proposed", "approve"): ("approved", "proposed"),           # task claims only; proposed: auto cap reached
+    ("proposed", "approve"): ("approved", "proposed"),
     ("proposed", "verified-rejected"): ("rejected",),
     ("proposed", "verified-confirmed"): ("held", "confirmed-pending", "confirmed"),
     ("proposed", "verified-duplicate"): ("held", "confirmed-pending", "duplicate"),
@@ -25,9 +24,10 @@ EDGES = {
     ("held", "loop-ended"): ("confirmed-pending", "confirmed", "duplicate"),
     ("confirmed-pending", "approve"): ("approved",),
     ("confirmed-pending", "refuse"): ("refused",),
-    ("confirmed", "filed"): ("filed", "duplicate"),             # duplicate: ork's own search before filing (I3)
-    ("duplicate", "filed"): ("duplicate", "filed"),             # the comment is posted; V-I3 keeps it duplicate
-    ("approved", "filed"): ("filed", "duplicate"),               # issue claims approved from confirmed-pending
+    ("confirmed", "filed"): ("filed", "duplicate"),
+    ("duplicate", "filed"): ("duplicate", "filed"),
+    ("approved", "filed"): ("filed", "duplicate"),
+    ("approved", "duplicate-found"): ("confirmed-pending",),
 }
 
 
@@ -56,7 +56,8 @@ def claim_next(state, event, ctx):
     if state not in STATES or event not in EVENTS or (state, event) not in EDGES:
         raise ValueError(f"claim: no edge from {state!r} on {event!r}")
     kind = ctx.get("kind", "issue")
-    if event in ("verified-confirmed", "verified-rejected", "verified-duplicate", "filed") and kind != "issue":
+    if event in ("verified-confirmed", "verified-rejected", "verified-duplicate", "filed",
+                 "duplicate-found") and kind != "issue":
         raise ValueError(f"claim: no edge from {state!r} on {event!r} for a {kind} claim")
     if event == "verified-rejected":
         return "rejected"
@@ -76,7 +77,7 @@ def claim_next(state, event, ctx):
                 raise ValueError(f"claim: {state!r} on {event!r} by loop.auto_approve needs a rule naming a brief template")
             today, cap = ctx.get("auto_today"), ctx.get("max_auto")
             if today is None or cap is None or today >= cap:
-                return "proposed"  # V-I5: past loop.max_auto_tasks_per_day (or cap unknown) it stays proposed
+                return "proposed"
         elif not ctx.get("brief_ok"):
             raise ValueError(f"claim: {state!r} on {event!r} needs a brief with EDIT/CREATE lines and an ACCEPT")
         return "approved"

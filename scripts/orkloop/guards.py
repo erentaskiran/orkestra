@@ -4,7 +4,6 @@ import posixpath
 import re
 import xml.etree.ElementTree as ET
 
-# --- JUnit (design.md §6, T7) ------------------------------------------------------------------------------
 
 _RANK = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
 
@@ -30,12 +29,9 @@ def parse_junit(xml_text):
     return out
 
 
-# --- T11 marker set and leak filter (design.md §6, §8, T11) ------------------------------------------------
-
 _WS = re.compile(r"\s+")
 _JSON_ESC = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
 _JSON_CHR = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-# OSC sequences with their payload (hyperlinks; ended by BEL or ESC \), CSI sequences (colours), two-byte escapes
 _ANSI = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
 MIN_LINE = 12
 
@@ -130,8 +126,6 @@ def strip_checklist_item5(result):
     return out
 
 
-# --- protected and test-file globs (design.md §13, T5) -----------------------------------------------------
-
 _GLOB_CACHE = {}
 
 
@@ -187,8 +181,6 @@ def changed_protected(changed, globs):
     """Return the changed paths (added, edited, deleted or either side of a rename) that match a glob (T5)."""
     return [p for p in changed if match_globs(p, globs)]
 
-
-# --- secret scan before commit (L8) ------------------------------------------------------------------------
 
 SECRET_PATTERNS = (
     ("github-token", re.compile(r"ghp_[A-Za-z0-9]{36}")),

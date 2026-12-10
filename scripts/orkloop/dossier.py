@@ -9,7 +9,6 @@ import tempfile
 import time
 
 SECTIONS = ("Request", "Contract", "Decisions", "Rounds", "Ruled out", "Open questions", "Claims", "Follow-ups")
-# design §9: dossier sections a role's notes[] may write to; roles not listed may write none
 NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
                  "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
 MEMORY_SECTIONS = ("Proposed", "Accepted")
@@ -50,7 +49,6 @@ def note_allowed(role, section):
 
 
 def _quote(tag, text, footer):
-    # every line is quoted, split on \r and \n alike, so entry text can never open a heading (V-M2)
     lines = [f"> [{tag}]"] + ["> " + ln for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     lines.append(f"> ({footer})")
     return "\n".join(lines)
@@ -204,7 +202,7 @@ def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock
                 raw = f.read().decode("utf-8", errors="surrogateescape")
         except FileNotFoundError:
             raw = ""
-        lines = re.findall(r"[^\n]*\n|[^\n]+", raw)  # only \n ends a line
+        lines = re.findall(r"[^\n]*\n|[^\n]+", raw)
         found = _split_sections(lines)
         ent, moved = _fit(lines, found, {"Proposed": list(proposed), "Accepted": list(accepted)}, max_lines)
         new_lines = _assemble(lines, found, ent)

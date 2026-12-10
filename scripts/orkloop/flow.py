@@ -2,27 +2,23 @@
 quote checks (R3), registered in steps.STEP_KINDS; what a collected round writes (dossier and outbox rows, D9;
 follow-up notes, R6; reviews and dispatches rows, §14); approval on the way into land; the prompt inputs that
 later rounds read from the steps' files (design §5.1)."""
-import contextlib
 import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 
-from . import core, steps, tdd, units
+from . import core, post, steps, tdd, units
 from .guards import changed_protected, parse_junit
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings
 
-# ork.py's helpers this module shares (design §14: the verify step uses cmd_verify's checks); ork.py calls bind()
-# each time it is executed, as it does core.bind()
-BOUND = ("tree_problems", "scope_problems", "move")
+BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope")
 ORK = {}
-VERIFY_FILE = "verify.json"   # in a verify step's D: head, base, visible {id: outcome}, files, stat, problems
-DIFF_FILE = "diff.txt"        # in a verify step's D: git diff base..head
-CHECKS_FILE = "checks.json"   # in a review round's D: {"dismissed": {finding id: why}} (R3)
-OUTPUT_FILE = "contract.txt"  # in a proofs step's D: the contract commands' output (A1)
+VERIFY_FILE = "verify.json"
+DIFF_FILE = "diff.txt"
+CHECKS_FILE = "checks.json"
+OUTPUT_FILE = "contract.txt"
 
 
 def bind(**helpers):
@@ -52,43 +48,14 @@ def _blockers(result):
     return [f for f in result.get("findings") or () if f.get("blocks")]
 
 
-def _outbox(c, kind, lid, payload):
-    c.execute("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts) VALUES(?,?,?,?,?,?,?)",
-              (kind, lid, json.dumps(payload), "pending", 0, units.loop_ts(units.loop_clock()), core.now()))  # next_at on
-    # the unit clock (UTC, ORK_CLOCK-aware), the one post.post_start compares against
-
-
 def dossier_add(c, lid, section, author, text, unit):
     """One dossier entry (M3) and, unless one is pending, a render row for the post step (D9)."""
-    c.execute("INSERT INTO dossier(loop, section, author, text, unit, ts) VALUES(?,?,?,?,?,?)",
-              (lid, section, author, text, unit, core.now()))
-    if not c.execute("SELECT 1 FROM outbox WHERE loop=? AND kind='render' AND state='pending'", (lid,)).fetchone():
-        _outbox(c, "render", lid, {"loop": lid})
+    post.dossier_add(c, lid, section, author, text, unit=unit, payload={"loop": lid}, once=True)
 
 
-@contextlib.contextmanager
 def trial(repo, lid, sha, name=""):
-    """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
-    after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
-    ends."""
-    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
-
-    def drop():
-        if os.path.exists(path):
-            with core.locked(repo):
-                steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        steps.step_git(repo, "worktree", "prune", check=False)
-
-    drop()
-    with core.locked(repo):
-        steps.step_git(repo, "worktree", "add", "-q", "--detach", path, sha)
-    try:
-        for p in (".ork-tmp", ".pytest_cache"):
-            os.makedirs(os.path.join(path, p), exist_ok=True)
-        yield path
-    finally:
-        drop()
+    """steps.trial_worktree, for tdd's hidden and mutation runs."""
+    return steps.trial_worktree(repo, lid, sha, name)
 
 
 def _git_run(wt):
@@ -121,6 +88,47 @@ def visible_problems(visible, base, new=()):
     return out
 
 
+def has_conflict_marker(data):
+    """True when a text file's bytes hold a line that starts with `<<<<<<< ` or `>>>>>>> ` or is `=======`;
+    a binary file (a NUL byte) has none."""
+    if b"\0" in data:
+        return False
+    return any(ln.startswith((b"<<<<<<< ", b">>>>>>> ")) or ln.rstrip(b"\r") == b"=======" for ln in data.split(b"\n"))
+
+
+def conflict_marker_files(wt, names):
+    """The sorted names among the worktree files names that exist, are regular files and hold a conflict marker."""
+    out = []
+    for name in sorted(set(names)):
+        p = os.path.join(wt, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if has_conflict_marker(data):
+            out.append(name)
+    return out
+
+
+def diff_names(wt, a, b):
+    """Every path `git diff --name-status -M a..b` names, both sides of a rename."""
+    status = steps.step_git(wt, "diff", "--name-status", "-M", f"{a}..{b}")
+    return {p for line in status.splitlines() for p in line.split("\t")[1:]}
+
+
+def base_only_files(wt, since, base, head):
+    """The files a merged base brought in that head left as the base has them: changed in
+    merge-base(since, base)..base and the same at base and head. Empty when base is an ancestor of since (no
+    base merged after since)."""
+    fork = steps.step_git(wt, "merge-base", since, base, check=False).strip()
+    if not fork or fork == base:
+        return set()
+    return diff_names(wt, fork, base) - diff_names(wt, base, head)
+
+
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
@@ -142,25 +150,33 @@ def step_verify(c, ctx):
     foreign = [s for s in steps.step_git(wt, "rev-list", f"{at['base_sha']}..{head}").split() if s not in recorded]
     if foreign:
         problems.append("commit(s) in base..HEAD not made by ork (L8): " + ", ".join(foreign))
-    since = loop["red_head"] or at["base_sha"]  # green's range (design §14)
-    status = steps.step_git(wt, "diff", "--name-status", "-M", f"{since}..{head}")
-    changed = sorted({p for line in status.splitlines() for p in line.split("\t")[1:]})
-    bad = changed_protected(changed, _globs(cfg["loop.protected_globs"]) + _globs(cfg["loop.test_globs"]))
-    if bad:
-        problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
+    since = loop["red_head"] or at["base_sha"]
+    drop = base_only_files(wt, since, at["base_sha"], head)
+    changed = sorted(diff_names(wt, since, head) - drop)
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
                      (loop["job"], loop["n"])).fetchone()
     text = task["brief_text"]
     if not text and task["brief"] and os.path.exists(task["brief"]):
         with open(task["brief"]) as f:
             text = f.read()
+    tests = changed_protected(changed, _globs(cfg["loop.test_globs"]))
+    if not units.loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None):
+        listed = ORK["brief_paths"](text or "")
+        tests = [p for p in tests if not ORK["in_scope"](p, listed)]
+    bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
+    if bad:
+        problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
         problems += ORK["scope_problems"](changed, text)
-    problems += tdd.t12_problems(c, ctx, since, head)  # static, before any of green's code runs
+    problems += [p for p in tdd.t12_problems(c, ctx, since, head)
+                 if not any(p.startswith(f"{tdd.TAMPERED_T12}{d}: ") for d in drop)]
+    marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
+    if marked:
+        problems.append("conflict markers left in: " + ", ".join(marked))
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
-    red = tdd.red_result(c, lid) if loop["red_head"] else None  # TDD on: red ran
+    red = tdd.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
-    ran = []  # without suite_junit_cmd: the names of the commands run (ACCEPT, SUITE)
+    ran = []
     if not problems and cmd in ("", "unset"):
         problems += _suite_accept(c, ctx, repo, head, task["accept"], ran)
     elif not problems:
@@ -183,7 +199,7 @@ def step_verify(c, ctx):
             try:
                 with open(junit) as f:
                     visible = parse_junit(f.read())
-            except (OSError, ValueError, SyntaxError) as e:  # ElementTree.ParseError is a SyntaxError
+            except (OSError, ValueError, SyntaxError) as e:
                 problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
             else:
                 if red:
@@ -222,6 +238,65 @@ def step_verify(c, ctx):
     return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed"}
 
 
+UNITTEST_HEAD = re.compile(r"(?:FAIL|ERROR): (\S+ \(.+\))\s*$")
+PYTEST_FAILED = re.compile(r"FAILED (\S+::\S+)")
+RULE = re.compile(r"(?:={10,}|-{10,})\s*$")
+
+
+def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
+    """(ids, excerpt) for the output of a test command (#182): ids are the failing tests named by unittest FAIL:/ERROR:
+    headers and pytest FAILED lines, in order of appearance, once each. The excerpt holds the `failed: <files>`
+    lines, each unittest block (header and traceback, cut at block_lines) up to max_blocks, the pytest FAILED and
+    `E   ` lines, then the last tail_lines lines. With no ids and no `failed:` line it is the plain tail."""
+    lines = (text or "").splitlines()
+    ids, blocks, extra, failed = [], [], [], []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = UNITTEST_HEAD.match(line)
+        if m:
+            j = i + 1
+            if j < len(lines) and RULE.match(lines[j]):
+                j += 1
+            end = j
+            while end < len(lines) and not RULE.match(lines[end]) and not lines[end].startswith("Ran "):
+                end += 1
+            block = [line] + lines[j:end]
+            if len(block) > block_lines:
+                block = block[:block_lines] + [f"... ({len(block) - block_lines} more lines)"]
+            blocks.append(block)
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
+            i = end
+            continue
+        m = PYTEST_FAILED.match(line)
+        if m:
+            extra.append(line)
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
+        elif line.startswith("E   "):
+            extra.append(line)
+        elif line.startswith("failed:") and line not in failed:
+            failed.append(line)
+        i += 1
+    tail = "\n".join(lines[-tail_lines:] if tail_lines > 0 else [])
+    if not ids and not failed:
+        return ids, tail
+    parts = list(failed)
+    for block in blocks[:max_blocks]:
+        parts.extend(block)
+    if len(blocks) > max_blocks:
+        parts.append(f"... ({len(blocks) - max_blocks} more failing blocks)")
+    parts.extend(extra)
+    return ids, "\n".join(parts + ["--- tail ---", tail])
+
+
+def failure_text(what, rc, cmd, out):
+    """The text of a failed command (#182): `<what> (exit <rc>):` and the failing test ids, `$ <cmd>`, the excerpt."""
+    ids, excerpt = failure_excerpt(out)
+    return f"{what} (exit {rc}):{' ' + ', '.join(ids) if ids else ''}\n$ {cmd}\n{excerpt}"
+
+
 def _suite_accept(c, ctx, repo, head, accept, ran):
     """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the job's SUITE, as cmd_verify runs them, each a
     suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
@@ -241,8 +316,8 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
             ran.append(name)
             if rc != 0:
                 d = os.path.join(ctx["unit"]["dir"], f"c{k}")
-                out.append(f"{name} failed (exit {rc}):\n$ {cmd}\n"
-                           + core.tail((units.loop_read(d, "out.json") or "") + (units.loop_read(d, "err.log") or "")))
+                out.append(failure_text(f"{name} failed", rc, cmd, (units.loop_read(d, "out.json") or "")
+                                        + (units.loop_read(d, "err.log") or "")))
         if tdd.env_hash(t) != before:
             out.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during SUITE/ACCEPT")
     return out
@@ -297,22 +372,22 @@ def step_proofs(c, ctx):
     lid = loop["id"]
     rnd = steps.held_round(c, u)
     result, dismissed = _structured(rnd), _checks(rnd)
-    reruns = [f for f in _blockers(result) if "cmd" in f["proof"] and f["id"] not in dismissed]
+    blockers = _blockers(result)
+    reruns = [f for f in blockers if "cmd" in f["proof"] and f["id"] not in dismissed]
+    def passed():
+        return result.get("verdict") == "pass" or all(f["id"] in dismissed for f in blockers)
+
+    rerun_ids = {f["id"] for f in reruns}
+    could_pass = result.get("verdict") == "pass" or (bool(blockers) and all(
+        f["id"] in dismissed or f["id"] in rerun_ids for f in blockers))
     criteria, bare = [], []
-    if result.get("verdict") == "pass" and cfg["loop.acceptance"] == "on":
+    if cfg["loop.acceptance"] == "on" and could_pass:
         for k in (units.loop_contract(c, lid) or {}).get("criteria", ()):
             m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
             if m:
                 criteria.append((k["id"], m.group(1)))
             elif k["proof"] == "cmd":
                 bare.append(k["id"])
-    if bare:
-        with core.locked():
-            for kid in bare:
-                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
-                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
-                           "manual (D10)")
-            c.commit()
     outputs, n = [], 0
     if reruns or criteria:
         head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()
@@ -322,15 +397,25 @@ def step_proofs(c, ctx):
                 rc = steps.step_command(ctx, n, "proofs", t, f["proof"]["cmd"])
                 if f["proof"]["expect"] not in _command_output(u, n):
                     dismissed[f["id"]] = f"the output of `{f['proof']['cmd']}` (exit {rc}) lacks the expected text"
-            for kid, cmd in criteria:
-                n += 1
-                rc = steps.step_command(ctx, n, "proofs", t, cmd)
-                outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+            if passed():
+                for kid, cmd in criteria:
+                    n += 1
+                    rc = steps.step_command(ctx, n, "proofs", t, cmd)
+                    outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+    if not passed():
+        bare = []
+    if bare:
+        with core.locked():
+            for kid in bare:
+                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
+                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
+                           "manual (D10)")
+            c.commit()
     _write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
     with open(os.path.join(u["dir"], OUTPUT_FILE), "w") as f:
         f.write("\n\n".join(outputs))
     return {"event": "pass", "detail": f"{len(reruns)} command proof(s) re-run, {len(dismissed)} proof(s) "
-                                       f"dismissed; {len(criteria)} contract command(s) run"}
+                                       f"dismissed; {len(outputs)} contract command(s) run"}
 
 
 steps.STEP_KINDS.update(verify=step_verify, proofs=step_proofs, collect=step_collect, setup=tdd.step_setup,
@@ -342,8 +427,11 @@ def checked(u, result):
     dismissed = _checks(u) if u["role"] == "review" else {}
     if not dismissed:
         return result
-    return dict(result, findings=[dict(f, blocks=False) if f.get("id") in dismissed else f
-                                  for f in result["findings"]])
+    findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
+    verdict = result["verdict"]
+    if verdict == "block" and not _blockers({"findings": findings}):
+        verdict = "pass"
+    return dict(result, verdict=verdict, findings=findings)
 
 
 def _review_rows(c, loop, u, result, ev):
@@ -406,7 +494,9 @@ def applied(c, loop, new):
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
             text += "; open blockers: " + ", ".join(map(str, ids))
-        _outbox(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
+        post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
+    if new["phase"] == "done" and loop["phase"] != "done":
+        post.render_row(c, lid, {"loop": lid}, once=True)
     if new["phase"] == "land" and loop["phase"] != "land" and loop["attempt"] and loop["verified_head"]:
         at = core.get_attempt(c, loop["attempt"])
         if at["state"] == "verified":
@@ -432,15 +522,16 @@ def prompt_inputs(c, loop):
     the last verify report's visible results, its hidden results per test (review) and the count failed per
     criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
-    when the last round was a review (the judge-due path of design §3), every open blocker."""
+    when that round named no dispute of an open blocker (e.g. after a verify failure at loop.max_rounds, or
+    a review block at max), every open blocker."""
     lid = loop["id"]
     rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
                      (lid,)).fetchall()
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
-           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]  # M4, V-L3
-                           and not (s == "Decisions" and r["author"] == "user")]  # those are USER NOTES
+           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]
+                           and not (s == "Decisions" and r["author"] == "user")]
                        for s in ("Decisions", "Ruled out", "Open questions")},
-           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows  # #90, D11
+           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows
                           if r["section"] == "Decisions" and r["author"] == "user"]}
     v = last_verify(c, lid)
     if v:
@@ -464,7 +555,7 @@ def prompt_inputs(c, loop):
     out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
                        "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
                       for d in disputes if d["finding_id"] in blockers]
-    if not out["dispute"]:  # judge at max_rounds (e.g. after a verify failure): rule on every open blocker
+    if not out["dispute"]:
         out["dispute"] = [{"finding": render_findings([f]), "dispute": "none: blocked rounds reached loop.max_rounds",
                            "evidence": "(none)"} for f in blockers.values()]
     return out
