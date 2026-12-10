@@ -38,6 +38,8 @@ ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAU
 LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
 LOOP_TRANSIENT_TICKS = 3
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
+GIT_SCOPE_COMMANDS = ("status", "diff")
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
 LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
                              r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
@@ -348,17 +350,52 @@ def loop_usage(r):
     return (float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0), tokens
 
 
+def file_scope(k):
+    """Whether criterion k is about which files the change touches (#279): its proof is cmd or manual and the
+    first backticked span of its how is a git status or git diff command (git diff --no-index compares two
+    files, not the change)."""
+    if k.get("proof") not in ("cmd", "manual"):
+        return False
+    m = re.search(r"`([^`]+)`", k.get("how") or "")
+    if not m:
+        return False
+    try:
+        words = shlex.split(m.group(1))
+    except ValueError:
+        words = m.group(1).split()
+    if not words or os.path.basename(words[0]) != "git":
+        return False
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
+    return i < len(words) and words[i] in GIT_SCOPE_COMMANDS and "--no-index" not in words[i + 1:]
+
+
+def scope_criteria(criteria):
+    """The criteria with each file-scope one counted as manual and marked scope (#279); the others as they are."""
+    return [dict(k, proof="manual", scope=True) if file_scope(k) else k for k in criteria]
+
+
 def loop_contract(c, lid):
-    """The structured output of the loop's last accepted contract round, or None."""
+    """The structured output of the loop's last accepted contract round, or None. With TDD on (as loop_state
+    reads it) each file-scope criterion comes back as manual with scope true (#279)."""
     u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='contract' AND outcome='ok' ORDER BY seq DESC"
                   " LIMIT 1", (lid,)).fetchone()
-    return u and (loop_json(loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+    out = u and (loop_json(loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+    if not isinstance(out, dict) or not isinstance(out.get("criteria"), list):
+        return out
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop is None:
+        return out
+    base = c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None
+    return dict(out, criteria=scope_criteria(out["criteria"])) if loop_tdd(loop_cfg(c, loop), base) else out
 
 
 def loop_contract_text(contract):
     if not contract:
         return ""
-    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}] {k['text']} (how: {k['how']})"
+    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}"
+             f"{', file scope' if k.get('scope') else ''}] {k['text']} (how: {k['how']})"
              for k in contract["criteria"]]
     return "\n".join(lines + [f"deps: {d['file']}: {d['change']}" for d in contract.get("deps", [])])
 

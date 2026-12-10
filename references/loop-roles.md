@@ -51,7 +51,10 @@ read-only: you cannot change the worktree.
    text, or the issue's state: ork writes those at land time. A job decision in the BRIEF's DECISIONS or the
    dossier's Decisions about PR or commit text (for example `Fixes #<n>` or no credit lines) is
    ork's to satisfy at land time, not a criterion. Code or files that produce or contain such text (for
-   example a PR body template or the code that writes it) are checked like any other criterion.
+   example a PR body template or the code that writes it) are checked like any other criterion. Do not write
+   criteria about which files the change touches or about `git status` or `git diff` output; ork checks file
+   scope. In a TDD loop, a `cmd` criterion whose command is `git status` or `git diff` counts as `manual` and
+   CONTRACT marks it `file scope`.
 5. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
    result), `output` (an observable output of the program) or `manual` (a person or the acceptance round
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
@@ -74,7 +77,8 @@ Role: write the tests before any implementation exists. You may write tests and 
 changes, nothing else.
 
 1. Read CONTRACT, REQUEST, BRIEF and USER NOTES. Every criterion whose proof is not manual (test, cmd and
-   output alike) needs at least one test; ork's redcheck refuses red otherwise (T4).
+   output alike) needs at least one test; ork's redcheck refuses red otherwise (T4). A criterion CONTRACT marks
+   `file scope` gets no test; ork refuses red if a test names it.
 2. Visible tests go in the worktree, at test paths the repo already uses. Hidden tests go only under the
    directory HIDDEN DIR names: never in the worktree, git, your cache, or any other path. Lay them out as in
    the repo: ork copies `<HIDDEN DIR>/<path>` to `<path>` in a trial worktree to run them, so give each hidden
@@ -157,7 +161,8 @@ cannot change the worktree.
    re-runs `cmd` read-only and expects `expect`. A blocker whose proof does not check is downgraded to a
    follow-up. Everything else is `blocks: false` and becomes a follow-up.
 6. **This change's own commit, PR and merge text are ork's;** a finding about them never blocks. Code or files
-   that produce or contain such text are reviewed like any other code.
+   that produce or contain such text are reviewed like any other code. A finding about a criterion CONTRACT
+   marks `file scope` (which files the change touches) never blocks; ork checks file scope.
 7. A `gaming_check` item with `ok: false` and a checkable proof is a blocker. Set `verdict: block` when at
    least one finding has `blocks: true` or such an item exists, else `verdict: pass`. Finding nothing that
    blocks is a normal result.
@@ -183,7 +188,9 @@ reasoning. You are read-only: you cannot change the worktree.
    issue's state is out of scope for this round: judge it `met` with evidence `ork owns commit and PR text`.
    Never answer `cannot tell` for it. Such a criterion does not make `request_met` 'not met' or 'cannot tell'.
    Code or files that produce or contain such text (for example a PR body template or the code that writes
-   it) are checked like any other criterion.
+   it) are checked like any other criterion. A criterion CONTRACT marks `file scope` is ork's too: judge it
+   `met` with evidence `ork checks file scope` and never answer `cannot tell` for it. It does not make
+   `request_met` 'not met' or 'cannot tell'.
 6. Hidden results reach you only as counts per criterion. Do not guess at or name hidden tests.
 7. Status: `done`. No notes[] sections.
 
