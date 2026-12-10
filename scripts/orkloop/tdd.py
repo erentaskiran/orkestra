@@ -329,58 +329,120 @@ def step_redcheck(c, ctx):
     test has its file in the hidden store; with property tests required (on, or auto with loop.property_lib
     importable) every generatable criterion has a property test; then every new test, visible and hidden, fails
     on the base: run_cmd in a trial at red_head (base + tests + deps, SETUP first) with the hidden files copied
-    in. Otherwise red fails: Refused (exit 3), listing every problem."""
+    in. Otherwise red fails: Refused (exit 3), listing every problem. D22: an existing test, a visible test whose
+    id the loop's baseline recorded as passing and whose file is a regular file tracked at the base and left
+    unchanged by red, may cover a criterion that existing behaviour stays unchanged: it must pass on the base, in
+    its own run over the existing tests' files only, and a criterion covered only by existing tests is left out
+    of the T2 share and of T10. Every other test, and every hidden test, must fail on the base."""
     loop, u = ctx["loop"], ctx["unit"]
     lid = loop["id"]
     red = flow._structured(steps.held_round(c, u))
     tests = red.get("tests") or []
     crit = {k["id"]: k for k in (units.loop_contract(c, lid) or {}).get("criteria", ())}
+    known, passing, old = _existing(c, ctx, tests)
     problems = [f"{_name(i, t)} names {t['criterion']}, not a contract criterion" for i, t in enumerate(tests)
                 if t["criterion"] not in crit]
+    problems += [f"{_name(i, t)} is an existing test; a hidden test must be new (T3)" for i, t in enumerate(tests)
+                 if t["hidden"] and t["id"] in known]
     need = [k for k, v in crit.items() if v["proof"] != "manual"]
     problems += [f"{k} has no test and its proof is not manual (T4)" for k in need
                  if not any(t["criterion"] == k for t in tests)]
+    kept = [k for k in need if any(t["criterion"] == k for t in tests)
+            and all(i in old for i, t in enumerate(tests) if t["criterion"] == k)]
+    share = [k for k in need if k not in kept]
     ratio = float(ctx["cfg"]["loop.hidden_ratio"])
-    covered = {t["criterion"] for t in tests if t["hidden"]} & set(need)
-    if need and len(covered) / len(need) < ratio:
-        problems.append(f"hidden tests cover {len(covered)} of {len(need)} criteria, below loop.hidden_ratio "
+    covered = {t["criterion"] for t in tests if t["hidden"]} & set(share)
+    if share and len(covered) / len(share) < ratio:
+        problems.append(f"hidden tests cover {len(covered)} of {len(share)} criteria, below loop.hidden_ratio "
                         f"{ratio:g} (T2)")
     rows = {r["path"] for r in c.execute("SELECT path FROM hidden WHERE loop=?", (lid,))}
     problems += [f"{_name(i, t)} has no file in the hidden dir (T2)" for i, t in enumerate(tests)
                  if t["hidden"] and hidden_rel(lid, t["path"]) not in rows]
-    if [k for k in need if crit[k]["generatable"]] and _property_required(ctx):
-        problems += [f"{k} is generatable and has no property test (T10)" for k in need if crit[k]["generatable"]
-                     and not any(t["criterion"] == k and t["kind"] == "property" for t in tests)]
+    if [k for k in share if crit[k]["generatable"]] and _property_required(ctx):
+        problems += [f"{k} is generatable and has no property test (T10)" for k in share if crit[k]["generatable"]
+                     and not any(t["criterion"] == k and t["kind"] == "property" and i not in old
+                                 for i, t in enumerate(tests))]
     if problems:
         raise Refused("red fails the redcheck: " + "; ".join(problems))
-    paths = list(dict.fromkeys(hidden_rel(lid, t["path"]) if t["hidden"] else t["path"] for t in tests))
+    new_paths = list(dict.fromkeys(hidden_rel(lid, t["path"]) if t["hidden"] else t["path"]
+                                   for i, t in enumerate(tests) if i not in old))
+    old_paths = list(dict.fromkeys(posixpath.normpath(tests[i]["path"]) for i in sorted(old)))
     junit_dir = os.path.join(u["dir"], "junit")
-    junit = os.path.join(junit_dir, "redcheck.xml")
-    if os.path.exists(junit):
-        os.remove(junit)
-    rc = None
+    runs = {}
+    rcs = {}
     with flow.trial(core.get_job(c, loop["job"])["repo"], lid, loop["red_head"]) as t:
         err = setup_trial(c, ctx, t)
         if err:
             raise Failed(err)
         _copy_hidden(lid, rows, t)
-        cmd = red["run_cmd"].replace("{paths}", shlex.join(paths)).replace("{junit}", shlex.quote(junit))
-        rc = step_cmd(ctx, "hidden", t, cmd, junit_dir)[1]
-    try:
-        with open(junit) as f:
-            report = parse_junit(f.read())
-    except (OSError, ValueError, SyntaxError) as e:
-        raise Refused(f"red fails the redcheck: run_cmd gave no JUnit report on the base (exit {rc}; "
-                      f"{type(e).__name__})")
+        for name, paths in (("redcheck", new_paths), ("existing", old_paths)):
+            if not paths:
+                continue
+            junit = os.path.join(junit_dir, name + ".xml")
+            if os.path.exists(junit):
+                os.remove(junit)
+            cmd = red["run_cmd"].replace("{paths}", shlex.join(paths)).replace("{junit}", shlex.quote(junit))
+            rcs[name] = step_cmd(ctx, "hidden", t, cmd, junit_dir)[1]
+            runs[name] = junit
+    reports = {}
+    for name, junit in runs.items():
+        try:
+            with open(junit) as f:
+                reports[name] = parse_junit(f.read())
+        except (OSError, ValueError, SyntaxError) as e:
+            raise Refused(f"red fails the redcheck: run_cmd gave no JUnit report on the base (exit {rcs[name]}; "
+                          f"{type(e).__name__})")
     for i, t in enumerate(tests):
-        o = report.get(t["id"])
+        o = reports["existing" if i in old else "redcheck"].get(t["id"])
         if o is None:
             problems.append(f"{_name(i, t)} is not in the report on the base (T3)")
+        elif i in old:
+            if o != "passed":
+                problems.append(f"{_name(i, t)} is an existing test and is {o} on the base, not passed (T3)")
         elif o not in ("failed", "error"):
-            problems.append(f"{_name(i, t)} is {o} on the base, not failing (T3)")
+            suffix = ("; an existing test counts only while its file is unchanged since the base"
+                      if not t["hidden"] and t["id"] in passing else "")
+            problems.append(f"{_name(i, t)} is {o} on the base, not failing (T3){suffix}")
     if problems:
         raise Refused("red fails the redcheck: " + "; ".join(problems))
-    return {"event": "pass", "detail": f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"}
+    detail = f"{len(tests)} new test(s) fail on the base; {len(need)} criteria covered"
+    if old:
+        detail = (f"{len(tests) - len(old)} new test(s) fail on the base; {len(old)} existing test(s) pass on the "
+                  f"base; {len(need)} criteria covered")
+        if kept:
+            detail += f"; covered by existing tests only: {', '.join(kept)}"
+    return {"event": "pass", "detail": detail}
+
+
+def _existing(c, ctx, tests):
+    """(known, passing, old) for the redcheck (D22): the baseline's test ids and its passing ids (both empty without
+    a baseline row), and the indexes of red's visible tests that are existing: id baseline-passing and the path a
+    regular file tracked at the base, not changed by red, not __init__.py or conftest.py."""
+    loop = ctx["loop"]
+    row = c.execute("SELECT test_ids, failing FROM baseline WHERE loop=?", (loop["id"],)).fetchone()
+    if row is None:
+        return set(), set(), set()
+    known = set(json.loads(row["test_ids"]))
+    passing = known - set(json.loads(row["failing"]))
+    if not any(not t["hidden"] and t["id"] in passing for t in tests):
+        return known, passing, set()
+    wt = ctx["wt"]
+    base = core.get_attempt(c, loop["attempt"])["base_sha"]
+    changed = set(steps.step_git(wt, "diff", "--no-renames", "--name-only", "-z",
+                                 f"{base}..{loop['red_head'] or base}").split("\0"))
+    tracked = set()
+    for entry in steps.step_git(wt, "ls-tree", "-r", "-z", base).split("\0"):
+        meta, _, path = entry.partition("\t")
+        if path and meta.split(" ")[0] in ("100644", "100755"):
+            tracked.add(path)
+    old = set()
+    for i, t in enumerate(tests):
+        if t["hidden"] or t["id"] not in passing:
+            continue
+        p = posixpath.normpath(t["path"])
+        if p in tracked and p not in changed and posixpath.basename(p) not in GENERIC_NAMES:
+            old.add(i)
+    return known, passing, old
 
 
 def env_hash(trial):

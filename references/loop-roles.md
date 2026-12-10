@@ -57,7 +57,9 @@ read-only: you cannot change the worktree.
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
    output to observe, or the manual check. For `cmd`, put the exact command in backticks in `how` (for
    example: run `pytest -q tests/test_x.py`, expect 3 passed); ork runs the first backticked span for
-   acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`.
+   acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`. A criterion
+   that existing behaviour stays unchanged may be proved by an existing test that passes today: name that
+   test in `how`.
 6. Set `generatable: true` when the criterion's inputs can be generated (a property test can range over
    them), else `false`.
 7. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer
@@ -80,12 +82,17 @@ changes, nothing else.
 3. Hidden tests must stay unknown to the implementer. Do not copy, quote, name, list or hint at them in any
    worktree file, comment, test name, note or claim.
 4. Cover a share of the criteria with hidden tests; ork checks the minimum share (`loop.hidden_ratio`) and
-   fails red below it.
+   fails red below it. A criterion covered only by existing tests (rule 5) is not counted in that share.
 5. Every new test, visible or hidden, must fail on the current code and must name the criterion it proves
    (`K<i>`) in `criterion`. ork runs every test on the base and fails red otherwise; a test missing from that
-   report (for example because its file fails to import on the base) does not count as failing.
+   report (for example because its file fails to import on the base) does not count as failing. An existing
+   test that already passes on the base may instead cover a criterion that existing behaviour stays unchanged:
+   list it with its `id`, its `path` (the test file itself, not a directory or a `::` node id) and
+   `hidden: false`, and leave its file unchanged (put new tests in other files); ork runs it on the base and
+   fails red unless it passes. A test counts as existing only when the base suite reported it passing before
+   red ran and its file is unchanged. A hidden test is always new.
 6. For a criterion with `generatable: true`, write at least one `kind: property` test with the repo's
-   property-testing library when it has one. Other tests are `kind: example`.
+   property-testing library when it has one, unless only existing tests cover it (rule 5). Other tests are `kind: example`.
 7. Apply each `deps[]` change from the contract. Change no other non-test file.
 8. List every test in `tests[]`: `id` (the test id your runner reports), `path`, `criterion`, `hidden`,
    `kind`.
