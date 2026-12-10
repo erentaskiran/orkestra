@@ -3,10 +3,9 @@
 
 A release pull request bumps VERSION relative to the version on its base branch
 and writes its CHANGELOG.md section; every other pull request leaves VERSION and
-CHANGELOG.md alone. `pr` is the check for both. The CI workflow `version.yml` is
-to run `pr` once the workflow is switched by a separate hand change; until then
-it runs `apply` on the PR branch and `check` on every PR. `release.yml` runs
-`notes` when a new version reaches main.
+CHANGELOG.md alone. `pr` is the check for both, and the CI workflow
+`version.yml` runs it on every pull request to main; it never commits to the PR
+branch. `release.yml` runs `notes` when a new version reaches main.
 
   python3 scripts/version.py level --base 0.1.0 [--label minor]
       the bump level: a major/minor/patch label wins; otherwise minor when the

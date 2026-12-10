@@ -4,10 +4,10 @@ name: version
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: version-${{ github.event.pull_request.number }}
@@ -19,8 +19,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -30,27 +28,5 @@ jobs:
         run: |
           git fetch -q "https://github.com/${{ github.repository }}" "${{ github.event.pull_request.base.ref }}"
           echo "version=$(git show FETCH_HEAD:VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
-          git show FETCH_HEAD:CHANGELOG.md > "$RUNNER_TEMP/base-changelog.md"
-      - name: Level from labels
-        id: label
-        env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
-        run: |
-          level=""
-          for l in patch minor major; do
-            case " $LABELS " in *" $l "*) level="$l" ;; esac
-          done
-          echo "level=$level" >> "$GITHUB_OUTPUT"
-      - name: Bump
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          python3 -I scripts/version.py apply --base "${{ steps.base.outputs.version }}" --label "${{ steps.label.outputs.level }}" \
-            --base-changelog "$RUNNER_TEMP/base-changelog.md"
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -qam "Release $(cat VERSION)"
-            git push -q origin "HEAD:${{ github.event.pull_request.head.ref }}"
-          fi
       - name: Check
-        run: python3 -I scripts/version.py check --base "${{ steps.base.outputs.version }}"
+        run: python3 -I scripts/version.py pr --base "${{ steps.base.outputs.version }}"
