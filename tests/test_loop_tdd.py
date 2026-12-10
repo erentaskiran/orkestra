@@ -4,7 +4,7 @@ scan, the setup and redcheck steps, verify's hidden run, canaries, environment h
 leak filter (V-T1-V-T4, V-T2b, V-T5c, V-T7, V-T7c, V-T8, V-T10, V-T11). The suite and red's run_cmd are a small
 stdlib test runner written into the test dir, so the tests red writes really run.
 Run: python3 -I tests/test_loop_tdd.py -v"""
-import json, os, re, shutil, sys, unittest
+import json, os, re, shutil, sqlite3, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,7 +12,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 from test_loop import load_ork, read_file, result, run
 from test_loop_flow import MET, Flow, review
-from orkloop import flow, tdd
+from orkloop import flow, tdd, units
 
 RUNNER = r'''import importlib.util, os, sys
 from xml.sax.saxutils import quoteattr
@@ -370,6 +370,197 @@ class Issue273BaselineTests(Tdd):
         self.assertIn("leave its file unchanged", red)
         self.assertIn("A hidden test is always new.", red)
         self.assertIn("may be proved by an existing test that passes today", " ".join(role_text("contract").split()))
+
+
+KS = {"id": "K3", "text": "only src/calc.py changes", "proof": "cmd",
+      "how": "run `git status --porcelain`, expect only src/calc.py", "generatable": False}
+KM = dict(KS, proof="manual", scope=True)
+ST = {"id": "tests.test_scope.test_scope", "path": "tests/test_scope.py", "criterion": "K3", "hidden": False,
+      "kind": "example"}
+SCOPE = ("import subprocess\n\n\ndef test_scope():\n"
+         "    out = subprocess.run(['git', 'diff', '--name-only'], capture_output=True, text=True).stdout\n"
+         "    assert out.split() == ['src/calc.py']\n")
+NO_TEST = "names K3, a file-scope criterion ork checks itself; write no test for it"
+MARKED = "K3 [manual, file scope] only src/calc.py changes"
+AFTER_REDCHECK = ["redcheck", "green", "commit", "verify", "review", "collect", "proofs", "acceptance", "collect",
+                  "land"]
+
+
+class Issue279ScopeTests(Tdd):
+    def setUp(self):
+        super().setUp()
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, KS]))}])
+
+    def crit(self, how, proof="cmd"):
+        return dict(KS, proof=proof, how=how)
+
+    def contract(self):
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        c.row_factory = sqlite3.Row
+        try:
+            return units.loop_contract(c, 1)["criteria"]
+        finally:
+            c.close()
+
+    def finish(self, **review_args):
+        self.scenario("green", [green()])
+        self.scenario("review", [review("pass", **review_args)])
+        self.scenario("acceptance", [{"out": result(dict(MET, per_criterion=MET["per_criterion"] + [
+            {"id": "K3", "result": "met", "evidence": "e"}]))}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+
+    def detail(self, like):
+        return self.sql(f"SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%step {like} ok%'")[0][0]
+
+    def git_status_commands(self):
+        return [b["command"][-1] for b in self.calls("bwrap") if "git status" in b["command"][-1]]
+
+    def contract_section(self, prompt):
+        return prompt.split("## CONTRACT", 1)[1].split("\n## ", 1)[0]
+
+    def test_git_working_tree_commands_are_file_scope(self):
+        for how in ("run `git status --porcelain`, expect one line", "run `git diff --name-only` and see calc",
+                    "`git -C . diff --stat`", "`git --no-pager -c core.quotepath=off diff HEAD~1`",
+                    "`git --git-dir=.git status`", "`git --work-tree . diff --name-only loop-fixes...HEAD`",
+                    "`/usr/bin/git status -s`", "`git diff --name-only main | sort`"):
+            with self.subTest(how=how):
+                self.assertTrue(units.file_scope(self.crit(how)))
+        with self.subTest(proof="manual"):
+            self.assertTrue(units.file_scope(self.crit("read `git diff`", "manual")))
+        with self.subTest(normalised=True):
+            self.assertTrue(units.file_scope(KM))
+
+    def test_other_criteria_are_not_file_scope(self):
+        for k in (self.crit("run `pytest -q tests/test_k1.py`, expect 1 passed"),
+                  self.crit("run `git log --oneline -1` and see the subject"),
+                  self.crit("run `git grep -n add src`"),
+                  self.crit("run `gitk`"),
+                  self.crit("run `git diff --no-index want.txt out.txt`, expect no output"),
+                  self.crit("run git status and see one line"),
+                  self.crit("a test asserts `git diff --name-only` lists calc", "test"),
+                  self.crit("read the diff", "manual"), K1, K2):
+            with self.subTest(how=k["how"], proof=k["proof"]):
+                self.assertFalse(units.file_scope(k))
+
+    def test_scope_criteria_marks_only_file_scope(self):
+        self.assertEqual(units.scope_criteria([K1, KS, K2]), [K1, KM, K2])
+        self.assertEqual(KS["proof"], "cmd")
+        self.assertNotIn("scope", KS)
+
+    def test_contract_text_marks_file_scope(self):
+        text = units.loop_contract_text({"status": "done", "criteria": [K1, KM, dict(KM, id="K4", generatable=True)],
+                                         "deps": []})
+        self.assertIn("K1 [test] add adds (how: a test calls add)", text)
+        self.assertIn(MARKED + " (how: run `git status --porcelain`, expect only src/calc.py)", text)
+        self.assertIn("K4 [manual, generatable, file scope] only src/calc.py changes", text)
+
+    def test_contract_text_shows_the_contract_as_written(self):
+        self.assertEqual(units.loop_contract_text({"criteria": [K1, KS], "deps": []}),
+                         "K1 [test] add adds (how: a test calls add)\n"
+                         "K3 [cmd] only src/calc.py changes (how: run `git status --porcelain`, expect only "
+                         "src/calc.py)")
+
+    def test_scope_criterion_needs_no_test_and_the_loop_lands(self):
+        self.begin()
+        self.scenario("red", [self.red()])
+        self.finish()
+        roles = self.roles()
+        self.assertEqual(roles[roles.index("redcheck"):roles.index("land") + 1], AFTER_REDCHECK)
+        self.assertIn("redcheck ok pass: 2 new test(s) fail on the base; 2 criteria covered", self.detail("redcheck"))
+        self.assertIn("0 contract command(s) run", self.detail("proofs"))
+        self.assertEqual(self.git_status_commands(), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='cmd-not-run'"), [(0,)])
+        [(text,)] = self.sql("SELECT text FROM dossier WHERE section='Contract'")
+        self.assertIn("K3 [cmd] only src/calc.py changes", text)
+        for role in ("red", "review", "acceptance"):
+            self.assertIn(MARKED, self.prompts(role)[0])
+        self.assertEqual(self.contract(), [K1, K2, KM])
+
+    def test_tdd_off_keeps_the_cmd_criterion(self):
+        self.begin("loop.tdd=off")
+        self.finish(coverage=[{"criterion": k, "manual": "m"} for k in ("K1", "K2", "K3")])
+        self.assertNotIn("red", self.roles())
+        self.assertEqual(self.contract(), [K1, K2, KS])
+        self.assertIn("1 contract command(s) run", self.detail("proofs"))
+        self.assertEqual(self.git_status_commands(), ["git status --porcelain"])
+        [ap] = self.prompts("acceptance")
+        self.assertIn("K3 [cmd] only src/calc.py changes", ap)
+        self.assertNotIn("file scope", self.contract_section(ap))
+
+    def test_red_test_for_scope_criterion_is_refused(self):
+        self.begin()
+        step = self.red(tests=TESTS + [ST])
+        step["write"]["tests/test_scope.py"] = SCOPE
+        self.scenario("red", [step, step])
+        self.drive()
+        self.red_refused("tests[2] tests.test_scope.test_scope " + NO_TEST + ": remove it from tests/test_scope.py "
+                         "with Edit or Write and leave it out of tests[] (#279)")
+
+    def test_hidden_test_for_scope_criterion_is_refused_without_its_id(self):
+        self.begin()
+        step = self.red(tests=TESTS + [dict(ST, hidden=True)])
+        step["write"][os.path.join(self.hidden, "tests", "test_scope.py")] = SCOPE
+        self.scenario("red", [step, step])
+        self.drive()
+        e = self.red_refused("tests[2] (hidden) " + NO_TEST + " and leave it out of tests[] (#279)")
+        self.assertNotIn("test_scope", e)
+
+    def test_plain_cmd_criterion_still_needs_a_test(self):
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[
+            K1, K2, self.crit("run `git log --oneline -1` and see the subject")]))}])
+        self.begin()
+        self.scenario("red", [self.red(), self.red()])
+        self.drive()
+        self.red_refused("K3 has no test and its proof is not manual (T4)")
+
+    def test_role_text_states_the_rule(self):
+        from orkloop.prompt import role_text
+        red_first = ("Every criterion whose proof is not manual (test, cmd and output alike) needs at least one "
+                     "test; ork's redcheck refuses red otherwise (T4).")
+        rules = {
+            "contract": (4, "Do not write criteria about which files the change touches or about `git status` or "
+                            "`git diff` output; ork checks file scope. In a TDD loop, a `cmd` criterion whose "
+                            "command is `git status` or `git diff` counts as `manual` and CONTRACT marks it "
+                            "`file scope`."),
+            "red": (1, red_first + " A criterion CONTRACT marks `file scope` gets no test; ork refuses red if a "
+                                   "test names it."),
+            "review": (6, "A finding about a criterion CONTRACT marks `file scope` (which files the change "
+                          "touches) never blocks; ork checks file scope."),
+            "acceptance": (5, "A criterion CONTRACT marks `file scope` is ork's too: judge it `met` with evidence "
+                              "`ork checks file scope` and never answer `cannot tell` for it. It does not make "
+                              "`request_met` 'not met' or 'cannot tell'."),
+        }
+        for role, (n, want) in rules.items():
+            with self.subTest(role=role):
+                text = " ".join(role_text(role).split("\n## " + role + "\n", 1)[1].split())
+                rule = text.split(f" {n}. ", 1)[1].split(f" {n + 1}. ", 1)[0]
+                self.assertIn(want, rule)
+
+    def test_retry_without_the_scope_test_lands(self):
+        self.begin()
+        first = self.red(tests=TESTS + [ST])
+        first["write"]["tests/test_scope.py"] = SCOPE
+        second = self.red()
+        second["write"]["tests/test_scope.py"] = ""
+        self.scenario("red", [first, second])
+        self.finish()
+        roles = self.roles()
+        self.assertEqual(roles.count("redcheck"), 2)
+        last = len(roles) - 1 - roles[::-1].index("redcheck")
+        self.assertEqual(roles[last:roles.index("land") + 1], AFTER_REDCHECK)
+        self.assertIn("remove it from tests/test_scope.py",
+                      self.prompts("red")[1].split("## VALIDATION ERRORS (L4)", 1)[1])
+        self.assertEqual([o for (o,) in self.sql("SELECT outcome FROM loop_units WHERE role='red' ORDER BY seq")],
+                         ["invalid", "ok"])
+
+    def test_auto_without_baseline_keeps_the_cmd_criterion(self):
+        self.started()
+        self.finish(coverage=[{"criterion": k, "manual": "m"} for k in ("K1", "K2", "K3")])
+        self.assertNotIn("red", self.roles())
+        self.assertEqual(self.contract(), [K1, K2, KS])
+        self.assertIn("1 contract command(s) run", self.detail("proofs"))
 
 
 UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest

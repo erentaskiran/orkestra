@@ -333,7 +333,9 @@ def step_redcheck(c, ctx):
     id the loop's baseline recorded as passing and whose file is a regular file tracked at the base and left
     unchanged by red, may cover a criterion that existing behaviour stays unchanged: it must pass on the base, in
     its own run over the existing tests' files only, and a criterion covered only by existing tests is left out
-    of the T2 share and of T10. Every other test, and every hidden test, must fail on the base."""
+    of the T2 share and of T10. Every other test, and every hidden test, must fail on the base. A test that names
+    a file-scope criterion (#279) is refused before any trial; the problem tells red to remove a visible one's
+    test from its file, as red's commit is already at red_head and verify runs the whole suite."""
     loop, u = ctx["loop"], ctx["unit"]
     lid = loop["id"]
     red = flow._structured(steps.held_round(c, u))
@@ -342,6 +344,10 @@ def step_redcheck(c, ctx):
     known, passing, old = _existing(c, ctx, tests)
     problems = [f"{_name(i, t)} names {t['criterion']}, not a contract criterion" for i, t in enumerate(tests)
                 if t["criterion"] not in crit]
+    problems += [f"{_name(i, t)} names {t['criterion']}, a file-scope criterion ork checks itself; write no test "
+                 f"for it" + ("" if t["hidden"] else f": remove it from {t['path']} with Edit or Write")
+                 + " and leave it out of tests[] (#279)"
+                 for i, t in enumerate(tests) if crit.get(t["criterion"], {}).get("scope")]
     problems += [f"{_name(i, t)} is an existing test; a hidden test must be new (T3)" for i, t in enumerate(tests)
                  if t["hidden"] and t["id"] in known]
     need = [k for k, v in crit.items() if v["proof"] != "manual"]
