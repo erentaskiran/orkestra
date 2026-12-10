@@ -247,6 +247,131 @@ class Redcheck(Tdd):
         self.assertEqual(len(probe), 1)
 
 
+KEEP = "def test_keep():\n    assert 1 + 1 == 2\n"
+MORE = "def test_more():\n    assert 2 * 2 == 4\n"
+K3 = {"id": "K3", "text": "add stays unchanged", "proof": "test", "how": "an existing test still passes",
+      "generatable": False}
+KT = {"id": "tests.test_keep.test_keep", "path": "tests/test_keep.py", "criterion": "K3", "hidden": False,
+      "kind": "example"}
+CHANGED = "; an existing test counts only while its file is unchanged since the base"
+
+
+class Issue273BaselineTests(Tdd):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.repo, "tests"))
+        with open(os.path.join(self.repo, "tests", "test_keep.py"), "w") as f:
+            f.write(KEEP)
+        with open(os.path.join(self.repo, "tests", "test_more.py"), "w") as f:
+            f.write(MORE)
+        run("git", "-C", self.repo, "add", "tests")
+        run("git", "-C", self.repo, "commit", "-qm", "existing tests")
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, K3]))}])
+
+    def commit(self, name, text):
+        with open(os.path.join(self.repo, "tests", name), "w") as f:
+            f.write(text)
+        run("git", "-C", self.repo, "add", "tests")
+        run("git", "-C", self.repo, "commit", "-qm", name)
+
+    def refused(self, step, what):
+        self.scenario("red", [step, step])
+        self.drive()
+        return self.red_refused(what)
+
+    def detail(self):
+        return self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%step redcheck ok%'")[0][0]
+
+    def test_existing_test_covers_unchanged_criterion(self):
+        self.begin()
+        self.scenario("red", [self.red(tests=TESTS + [KT])])
+        self.scenario("green", [green()])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+        self.assertEqual(self.roles()[-5:], ["redcheck", "green", "commit", "verify", "review"])
+        self.assertEqual(self.rounds(), [])
+        self.assertIn("redcheck ok pass: 2 new test(s) fail on the base; 1 existing test(s) pass on the base; "
+                      "3 criteria covered; covered by existing tests only: K3", self.detail())
+
+    def test_existing_only_criterion_is_outside_ratio_and_property_rule(self):
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, dict(K3, generatable=True)]))}])
+        self.begin("loop.hidden_ratio=0.5", "loop.property_tests=on")
+        self.scenario("red", [self.red(tests=TESTS + [KT])])
+        self.scenario("green", [{"hang": True}])
+        self.drive(8)
+        self.assertEqual(self.roles()[-2:], ["redcheck", "green"])
+
+    def test_new_passing_tests_are_still_refused(self):
+        self.begin()
+        step = self.red(tests=TESTS + [KT, dict(KT, id="tests.test_keep.test_keep2")])
+        step["write"]["tests/test_keep.py"] = KEEP + "\n\ndef test_keep2():\n    assert True\n"
+        e = self.refused(step, "tests[3] tests.test_keep.test_keep2 is passed on the base, not failing (T3)")
+        self.assertIn("tests[2] tests.test_keep.test_keep is passed on the base, not failing (T3)" + CHANGED, e)
+
+    def test_existing_id_under_another_unchanged_path(self):
+        self.begin()
+        step = self.red(tests=TESTS + [dict(KT, path="tests/test_more.py"),
+                                       dict(KT, id="tests.test_keep.test_k3_new")])
+        step["write"]["tests/test_keep.py"] = ("def test_keep():\n    assert True\n\n\n"
+                                               "def test_k3_new():\n    from calc import add\n"
+                                               "    assert add(0, 0) == 0\n")
+        self.refused(step, "tests[2] tests.test_keep.test_keep is not in the report on the base (T3)")
+
+    def test_hidden_test_may_not_be_existing(self):
+        self.begin()
+        step = self.red(tests=TESTS + [dict(KT, hidden=True)])
+        step["write"][os.path.join(self.hidden, "tests", "test_keep.py")] = (
+            "def test_keep():\n    from calc import add\n    assert add(1, 1) == 2\n")
+        step["sh"] = "rm -f tests/test_keep.py"
+        e = self.refused(step, "tests[2] (hidden) is an existing test; a hidden test must be new (T3)")
+        self.assertNotIn("test_keep", e)
+
+    def test_unchanged_criterion_still_needs_a_test(self):
+        self.begin()
+        self.refused(self.red(tests=TESTS), "K3 has no test and its proof is not manual (T4)")
+
+    def test_directory_path_is_not_an_existing_test(self):
+        self.begin()
+        step = self.red(tests=TESTS + [dict(KT, path="tests")])
+        step["write"]["tests/test_keep.py"] = "def test_keep():\n    assert True\n"
+        self.refused(step, "tests[2] tests.test_keep.test_keep is passed on the base, not failing (T3)" + CHANGED)
+
+    def test_existing_test_does_not_satisfy_property_rule(self):
+        k2 = dict(K2, generatable=True)
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, k2, K3]))}])
+        self.begin("loop.property_tests=on")
+        prop = {"id": "tests.test_more.test_more", "path": "tests/test_more.py", "criterion": "K2",
+                "hidden": False, "kind": "property"}
+        self.refused(self.red(tests=TESTS + [KT, prop]), "K2 is generatable and has no property test (T10)")
+
+    def test_skipped_existing_test_is_refused(self):
+        self.commit("test_skip.py", "def test_skip():\n    assert True\n\n\ntest_skip.skip = True\n")
+        self.begin()
+        skip = dict(KT, id="tests.test_skip.test_skip", path="tests/test_skip.py")
+        self.refused(self.red(tests=TESTS + [skip]),
+                     "tests[2] tests.test_skip.test_skip is an existing test and is skipped on the base, not "
+                     "passed (T3)")
+
+    def test_baseline_failing_test_counts_as_new(self):
+        self.commit("test_bad.py", "def test_bad():\n    from calc import add\n    assert add(1, 2) == 3\n")
+        self.begin()
+        bad = dict(KT, id="tests.test_bad.test_bad", path="tests/test_bad.py")
+        self.scenario("red", [self.red(tests=TESTS + [bad])])
+        self.scenario("green", [{"hang": True}])
+        self.drive(8)
+        self.assertEqual(self.roles()[-2:], ["redcheck", "green"])
+        self.assertIn("redcheck ok pass: 3 new test(s) fail on the base; 3 criteria covered", self.detail())
+
+    def test_role_text_states_the_rule(self):
+        from orkloop.prompt import role_text
+        red = " ".join(role_text("red").split())
+        self.assertIn("An existing test that already passes on the base may instead cover a criterion that "
+                      "existing behaviour stays unchanged", red)
+        self.assertIn("leave its file unchanged", red)
+        self.assertIn("A hidden test is always new.", red)
+        self.assertIn("may be proved by an existing test that passes today", " ".join(role_text("contract").split()))
+
+
 UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest
 from xml.sax.saxutils import quoteattr
 a = sys.argv[1:]
