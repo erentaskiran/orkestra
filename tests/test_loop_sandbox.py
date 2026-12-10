@@ -293,6 +293,9 @@ class CheckRounds(test_loop.Rounds):
             with open(os.path.join(self.stubs, name), "w") as f:
                 f.write(f"#!/bin/sh\n: > {os.path.join(self.stubs, 'ran-' + name)}\nexit 1\n")
             os.chmod(os.path.join(self.stubs, name), 0o755)
+        with open(os.path.join(self.stubs, "socat"), "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(self.stubs, "socat"), 0o755)
         self.ork("config-set", "loop.step_path", f"{self.stubs}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
         self.run_user = os.path.join(self.d, "run-user")
         os.makedirs(self.run_user)
@@ -448,6 +451,68 @@ class RunnerCheck(CheckRounds):
         self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
         self.assertIn("not under ~/.config/", out)
         self.assert_blocked(fails)
+
+
+class Issue283CheckSetupGaps(CheckRounds):
+    """#283: a missing socat, an AppArmor userns restriction, and a round that dies before its JSON result each
+    name their cause in `ork loop runner --check`."""
+
+    def failing_bwrap(self):
+        bw = os.path.join(self.d, "bwrap-uidmap")
+        with open(bw, "w") as f:
+            f.write("#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n")
+        os.chmod(bw, 0o755)
+        self.env["ORK_BWRAP"] = bw
+
+    def apparmor(self, value):
+        p = os.path.join(self.d, "apparmor_restrict_unprivileged_userns")
+        with open(p, "w") as f:
+            f.write(value + "\n")
+        self.env["ORK_APPARMOR_USERNS"] = p
+
+    def bwrap_line(self, out):
+        return next(ln for ln in out.splitlines() if ln.startswith("FAIL bwrap"))
+
+    def test_socat_on_step_path_passes(self):
+        self.sealed()
+        out = self.check(0)
+        self.assertEqual(self.lines(out).get("socat"), "ok", out)
+
+    def test_missing_socat_fails_and_blocks(self):
+        self.env["ORK_SOCAT"] = "ork-test-no-such-socat"
+        self.sealed()
+        out = self.check(1)
+        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), ["socat"], out)
+        self.assertIn("ork-test-no-such-socat not found on loop.step_path", out)
+        self.assertIn("apt install socat", out)
+        self.assert_blocked(["socat"])
+
+    def test_bwrap_failure_under_apparmor_restriction_says_so(self):
+        self.failing_bwrap()
+        self.apparmor("1")
+        line = self.bwrap_line(self.check(1))
+        self.assertIn("setting up uid map: Permission denied", line)
+        self.assertIn("kernel.apparmor_restrict_unprivileged_userns=1", line)
+
+    def test_bwrap_failure_without_apparmor_restriction_has_no_hint(self):
+        self.failing_bwrap()
+        self.apparmor("0")
+        self.assertNotIn("AppArmor", self.bwrap_line(self.check(1)))
+
+    def test_round_without_json_shows_err_log_tail(self):
+        out = self.variant("contract", {"sh": "echo 'warning: noise' >&2; echo 'Error: sandbox required but "
+                                              "unavailable: socat not installed' >&2; echo '  Refusing' >&2",
+                                        "out": "", "rc": 1}, ["round contract"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round contract"))
+        self.assertIn("no JSON result in out.json; err.log: Error: sandbox required but unavailable: socat not "
+                      "installed", line)
+
+    def test_err_log_tail_holding_a_secret_is_not_shown(self):
+        out = self.variant("review", {"sh": "printf 'Error: '; cat \"$HOME/.ork-probe/x\"", "out": "", "rc": 1},
+                           ["round review"])
+        line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round review"))
+        self.assertIn("unlisted reached", line)
+        self.assertNotIn("err.log:", line)
 
 
 class Issue87aCheckLock(CheckRounds):

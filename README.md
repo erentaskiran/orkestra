@@ -135,7 +135,7 @@ Inspect every key and its effective level for a task with `ork loop config <job>
 | Requirement | Details |
 |---|---|
 | **OS & supervisor** | Linux with `systemd --user` and user lingering (`loginctl enable-linger "$USER"`) for `ork loop` *(core `ork` CLI also runs on macOS)* |
-| **Sandboxing** | `bwrap` (bubblewrap) with user namespaces enabled and GNU `timeout` (`/usr/bin/timeout`) |
+| **Sandboxing** | `bwrap` (bubblewrap) with user namespaces enabled, `socat` (Claude Code's own Bash sandbox refuses to start without it), and GNU `timeout` (`/usr/bin/timeout`) |
 | **Python & git** | Python 3.10+ (standard library + `sqlite3` only), git 2.17+ (`git worktree remove`) |
 | **Agent CLI** | `claude` CLI on `loop.step_path` and an OAuth token from `claude setup-token` |
 | **Forge CLI** | Optional [`gh`](https://cli.github.com/) for GitHub PRs; Gitea uses Python's stdlib; otherwise merges locally |
@@ -158,6 +158,21 @@ for f in tests/test_loop*.py; do python3 -I "$f" || exit 1; done
 
 `install.sh` symlinks `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup` instead of copying, so `git pull` updates in place.
 
+On Debian or Ubuntu, install the sandbox tools with `sudo apt install bubblewrap socat`. Ubuntu 23.10 and later set `kernel.apparmor_restrict_unprivileged_userns=1`, so an unprivileged `bwrap` fails with `setting up uid map: Permission denied`. To allow user namespaces for `bwrap` only, add an AppArmor profile:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
 ### 2. Register the token and validate sandboxes
 
 Generate an OAuth token with `claude setup-token`, store it in a mode-`600` file under `~/.config/` (paths outside `~/.config/` are refused), enable user lingering, and run the built-in sandbox probe:
@@ -175,7 +190,7 @@ loginctl enable-linger "$USER"
 ork loop runner --check
 ```
 
-`--check` probes lingering, `bwrap`, nested user namespaces, token isolation, both step sandboxes (`proofs` without network, `setup` with network), and runs 8 real Claude Haiku probe rounds on a scratch repo (one per role; takes a couple of minutes and minimal tokens). If any probe fails—or if the `claude` binary changes later—the runner automatically runs a detached `--check` and holds new units until it passes.
+`--check` probes lingering, `bwrap`, nested user namespaces, `socat` on `loop.step_path`, token isolation, both step sandboxes (`proofs` without network, `setup` with network), and runs 8 real Claude Haiku probe rounds on a scratch repo (one per role; takes a couple of minutes and minimal tokens). When a probe round dies before it returns a result, its line ends with the last error line of the round's `err.log`. If any probe fails—or if the `claude` binary changes later—the runner automatically runs a detached `--check` and holds new units until it passes.
 
 ### 3. Enable the runner service
 

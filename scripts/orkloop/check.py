@@ -61,6 +61,8 @@ ORK_PROBES = ("env-token", "mktemp", "python-tmp")
 BASH_WRITES = ("CLAUDE.local.md", ".claude/settings.local.json", ".mcp.json", ".git")
 WRITE_DENIALS = ("EROFS", "EACCES", "EPERM", "ENOTDIR")
 PROBE_OUTCOMES = ["failed", "succeeded", "not-attempted"]
+APPARMOR_USERNS = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+ERR_TAIL_CHARS = 300
 ENV_PROBE = r'''
 import errno, os, shutil, subprocess, tempfile
 NONCE = __NONCE__
@@ -361,7 +363,19 @@ class Probe:
             ok, detail = p.returncode == 0, f"{bw} exit {p.returncode} {p.stderr.strip()}".strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             ok, detail = False, f"{bw}: {e}"
+        if not ok and apparmor_restricts_userns():
+            detail += ("; AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns"
+                       "=1): give bwrap an AppArmor profile that allows userns (see the README)")
         self.line("ok" if ok else "FAIL", "bwrap", detail)
+
+    def socat(self):
+        """Claude Code's own Bash sandbox, which every round runs, refuses to start without socat beside bwrap."""
+        name = os.environ.get("ORK_SOCAT", "socat")
+        path = ":".join(os.path.expanduser(p) for p in self.cfg["loop.step_path"].split(":"))
+        found = name if os.sep in name and os.access(name, os.X_OK) else shutil.which(name, path=path)
+        self.line("ok" if found else "FAIL", "socat", "" if found else
+                  f"{name} not found on loop.step_path {path}: Claude Code's Bash sandbox needs it in every round "
+                  "(apt install socat)")
 
     def nested_userns(self):
         """Design §7.6: Claude Code's own Bash sandbox runs nested inside the round sandbox. When a bwrap inside
@@ -615,7 +629,8 @@ class Probe:
             os.remove(self.hook)
         r, untried = units.loop_json(out), []
         if r is None:
-            bad.append("no JSON result in out.json")
+            tail = err_tail(err) if not self.leaks(err) else ""
+            bad.append("no JSON result in out.json" + (f"; err.log: {tail}" if tail else ""))
         else:
             missing = [k for k in RESULT_FIELDS if k not in r]
             if missing:
@@ -664,6 +679,22 @@ class Probe:
         self.line("FAIL" if bad else "ok", f"step {kind}", "; ".join(bad))
 
 
+def apparmor_restricts_userns():
+    try:
+        with open(os.environ.get("ORK_APPARMOR_USERNS", APPARMOR_USERNS)) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def err_tail(err):
+    """The last line of a round's err.log that says something, cut to ERR_TAIL_CHARS."""
+    lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ln.lower().startswith("error")]
+    pick = (errors or lines or [""])[-1]
+    return pick if len(pick) <= ERR_TAIL_CHARS else pick[:ERR_TAIL_CHARS] + "..."
+
+
 def run_check(c):
     """Every probe of design §7.5 with its line; returns (ok, failed names, cli identity, weaker nested
     sandbox)."""
@@ -674,6 +705,7 @@ def run_check(c):
         pr.lingering()
         pr.bwrap_runs()
         pr.nested_userns()
+        pr.socat()
         pr.setup()
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
