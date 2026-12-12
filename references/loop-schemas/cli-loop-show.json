@@ -215,6 +215,16 @@
           },
           "compacted": {
             "type": "integer"
+          },
+          "runner_build": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

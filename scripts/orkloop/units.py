@@ -765,9 +765,9 @@ def loop_launch(c, loop, cfg, role, retry):
                          loop_round_command(argv, c=c, loop=loop, cfg=cfg, role=role, wt=wt, tmp=tmp, C=C,
                                             env=env))]
     c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, model, session, unit, dir, token, started,"
-              " retry_of) VALUES(?,?,'round',?,?,?,?,?,?,?,?,?)",
+              " retry_of, runner_build) VALUES(?,?,'round',?,?,?,?,?,?,?,?,?,?)",
               (lid, seq, role, loop["phase"], model, session, unit, D, token, loop_ts(loop_clock()),
-               retry and retry["id"]))
+               retry and retry["id"], core.runner_build()))
     c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
     if retry is not None:
         core.event(c, loop["job"], f"L{lid}", "unit-retry", f"u{seq} retries u{retry['seq']} ({retry['outcome']})")

@@ -195,7 +195,8 @@ def db():
     CREATE TABLE IF NOT EXISTS spend(day TEXT PRIMARY KEY, usd REAL, tokens INTEGER);
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
-                       ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config")):
+                       ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config"),
+                       ("loop_units", "runner_build")):
         if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     return c
