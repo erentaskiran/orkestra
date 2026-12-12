@@ -626,9 +626,10 @@ def verify_start(c, cid, prof):
             *units.loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t,
                                 units.loop_round_command(argv, c=c, loop=loop, cfg=cfg, role=ROLE, wt=wt, tmp=cache,
                                                          C=C, env=env))]
-    c.execute("INSERT INTO loop_units(loop, seq, kind, role, model, session, unit, dir, token, started, retry_of)"
-              " VALUES(NULL,?,'round',?,?,?,?,?,?,?,?)",
-              (cid, ROLE, model, session, unit, D, token, units.loop_ts(units.loop_clock()), prev and prev["id"]))
+    c.execute("INSERT INTO loop_units(loop, seq, kind, role, model, session, unit, dir, token, started, retry_of,"
+              " runner_build) VALUES(NULL,?,'round',?,?,?,?,?,?,?,?,?)",
+              (cid, ROLE, model, session, unit, D, token, units.loop_ts(units.loop_clock()), prev and prev["id"],
+               core.runner_build()))
     if prev is not None:
         _event(c, cl, "unit-retry", f"claim-verify try {n} after {prev['outcome']}")
     _event(c, cl, "unit-start", f"claim-verify try {n} {model} session {session}")

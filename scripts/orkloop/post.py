@@ -157,8 +157,8 @@ def post_start(c, prof, closed=False):
         if closed:
             open(os.path.join(D, "gate_closed"), "w").close()
         claim(c, due)
-        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started)"
-                  " VALUES(NULL,?,'step','post',?,?,?)", (seq, unit, D, clock()))
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, runner_build)"
+                  " VALUES(NULL,?,'step','post',?,?,?,?)", (seq, unit, D, clock(), core.runner_build()))
         core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
         c.commit()
     steps.unit_launch(cfg, 0, seq, "post", record)

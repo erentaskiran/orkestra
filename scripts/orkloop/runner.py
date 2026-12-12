@@ -617,8 +617,8 @@ def cmd_loop_runner(a):
     with core.locked():
         c = core.db()
         gone = trial_leftovers(c)
-        core.event(c, None, "runner", "runner-start", f"pid {os.getpid()}"
-                   + (f"; trial leftovers removed: {', '.join(gone)}" if gone else ""))
+        core.event(c, None, "runner", "runner-start", f"build {core.runner_build()}; pid {os.getpid()}"
+                   +(f"; trial leftovers removed: {', '.join(gone)}" if gone else ""))
         c.commit()
         c.close()
     ready = False
@@ -643,7 +643,8 @@ def cmd_loop_show(a):
     units = [{"seq": u["seq"], "kind": u["kind"], "role": u["role"], "model": u["model"], "session": u["session"],
               "config_dir": os.path.join(loop_sess(), f"L{lid}", f"u{u['seq']}") if u["kind"] == "round" else None,
               "outcome": u["outcome"], "usd": u["usd"], "tokens": u["tokens"], "peak_bytes": u["peak_bytes"],
-              "started": u["started"], "ended": u["ended"], "compacted": u["compacted"] or 0}
+              "started": u["started"], "ended": u["ended"], "compacted": u["compacted"] or 0,
+              "runner_build": u["runner_build"]}
              for u in c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq", (lid,))]
     claim_rounds, tries = [], {}
     for u in c.execute("SELECT u.* FROM loop_units u JOIN claims cl ON cl.id=u.seq WHERE u.loop IS NULL AND"
@@ -676,7 +677,7 @@ def cmd_loop_show(a):
         head += f" {u['outcome'] or 'running'}"
         if u["kind"] == "round":
             head += f"  session {u['session']}"
-        print(f"{head}  {local(u['started'])} -> {local(u['ended'])}")
+        print(f"{head}  {local(u['started'])} -> {local(u['ended'])}  build {u['runner_build'] or '-'}")
         if u["kind"] == "round":
             print(f"      config dir {u['config_dir']}")
     for r in claim_rounds:

@@ -102,9 +102,10 @@ def step_launch(c, loop, cfg, kind, retry):
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
 
     def record(D, unit):
-        c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of)"
-                  " VALUES(?,?,'step',?,?,?,?,?,?)",
-                  (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"]))
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of,"
+                  " runner_build) VALUES(?,?,'step',?,?,?,?,?,?,?)",
+                  (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"],
+                   core.runner_build()))
         c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
         if retry is not None:
             core.event(c, loop["job"], f"L{lid}", "unit-retry",

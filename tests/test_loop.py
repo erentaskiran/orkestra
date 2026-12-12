@@ -1338,7 +1338,7 @@ COLUMNS = {
              "verified_head open_blockers judged_at_max created updated park_reason wait_since wait_kind "
              "backoff_s merge_probe",
     "loop_units": "id loop seq kind role phase model session unit dir token started ended outcome usd tokens "
-                  "peak_bytes compacted retry_of error",
+                  "peak_bytes compacted retry_of error runner_build",
     "loop_commits": "loop unit sha role",
     "dossier": "id loop section author text replaces unit external ts",
     "claims": "id loop kind target title body evidence state verdict ref task_n ts",

@@ -10,9 +10,13 @@ load a second time and its exception classes would exist twice, breaking `except
 - LATE are ork.py commands defined after the bind() call (attempt_new = cmd_attempt_new, for the start step);
   ork.py calls bind_late() right after defining them."""
 import os
+import subprocess
+
+from .isolation import git_safe_args
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BOUND = ("STATE", "ORK_SCRIPT", "db", "locked", "event", "now", "git", "tail", "get_job", "get_attempt")
+_RUNNER_BUILD = None
+BOUND =("STATE", "ORK_SCRIPT", "db", "locked", "event", "now", "git", "tail", "get_job", "get_attempt")
 LATE = ("attempt_new",)
 
 
@@ -44,3 +48,38 @@ def bind_late(**helpers):
     if set(helpers) != set(LATE):
         raise TypeError(f"bind_late() needs exactly {', '.join(LATE)}")
     globals().update(helpers)
+
+
+def _build_git(*args) -> str | None:
+    """Stdout of a read-only git call on SKILL_DIR, or None on any failure (OSError, timeout, non-zero exit)."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", *git_safe_args(), "-C", SKILL_DIR, *args],
+                           capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _compute_runner_build() -> str:
+    top = _build_git("rev-parse", "--show-toplevel")
+    if top is None or os.path.realpath(top.strip()) != os.path.realpath(SKILL_DIR):
+        return "unknown"
+    sha = (_build_git("rev-parse", "HEAD") or "").strip()
+    if len(sha) != 40 or any(ch not in "0123456789abcdef" for ch in sha):
+        return "unknown"
+    dirty = _build_git("status", "--porcelain", "--untracked-files=no")
+    if dirty is None:
+        return "unknown"
+    return sha + "+dirty" if dirty.strip() else sha
+
+
+def runner_build() -> str:
+    """The build of the checkout ork runs from: <HEAD sha>, <sha>+dirty when tracked files differ, or unknown when
+    SKILL_DIR is not the top of its own git work tree. Computed on first use, then cached for the process."""
+    global _RUNNER_BUILD
+    if _RUNNER_BUILD is None:
+        try:
+            _RUNNER_BUILD = _compute_runner_build()
+        except Exception:
+            _RUNNER_BUILD = "unknown"
+    return _RUNNER_BUILD
