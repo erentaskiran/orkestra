@@ -2,7 +2,7 @@
 """Tests for the live release harness tests/live/run.sh (issue #98b), driven with --dry only: the same harness code
 against the SIM fakes in tests/bin, no network, no token, no real systemd. The live run itself is the user's.
 Run: python3 -I tests/test_loop_live.py -v"""
-import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -136,7 +136,7 @@ class Issue98LiveHarnessDry(Harness):
         reason = self.scenario_lines(run).get("S1", "")
         self.assertTrue(reason.startswith("FAIL: timeout after 0.1 min"), run["lines"])
         self.assertTrue(any(re.match(r"^L1 s1 T1 +contract/", x.strip()) for x in run["lines"]), run["lines"])
-        self.assertTrue(any("u2 round contract" in x for x in run["lines"]))
+        self.assertTrue(any(re.search(r"\bu\d+ round contract\b", x) for x in run["lines"]))
         self.assertRegex(run["lines"][-1], r"^LIVE: 0 pass, 1 fail, \$[0-9]+(\.[0-9]+)?$")
         self.assertEqual(self.summary(run)[:2], (0, 1))
         self.assertEqual(self.units_active(run), [])
@@ -260,6 +260,62 @@ class Issue98LiveHarnessDry(Harness):
         self.assertIn("budget.daily_usd", cfg)
         self.assertFalse(os.path.exists(os.path.join(home, ".local")))
         scenarios.cleanup(tmp)
+
+
+class Issue285HangTimeoutAfterRound(Harness):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.hang = cls.sh("--dry", "S1", ORK_LIVE_DRY_HANG="contract", ORK_LIVE_TIMEOUT_MIN="0.0001")
+
+    def test_timeout_waits_for_the_hung_round(self):
+        run = self.hang
+        self.assertNotEqual(run["p"].returncode, 0)
+        reason = self.scenario_lines(run).get("S1", "")
+        self.assertTrue(reason.startswith("FAIL: timeout after 0.0001 min waiting for L1 contract/"), run["lines"])
+        self.assertTrue(any(re.match(r"^L1 s1 T1 +contract/", x.strip()) for x in run["lines"]), run["lines"])
+        self.assertTrue(any(re.search(r"\bu\d+ round contract\b", x) for x in run["lines"]), run["lines"])
+        self.assertEqual(self.summary(run)[:2], (0, 1))
+        self.assertEqual(self.units_active(run), [])
+        self.assertEqual(self.mentions(run), [])
+
+    def gate_drive(self, hang, logged, grace):
+        import scenarios
+        tmp = tempfile.mkdtemp(dir=self.root, prefix="live-gate-")
+        self.addCleanup(scenarios.cleanup, tmp)
+        ctx = scenarios.Ctx(True, tmp)
+        old_hang = os.environ.pop("ORK_LIVE_DRY_HANG", None)
+        old_grace = scenarios.HANG_GRACE_S
+        try:
+            if hang:
+                os.environ["ORK_LIVE_DRY_HANG"] = "contract"
+            ctx.script("contract", [{}])
+            os.environ.pop("ORK_LIVE_DRY_HANG", None)
+            if logged:
+                os.makedirs(os.path.join(ctx.fake, "log"), exist_ok=True)
+                with open(os.path.join(ctx.fake, "log", "claude.jsonl"), "a") as f:
+                    for role in logged:
+                        f.write(json.dumps({"role": role}) + "\n")
+            scenarios.HANG_GRACE_S = grace
+            with self.assertRaises(scenarios.Fail) as cm:
+                ctx.drive([1], time.time() - 1, pace=0, service=True)
+            return str(cm.exception)
+        finally:
+            scenarios.HANG_GRACE_S = old_grace
+            os.environ.pop("ORK_LIVE_DRY_HANG", None)
+            if old_hang is not None:
+                os.environ["ORK_LIVE_DRY_HANG"] = old_hang
+
+    def test_no_hang_times_out_at_the_deadline(self):
+        self.assertTrue(self.gate_drive(False, [], 2).startswith("timeout after"))
+
+    def test_hang_not_started_fails_after_grace_without_timeout_reason(self):
+        text = self.gate_drive(True, ["red"], 0)
+        self.assertFalse(text.startswith("timeout after"), text)
+        self.assertIn("contract", text)
+
+    def test_hang_started_times_out_at_once(self):
+        self.assertTrue(self.gate_drive(True, ["contract"], 2).startswith("timeout after"))
 
 
 if __name__ == "__main__":
