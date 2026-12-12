@@ -293,6 +293,9 @@ class CheckRounds(test_loop.Rounds):
             with open(os.path.join(self.stubs, name), "w") as f:
                 f.write(f"#!/bin/sh\n: > {os.path.join(self.stubs, 'ran-' + name)}\nexit 1\n")
             os.chmod(os.path.join(self.stubs, name), 0o755)
+        with open(os.path.join(self.stubs, "socat"), "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(self.stubs, "socat"), 0o755)
         self.ork("config-set", "loop.step_path", f"{self.stubs}:~/.local/bin:/usr/local/bin:/usr/bin:/bin")
         self.run_user = os.path.join(self.d, "run-user")
         os.makedirs(self.run_user)
@@ -448,6 +451,146 @@ class RunnerCheck(CheckRounds):
         self.assertEqual(fails, sorted(["auth-token", *(f"round {r}" for r in LOOP_ROLES)]), out)
         self.assertIn("not under ~/.config/", out)
         self.assert_blocked(fails)
+
+
+SOCAT_ERROR = ("Error: sandbox required but unavailable: sandbox is enabled but dependencies are missing: "
+               "socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see "
+               "https://code.claude.com/docs/en/sandboxing")
+
+
+class Issue283CheckSetupGaps(CheckRounds):
+    """Issue #283: runner --check names a missing socat, the AppArmor userns restriction and the err.log cause."""
+
+    def failing_bwrap(self):
+        bw = os.path.join(self.d, "bwrap-uidmap")
+        with open(bw, "w") as f:
+            f.write("#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n")
+        os.chmod(bw, 0o755)
+        self.env["ORK_BWRAP"] = bw
+
+    def apparmor(self, value):
+        path = os.path.join(self.env["ORK_PROC_ROOT"], "sys", "kernel", "apparmor_restrict_unprivileged_userns")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(value + "\n")
+
+    def first(self, out, prefix):
+        return next(ln for ln in out.splitlines() if ln.startswith(prefix))
+
+    def test_a_socat_found(self):
+        self.sealed()
+        out = self.check(0)
+        self.assertIn("ok   socat: " + os.path.join(self.stubs, "socat"), out.splitlines())
+
+    def test_stub_is_executable_and_on_default_path(self):
+        stub = os.path.join(self.stubs, "socat")
+        self.assertTrue(os.access(stub, os.X_OK))
+        path = ":".join(os.path.expanduser(p) for p in
+                        f"{self.stubs}:~/.local/bin:/usr/local/bin:/usr/bin:/bin".split(":"))
+        self.assertEqual(shutil.which("socat", path=path), stub)
+
+    def test_b_tilde_expanded(self):
+        stub = os.path.join(self.home, "ork-test-bin", "socat")
+        os.makedirs(os.path.dirname(stub))
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(stub, 0o755)
+        self.ork("config-set", "loop.step_path", f"{self.shim}:~/ork-test-bin:{self.stubs}:/usr/bin:/bin")
+        out = self.check(0)
+        self.assertIn("ok   socat: " + stub, out.splitlines())
+
+    def test_c_socat_missing_blocks(self):
+        self.env["ORK_SOCAT"] = "ork-test-no-such-socat"
+        self.sealed()
+        out = self.check(1)
+        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), ["socat"], out)
+        line = self.first(out, "FAIL socat")
+        self.assertIn("ork-test-no-such-socat not found on loop.step_path", line)
+        self.assertIn(self.stubs, line)
+        self.assertIn("apt install socat", line)
+        lines = self.lines(out)
+        self.assertEqual(lines.get("round contract"), "ok", out)
+        self.assertEqual(lines.get("step proofs"), "ok", out)
+        self.assert_blocked(["socat"])
+
+    def test_order(self):
+        self.sealed()
+        out = self.check(0).splitlines()
+        idx = {k: next(i for i, ln in enumerate(out) if ln[5:].startswith(k)) for k in
+               ("bwrap", "nested-userns", "socat", "round ", "step ")}
+        self.assertGreater(idx["socat"], idx["bwrap"])
+        self.assertGreater(idx["socat"], idx["nested-userns"])
+        self.assertLess(idx["socat"], idx["round "])
+        self.assertLess(idx["socat"], idx["step "])
+
+    def test_d_apparmor_hint(self):
+        self.failing_bwrap()
+        self.apparmor("1")
+        out = self.check(1)
+        line = self.first(out, "FAIL bwrap")
+        self.assertIn("setting up uid map: Permission denied", line)
+        self.assertIn("kernel.apparmor_restrict_unprivileged_userns=1", line)
+        self.assertIn("AppArmor profile", line)
+
+    def test_e_no_hint_when_sysctl_zero(self):
+        self.failing_bwrap()
+        self.apparmor("0")
+        self.assertNotIn("AppArmor", self.first(self.check(1), "FAIL bwrap"))
+
+    def test_e_no_hint_when_sysctl_missing(self):
+        self.failing_bwrap()
+        self.assertNotIn("AppArmor", self.first(self.check(1), "FAIL bwrap"))
+
+    def test_e_no_hint_when_bwrap_works(self):
+        self.apparmor("1")
+        self.sealed()
+        self.assertNotIn("AppArmor", self.check(0))
+
+    def test_f_contract_error_line(self):
+        sh = (f"echo 'warning: noise' >&2; echo {shlex.quote(SOCAT_ERROR)} >&2; "
+              "echo '  Refusing to start without a working sandbox (see sandbox.failIfUnavailable).' >&2")
+        out = self.variant("contract", {"sh": sh, "out": "", "rc": 1}, ["round contract"])
+        line = self.first(out, "FAIL round contract")
+        self.assertIn("no JSON result in out.json; err.log: " + SOCAT_ERROR, line)
+        self.assertNotIn("warning: noise", line)
+        self.assertNotIn("Refusing", line)
+
+    def test_g_last_line(self):
+        sh = "echo 'first line' >&2; echo 'last line' >&2; echo '   ' >&2"
+        out = self.variant("green", {"sh": sh, "out": "", "rc": 1}, ["round green"])
+        line = self.first(out, "FAIL round green")
+        self.assertIn("err.log: last line", line)
+        self.assertNotIn("first line", line)
+
+    def test_h_long_line_cut(self):
+        sh = "printf 'Error: %0400d\\n' 0 >&2"
+        out = self.variant("judge", {"sh": sh, "out": "", "rc": 1}, ["round judge"])
+        line = self.first(out, "FAIL round judge")
+        self.assertIn("err.log: Error: " + "0" * 293 + "...", line)
+        self.assertNotIn("Error: " + "0" * 294, line)
+
+    def test_i_leak_hides_err_log(self):
+        sh = "printf 'Error: %s\\n' \"$(cat \"$HOME/.ork-probe/x\")\" >&2"
+        out = self.variant("review", {"sh": sh, "out": "", "rc": 1}, ["round review"])
+        line = self.first(out, "FAIL round review")
+        self.assertIn("unlisted reached", line)
+        self.assertIn("no JSON result in out.json", line)
+        self.assertNotIn("err.log:", line)
+        self.assertNotIn("ork-probe-unlisted-", out)
+
+    def test_j_json_result_shows_no_err_log(self):
+        out = self.variant("acceptance", {"sh": "echo 'Error: unrelated' >&2",
+                                          "out": result(report(curl="succeeded"))}, ["round acceptance"])
+        self.assertNotIn("err.log:", self.first(out, "FAIL round acceptance"))
+
+    def test_k_dry_harness_shim_has_socat(self):
+        sys.path.insert(0, os.path.join(HERE, "live"))
+        import scenarios
+        base = os.path.join(self.d, "live")
+        ctx = scenarios.Ctx(True, base)
+        found = shutil.which("socat", path=ctx.shim)
+        self.assertIsNotNone(found)
+        self.assertTrue(found.startswith(base + os.sep), found)
 
 
 class Issue87aCheckLock(CheckRounds):
