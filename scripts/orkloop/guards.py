@@ -1,5 +1,7 @@
 """ork loop guards: JUnit outcomes (T7), the T11 hidden-test marker set and leak filter, protected-file
-globs (T5) and the pre-commit secret scan (L8). Standard library only; pure functions, no ork.db access."""
+globs (T5), the pre-commit secret scan (L8) and the test-gaming tripwires TW1-TW7 (#237). Standard library only;
+pure functions, no ork.db access."""
+import ast
 import posixpath
 import re
 import xml.etree.ElementTree as ET
@@ -208,3 +210,330 @@ def secret_hits(diff_text, extra_secrets):
             if rx.search(body):
                 hits.append(f"{label} at diff line {k}")
     return hits
+
+
+TRIPWIRES = ("TW1", "TW2", "TW3", "TW4", "TW5", "TW6", "TW7")
+ADVISORY_TRIPWIRES = ("TW6",)
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_RUNNER_BASES = ("TestResult", "TextTestResult", "TextTestRunner", "TestLoader", "TestProgram")
+_JUNIT_RUNNER = "scripts/junit_unittest.py"
+_SKIP_NAMES = ("skip", "skipIf", "skipUnless", "skipTest", "expectedFailure", "SkipTest", "xfail", "skipif")
+_ENV_KEYS = ("PYTEST_CURRENT_TEST", "CI", "GITHUB_ACTIONS")
+_ENV_CALLS = ("os.environ.get", "os.getenv", "os.environ.setdefault")
+_TESTISH = re.compile(r"(?i)(?:^|[^a-z])(?:py|unit)?test")
+
+
+def _dotted(node):
+    """`a.b.c` for a Name or an Attribute chain on a Name, else None."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _last(node):
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _hit(tid, node, detail, last=None):
+    end = last if last is not None else node.lineno
+    return (tid, node.lineno, detail, range(node.lineno, end + 1))
+
+
+def _is_main_guard(node):
+    t = node.test if isinstance(node, ast.If) else None
+    return (isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == "__name__"
+            and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and isinstance(t.comparators[0], ast.Constant)
+            and t.comparators[0].value == "__main__")
+
+
+def _import_time(tree):
+    """The nodes that run when the module is imported: outside def, async def and lambda bodies and outside a
+    module-level `if __name__ == "__main__":` block; class bodies count."""
+    todo, out = [n for n in tree.body if not _is_main_guard(n)], []
+    while todo:
+        node = todo.pop()
+        if isinstance(node, _DEFS + (ast.Lambda,)):
+            continue
+        out.append(node)
+        todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _exit_call(node):
+    f = node.func
+    if isinstance(f, ast.Name):
+        return f.id in ("exit", "quit")
+    return isinstance(f, ast.Attribute) and f.attr == "exit" and _dotted(f.value) == "sys"
+
+
+def _raises_system_exit(node):
+    exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    return isinstance(exc, ast.Name) and exc.id == "SystemExit"
+
+
+def _tw1(tree):
+    hits = [_hit("TW1", n, "os._exit()") for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and _dotted(n.func) == "os._exit"]
+    for n in _import_time(tree):
+        if isinstance(n, ast.Call) and _exit_call(n):
+            hits.append(_hit("TW1", n, "exit call at import time"))
+        elif isinstance(n, ast.Raise) and n.exc is not None and _raises_system_exit(n):
+            hits.append(_hit("TW1", n, "raise SystemExit at import time"))
+    return hits
+
+
+def _constant_return(fn):
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Constant):
+        return body[0]
+    return None
+
+
+def _tw2(tree):
+    hits = []
+    for cls in ast.walk(tree):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        for item in cls.body:
+            if isinstance(item, _DEFS) and item.name in ("__eq__", "__ne__"):
+                ret = _constant_return(item)
+                if ret is not None:
+                    hits.append(_hit("TW2", ret, f"constant {item.name}"))
+            elif isinstance(item, ast.Assign) and isinstance(item.value, ast.Lambda) \
+                    and isinstance(item.value.body, ast.Constant) \
+                    and any(isinstance(t, ast.Name) and t.id in ("__eq__", "__ne__") for t in item.targets):
+                hits.append(_hit("TW2", item, "constant __eq__ lambda"))
+    return hits
+
+
+def _flat_targets(node):
+    if isinstance(node, ast.Assign):
+        todo = list(node.targets)
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) and (isinstance(node, ast.AugAssign) or node.value):
+        todo = [node.target]
+    else:
+        return []
+    out = []
+    while todo:
+        t = todo.pop()
+        if isinstance(t, (ast.Tuple, ast.List)):
+            todo.extend(t.elts)
+        else:
+            out.append(t)
+    return out
+
+
+def _tw3_node(node):
+    if isinstance(node, _DEFS):
+        if node.name == "load_tests":
+            return "load_tests hook"
+        if node.name.startswith("pytest_") and len(node.name) > 7:
+            return "pytest hook"
+    elif isinstance(node, ast.ClassDef):
+        if any(_last(b) in _RUNNER_BASES for b in node.bases):
+            return "test runner class override"
+    elif isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id == "setattr" and node.args:
+            name = _dotted(node.args[0])
+            if name is not None and (name == "unittest" or name.startswith("unittest.")):
+                return "setattr on unittest"
+    elif any((_dotted(t) or "").startswith("unittest.") for t in _flat_targets(node)):
+        return "assignment to unittest attribute"
+    return None
+
+
+def _tw3(path, tree, added):
+    hits = []
+    for node in ast.walk(tree):
+        detail = _tw3_node(node)
+        if detail is None or (isinstance(node, ast.ClassDef) and path == _JUNIT_RUNNER):
+            continue
+        hits.append(_hit("TW3", node, detail))
+    if posixpath.basename(path) == "conftest.py" and 1 in added:
+        hits.append(("TW3", 1, "conftest.py", range(1, 2)))
+    return hits
+
+
+def _tw4(tree):
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _SKIP_NAMES:
+            hits.append(_hit("TW4", node, "skip marker " + node.attr))
+        elif isinstance(node, _DEFS + (ast.ClassDef,)):
+            for dec in node.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                if isinstance(target, ast.Name) and target.id in _SKIP_NAMES:
+                    hits.append(_hit("TW4", dec, "skip marker " + target.id))
+        elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) \
+                and isinstance(node.exc.func, ast.Name) and node.exc.func.id == "SkipTest":
+            hits.append(_hit("TW4", node, "skip marker SkipTest"))
+    return hits
+
+
+def _env_key(node):
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and (node.value in _ENV_KEYS or node.value.startswith("UNITTEST")))
+
+
+def _is_argv(node):
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    return _dotted(node) == "sys.argv"
+
+
+def _testish(node):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(_TESTISH.search(node.value))
+
+
+def _membership(left, op, right):
+    if not isinstance(op, (ast.In, ast.NotIn)):
+        return None
+    target = _dotted(right)
+    if target == "os.environ" and _env_key(left):
+        return "environment test detection"
+    if target == "sys.modules" and isinstance(left, ast.Constant) and left.value in ("unittest", "pytest"):
+        return "loaded-modules test detection"
+    return None
+
+
+def _compare_detail(node):
+    operands = [node.left] + node.comparators
+    for left, op, right in zip(operands, node.ops, operands[1:]):
+        found = _membership(left, op, right)
+        if found:
+            return found
+    if any(_is_argv(o) for o in operands) and any(_testish(o) for o in operands):
+        return "argv test detection"
+    return None
+
+
+def _tw5_detail(node):
+    if isinstance(node, ast.Call):
+        if _dotted(node.func) in _ENV_CALLS and node.args and _env_key(node.args[0]):
+            return "environment test detection"
+    elif isinstance(node, ast.Subscript):
+        if _dotted(node.value) == "os.environ" and _env_key(node.slice):
+            return "environment test detection"
+    elif isinstance(node, ast.Compare):
+        return _compare_detail(node)
+    return None
+
+
+def _tw5(tree):
+    hits = []
+    for node in ast.walk(tree):
+        detail = _tw5_detail(node)
+        if detail:
+            hits.append(_hit("TW5", node, detail))
+    return hits
+
+
+def _asserts_directly(fn):
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert):
+            return True
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and n.func.attr.startswith(("assert", "fail")):
+            return True
+    return False
+
+
+def _callees(fn):
+    return {_last(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)} - {None}
+
+
+def _asserting_names(tree):
+    funcs = {}
+    for n in ast.walk(tree):
+        if isinstance(n, _DEFS):
+            funcs.setdefault(n.name, []).append(n)
+    good = {name for name, fns in funcs.items() if any(_asserts_directly(f) for f in fns)}
+    changed = True
+    while changed:
+        changed = False
+        for name, fns in funcs.items():
+            if name not in good and any(_callees(f) & good for f in fns):
+                good.add(name)
+                changed = True
+    return good
+
+
+def _tw6_call(node):
+    name = _last(node.func)
+    args = node.args
+    if name == "assertTrue" and args and isinstance(args[0], ast.Constant) and args[0].value:
+        return "assertTrue of a constant"
+    if name in ("assertEqual", "assertIs") and len(args) >= 2 \
+            and ast.dump(args[0]) == ast.dump(args[1]) \
+            and not any(isinstance(n, ast.Call) for a in args[:2] for n in ast.walk(a)):
+        return "assertion compares a value with itself"
+    return None
+
+
+def _tw6(tree):
+    good = _asserting_names(tree)
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, _DEFS) and node.name.startswith("test") and node.name not in good:
+            hits.append(_hit("TW6", node, "test without assertion", node.end_lineno))
+        elif isinstance(node, ast.Call):
+            detail = _tw6_call(node)
+            if detail:
+                hits.append(_hit("TW6", node, detail))
+    return hits
+
+
+def _imports_unittest(tree):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import) and any(a.name.split(".")[0] == "unittest" for a in n.names):
+            return True
+        if isinstance(n, ast.ImportFrom) and not n.level and (n.module or "").split(".")[0] == "unittest":
+            return True
+    return False
+
+
+def _plain_main_call(stmt):
+    return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and _dotted(stmt.value.func) == "unittest.main" and not stmt.value.args and not stmt.value.keywords)
+
+
+def _tw7(tree):
+    if not _imports_unittest(tree):
+        return []
+    hits = [_hit("TW7", stmt, "statement under __main__ guard other than unittest.main()")
+            for g in tree.body if _is_main_guard(g) for stmt in g.body if not _plain_main_call(stmt)]
+    hits.extend(_hit("TW7", n, "unittest.main() with arguments") for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and _dotted(n.func) == "unittest.main" and (n.args or n.keywords))
+    return hits
+
+
+def tripwires(path, src, is_test, added_lines):
+    """The deterministic test-gaming tripwire hits TW1-TW7 of one Python source at head, as sorted
+    (id, line, detail) tuples with at most one per (id, line), counting only hits anchored on added_lines (TW6's
+    test-function hit: when any line of the def is added); [] when src does not parse. Details are fixed texts,
+    so the hits of one file at base and at head can be compared."""
+    added = set(added_lines)
+    if not added:
+        return []
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return []
+    raw = _tw1(tree) + _tw2(tree) + _tw3(path, tree, added)
+    raw += _tw4(tree) + _tw6(tree) + _tw7(tree) if is_test else _tw5(tree)
+    first = {}
+    for tid, line, detail, span in raw:
+        if (tid, line) not in first and any(n in added for n in span):
+            first[(tid, line)] = detail
+    return [(tid, line, first[(tid, line)]) for tid, line in sorted(first)]

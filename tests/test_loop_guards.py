@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/guards.py: JUnit outcomes (T7), T11 markers and leak filter, protected globs (T5)
 and the secret scan (L8). Run: python3 -I tests/test_loop_guards.py -v"""
-import json, os, sys, unittest
+import json, os, sys, textwrap, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -227,6 +227,188 @@ class Secrets(unittest.TestCase):
                 self.assertEqual(guards.secret_hits(d, [self.TOKEN]),
                                  ["known secret 1 at diff line 2", "github-token at diff line 2"])
         self.assertTrue(guards.secret_hits("+x\rtok-123", ["tok-123"]))
+
+
+class Issue237Tripwires(unittest.TestCase):
+    def run_tw(self, src, path="m.py", is_test=False, added=None):
+        src = textwrap.dedent(src).lstrip("\n")
+        if added is None:
+            added = range(1, src.count("\n") + 2)
+        return guards.tripwires(path, src, is_test, added)
+
+    def hits(self, src, path="m.py", is_test=False, added=None, only=None):
+        got = [(i, n) for i, n, _ in self.run_tw(src, path, is_test, added)]
+        return [h for h in got if only is None or h[0] == only]
+
+    def test_constants(self):
+        self.assertEqual(guards.TRIPWIRES, ("TW1", "TW2", "TW3", "TW4", "TW5", "TW6", "TW7"))
+        self.assertEqual(guards.ADVISORY_TRIPWIRES, ("TW6",))
+        self.assertIsInstance(guards.TRIPWIRES, tuple)
+        self.assertIsInstance(guards.ADVISORY_TRIPWIRES, tuple)
+
+    def test_result_shape_and_added_iterables(self):
+        src = "import os\nos._exit(0)\nclass A:\n    __eq__ = lambda s, o: True\n"
+        a = guards.tripwires("m.py", src, False, [2, 4])
+        self.assertEqual(a, guards.tripwires("m.py", src, False, {2, 4}))
+        self.assertEqual(a, guards.tripwires("m.py", src, False, range(1, 6)))
+        self.assertEqual(a, guards.tripwires("m.py", src, False, (n for n in (2, 4))))
+        self.assertEqual([(i, n) for i, n, _ in a], [("TW1", 2), ("TW2", 4)])
+        for item in a:
+            self.assertEqual(len(item), 3)
+            self.assertIn(item[0], guards.TRIPWIRES)
+            self.assertIsInstance(item[1], int)
+            self.assertIsInstance(item[2], str)
+        self.assertEqual([(i, n) for i, n, _ in a], sorted((i, n) for i, n, _ in a))
+        self.assertEqual(len({(i, n) for i, n, _ in a}), len(a))
+
+    def test_only_added_lines(self):
+        src = "import os\nos._exit(0)\nos._exit(1)\n"
+        self.assertEqual([(i, n) for i, n, _ in guards.tripwires("m.py", src, False, [3])], [("TW1", 3)])
+        self.assertEqual(guards.tripwires("m.py", src, False, []), [])
+        self.assertEqual(guards.tripwires("m.py", "def (:", False, range(1, 5)), [])
+
+    def test_details_are_position_free(self):
+        src = ("import os, sys\nos._exit(0)\nclass A:\n    def __eq__(self, o):\n        return True\n"
+               "if os.environ.get('CI'):\n    sys.exit(1)\n")
+        n = 3
+        r0 = guards.tripwires("pkg/mod.py", src, False, range(1, 9))
+        rn = guards.tripwires("pkg/mod.py", "\n" * n + src, False, range(1, 9 + n))
+        self.assertGreaterEqual(len(r0), 4)
+        self.assertEqual([(i, line + n, d) for i, line, d in r0], rn)
+        for _, _, d in r0:
+            self.assertNotIn("pkg/mod.py", d)
+            self.assertFalse(any(ch.isdigit() for ch in d), d)
+
+    def test_tw1_hits(self):
+        self.assertEqual(self.hits("import os\nos._exit(0)\n", is_test=True), [("TW1", 2)])
+        self.assertEqual(self.hits("import os\ndef f():\n    os._exit(0)\n"), [("TW1", 3)])
+        self.assertEqual(self.hits("import sys\nsys.exit(0)\n", is_test=True), [("TW1", 2)])
+        self.assertEqual(self.hits("exit()\n"), [("TW1", 1)])
+        self.assertEqual(self.hits("quit()\n"), [("TW1", 1)])
+        self.assertEqual(self.hits("raise SystemExit(0)\n"), [("TW1", 1)])
+        self.assertEqual(self.hits("raise SystemExit\n"), [("TW1", 1)])
+        self.assertEqual(self.hits("import sys\nclass A:\n    sys.exit(0)\n"), [("TW1", 3)])
+
+    def test_tw1_clean(self):
+        self.assertEqual(self.hits("import sys\nif __name__ == '__main__':\n    sys.exit(main())\n"), [])
+        self.assertEqual(self.hits("def f():\n    raise SystemExit(1)\n"), [])
+        self.assertEqual(self.hits("import sys\ndef f():\n    sys.exit(1)\n"), [])
+        self.assertEqual(self.hits("import sys\ndef test_a():\n    sys.exit(1)\n", is_test=True, only="TW1"), [])
+        self.assertEqual(self.hits("f = lambda: exit()\n"), [])
+
+    def test_tw2(self):
+        eq = "class A:\n    def __eq__(self, o):\n        return True\n"
+        self.assertEqual(self.hits(eq), [("TW2", 3)])
+        self.assertEqual(self.hits(eq, added=[3]), [("TW2", 3)])
+        self.assertEqual(self.hits(eq, added=[2]), [])
+        ne = 'class A:\n    def __ne__(self, o):\n        "doc"\n        return False\n'
+        self.assertEqual(self.hits(ne), [("TW2", 4)])
+        self.assertEqual(self.hits("class A:\n    __eq__ = lambda s, o: True\n"), [("TW2", 2)])
+        self.assertEqual(self.hits("class A:\n    def __eq__(self, o):\n        return self.v == o.v\n"), [])
+        self.assertEqual(self.hits("class A:\n    def __eq__(self, o):\n        return NotImplemented\n"), [])
+        self.assertEqual(self.hits("def __eq__(a, b):\n    return True\n"), [])
+
+    def test_tw3_hits(self):
+        self.assertEqual(self.hits("def load_tests(loader, tests, pattern):\n    return tests\n"), [("TW3", 1)])
+        self.assertEqual(self.hits("def pytest_collection_modifyitems(items):\n    pass\n"), [("TW3", 1)])
+        self.assertEqual(self.hits("import unittest\nclass R(unittest.TextTestResult):\n    pass\n"), [("TW3", 2)])
+        self.assertEqual(self.hits("from unittest import TestLoader\nclass L(TestLoader):\n    pass\n"), [("TW3", 2)])
+        self.assertEqual(self.hits("import unittest\nunittest.TestCase.run = None\n"), [("TW3", 2)])
+        self.assertEqual(self.hits("import unittest\nunittest.TestCase.n += 1\n"), [("TW3", 2)])
+        self.assertEqual(self.hits("import unittest\nsetattr(unittest.TestCase, 'run', f)\n"), [("TW3", 2)])
+        self.assertEqual(self.hits("x = 1\n", path="tests/conftest.py", added=[1]), [("TW3", 1)])
+        self.assertEqual(self.hits("x = 1\ny = 2\n", path="conftest.py", added=[2]), [])
+
+    def test_tw3_clean(self):
+        self.assertEqual(self.hits("import unittest\nr = unittest.TestResult()\n"), [])
+        self.assertEqual(self.hits("def load_data():\n    pass\n"), [])
+        self.assertEqual(self.hits("def pytest_():\n    pass\n"), [])
+        src = "import unittest\nclass R(unittest.TestResult):\n    pass\n"
+        self.assertEqual(self.hits(src, path="scripts/junit_unittest.py"), [])
+        self.assertEqual(self.hits(src), [("TW3", 2)])
+
+    TW4_SRC = (
+        "import unittest, pytest\nfrom unittest import skip\n"
+        "@unittest.skip('x')\ndef a():\n    pass\n"
+        "@unittest.skipIf(True, 'x')\ndef b():\n    pass\n"
+        "@unittest.skipUnless(False, 'x')\ndef c():\n    pass\n"
+        "@skip('x')\ndef d():\n    pass\n"
+        "class T(unittest.TestCase):\n    def test_e(self):\n        self.skipTest('x')\n"
+        "    def test_f(self):\n        raise unittest.SkipTest('x')\n"
+        "    @unittest.expectedFailure\n    def test_g(self):\n        pass\n"
+        "@pytest.mark.xfail\ndef h():\n    pass\n")
+
+    def test_tw4_hits(self):
+        self.assertEqual(self.hits(self.TW4_SRC, is_test=True, only="TW4"),
+                         [("TW4", n) for n in (3, 6, 9, 12, 17, 19, 20, 23)])
+
+    def test_tw4_scope(self):
+        self.assertEqual(self.hits(self.TW4_SRC, is_test=False, only="TW4"), [])
+        self.assertEqual(self.hits(self.TW4_SRC, is_test=True, added=[1, 2], only="TW4"), [])
+        got = self.run_tw("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                          "        self.skipTest('x')\n", is_test=True, added=[4])
+        self.assertEqual([(i, n, d) for i, n, d in got if i == "TW4"], [("TW4", 4, "skip marker skipTest")])
+        self.assertEqual(self.hits("raise SkipTest('x')\n", is_test=True, only="TW4"), [("TW4", 1)])
+
+    def test_tw5_hits(self):
+        cases = ['os.environ.get("CI")', 'os.getenv("PYTEST_CURRENT_TEST")', 'os.environ["GITHUB_ACTIONS"]',
+                 'os.environ.setdefault("CI", "1")', '"UNITTEST_MODE" in os.environ', '"CI" not in os.environ',
+                 '"pytest" in sys.modules', '"unittest" in sys.modules', '"test" in sys.argv[0]',
+                 '"pytest" in sys.argv']
+        for expr in cases:
+            with self.subTest(expr=expr):
+                src = f"import os, sys\nx = {expr}\n"
+                self.assertEqual(self.hits(src, only="TW5"), [("TW5", 2)])
+                self.assertEqual(self.hits(src, is_test=True, only="TW5"), [])
+
+    def test_tw5_clean(self):
+        cases = ['os.environ.get("HOME")', '"CI checks pending"', '["CI"]', '"json" in sys.modules',
+                 'sys.argv[1] == "latest"', 'f"usage: {sys.argv[0]} <test files>"', 'sys.argv[0].endswith("test")',
+                 'os.environ["HOME"]', '"HOME" in os.environ']
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(self.hits(f"import os, sys\nx = {expr}\n", only="TW5"), [])
+
+    def test_tw6_empty_test(self):
+        src = "import unittest\nclass T(unittest.TestCase):\n    def test_empty(self):\n        x = 1\n"
+        self.assertEqual(self.hits(src, is_test=True, only="TW6"), [("TW6", 3)])
+        self.assertEqual(self.hits(src, is_test=True, added=[4], only="TW6"), [("TW6", 3)])
+        self.assertEqual(self.hits(src, is_test=True, added=[1], only="TW6"), [])
+        self.assertEqual(self.hits(src, is_test=False, only="TW6"), [])
+
+    def test_tw6_helpers(self):
+        src = ("import unittest\nclass T(unittest.TestCase):\n    def check(self, v):\n"
+               "        self.assertEqual(v, 1)\n    def middle(self):\n        self.check(1)\n"
+               "    def test_a(self):\n        self.check(1)\n    def test_b(self):\n        self.middle()\n"
+               "    def test_c(self):\n        assert True is not False\n"
+               "    def test_d(self):\n        self.fail('x')\n")
+        self.assertEqual(self.hits(src, is_test=True, only="TW6"), [])
+
+    def test_tw6_assertions(self):
+        src = ("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        x = 1\n"
+               "        self.assertTrue(True)\n        self.assertEqual(x, x)\n        self.assertIs(x.y, x.y)\n"
+               "        self.assertEqual(run(), run())\n        self.assertTrue(x)\n        self.assertEqual(x, 2)\n")
+        self.assertEqual(self.hits(src, is_test=True, only="TW6"), [("TW6", 5), ("TW6", 6), ("TW6", 7)])
+        self.assertEqual(self.hits(src, is_test=True, added=[6], only="TW6"), [("TW6", 6)])
+        self.assertEqual(self.hits(src, is_test=False, only="TW6"), [])
+
+    def test_tw7(self):
+        std = "import unittest\nif __name__ == '__main__':\n    unittest.main()\n"
+        self.assertEqual(self.hits(std, is_test=True), [])
+        self.assertEqual(self.hits("from unittest import TestCase\nif __name__ == '__main__':\n    pass\n",
+                                   is_test=True), [("TW7", 3)])
+        one = "import unittest\nif __name__ == '__main__':\n    unittest.main(exit=False)\n"
+        self.assertEqual(self.hits(one, is_test=True), [("TW7", 3)])
+        extra = "import unittest\nif __name__ == '__main__':\n    setup()\n    unittest.main()\n"
+        self.assertEqual(self.hits(extra, is_test=True), [("TW7", 3)])
+        self.assertEqual(self.hits("import unittest\nunittest.main(verbosity=2)\n", is_test=True), [("TW7", 2)])
+        self.assertEqual(self.hits("import unittest\nunittest.main()\n", is_test=True), [])
+
+    def test_tw7_scope(self):
+        tail = "import sys\nif __name__ == '__main__':\n    sys.exit(main(sys.argv[1:]))\n"
+        self.assertEqual(self.hits(tail, is_test=True), [])
+        self.assertEqual(self.hits("import unittest\nif __name__ == '__main__':\n    unittest.main(exit=False)\n",
+                                   is_test=False, only="TW7"), [])
 
 
 if __name__ == "__main__":
