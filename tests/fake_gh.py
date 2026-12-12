@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for gh, enough for ork's tests. PRs live in $FAKE_GH_STATE (json);
+"""A stand-in for gh, enough for ork's tests. PRs (title, body) live in $FAKE_GH_STATE (json);
 merges really happen in the bare repo $FAKE_ORIGIN.
 FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 `fake_gh.py complete <n>` finishes a queued auto-merge.
@@ -76,7 +76,7 @@ def main(a):
             subprocess.run(os.environ["FAKE_GH_ON_CREATE"], shell=True, check=True)
         s["n"] += 1
         s["prs"][str(s["n"])] = {"base": opt(a, "--base"), "head": opt(a, "--head"), "state": "OPEN",
-                                 "title": opt(a, "--title")}
+                                 "title": opt(a, "--title"), "body": opt(a, "--body")}
         save(s)
         print(f"https://github.com/o/r/pull/{s['n']}")
         return 0

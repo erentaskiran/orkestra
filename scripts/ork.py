@@ -1250,6 +1250,13 @@ def trial_gate(c, job, at, trial=None):
                                               if blame == "env" else "") + "\n" + info)
 
 
+def land_body(job, at, t):
+    body = (f"Task T{at['n']} of {job['id']}.\n\nACCEPT: `{t['accept']}`\n"
+            f"Verified and reviewed by orkestra at {at['head']}.")
+    m = re.match(r"#(\d+):", t["title"] or "")
+    return body + f"\n\nFixes #{m.group(1)}" if m else body
+
+
 def cmd_land(a):
     c0 = db()
     job0 = get_job(c0, get_attempt(c0, a.id)["job"])
@@ -1290,8 +1297,7 @@ def cmd_land(a):
             print(f"MERGED {a.id} into {job['base']}")
             return
         git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}")
-        body = (a.body or f"Task T{at['n']} of {job['id']}.\n\nACCEPT: `{t['accept']}`\n"
-                f"Verified and reviewed by orkestra at {at['head']}.")
+        body = a.body or land_body(job, at, t)
         if job["landing"] == "gitea":
             gitea_land(c, job, at, api, title, body, a.no_merge)
             return
