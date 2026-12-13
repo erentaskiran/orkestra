@@ -571,6 +571,100 @@ class Issue121QueueAfter(Queue):
         self.assertEqual(self.ork("loop", "drain", "--off").strip(), "drain off: 2 queued start again")
 
 
+class Issue126EnqueueGates(Queue):
+    """Issue #126: enqueue and start refuse a brief with no scope path, over half the context budget or without a
+    passing brief-check, and a task with nothing to verify."""
+
+    def brief(self, n, edit="a.txt", create="none", task="change a", accept="false", check=0, add_accept=None):
+        path = os.path.join(self.d, f"brief-{n}.md")
+        with open(path, "w") as f:
+            f.write(f"ROLE: implement\nTASK: {task}\nEDIT: {edit}\nCREATE: {create}\nACCEPT: {accept}\n")
+        self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept",
+                 accept if add_accept is None else add_accept, "--brief", path)
+        if check is not None:
+            self.ork("brief-check", "j", str(n), code=check)
+
+    def rows(self, n):
+        return (self.sql("SELECT id FROM loops WHERE job='j' AND n=?", n),
+                self.sql("SELECT n FROM loop_queue WHERE job='j' AND n=?", n))
+
+    def refused(self, n, *needles, sets=()):
+        args = [x for kv in sets for x in ("--set", kv)]
+        for cmd in ("enqueue", "start"):
+            out = self.ork("loop", cmd, "j", str(n), *args, code=3)
+            for needle in needles:
+                self.assertIn(needle, out, cmd)
+            self.assertNotIn("Traceback", out)
+            self.assertEqual(self.rows(n), ([], []), cmd)
+
+    def test_brief_less_tasks_enter(self):
+        self.assertEqual(self.enqueue(1), 1)
+        self.assertEqual(self.ork("loop", "start", "j", "2").strip(), "L2")
+        self.assertEqual(self.sql("SELECT brief_text FROM tasks WHERE job='j' AND n IN (1, 2)"), [(None,), (None,)])
+        self.assertEqual(len(self.rows(1)[0]), 1)
+        self.assertEqual(len(self.rows(2)[0]), 1)
+        self.assertEqual(self.ork("loop", "start", "j", "3", "--set", "loop.context_budget=abc").strip(), "L3")
+        self.assertEqual(self.enqueue(4, "--set", "loop.context_budget=abc"), 4)
+
+    def test_a_brief_without_a_scope_path_is_refused(self):
+        self.brief(5, edit="none")
+        self.refused(5, "the brief has no EDIT: or CREATE: path")
+
+    def test_b_brief_over_half_the_budget_is_refused(self):
+        self.brief(5)
+        self.refused(5, "over half of loop.context_budget 20", sets=["loop.context_budget=20"])
+        self.assertEqual(self.enqueue(5), 1)
+
+    def test_b_budget_that_is_not_an_integer_is_refused(self):
+        self.brief(5)
+        self.refused(5, "loop.context_budget is not an integer: abc", sets=["loop.context_budget=abc"])
+
+    def test_c_unchecked_brief_is_refused(self):
+        self.brief(5, check=None)
+        self.refused(5, "has no passing brief-check: run ork brief-check j 5")
+
+    def test_c_failed_brief_check_is_refused(self):
+        self.brief(5, accept="true", check=1)
+        self.refused(5, "has no passing brief-check")
+
+    def test_c_changed_brief_needs_a_new_brief_check(self):
+        self.brief(5)
+        self.brief(5, task="change a again", check=None)
+        self.refused(5, "has no passing brief-check: run ork brief-check j 5")
+        self.ork("brief-check", "j", "5")
+        self.assertEqual(self.ork("loop", "start", "j", "5").strip(), "L1")
+        self.assertEqual(len(self.rows(5)[0]), 1)
+
+    def test_every_problem_is_listed_once(self):
+        self.brief(5, edit="none", check=None, add_accept=" ")
+        self.refused(5, "the brief has no EDIT: or CREATE: path", "has no passing brief-check",
+                     "nothing to verify: the task has no ACCEPT and the job no SUITE")
+
+    def test_d_nothing_to_verify_is_refused(self):
+        self.ork("task-add", "j", "5", "--title", "t5", "--accept", " ")
+        self.refused(5, "nothing to verify: the task has no ACCEPT and the job no SUITE")
+        self.ork("plan-set", "j", "--loop", "loop.suite_junit_cmd=true")
+        self.assertEqual(self.enqueue(5), 1)
+
+    def test_d_a_job_suite_counts(self):
+        self.ork("plan-set", "j", "--loop", "loop.suite_junit_cmd=unset")
+        self.ork("plan-set", "j", "--suite", "true")
+        self.ork("task-add", "j", "5", "--title", "t5", "--accept", "")
+        self.assertEqual(self.ork("loop", "start", "j", "5").strip(), "L1")
+
+    def test_missing_task_is_a_usage_error(self):
+        self.ork("loop", "enqueue", "j", "99", code=2)
+        self.ork("loop", "start", "j", "99", code=2)
+
+    def test_entry_gate_api(self):
+        from orkloop import queue
+        self.assertEqual(queue.BOUND, ("brief_paths", "brief_hash", "check_passed"))
+        with self.assertRaises(TypeError):
+            queue.bind(brief_paths=len)
+        with self.assertRaises(TypeError):
+            queue.bind(brief_paths=len, brief_hash=len, check_passed=len, extra=len)
+
+
 class Listing(Queue):
     def test_json_matches_the_schemas(self):
         proc = self.env["ORK_PROC_ROOT"]

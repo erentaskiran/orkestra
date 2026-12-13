@@ -50,7 +50,7 @@ import urllib.request
 
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from orkloop import claimflow, core, flow, landing, runner
+from orkloop import claimflow, core, flow, landing, queue, runner
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_config, loop_key, loop_sets
 from orkloop.guards import match_globs
 from orkloop.core import Failed, Refused, Usage
@@ -1947,6 +1947,9 @@ def check_passed(c, job, n, kind, key=None):
 def record_check(c, job, n, kind, key, ok, detail):
     c.execute("INSERT INTO checks VALUES(?,?,?,?,?,?,?)", (job, n, kind, key, 1 if ok else 0, detail, now()))
     event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
+
+
+queue.bind(brief_paths=brief_paths, brief_hash=brief_hash, check_passed=check_passed)
 
 
 def report(problems, warnings, ok_line, fail_line):

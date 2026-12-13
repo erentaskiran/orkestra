@@ -15,7 +15,7 @@ from .config import loop_sets
 from .core import Refused
 from .phase import loop_transition
 from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, draining, frozen, get_loop, loop_begin,
-                    loop_create,
+                    entry_gate, loop_create,
                     loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
@@ -549,6 +549,7 @@ def cmd_loop_start(a):
         waiting = deps_waiting(c, a.job, a.n)
         if waiting:
             raise Refused(f"{a.job} T{a.n} comes after {', '.join(f'T{d}' for d in waiting)}, not merged yet")
+        entry_gate(c, a.job, a.n, start)
         lid, _ = loop_create(c, a.job, a.n, start, "running")
         loop_begin(c, lid)
         c.commit()
