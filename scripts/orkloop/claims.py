@@ -5,14 +5,18 @@ no network, no ork.db."""
 import re
 
 STATES = ("proposed", "verifying", "confirmed", "held", "confirmed-pending", "rejected", "duplicate",
-          "filed", "over-budget", "refused", "approved")
+          "filed", "over-budget", "refused", "approved", "staged-self")
 EVENTS = ("verified-confirmed", "verified-rejected", "verified-duplicate", "loop-ended", "approve",
-          "refuse", "filed", "over-budget", "refused-self", "duplicate-found")
+          "refuse", "filed", "over-budget", "refused-self", "duplicate-found", "self-repo-unset")
 LABEL = "ork-found"
+STOPWORDS = frozenset("a an and are as at be by for from in is it its no not of on or that the this to when while with".split())
+SELF_JACCARD, SELF_LOOPS = 0.2, 3
 
 EDGES = {
     ("proposed", "over-budget"): ("over-budget",),
     ("proposed", "refused-self"): ("refused",),
+    ("proposed", "self-repo-unset"): ("staged-self",),
+    ("staged-self", "refuse"): ("refused",),
     ("proposed", "refuse"): ("refused",),
     ("proposed", "approve"): ("approved", "proposed"),
     ("proposed", "verified-rejected"): ("rejected",),
@@ -90,12 +94,14 @@ def claim_next(state, event, ctx):
 def admit_claims(claims, *, budget, depth, max_depth, self_repo):
     """[(claim, state)] in input order for the claims of one result (I1, I6). `budget` is the number of
     claims the loop may still verify, `depth` the depth of claims from this loop, `max_depth` is
-    loop.claim_depth. Refused claims (depth above max_depth, or target orkestra without self_repo)
-    do not use budget; past the budget the rest are over-budget."""
+    loop.claim_depth. Refused claims (depth above max_depth) and staged-self claims (target orkestra
+    without self_repo) do not use budget; past the budget the rest are over-budget."""
     out, left = [], budget
     for c in claims:
-        if depth > max_depth or (c.get("target") == "orkestra" and not self_repo):
+        if depth > max_depth:
             out.append((c, claim_next("proposed", "refused-self", {})))
+        elif c.get("target") == "orkestra" and not self_repo:
+            out.append((c, claim_next("proposed", "self-repo-unset", {})))
         elif left <= 0:
             out.append((c, claim_next("proposed", "over-budget", {})))
         else:
@@ -161,6 +167,14 @@ def redact(text, *, home, memory_root, secrets, user_note_lines, paths=()):
 
 def _title_words(title):
     return frozenset(re.findall(r"[a-z0-9]+", (title or "").casefold()))
+
+
+def title_jaccard(a, b):
+    """Jaccard similarity of the titles' words without STOPWORDS; 0.0 when either has no words left."""
+    wa, wb = _title_words(a) - STOPWORDS, _title_words(b) - STOPWORDS
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / len(wa | wb)
 
 
 def find_duplicate(title, open_issues):

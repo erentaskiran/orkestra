@@ -409,10 +409,11 @@ class Proposals(Claims):
     def test_budget_depth_and_self_repo(self):
         self.start()
         self.proposed(*[claim(title=f"issue {i}") for i in range(6)], claim(target="orkestra"))
-        self.assertEqual(self.states(), ["proposed"] * 5 + ["over-budget", "refused"])
+        self.assertEqual(self.states(), ["proposed"] * 5 + ["over-budget", "staged-self"])
         self.assertEqual(self.claims()[6][4], "not admitted: target orkestra and loop.self_repo is unset")
         self.assertEqual(len(self.events("claim-proposed")), 6)
-        self.assertEqual(len(self.events("claim-refused")), 1)
+        self.assertEqual(len(self.events("claim-refused")), 0)
+        self.assertEqual(len(self.events("claim-staged")), 1)
         rows = self.sql("SELECT text FROM dossier WHERE section='Claims' ORDER BY id")
         self.assertEqual(len(rows), 7)
         self.assertIn("claim 6 (issue for project, over-budget: over loop.claim_budget 5): issue 5", rows[5][0])
@@ -918,6 +919,205 @@ class Issue99AutoApprove(Claims):
         self.proposed(claim())
         self.drive()
         self.assertEqual(self.sql("SELECT COUNT(*) FROM claims"), [(1,)])
+
+
+class Issue248StagedSelf(Claims):
+    """#248: with loop.self_repo unset an orkestra claim is staged-self, clustered, and escalated once when its
+    cluster spans 3 loops; nothing is fetched, verified, posted or queued."""
+    VERDICT = "not admitted: target orkestra and loop.self_repo is unset"
+    A1 = "Contract cmd names the stale loop-fixes ref"
+    A2 = "Stale base ref in contract commands"
+    A3 = "Contract checks a stale ref of the base branch"
+    UNRELATED = ["Dossier render drops user notes", "Runner forgets the provider wait after restart",
+                 "Gitea label lookup is case sensitive"]
+    PRELUDE = Issue84FetchFailed.PRELUDE
+
+    def py(self, code):
+        p = run_py(self.PRELUDE + code, self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def record(self, lid, *claims_):
+        self.py(f"claimflow.record_claims(c, {lid}, {{'seq': 99}}, {{'claims': {claims_!r}}})\nc.commit()\n")
+
+    def loops(self, n):
+        self.start()
+        for i in range(2, n + 1):
+            title = "Zed Corp invoice 2 late" if i == 2 else f"t{i}"
+            self.ork("task-add", "j", str(i), "--title", title, "--accept", "true")
+            self.start(i)
+
+    def own(self, title, evidence="scripts/orkloop/claims.py:97 refuses it", body="b"):
+        return claim(kind="issue", target="orkestra", title=title, body=body, evidence=evidence)
+
+    def recurring(self):
+        rows = [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+        return [p for p in rows if p.get("reason") == "claim-self-recurring"]
+
+    def refs(self):
+        return [r[5] for r in self.claims()]
+
+    def nothing_reached_the_forge(self):
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM outbox WHERE kind='forge'"), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='claim_verify'"), [(0,)])
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_machine_and_similarity(self):
+        code = ("from orkloop import claims\n"
+                "def nxt(s, e):\n"
+                "    try:\n"
+                "        return claims.claim_next(s, e, {'kind': 'issue', 'verdict': 'confirmed'})\n"
+                "    except ValueError:\n"
+                "        return 'ValueError'\n"
+                "print(json.dumps({'staged': nxt('proposed', 'self-repo-unset'),"
+                " 'refuse': nxt('staged-self', 'refuse'), 'old': nxt('proposed', 'refused-self'),"
+                " 'other': [nxt('staged-self', e) for e in claims.EVENTS if e != 'refuse'],"
+                " 'last': [claims.STATES[-1], claims.EVENTS[-1]],"
+                " 'j': [claims.title_jaccard('alpha beta gamma', 'alpha delta epsilon'),"
+                " claims.title_jaccard('alpha beta gamma', 'alpha delta epsilon zeta'),"
+                " claims.title_jaccard('the of a', 'the of a')],"
+                " 'consts': [claims.SELF_JACCARD, claims.SELF_LOOPS]}))\n")
+        got = json.loads(self.py(code))
+        self.assertEqual((got["staged"], got["refuse"], got["old"]), ("staged-self", "refused", "refused"))
+        self.assertEqual(got["other"], ["ValueError"] * 10)
+        self.assertEqual(got["last"], ["staged-self", "self-repo-unset"])
+        self.assertEqual(got["j"][0], 0.2)
+        self.assertLess(got["j"][1], 0.2)
+        self.assertEqual(got["j"][2], 0.0)
+        self.assertEqual(got["consts"], [0.2, 3])
+
+    def test_anchors_skip_times_and_ports(self):
+        code = ("print(json.dumps([sorted(claimflow.anchors(e)) for e in ("
+                "'see scripts/orkloop/claims.py:97', 'seen at 10:00 on localhost:8080', 'at 14:03 only',"
+                " 'a.py:1 and b.py:2')]))\n")
+        self.assertEqual(json.loads(self.py(code)),
+                         [[["scripts/orkloop/claims.py", 97]], [], [], [["a.py", 1], ["b.py", 2]]])
+
+    def test_staged_claim_is_stored_and_never_sent(self):
+        self.start()
+        self.proposed(self.own(self.A1))
+        self.assertEqual(self.claims(), [(1, "issue", "orkestra", "staged-self", self.VERDICT, "self:c1", None)])
+        self.assertEqual(len(self.events("claim-staged")), 1)
+        self.assertEqual(self.events("claim-refused"), [])
+        texts = [t for (t,) in self.sql("SELECT text FROM dossier WHERE loop=1 AND section='Claims'")]
+        self.assertTrue([t for t in texts if "staged-self" in t], texts)
+        self.assertIn(f"1 L1 issue orkestra staged-self self:c1 [{self.VERDICT}]: {self.A1}",
+                      self.ork("claim", "list"))
+        schema = os.path.join(os.path.dirname(HERE), "references", "loop-schemas", "cli-loop-show.json")
+        code = ("import os\nfrom orkloop.prompt import schema_errors\n"
+                f"show = json.loads({json.dumps(self.show())!r})\n"
+                f"with open({schema!r}) as f:\n    schema = json.load(f)\n"
+                "print(json.dumps(schema_errors(schema, show)))\n")
+        self.assertEqual(json.loads(self.py(code)), [])
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        self.assertEqual(self.states(), ["staged-self"])
+        self.nothing_reached_the_forge()
+        self.assertEqual(self.created(), [])
+        self.ork("claim", "approve", "1", code=3)
+        self.assertEqual(self.states(), ["staged-self"])
+        self.ork("claim", "refuse", "1")
+        self.assertEqual(self.states(), ["refused"])
+        out = self.ork("claim", "refuse", "1", code=3)
+        self.assertIn("only a proposed, confirmed-pending or staged-self claim is refused", out)
+
+    def test_staged_claims_do_not_use_the_budget(self):
+        self.ork("config-set", "loop.claim_budget", "1")
+        self.start()
+        self.record(1, self.own(self.A1), claim(title="p1"), claim(title="p2"))
+        self.assertEqual(self.states(), ["staged-self", "proposed", "over-budget"])
+
+    def test_depth_cap_still_refuses(self):
+        self.start()
+        self.sql("UPDATE loops SET depth=2 WHERE id=1")
+        self.record(1, self.own(self.A1))
+        self.assertEqual([r[3:5] for r in self.claims()],
+                         [("refused", "not admitted: depth 3 is above loop.claim_depth 2")])
+
+    def test_three_loops_notify_once(self):
+        self.loops(4)
+        self.record(1, self.own(self.A1, body="see /home/someone/notes.txt now"))
+        self.record(2, self.own(self.A2, evidence="scripts/orkloop/units.py:10\nZed Corp invoice 2 late"))
+        self.assertEqual(self.recurring(), [])
+        self.record(3, self.own(self.A3, evidence="scripts/orkloop/flow.py:20"))
+        self.assertEqual(self.refs(), ["self:c1"] * 3)
+        [p] = self.recurring()
+        self.assertEqual((p["cluster"], p["claims"], p["loops"], p["loop"]), ("self:c1", [1, 2, 3], [1, 2, 3], 3))
+        self.assertEqual(p["title"], self.A1)
+        for part in ("scripts/orkloop/claims.py:97", "scripts/orkloop/units.py:10", "scripts/orkloop/flow.py:20",
+                     "L1", "L2", "L3"):
+            self.assertIn(part, p["body"])
+        self.assertNotIn("/home/someone", p["body"])
+        self.assertNotIn("Zed Corp", p["body"])
+        self.assertIn("\n\nEvidence:\n- L1 claim 1: ", p["body"])
+        self.assertTrue(p["body"].endswith("\n\nReported by ork loops L1, L2, L3 (claims 1, 2, 3); "
+                                           "staged because loop.self_repo is unset."), p["body"])
+        self.assertNotIn("\n", p["text"])
+        self.assertIn("self:c1", p["text"])
+        path = os.path.join(self.env["ORK_STATE"], "claims", "c1", "self-issue.json")
+        self.assertIn(path, p["text"])
+        self.assertEqual(json.loads(read_file(path)), {"title": p["title"], "body": p["body"]})
+        self.assertEqual(len(self.events("claim-self-recurring")), 1)
+        self.record(4, self.own(self.A2))
+        self.record(1, self.own(self.A3))
+        self.assertEqual(self.refs(), ["self:c1"] * 5)
+        self.assertEqual(len(self.recurring()), 1)
+        self.assertEqual(json.loads(read_file(path)), {"title": p["title"], "body": p["body"]})
+
+    def test_two_claims_from_one_loop_do_not_fire(self):
+        self.loops(2)
+        self.record(1, self.own(self.A1), self.own(self.A2))
+        self.record(2, self.own(self.A3))
+        self.assertEqual(self.refs(), ["self:c1"] * 3)
+        self.assertEqual(self.recurring(), [])
+
+    def test_unrelated_claims_stay_apart(self):
+        self.loops(3)
+        for i, (title, anchor) in enumerate(zip(self.UNRELATED, ("a.py:1", "b.py:2", "c.py:3")), 1):
+            self.record(i, self.own(title, evidence=anchor))
+        self.assertEqual(self.refs(), ["self:c1", "self:c2", "self:c3"])
+        self.assertEqual(self.recurring(), [])
+
+    def test_an_anchor_alone_matches(self):
+        self.loops(3)
+        for i, title in enumerate(self.UNRELATED, 1):
+            self.record(i, self.own(title, evidence="see scripts/orkloop/claims.py:97"))
+        self.assertEqual(self.refs(), ["self:c1"] * 3)
+        self.assertEqual(len(self.recurring()), 1)
+
+    def test_times_and_ports_are_not_anchors(self):
+        self.loops(3)
+        for i, title in enumerate(self.UNRELATED, 1):
+            self.record(i, self.own(title, evidence="seen at 10:00 on localhost:8080"))
+        self.assertEqual(self.refs(), ["self:c1", "self:c2", "self:c3"])
+        self.assertEqual(self.recurring(), [])
+
+    def test_task_claim_is_staged_not_queued(self):
+        self.start()
+        self.record(1, claim(kind="task", target="orkestra", title=self.A1))
+        self.assertEqual(self.claims(), [(1, "task", "orkestra", "staged-self", self.VERDICT, "self:c1", None)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM tasks"), [(1,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM outbox WHERE kind='notify'"), [(0,)])
+        self.ork("claim", "refuse", "1")
+        self.assertEqual(self.states(), ["refused"])
+        self.assertEqual(self.events("task-cancelled"), [])
+
+    def test_failed_issue_write_is_skipped_then_retried(self):
+        self.loops(4)
+        self.record(1, self.own(self.A1))
+        self.record(2, self.own(self.A2))
+        code = ("def boom(*a):\n    raise OSError('disk full')\n"
+                "claimflow._write_json = boom\n"
+                f"claimflow.record_claims(c, 3, {{'seq': 99}}, {{'claims': {[self.own(self.A3)]!r}}})\nc.commit()\n")
+        self.py(code)
+        self.assertEqual(len(self.events("claim-self-skipped")), 1)
+        self.assertEqual(self.recurring(), [])
+        self.assertEqual(self.states(), ["staged-self"] * 3)
+        self.assertEqual(self.refs(), ["self:c1"] * 3)
+        self.record(4, self.own(self.A2))
+        [p] = self.recurring()
+        self.assertEqual((p["claims"], p["loops"], p["loop"]), ([1, 2, 3, 4], [1, 2, 3, 4], 4))
 
 
 def run_py(code, env):

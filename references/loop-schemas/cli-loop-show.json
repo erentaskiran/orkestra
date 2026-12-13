@@ -420,7 +420,8 @@
               "filed",
               "over-budget",
               "refused",
-              "approved"
+              "approved",
+              "staged-self"
             ]
           },
           "verdict": {
