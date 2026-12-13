@@ -8,7 +8,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import Rounds, read_file, result, run
+from test_loop import Rounds, load_ork, read_file, result, run
 from test_loop_steps import GREEN, Steps
 
 SECTIONS = ["Request", "Contract", "Decisions", "Rounds", "Ruled out", "Open questions", "Claims", "Follow-ups"]
@@ -482,10 +482,11 @@ class Memory(Post):
         self.ork("memory", "accept", "2")
         self.posts()
         self.assertEqual(read_file(os.path.join(self.mem, "lessons.md")),
-                         "# Lessons\nhuman line\n\n## Proposed\n\n## Accepted\n\n- [L1] run the suite first\n")
-        self.assertEqual(read_file(os.path.join(self.mem, "archive", "lessons.md")), "- [L1] prefer small diffs\n")
+                         "# Lessons\nhuman line\n\n## Proposed\n\n## Accepted\n\n"
+                         "- (ork: 2 more accepted entries not shown; ork memory list)\n")
+        self.assertFalse(os.path.exists(os.path.join(self.mem, "archive", "lessons.md")))
         self.assertEqual(self.sql("SELECT state FROM memory_entries ORDER BY id"),
-                         [("archived",), ("accepted",), ("rejected",)])
+                         [("accepted",), ("accepted",), ("rejected",)])
 
 
 class Compacted(Post):
@@ -509,6 +510,99 @@ class Compacted(Post):
         self.assertEqual(self.sql("SELECT compacted FROM loop_units"), [(0,)])
         self.ork("loop", "event", "ork-L1-u1", "compacted", "--token", tok)
         self.assertEqual(self.sql("SELECT compacted FROM loop_units"), [(1,)])
+
+
+class Issue168MemoryCapKeepsState(Post):
+    def setUp(self):
+        super().setUp()
+        self.paused()
+
+    def add(self, text, state):
+        self.sql("INSERT INTO memory_entries(project, file, loop, text, state, ts) VALUES('repo','lessons',7,?,?,'x')",
+                 text, state)
+        return self.sql("SELECT MAX(id) FROM memory_entries")[0][0]
+
+    def test_cap_never_changes_state_or_archives(self):
+        self.ork("config-set", "memory.max_lines", "9")
+        for t in ("a1", "a2"):
+            self.add(t, "accepted")
+        ids = [self.add(t, "proposed") for t in ("p1", "p2", "p3", "p4")]
+        self.ork("memory", "accept", str(ids[0]))
+        self.posts()
+        self.assertEqual(self.sql("SELECT text, state FROM memory_entries ORDER BY id"),
+                         [("a1", "accepted"), ("a2", "accepted"), ("p1", "accepted"), ("p2", "proposed"),
+                          ("p3", "proposed"), ("p4", "proposed")])
+        self.assertFalse(os.path.exists(os.path.join(self.mem, "archive", "lessons.md")))
+        self.assertEqual(read_file(os.path.join(self.mem, "lessons.md")),
+                         "## Proposed\n\n- (ork: 3 more proposed entries not shown; ork memory list)\n\n"
+                         "## Accepted\n\n- [L7] a1\n- [L7] a2\n- [L7] p1\n")
+
+    def test_update_memory_file_writes_a_view(self):
+        from orkloop import dossier
+
+        def run(n, proposed, accepted, max_lines, seed=None):
+            d = os.path.join(self.d, f"b{n}")
+            path = os.path.join(d, "ork", "lessons.md")
+            if seed is not None:
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as f:
+                    f.write(seed)
+            dossier.update_memory_file(path, proposed, accepted, max_lines=max_lines,
+                                       lock_path=os.path.join(d, "ork", ".lock"))
+            with open(path, "rb") as f:
+                return d, f.read()
+
+        seed = (b"# H\r\nbefore\n\n## Proposed\n\n- stale\n\n## Mid\nbetween \xe9\n\n## Accepted\n\n- stale\n\n"
+                b"## Tail\nafter no newline")
+        _, got = run(1, [f"p{i}" for i in range(5)], ["a0", "a1", "a2"], 20, seed)
+        self.assertEqual(got, b"# H\r\nbefore\n\n## Proposed\n\n- p3\n- p4\n- (ork: 3 more proposed entries not shown; "
+                              b"ork memory list)\n\n## Mid\nbetween \xe9\n\n## Accepted\n\n- a0\n- a1\n- a2\n\n"
+                              b"## Tail\nafter no newline")
+        _, got = run(2, [f"p{i}" for i in range(6)], [], 8)
+        self.assertEqual(got, b"## Proposed\n\n- p3\n- p4\n- p5\n- (ork: 3 more proposed entries not shown; "
+                              b"ork memory list)\n\n## Accepted\n")
+        _, got = run(3, ["p"], ["a"], 3)
+        self.assertEqual(got, b"## Proposed\n\n- p\n\n## Accepted\n\n- a\n")
+        self.assertNotIn(b"1 more", got)
+        d, got = run(4, [f"p{i}" for i in range(4)], ["a"], 6)
+        self.assertEqual(got, b"## Proposed\n\n- (ork: 4 more proposed entries not shown; ork memory list)\n\n"
+                              b"## Accepted\n\n- a\n")
+        self.assertEqual(sorted(os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d) for f in fs),
+                         ["ork/.lock", "ork/lessons.md"])
+
+    def test_render_memory_makes_no_write_on_memory_entries(self):
+        import sqlite3
+        from unittest import mock
+        for t in ("a1", "a2", "a3"):
+            self.add(t, "accepted")
+        for t in ("p1", "p2", "p3"):
+            self.add(t, "proposed")
+        self.ork("config-set", "memory.max_lines", "4")
+        before = self.sql("SELECT id, state FROM memory_entries ORDER BY id")
+
+        def deny(action, table, *_):
+            if table == "memory_entries" and action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE,
+                                                        sqlite3.SQLITE_DELETE):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            load_ork()
+            post = sys.modules["orkloop.post"]
+            c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+            self.addCleanup(c.close)
+            c.row_factory = sqlite3.Row
+            cfg = post.profile_cfg(c)
+            c.set_authorizer(deny)
+            self.assertEqual(post.render_memory(c, "repo", cfg), self.mem)
+        self.assertEqual(self.sql("SELECT id, state FROM memory_entries ORDER BY id"), before)
+        self.assertIn("3 more accepted entries not shown", read_file(os.path.join(self.mem, "lessons.md")))
+
+    def test_rendered_items_are_cleaned(self):
+        self.add("a​b", "accepted")
+        cid = self.add("c", "proposed")
+        self.ork("memory", "accept", str(cid))
+        self.posts()
+        self.assertIn("- [L7] ab\n", read_file(os.path.join(self.mem, "lessons.md")))
 
 
 if __name__ == "__main__":

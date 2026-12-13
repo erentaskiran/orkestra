@@ -26,7 +26,7 @@ from . import core, queue, steps, units
 from .admission import step_peak
 from .config import LOOP_KEYS
 from .core import Refused, Usage
-from .dossier import SECTIONS, note_allowed, render_dossier, update_memory_file, write_render
+from .dossier import SECTIONS, entry_line, note_allowed, render_dossier, update_memory_file, write_render
 
 MAX_ATTEMPTS = 5
 RESULT_HOOKS = []
@@ -297,30 +297,19 @@ def render_loop(c, lid):
 
 def render_memory(c, project, cfg):
     """M7: rewrite the ## Proposed and ## Accepted sections of the project's lessons.md and reviewer.md from
-    memory_entries (`[L<loop>] <text>` per entry); entries moved to ork/archive/ by memory.max_lines become
-    archived."""
+    memory_entries (`[L<loop>] <text>` per entry). Over memory.max_lines the files show the newest entries of each
+    section plus a not-shown line; no entry changes state and nothing is archived."""
     rows = c.execute("SELECT * FROM memory_entries WHERE project=? AND state IN ('proposed', 'accepted')"
                      " ORDER BY id", (project,)).fetchall()
     owner = c.execute("SELECT l.job FROM memory_entries m JOIN loops l ON l.id=m.loop WHERE m.project=?"
                       " ORDER BY m.id DESC LIMIT 1", (project,)).fetchone()
     repo = core.get_job(c, owner["job"])["repo"] if owner else None
     paths = queue.project_paths(cfg, project, repo)
-    archived = []
     for name in MEMORY_FILES:
-        mine = {s: [r for r in rows if r["file"] == name and r["state"] == s] for s in ("proposed", "accepted")}
-        line = {r["id"]: f"[L{r['loop']}] {r['text']}" for r in rows}
-        moved = update_memory_file(paths[name], [line[r["id"]] for r in mine["proposed"]],
-                                   [line[r["id"]] for r in mine["accepted"]], max_lines=int(cfg["memory.max_lines"]),
-                                   archive_dir=paths["archive"], lock_path=paths["lock"])
-        left = mine["accepted"] + mine["proposed"]
-        for t in moved:
-            r = next(r for r in left if line[r["id"]] == t)
-            left.remove(r)
-            archived.append(r["id"])
-    if archived:
-        with core.locked():
-            c.executemany("UPDATE memory_entries SET state='archived' WHERE id=?", [(i,) for i in archived])
-            c.commit()
+        mine = {s: [entry_line(r["loop"], r["text"])[2:] for r in rows if r["file"] == name and r["state"] == s]
+                for s in ("proposed", "accepted")}
+        update_memory_file(paths[name], mine["proposed"], mine["accepted"],
+                           max_lines=int(cfg["memory.max_lines"]), lock_path=paths["lock"])
     return paths["dir"]
 
 
