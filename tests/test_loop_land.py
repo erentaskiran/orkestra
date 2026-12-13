@@ -952,13 +952,13 @@ class Issue164Resolve(SyncBase):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='green'"), [(0,)])
 
     def test_marker_lines(self):
-        for line, hit in (("<<<<<<< HEAD", True), (">>>>>>> x", True), ("=======", True), ("=======\r", True),
+        for line, hit in (("<<<<<<< HEAD", True), (">>>>>>> x", True), ("=======", False), ("=======\r", False),
                           ("==== ", False), ("x<<<<<<< ", False), ("<<<<<<<", False), ("======= x", False),
                           ("  =======", False), ("", False)):
             with self.subTest(line=line):
                 self.assertEqual(flow.has_conflict_marker(f"a\n{line}\nb\n".encode()), hit)
         self.assertFalse(flow.has_conflict_marker(b"\0\n=======\n"))
-        self.assertTrue(flow.has_conflict_marker(b"=======\nx"))
+        self.assertTrue(flow.has_conflict_marker(b"<<<<<<< x\nx"))
 
     def test_marker_files_skip_missing_and_binary(self):
         d = os.path.join(self.d, "mf")
@@ -968,7 +968,45 @@ class Issue164Resolve(SyncBase):
             with open(os.path.join(d, name), "wb") as f:
                 f.write(data)
         self.assertEqual(flow.conflict_marker_files(d, ["b.txt", "gone.txt", "a.txt", "ok.txt", "bin.dat", ""]),
-                         ["a.txt", "b.txt"])
+                         ["b.txt"])
+
+
+class Issue297HeadingUnderline(SyncBase):
+    conflicted = Issue164Resolve.conflicted
+    resolved = Issue164Resolve.resolved
+    verify_out = Issue164Resolve.verify_out
+
+    def test_heading_underline_is_not_a_marker(self):
+        for data in (b"Changes\n=======\n\n- fixed\n", b"Changes\r\n=======\r\n", b"=======\n", b"=======",
+                     b"a\n=======\nb\n=======\n"):
+            with self.subTest(data=data):
+                self.assertFalse(flow.has_conflict_marker(data))
+
+    def test_real_markers_still_hit(self):
+        for data in (MARKED.encode(), b"Changes\n=======\n" + MARKED.encode(), b"x\n<<<<<<< HEAD\nmine\n",
+                     b"mine\n>>>>>>> origin\n", b"<<<<<<< HEAD\r\nmine\r\n",
+                     b"<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> origin\n"):
+            with self.subTest(data=data):
+                self.assertTrue(flow.has_conflict_marker(data))
+
+    def test_marker_files_skip_a_heading_file(self):
+        d = os.path.join(self.d, "mf")
+        os.makedirs(d)
+        for name, data in (("README.md", b"Changes\n=======\n"), ("doc.rst", b"Title\r\n=======\r\n"),
+                           ("a.txt", MARKED.encode())):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        self.assertEqual(flow.conflict_marker_files(d, ["README.md", "doc.rst", "a.txt"]), ["a.txt"])
+
+    def test_heading_in_a_resolved_file_passes_verify(self):
+        text = "Changes\n=======\n\nmine\ntheirs\n"
+        aid, wt, head, base = self.resolved(text)
+        self.drive(7)
+        out = self.verify_out()
+        self.assertEqual(out["event"], "verify-pass", out)
+        self.assertNotIn("conflict markers", out["detail"])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+        self.assertEqual(read_file(os.path.join(wt, "a.txt")), text)
 
 
 class Gitea(Land):

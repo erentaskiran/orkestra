@@ -89,11 +89,13 @@ def visible_problems(visible, base, new=()):
 
 
 def has_conflict_marker(data):
-    """True when a text file's bytes hold a line that starts with `<<<<<<< ` or `>>>>>>> ` or is `=======`;
-    a binary file (a NUL byte) has none."""
+    """True when a text file's bytes hold a line that starts with `<<<<<<< ` or `>>>>>>> `; a binary file (a
+    NUL byte) has none. A line that is only `=======` is not a marker on its own: it is also the setext
+    heading underline of a 7-character title in Markdown or reStructuredText, and every real conflict block
+    has the other two marker lines."""
     if b"\0" in data:
         return False
-    return any(ln.startswith((b"<<<<<<< ", b">>>>>>> ")) or ln.rstrip(b"\r") == b"=======" for ln in data.split(b"\n"))
+    return any(ln.startswith((b"<<<<<<< ", b">>>>>>> ")) for ln in data.split(b"\n"))
 
 
 def conflict_marker_files(wt, names):
