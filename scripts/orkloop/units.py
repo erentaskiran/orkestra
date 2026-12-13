@@ -148,6 +148,32 @@ def loop_round_tmp(lid, role, cache):
     return os.path.join(loop_hidden(lid), ".tmp") if role == "red" else cache
 
 
+BRIDGE_SOCKET_MAX = 108
+BRIDGE_SOCKET_NAME = "claude-socks-" + "0" * 16 + ".sock"
+TMPDIR_MAX = BRIDGE_SOCKET_MAX - len("/" + BRIDGE_SOCKET_NAME)
+
+
+def tmpdir_max():
+    """The longest TMPDIR in bytes that leaves room for the agent CLI's sandbox bridge socket; ORK_TEST_TMPDIR_MAX
+    (digits only) overrides it and is for tests only."""
+    v = os.environ.get("ORK_TEST_TMPDIR_MAX", "")
+    return int(v) if v.isascii() and v.isdigit() else TMPDIR_MAX
+
+
+def round_tmp_problem(tmp):
+    """None when the round's CLAUDE_CODE_TMPDIR and TMPDIR under tmp leave room for the bridge socket, else the
+    refusal text for the first one that is too long."""
+    limit = tmpdir_max()
+    for name in ("cli", "tmp"):
+        p = os.path.join(tmp, name)
+        n = len(os.fsencode(p))
+        if n > limit:
+            return (f"round TMPDIR {p} is {n} bytes; the agent CLI's sandbox bridge socket "
+                    f"<TMPDIR>/claude-socks-<16 hex>.sock must fit in {BRIDGE_SOCKET_MAX} bytes, so TMPDIR may be "
+                    f"at most {limit}; shorten ORK_AGENT_CACHE, ORK_HIDDEN or ORK_STATE")
+    return None
+
+
 def loop_unit_paths(lid, seq):
     """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
     return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
@@ -731,6 +757,9 @@ def loop_launch(c, loop, cfg, role, retry):
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
     D, C, cache = loop_unit_paths(lid, seq)
     tmp = loop_round_tmp(lid, role, cache)
+    problem = round_tmp_problem(tmp)
+    if problem:
+        raise Refused(problem)
     wt = loop_round_cwd(c, loop)
     round_agent_files(c, loop, wt)
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), unit_name(f"L{lid}-u{seq}")
