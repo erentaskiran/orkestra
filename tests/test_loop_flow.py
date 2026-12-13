@@ -615,5 +615,74 @@ class Issue182FailureExcerpt(Flow, test_loop_land.Land):
         self.assertIn(ASSERT_B, detail)
 
 
+class Issue235NothingRan(Flow):
+    """#235: verify refuses a round in which no test ran."""
+
+    def run_verify(self, accept, suite, *plan_loop):
+        self.started(*plan_loop)
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", accept)
+        self.sql("UPDATE jobs SET suite=? WHERE id='j'", suite)
+        self.scenario("green", [green(1), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-%'")
+        return detail
+
+    def assert_fails(self, detail, text):
+        self.assertIn("verify-fail", detail)
+        self.assertIn("nothing ran", detail)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase, verified_head FROM loops"), [(1, "green", None)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        [r] = self.rounds()
+        self.assertIn(text, r)
+        self.assertIn("nothing ran", self.prompts("green")[1])
+
+    def assert_passes(self, detail):
+        self.assertIn("verify-pass", detail)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "review"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        self.assertEqual(self.rounds(), [])
+
+    def test_no_accept_and_no_suite_fails(self):
+        detail = self.run_verify("", "")
+        self.assertNotIn("no ACCEPT or SUITE to run", detail)
+        self.assert_fails(detail, "the task has no ACCEPT and the job no SUITE")
+
+    def test_ran_zero_tests_in_suite_fails(self):
+        detail = self.run_verify("", "printf 'Ran 0 tests in 0.000s\\n\\nOK\\n' >&2")
+        self.assert_fails(detail, 'nothing ran: SUITE printed "Ran 0 tests in 0.000s"')
+
+    def test_ran_zero_tests_in_accept_fails(self):
+        detail = self.run_verify("printf 'Ran 0 tests in 0.000s\\n\\nOK\\n'", "true")
+        self.assert_fails(detail, 'nothing ran: ACCEPT printed "Ran 0 tests in 0.000s"')
+
+    def test_ran_zero_tests_after_unterminated_stdout_fails(self):
+        detail = self.run_verify("", "printf x; printf 'Ran 0 tests in 0.000s\\n\\nOK\\n' >&2")
+        self.assert_fails(detail, 'nothing ran: SUITE printed "Ran 0 tests in 0.000s"')
+
+    def test_tests_that_ran_still_pass(self):
+        detail = self.run_verify("", "printf 'Ran 10 tests in 0.100s\\n\\nOK\\n' >&2")
+        self.assert_passes(detail)
+        self.assertIn("; SUITE passed", detail)
+
+    def test_empty_junit_report_fails(self):
+        detail = self.run_verify("true", "true", "loop.tdd=off", "loop.suite_junit_cmd=printf '<testsuites/>' > {junit}")
+        self.assertEqual(self.sql("SELECT count FROM baseline"), [(0,)])
+        self.assert_fails(detail, "nothing ran: the loop.suite_junit_cmd report has no test case")
+
+    def test_empty_junit_report_without_baseline_fails(self):
+        suite = "if grep -qs 'x = 1' src/x.py; then printf '<testsuites/>' > {junit}; fi"
+        detail = self.run_verify("true", "true", "loop.tdd=off", f"loop.suite_junit_cmd={suite}")
+        self.assertEqual(self.sql("SELECT count(*) FROM baseline"), [(0,)])
+        self.assert_fails(detail, "nothing ran: the loop.suite_junit_cmd report has no test case")
+
+    def test_junit_report_with_a_case_passes(self):
+        suite = "printf '<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>' > {junit}"
+        detail = self.run_verify("true", "true", "loop.tdd=off", f"loop.suite_junit_cmd={suite}")
+        self.assert_passes(detail)
+        self.assertIn("1 test(s) passed", detail)
+
+
 if __name__ == "__main__":
     unittest.main()
