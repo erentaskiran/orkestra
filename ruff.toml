@@ -1,0 +1,15 @@
+target-version = "py310"
+line-length = 150
+
+[lint]
+select = ["F", "B", "BLE", "E722", "S110", "PGH", "RUF100", "C90", "PLR0912", "PLR0915"]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.per-file-ignores]
+"scripts/ork.py" = ["F401"]
+
+# E501 and E702 are deliberately not selected: long lines and semicolon joins are the house style.
+# F401 is ignored in scripts/ork.py because it re-exports orkloop names for the tests.
+# Comments are allowed here because scripts/check_comments.py does not read TOML.
