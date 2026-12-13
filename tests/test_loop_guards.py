@@ -411,5 +411,154 @@ class Issue237Tripwires(unittest.TestCase):
                                    is_test=False, only="TW7"), [])
 
 
+class Issue237SuppressionSkipDelta(unittest.TestCase):
+    SUPPRESSIONS = [
+        ("# noqa", "noqa"), ("#noqa: E501", "noqa"), ("# ruff: noqa", "ruff-noqa-file"),
+        ("# ruff: ignore[F401]", "ruff-ignore"), ("# type: ignore[assignment]", "type-ignore"),
+        ("# pyright: ignore", "pyright-ignore"), ("# basedpyright: ignore", "pyright-ignore"),
+        ("# ty: ignore[x]", "ty-ignore"), ("# mypy: ignore-errors", "mypy-file"),
+        ("# pylint: disable=W0611", "pylint-disable"), ("# pragma: no cover", "no-cover"),
+        ("# pragma: no branch", "no-cover"), ("# nosec", "nosec"), ("# nosemgrep", "nosec"),
+    ]
+    SKIPS = [
+        ("@unittest.skip('x')", "unittest-skip"), ("@unittest.skipIf(a, 'x')", "unittest-skip"),
+        ("@unittest.skipUnless(a, 'x')", "unittest-skip"), ("@unittest.expectedFailure", "unittest-skip"),
+        ("self.skipTest('x')", "unittest-skip"), ("raise unittest.SkipTest('x')", "unittest-skip"),
+        ("raise SkipTest('x')", "unittest-skip"), ("    @skip('x')", "unittest-skip"),
+        ("@expectedFailure", "unittest-skip"), ("@pytest.mark.skip(reason='x')", "pytest-skip"),
+        ("@pytest.mark.skipif(a, reason='x')", "pytest-skip"), ("@pytest.mark.xfail", "pytest-skip"),
+        ("pytest.skip('x')", "pytest-skip"), ("pytest.xfail('x')", "pytest-skip"),
+        ("pytest.importorskip('m')", "pytest-skip"),
+    ]
+    NEGATIVES = ["x = 1", "except unittest.SkipTest:", "def skip(self):", "self.skip_count += 1",
+                 "import unittest.mock", "x = 1  # nothing", "url = 'a#noqab'", "pytest.mark.parametrize('a', [1])"]
+
+    @staticmethod
+    def sec(path, *hunks, plus=None, minus=None):
+        lines = [f"diff --git a/{path} b/{path}", f"--- {minus or 'a/' + path}", f"+++ {plus or 'b/' + path}"]
+        for start, body in hunks:
+            lines.append(f"@@ -{start} +{start} @@")
+            lines.extend(body)
+        return "\n".join(lines) + "\n"
+
+    def both(self, diff):
+        return guards.suppression_hits(diff), guards.skip_hits(diff)
+
+    def test_constants(self):
+        self.assertEqual(guards.SUPPRESSION_KINDS, ("noqa", "ruff-noqa-file", "ruff-ignore", "type-ignore",
+                                                    "pyright-ignore", "ty-ignore", "mypy-file", "pylint-disable",
+                                                    "no-cover", "nosec"))
+        self.assertEqual(guards.SKIP_KINDS, ("pytest-skip", "unittest-skip"))
+
+    def test_suppression_positive(self):
+        for text, kind in self.SUPPRESSIONS:
+            with self.subTest(text=text):
+                diff = self.sec("m.py", (7, [" a = 1", f"+x = 1  {text}"]))
+                self.assertEqual(self.both(diff), ([("m.py", 8, kind)], []))
+
+    def test_skip_positive(self):
+        for text, kind in self.SKIPS:
+            with self.subTest(text=text):
+                diff = self.sec("m.py", (3, [f"+{text}"]))
+                self.assertEqual(self.both(diff), ([], [("m.py", 3, kind)]))
+
+    def test_negative(self):
+        for text in self.NEGATIVES:
+            with self.subTest(text=text):
+                self.assertEqual(self.both(self.sec("m.py", (1, [f"+{text}"]))), ([], []))
+
+    def test_removed_and_context_lines(self):
+        body = ["-x = 1  # noqa", "-@unittest.skip('x')", " y = 2  # type: ignore", " @pytest.mark.xfail", "+z = 3"]
+        self.assertEqual(self.both(self.sec("m.py", (1, body))), ([], []))
+
+    def test_moved_and_edited(self):
+        moved = self.sec("m.py", (3, ["-@unittest.skip('x')", "-y = 1  # noqa"]),
+                         (40, ["+@unittest.skip('x')", "+y = 1  # noqa"]))
+        self.assertEqual(self.both(moved), ([], []))
+        edited = self.sec("m.py", (5, ["-        self.skipTest('no bwrap')", "+        self.skipTest('bwrap missing')"]))
+        self.assertEqual(self.both(edited), ([], []))
+
+    def test_net_surplus(self):
+        diff = self.sec("m.py", (2, ["-@unittest.skip('x')", "+@unittest.skip('x')"]),
+                        (30, ["+@unittest.skip('y')"]))
+        self.assertEqual(guards.skip_hits(diff), [("m.py", 30, "unittest-skip")])
+        diff = self.sec("m.py", (2, ["+a = 1  # noqa", "+b = 2  # noqa"]), (30, ["-c = 3  # noqa"]))
+        self.assertEqual(guards.suppression_hits(diff), [("m.py", 3, "noqa")])
+
+    def test_kinds_net_separately(self):
+        diff = self.sec("m.py", (1, ["-x = 1  # noqa", "+x = 1  # type: ignore"]))
+        self.assertEqual(guards.suppression_hits(diff), [("m.py", 1, "type-ignore")])
+        diff = self.sec("m.py", (1, ["-@pytest.mark.skip", "+@unittest.skip('x')"]))
+        self.assertEqual(guards.skip_hits(diff), [("m.py", 1, "unittest-skip")])
+        diff = self.sec("m.py", (1, ["-@unittest.skip('x')", "+@pytest.mark.skip"]))
+        self.assertEqual(guards.skip_hits(diff), [("m.py", 1, "pytest-skip")])
+
+    def test_one_per_line_and_kind(self):
+        diff = self.sec("m.py", (4, ["+x = 1  # noqa  # type: ignore  # noqa: E501"]))
+        self.assertEqual(guards.suppression_hits(diff), [("m.py", 4, "noqa"), ("m.py", 4, "type-ignore")])
+        diff = self.sec("m.py", (4, ["-x = 1  # noqa", "+x = 1  # noqa  # noqa"]))
+        self.assertEqual(guards.suppression_hits(diff), [])
+
+    def test_per_file(self):
+        diff = (self.sec("tests/test_a.py", (9, ["-    @unittest.skip('x')"]))
+                + self.sec("tests/test_b.py", (6, ["+    @unittest.skip('x')"])))
+        self.assertEqual(guards.skip_hits(diff), [("tests/test_b.py", 6, "unittest-skip")])
+
+    def test_file_kinds(self):
+        added = self.sec("n.py", (1, ["+@unittest.skip('x')", "+x = 1  # noqa"]), minus="/dev/null")
+        self.assertEqual(self.both(added), ([("n.py", 2, "noqa")], [("n.py", 1, "unittest-skip")]))
+        deleted = self.sec("d.py", (1, ["-@unittest.skip('x')", "-x = 1  # noqa"]), plus="/dev/null")
+        self.assertEqual(self.both(deleted), ([], []))
+        rename = ("diff --git a/old.py b/new.py\nsimilarity index 80%\nrename from old.py\nrename to new.py\n"
+                  "--- a/old.py\n+++ b/new.py\n@@ -3 +3,2 @@\n-self.skipTest('a')\n+self.skipTest('b')\n+y = 1  # noqa\n")
+        self.assertEqual(self.both(rename), ([("new.py", 4, "noqa")], []))
+        pure = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
+        self.assertEqual(self.both(pure), ([], []))
+
+    def test_head_lines(self):
+        diff = self.sec("m.py", (12, ["-        b = 2", "+        b = 3  # noqa"]), (4, []))
+        diff = diff.replace("@@ -12 +12 @@", "@@ -12 +12 @@ x = 1  # noqa")
+        diff = diff.replace("@@ -4 +4 @@\n", "@@ -4,0 +20,2 @@ class T(unittest.TestCase):\n"
+                            "+    @unittest.skip('x')\n+    def test_a(self):\n")
+        self.assertEqual(self.both(diff), ([("m.py", 12, "noqa")], [("m.py", 20, "unittest-skip")]))
+        multi = self.sec("m.py", (10, [" a", "-b", "+c", " d", "\\ No newline at end of file", "+e  # noqa"]),
+                         (50, [" f", "+g  # noqa"]))
+        self.assertEqual(guards.suppression_hits(multi), [("m.py", 13, "noqa"), ("m.py", 51, "noqa")])
+
+    def test_in_hunk_header_lookalikes(self):
+        diff = self.sec("m.py", (1, ["--- a/x  # noqa", "+++ b/x  # noqa", "+++y = 1  # noqa"]))
+        self.assertEqual(guards.suppression_hits(diff), [("m.py", 2, "noqa")])
+
+    def test_paths(self):
+        marker = ["+x = 1  # noqa"]
+        cases = [("s p.py", "b/s p.py\t", "s p.py"), ("q.py", '"b/q\\"x.py"', 'q\\"x.py'),
+                 ("a.py", '"b/a b\\"c.py"\t', 'a b\\"c.py')]
+        for path, plus, want in cases:
+            with self.subTest(plus=plus):
+                diff = self.sec(path, (1, marker), plus=plus)
+                self.assertEqual(guards.suppression_hits(diff), [(want, 1, "noqa")])
+        self.assertEqual(len('q\\"x.py'), 7)
+
+    def test_any_file(self):
+        diff = (self.sec("README.md", (1, ["+<!-- x -->  # noqa"])) + self.sec("tests/bin/claude", (2, ["+self.skipTest('x')"])))
+        self.assertEqual(self.both(diff), ([("README.md", 1, "noqa")], [("tests/bin/claude", 2, "unittest-skip")]))
+
+    def test_no_sections(self):
+        self.assertEqual(self.both(""), ([], []))
+        text = "--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n+x = 1  # noqa\n+@unittest.skip('x')\n"
+        self.assertEqual(self.both(text), ([], []))
+
+    def test_result_shape(self):
+        diff = (self.sec("z.py", (1, ["+a  # noqa", "+@unittest.skip('x')"]), (20, ["+b  # type: ignore"]))
+                + self.sec("a.py", (5, ["+c  # nosec", "+pytest.skip('x')"])))
+        for fn, kinds in ((guards.suppression_hits, guards.SUPPRESSION_KINDS), (guards.skip_hits, guards.SKIP_KINDS)):
+            res = fn(diff)
+            self.assertTrue(res)
+            self.assertEqual(res, sorted(res))
+            for item in res:
+                self.assertEqual([type(v) for v in item], [str, int, str])
+                self.assertIn(item[2], kinds)
+
+
 if __name__ == "__main__":
     unittest.main()

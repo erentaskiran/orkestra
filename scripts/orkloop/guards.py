@@ -537,3 +537,97 @@ def tripwires(path, src, is_test, added_lines):
         if (tid, line) not in first and any(n in added for n in span):
             first[(tid, line)] = detail
     return [(tid, line, first[(tid, line)]) for tid, line in sorted(first)]
+
+
+SUPPRESSION_KINDS = ("noqa", "ruff-noqa-file", "ruff-ignore", "type-ignore", "pyright-ignore", "ty-ignore",
+                     "mypy-file", "pylint-disable", "no-cover", "nosec")
+SKIP_KINDS = ("pytest-skip", "unittest-skip")
+
+_SUPPRESSION_RES = tuple(re.compile(p) for p in (
+    r"#\s*noqa\b",
+    r"#\s*ruff\s*:\s*noqa\b",
+    r"#\s*ruff\s*:\s*(?:ignore|disable)\b",
+    r"#\s*type\s*:\s*ignore\b",
+    r"#\s*(?:pyright|basedpyright)\s*:\s*ignore\b",
+    r"#\s*ty\s*:\s*ignore\b",
+    r"#\s*mypy\s*:\s*ignore-errors\b",
+    r"#\s*pylint\s*:\s*disable\b",
+    r"#\s*pragma\s*:\s*no\s*(?:cover|branch)\b",
+    r"#\s*nosec\b|\bnosemgrep\b",
+))
+_SKIP_RES = tuple(re.compile(p) for p in (
+    r"pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail|importorskip)\s*\(",
+    r"unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\(|\braise\s+(?:unittest\.)?SkipTest\b"
+    r"|^\s*@(?:skip|skipIf|skipUnless|expectedFailure)\b",
+))
+_HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)")
+
+
+def _header_path(raw):
+    """The path of a `+++ ` header line (text after the marker): one trailing TAB removed, then the enclosing double
+    quotes (backslash escapes kept as written), then the `b/` prefix; None for /dev/null."""
+    if raw.endswith("\t"):
+        raw = raw[:-1]
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    if raw == "/dev/null":
+        return None
+    return raw[2:] if raw.startswith("b/") else raw
+
+
+def _diff_lines(diff_text):
+    """Every `+` and `-` content line of a `git diff` as (section, path, head_line, sign, text); head_line counts the
+    head-side lines of the hunk (`+` and context lines) and is meaningless for `-` lines. Lines of a section whose
+    `+++` is /dev/null, or outside any `diff --git` section, are left out. `--- ` and `+++ ` count as headers only
+    before the first hunk header of a section."""
+    out = []
+    sec, path, new = 0, None, None
+    for line in diff_text.split("\n"):
+        hunk = _HUNK.match(line)
+        if line.startswith("diff --git "):
+            sec, path, new = sec + 1, None, None
+        elif sec == 0:
+            continue
+        elif hunk:
+            new = int(hunk.group(1))
+        elif new is None:
+            if line.startswith("+++ "):
+                path = _header_path(line[4:])
+        elif line[:1] in ("+", "-", " "):
+            if path is not None:
+                out.append((sec, path, new, line[0], line[1:]))
+            if line[0] != "-":
+                new += 1
+    return out
+
+
+def _net_marker_hits(diff_text, kinds, patterns):
+    added, removed = {}, {}
+    for sec, path, head, sign, text in _diff_lines(diff_text):
+        if sign == " ":
+            continue
+        for kind, rx in zip(kinds, patterns):
+            if not rx.search(text):
+                continue
+            key = (sec, path, kind)
+            if sign == "+":
+                added.setdefault(key, []).append(head)
+            else:
+                removed[key] = removed.get(key, 0) + 1
+    return sorted((key[1], head, key[2]) for key, heads in added.items() for head in heads[removed.get(key, 0):])
+
+
+def suppression_hits(diff_text):
+    """The lint, type and coverage suppression markers (SUPPRESSION_KINDS) that a diff adds on net, as sorted
+    (path, head_line, kind) tuples. Input: `git diff` text with `a/`/`b/` prefixes and no colour, best produced with
+    `git -c core.quotePath=false diff`. Per file section and kind, removed marker lines cancel the earliest added
+    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind)."""
+    return _net_marker_hits(diff_text, SUPPRESSION_KINDS, _SUPPRESSION_RES)
+
+
+def skip_hits(diff_text):
+    """The test skip and expected-failure markers (SKIP_KINDS) that a diff adds on net, as sorted
+    (path, head_line, kind) tuples. Input: `git diff` text with `a/`/`b/` prefixes and no colour, best produced with
+    `git -c core.quotePath=false diff`. Per file section and kind, removed marker lines cancel the earliest added
+    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind)."""
+    return _net_marker_hits(diff_text, SKIP_KINDS, _SKIP_RES)
