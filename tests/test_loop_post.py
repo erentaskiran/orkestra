@@ -598,7 +598,7 @@ class Issue168MemoryCapKeepsState(Post):
         self.assertIn("3 more accepted entries not shown", read_file(os.path.join(self.mem, "lessons.md")))
 
     def test_rendered_items_are_cleaned(self):
-        self.add("a​b", "accepted")
+        self.add("a\N{ZERO WIDTH SPACE}b", "accepted")
         cid = self.add("c", "proposed")
         self.ork("memory", "accept", str(cid))
         self.posts()
