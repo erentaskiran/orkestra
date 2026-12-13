@@ -323,7 +323,7 @@ def brief_paths(text):
 def in_scope(path, entries):
     for e in entries:
         if any(ch in e for ch in "*?["):
-            if fnmatch.fnmatch(path, e):
+            if match_globs(path, [e]):
                 return True
         elif path == e or path.startswith(e.rstrip("/") + "/"):
             return True
@@ -2141,14 +2141,14 @@ def cmd_brief_check(a):
                 continue
             for e in (x for x in brief_paths(line) if x):
                 globby = any(ch in e for ch in "*?[")
-                hits = sorted(p for p in tree if fnmatch.fnmatch(p, e)) if globby else [e]
+                hits = sorted(p for p in tree if match_globs(p, [e])) if globby else [e]
                 for p in hits:
                     g = next((g for g in protected if match_globs(p, [g])), None)
                     if g:
                         warnings.append(f"{m.group(1)} {p} matches loop.protected_globs ({g}): a loop round "
                                         "cannot edit it; do this change outside the loop or drop it")
                 if m.group(1) == "EDIT":
-                    if globby and not any(fnmatch.fnmatch(p, e) for p in tree):
+                    if globby and not any(match_globs(p, [e]) for p in tree):
                         warnings.append(f"EDIT {e} matches nothing on the base")
                     elif not globby and e not in tree and e.rstrip("/") not in dirs:
                         problems.append(f"EDIT {e} does not exist on {base_ref(job)} {base[:12]} (stale brief, "
