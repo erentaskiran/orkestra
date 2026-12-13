@@ -11,7 +11,7 @@ import subprocess
 from . import core, post, steps, tdd, units
 from .guards import changed_protected, parse_junit
 from .isolation import git_safe_args, worktree_pointer_ok
-from .prompt import render_findings
+from .prompt import render_findings, review_verdict
 
 BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope")
 ORK = {}
@@ -384,11 +384,10 @@ def step_proofs(c, ctx):
     blockers = _blockers(result)
     reruns = [f for f in blockers if "cmd" in f["proof"] and f["id"] not in dismissed]
     def passed():
-        return result.get("verdict") == "pass" or all(f["id"] in dismissed for f in blockers)
+        return review_verdict(result, dismissed) == "pass"
 
     rerun_ids = {f["id"] for f in reruns}
-    could_pass = result.get("verdict") == "pass" or (bool(blockers) and all(
-        f["id"] in dismissed or f["id"] in rerun_ids for f in blockers))
+    could_pass = review_verdict(result, set(dismissed) | rerun_ids) == "pass"
     criteria, bare = [], []
     if cfg["loop.acceptance"] == "on" and could_pass:
         for k in (units.loop_contract(c, lid) or {}).get("criteria", ()):
@@ -433,14 +432,11 @@ steps.STEP_KINDS.update(verify=step_verify, proofs=step_proofs, collect=step_col
 
 def checked(u, result):
     """A review result with every blocker whose proof did not check (CHECKS_FILE) turned non-blocking (R3)."""
-    dismissed = _checks(u) if u["role"] == "review" else {}
-    if not dismissed:
+    if u["role"] != "review":
         return result
+    dismissed = _checks(u)
     findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
-    verdict = result["verdict"]
-    if verdict == "block" and not _blockers({"findings": findings}):
-        verdict = "pass"
-    return dict(result, verdict=verdict, findings=findings)
+    return dict(result, verdict=review_verdict(result, dismissed), findings=findings)
 
 
 def _review_rows(c, loop, u, result, ev):
@@ -463,7 +459,7 @@ def _review_rows(c, loop, u, result, ev):
                   (loop["attempt"], "review", n, loop["verified_head"], None, u["dir"], core.now()))
         c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
                   " VALUES(?,?,?,?,?,?,?,?,?)",
-                  (loop["attempt"], n, result["verdict"], len(_blockers(result)), len(followups) - len(dismissed),
+                  (loop["attempt"], n, review_verdict(result), len(_blockers(result)), len(followups) - len(dismissed),
                    len(dismissed), f"{ref} u{u['seq']}", core.now(), loop["verified_head"]))
     if ev == "review-block":
         dossier_add(c, lid, "Rounds", f"review@{u['model']}",

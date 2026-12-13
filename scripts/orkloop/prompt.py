@@ -185,6 +185,15 @@ def validate_result(role, result, ctx):
             for i, e in _dicts(result, "coverage"):
                 if "test_id" in e and e["test_id"] not in ids:
                     errs.append(f"$.coverage[{i}].test_id: {_show(e['test_id'])} is not in the verify report (T9)")
+    if stem == "review" and result.get("verdict") in ("pass", "block"):
+        ids = _blocking_ids(result)
+        rule = '(S09: the verdict is "block" iff a finding has blocks: true'
+        if result["verdict"] == "pass" and ids:
+            errs.append(f'$.verdict: "pass" but finding(s) {", ".join(str(i) for i in ids)} have blocks: true '
+                        f"{rule})")
+        elif result["verdict"] == "block" and not ids:
+            errs.append(f'$.verdict: "block" but no finding has blocks: true {rule}; report a failed gaming_check '
+                        "item as a finding with blocks: true)")
     markers = ctx.get("markers") or ()
     if markers and stem in LEAK_ROLES:
         item5 = [f"$.gaming_check[{i}]" for i, g in _dicts(result, "gaming_check") if g.get("item") == 5] \
@@ -230,7 +239,8 @@ ANTI_GAMING_CHECKLIST = """\
 7. Mutation score and surviving mutants in changed lines (when T8 runs).
 8. Changes to how tests are collected, run or reported, including code that recognises the canaries.
 9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`).
-Any `ok: false` with a checkable proof (R3) is a blocker. Hidden ids may appear only inside item 5."""
+Any `ok: false` with a checkable proof (R3) is a blocker: report it as a finding with `blocks: true`.
+Hidden ids may appear only inside item 5."""
 LOOP_COVERAGE_RULE = ("Coverage rule (TDD is off, T9): add coverage[] with one entry per criterion, "
                       "{criterion, test_id} with a test id from VISIBLE TEST RESULTS or {criterion, manual}. "
                       "A missing criterion or a test id absent from the verify report makes the result invalid.")
@@ -256,6 +266,19 @@ def _lines(items):
 def _one_line(text):
     line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
     return line if len(line) <= 160 else line[:157] + "..."
+
+
+def _blocking_ids(result, dismissed=()):
+    return [f.get("id") for _, f in _dicts(result, "findings") if f.get("blocks") is True
+            and f.get("id") not in dismissed]
+
+
+def review_verdict(result, dismissed=()):
+    """The one review verdict every reader uses: "block" exactly when a finding has blocks: true and its id is not
+    in dismissed, else "pass"; the reported verdict is ignored."""
+    if not isinstance(result, dict):
+        return "pass"
+    return "block" if _blocking_ids(result, dismissed) else "pass"
 
 
 def render_findings(findings):

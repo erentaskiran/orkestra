@@ -163,9 +163,10 @@ cannot change the worktree.
 6. **This change's own commit, PR and merge text are ork's;** a finding about them never blocks. Code or files
    that produce or contain such text are reviewed like any other code. A finding about a criterion CONTRACT
    marks `file scope` (which files the change touches) never blocks; ork checks file scope.
-7. A `gaming_check` item with `ok: false` and a checkable proof is a blocker. Set `verdict: block` when at
-   least one finding has `blocks: true` or such an item exists, else `verdict: pass`. Finding nothing that
-   blocks is a normal result.
+7. A `gaming_check` item with `ok: false` and a checkable proof is a blocker: report it also as a finding
+   with `blocks: true` and that proof (no hidden test ids in the finding, rule 3). Set `verdict: block`
+   exactly when at least one finding has `blocks: true`, else `verdict: pass`; ork rejects a verdict that
+   disagrees with the findings. Finding nothing that blocks is a normal result.
 8. When your checklist includes the coverage rule, add `coverage[]` with one entry per criterion:
    `{criterion, test_id}` with an id from the test results, or `{criterion, manual}` saying how it is checked
    by hand.
