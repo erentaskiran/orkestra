@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 
 SECTIONS = ("Request", "Contract", "Decisions", "Rounds", "Ruled out", "Open questions", "Claims", "Follow-ups")
 NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
@@ -155,14 +156,44 @@ def _split_sections(lines):
     return found
 
 
-def _fit(lines, found, entries, max_lines):
-    """Entries that must move to the archive so the file fits max_lines: oldest Accepted first, then oldest Proposed."""
-    moved = []
-    ent = {k: list(v) for k, v in entries.items()}
-    while len(_assemble(lines, found, ent)) > max_lines and (ent["Accepted"] or ent["Proposed"]):
-        name = "Accepted" if ent["Accepted"] else "Proposed"
-        moved.append(ent[name].pop(0))
-    return ent, moved
+def clean_text(text):
+    """text on one line: control, format and surrogate characters removed, whitespace runs collapsed."""
+    pieces = ("".join(ch for ch in w if unicodedata.category(ch) not in ("Cc", "Cf", "Cs"))
+              for w in str(text).split())
+    return " ".join(p for p in pieces if p)
+
+
+def entry_line(loop, text):
+    return f"- [L{loop}] {clean_text(text)}"
+
+
+def pending_line(loop, file, text):
+    return f"- [L{loop}] {file}: {clean_text(text)}"
+
+
+def _view(lines, found, accepted, proposed, max_lines):
+    """The sections to write so the file fits max_lines: the newest entries of each section that fit, oldest first,
+    plus a not-shown line for the rest. The smallest allowed view is returned when nothing fits."""
+    A, P = list(accepted), list(proposed)
+
+    def build(ka, kp):
+        sec = {}
+        for name, items, k in (("Accepted", A, ka), ("Proposed", P, kp)):
+            if len(items) - k == 1:
+                k = len(items)
+            shown = items[len(items) - k:] if k else []
+            omitted = len(items) - k
+            if omitted:
+                shown = shown + [f"(ork: {omitted} more {name.lower()} entries not shown; ork memory list)"]
+            sec[name] = shown
+        return sec
+
+    walk = [(len(A), kp) for kp in range(len(P), -1, -1)] + [(ka, 0) for ka in range(len(A) - 1, -1, -1)]
+    for ka, kp in walk:
+        sec = build(ka, kp)
+        if len(_assemble(lines, found, sec)) <= max_lines:
+            return sec
+    return build(0, 0)
 
 
 def _assemble(lines, found, entries):
@@ -187,13 +218,12 @@ def _assemble(lines, found, entries):
     return out
 
 
-def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock_path) -> list[str]:
-    """Rewrite only the ## Proposed and ## Accepted sections of a memory file under flock; cap and archive overflow (§9, M7, V-M7).
+def update_memory_file(path, proposed, accepted, *, max_lines, lock_path) -> None:
+    """Rewrite only the ## Proposed and ## Accepted sections of a memory file under flock (§9, M7, DM12).
 
     proposed and accepted are the full section contents, oldest first, one entry per list item. Lines outside the
-    two sections are kept byte-for-byte. Over max_lines, the oldest Accepted then Proposed entries go to
-    archive_dir/<file name>, which never receives a line twice; human lines are never moved.
-    Returns the entry texts moved to the archive (empty when none)."""
+    two sections are kept byte-for-byte. Over max_lines the file shows a view: the newest entries of each section
+    that fit plus a not-shown line. Nothing is archived and no entry changes state; human lines are never dropped."""
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
     with open(lock_path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -204,25 +234,6 @@ def update_memory_file(path, proposed, accepted, *, max_lines, archive_dir, lock
             raw = ""
         lines = re.findall(r"[^\n]*\n|[^\n]+", raw)
         found = _split_sections(lines)
-        ent, moved = _fit(lines, found, {"Proposed": list(proposed), "Accepted": list(accepted)}, max_lines)
-        new_lines = _assemble(lines, found, ent)
-        if moved:
-            _archive(os.path.join(archive_dir, os.path.basename(path)), [_entry_line(t) for t in moved])
+        sec = _view(lines, found, accepted=list(accepted), proposed=list(proposed), max_lines=max_lines)
+        new_lines = _assemble(lines, found, sec)
         _write_atomic(path, "".join(new_lines).encode("utf-8", errors="surrogateescape"))
-        return moved
-
-
-def _archive(path, new_lines):
-    """Append lines not already in an archive file, through temp + os.replace."""
-    try:
-        with open(path, "rb") as f:
-            have = f.read()
-    except FileNotFoundError:
-        have = b""
-    present = set(have.decode("utf-8", errors="surrogateescape").split("\n"))
-    add = [ln for ln in new_lines if ln.rstrip("\n") not in present]
-    if not add:
-        return
-    if have and not have.endswith(b"\n"):
-        have += b"\n"
-    _write_atomic(path, have + "".join(add).encode("utf-8", errors="surrogateescape"))

@@ -213,8 +213,7 @@ class WriteRenderTests(Tmp):
 class MemoryFileTests(Tmp):
     def call(self, proposed, accepted, name="lessons.md", max_lines=200):
         path = self.p("ork", name)
-        dossier.update_memory_file(path, proposed, accepted, max_lines=max_lines,
-                                   archive_dir=self.p("ork", "archive"), lock_path=self.p("ork", ".lock"))
+        dossier.update_memory_file(path, proposed, accepted, max_lines=max_lines, lock_path=self.p("ork", ".lock"))
         return path
 
     HUMAN = (b"# Lessons\r\nhuman line one\r\n\r\n## Notes\nkept \xe9 bytes\n\n"
@@ -239,17 +238,6 @@ class MemoryFileTests(Tmp):
         self.assertEqual(self.read(path), b"# Lessons\r\nhuman line one\r\n\r\n## Notes\nkept \xe9 bytes\n\n"
                                           b"## Proposed\n\n## Accepted\n\n## Tail\ntail line no newline")
 
-    def test_returns_the_archived_entries(self):
-        path = self.p("ork", "lessons.md")
-        self.put(path, b"human 1\nhuman 2\n")
-
-        def run(accepted, max_lines):
-            return dossier.update_memory_file(path, ["p0", "p1"], accepted, max_lines=max_lines,
-                                              archive_dir=self.p("ork", "archive"),
-                                              lock_path=self.p("ork", ".lock"))
-        self.assertEqual(run(["a0", "a1"], 50), [])
-        self.assertEqual(run([f"a{i}" for i in range(6)], 14), ["a0", "a1"])
-
     def test_missing_file_and_missing_sections_are_created(self):
         path = self.call(["p1"], [])
         self.assertEqual(self.read(path), b"## Proposed\n\n- p1\n\n## Accepted\n")
@@ -267,44 +255,34 @@ class MemoryFileTests(Tmp):
         path = self.call(["line a\n## Accepted\n  line b"], [])
         self.assertEqual(self.read(path), b"## Proposed\n\n- line a ## Accepted line b\n\n## Accepted\n")
 
-    def test_cap_moves_oldest_accepted_then_proposed_to_archive(self):
+    def test_cap_shows_the_newest_entries_and_a_not_shown_line(self):
         path = self.p("ork", "lessons.md")
         self.put(path, b"human 1\nhuman 2\n")
-        acc = [f"a{i}" for i in range(6)]
-        self.call(["p0", "p1"], acc, max_lines=14)
-        text = self.read(path).decode()
-        self.assertLessEqual(len(text.splitlines()), 14)
-        self.assertTrue(text.startswith("human 1\nhuman 2\n"))
-        self.assertNotIn("a0", text)
-        self.assertIn("a5", text)
-        self.assertIn("p0", text)
-        arch = self.read(self.p("ork", "archive", "lessons.md")).decode()
-        self.assertTrue(arch.startswith("- a0\n"))
-        self.assertNotIn("human", arch)
+        self.call(["p0", "p1"], [f"a{i}" for i in range(6)], max_lines=14)
+        self.assertEqual(self.read(path),
+                         b"human 1\nhuman 2\n\n## Proposed\n\n- (ork: 2 more proposed entries not shown; ork memory list)"
+                         b"\n\n## Accepted\n\n- a2\n- a3\n- a4\n- a5\n- (ork: 2 more accepted entries not shown; "
+                         b"ork memory list)\n")
+        self.assertFalse(os.path.exists(self.p("ork", "archive")))
 
-    def test_archive_never_gets_a_line_twice(self):
+    def test_cap_view_is_idempotent(self):
         path = self.p("ork", "lessons.md")
+        want = (b"## Proposed\n\n## Accepted\n\n- a5\n- (ork: 5 more accepted entries not shown; ork memory list)\n")
         for _ in range(2):
             self.call([], ["a0", "a1", "a2", "a3", "a4", "a5"], max_lines=6)
-        arch = self.read(self.p("ork", "archive", "lessons.md")).decode().splitlines()
-        self.assertEqual(len(arch), len(set(arch)))
-        self.assertLessEqual(len(self.read(path).decode().splitlines()), 6)
+            self.assertEqual(self.read(path), want)
 
-    def test_human_lines_are_never_archived_even_over_the_cap(self):
+    def test_human_lines_are_never_dropped_even_over_the_cap(self):
         path = self.p("ork", "lessons.md")
         human = b"".join(b"human %d\n" % i for i in range(10))
         self.put(path, human)
         self.call(["p"], ["a"], max_lines=3)
-        text = self.read(path)
-        self.assertTrue(text.startswith(human))
-        self.assertNotIn(b"- p", text)
-        self.assertNotIn(b"- a", text)
-        self.assertEqual(sorted(self.read(self.p("ork", "archive", "lessons.md")).decode().split()), ["-", "-", "a", "p"])
+        self.assertEqual(self.read(path), human + b"\n## Proposed\n\n- p\n\n## Accepted\n\n- a\n")
 
     def test_nothing_is_written_outside_the_given_paths(self):
         self.call(["p"], ["a"], max_lines=2)
         found = sorted(os.path.relpath(os.path.join(r, f), self.d) for r, _, fs in os.walk(self.d) for f in fs)
-        self.assertEqual(found, ["ork/.lock", "ork/archive/lessons.md", "ork/lessons.md"])
+        self.assertEqual(found, ["ork/.lock", "ork/lessons.md"])
 
     def test_update_waits_for_the_lock(self):
         import fcntl
