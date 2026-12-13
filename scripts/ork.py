@@ -53,6 +53,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
 from orkloop import claimflow, core, flow, landing, queue, runner
 from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_config, loop_key, loop_sets
 from orkloop.guards import match_globs
+from orkloop.impact import brief_changes, pinned_tests
 from orkloop.core import Failed, Refused, Usage
 from orkloop.steps import STEP_KINDS, cmd_loop_step
 from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_transition
@@ -2115,7 +2116,8 @@ def accept_repeats(accept, suite):
 def cmd_brief_check(a):
     """Lint one task's brief before dispatch: the fields the protocol needs, EDIT paths that
     exist on the base and CREATE paths that do not, every --uses decision present in the plan
-    and named in the brief, test files beside EDIT paths that are out of scope (warning), and
+    and named in the brief, test files beside EDIT paths that are out of scope (warning), tests
+    outside the scope that pin the EDIT files' names or the CHANGES: tokens (warning), and
     ACCEPT failing on the newest base (a passing ACCEPT proves nothing)."""
     c = db()
     job = get_job(c, a.job)
@@ -2178,8 +2180,17 @@ def cmd_brief_check(a):
     repeats = accept_repeats(t["accept"], job["suite"])
     if repeats:
         warnings.append("ACCEPT repeats the SUITE: " + ", ".join(repeats) + "; keep only the new test class in ACCEPT")
-    if base and not problems and t["accept"]:
+    changes = brief_changes(text)
+    run_accept = bool(not problems and t["accept"])
+    scan = bool(base and (changes or any(e.endswith(".py") and not any(ch in e for ch in "*?[")
+                                         for e in scope)))
+    if base and (run_accept or scan):
         def go(wt):
+            if scan:
+                for p, n, why in pinned_tests(wt, scope, changes):
+                    warnings.append(f"pinned: {p}:{n} ({why})")
+            if not run_accept:
+                return []
             err = run_setup(job, wt)
             if err:
                 return [err]
