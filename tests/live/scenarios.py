@@ -76,6 +76,7 @@ from orkloop.config import LOOP_ROLES
 print(json.dumps([list(ROUND_PROBES), list(LOOP_ROLES)]))
 """
 TERMINAL = ("done", "parked", "cancelled")
+HANG_GRACE_S = 300
 GITIGNORE = "__pycache__/\n"
 SUITE_TESTS = "python3 -B -m unittest discover -s tests"
 SUITE_ROOT = "python3 -B -m unittest discover -s . -p 'test_*.py'"
@@ -227,6 +228,7 @@ class Ctx:
         self.fake = os.path.join(self.home, ".fake")
         self.py = sys.executable if dry else "python3"
         self.pids, self.units, self.loops, self.loops_before = [], [], [], []
+        self.hang = None
         self.minutes = timeout_min()
         self.env = self.make_env()
         if dry:
@@ -338,14 +340,21 @@ class Ctx:
     def script(self, role, steps):
         if not self.dry:
             return
+        done = sum(1 for c in self.calls() if c.get("role") == role)
         if os.environ.get("ORK_LIVE_DRY_HANG") == role:
             steps = [{"hang": True}] * 40
-        done = sum(1 for c in self.calls() if c.get("role") == role)
+            self.hang = (role, done)
         path = os.path.join(self.fake, "claude.json")
         cfg = read_json(path, {})
         cfg.setdefault("scenario", {})[role] = [{}] * done + list(steps)
         cfg["strict"] = True
         write_text(path, json.dumps(cfg))
+
+    def hang_started(self):
+        if self.hang is None:
+            return True
+        role, done = self.hang
+        return sum(1 for c in self.calls() if c.get("role") == role) > done
 
     def script_probes(self):
         probes, roles = probe_info()
@@ -388,7 +397,11 @@ class Ctx:
             if rows and all(r[2] in TERMINAL for r in rows) and len(rows) == len(lids):
                 return
             if time.time() > deadline:
-                raise Fail(f"timeout after {self.minutes:g} min waiting for {self.describe(lids)}")
+                if self.hang_started():
+                    raise Fail(f"timeout after {self.minutes:g} min waiting for {self.describe(lids)}")
+                if time.time() > deadline + HANG_GRACE_S:
+                    raise Fail(f"hung {self.hang[0]} round never started within {HANG_GRACE_S}s after the deadline,"
+                               f" waiting for {self.describe(lids)}")
             time.sleep(pace)
 
     def start_loop(self, job, n, *sets):
@@ -747,6 +760,7 @@ def run_all(ctx, chosen):
     for name in chosen:
         deadline = time.time() + ctx.minutes * 60
         ctx.loops_before = list(ctx.loops)
+        ctx.hang = None
         try:
             RUNNERS[name](ctx, deadline)
             results[name] = None
