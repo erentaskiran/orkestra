@@ -7,9 +7,11 @@ import os
 import re
 import shlex
 import subprocess
+from collections import Counter
 
 from . import core, post, steps, tdd, units
-from .guards import changed_protected, parse_junit
+from .guards import (ADVISORY_TRIPWIRES, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, changed_protected,
+                     match_globs, parse_junit, skip_hits, suppression_hits, tripwires)
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings, review_verdict
 
@@ -131,6 +133,105 @@ def base_only_files(wt, since, base, head):
     return diff_names(wt, fork, base) - diff_names(wt, base, head)
 
 
+GAMING_DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+               "--src-prefix=a/", "--dst-prefix=b/", "-M")
+ALLOW_IDS = {**{k: ("suppression",) for k in SUPPRESSION_KINDS}, **{k: ("skip",) for k in SKIP_KINDS},
+             **{t: (t,) for t in TRIPWIRES}, "TW4": ("TW4", "skip")}
+ALLOW_LINE = re.compile(r"ALLOW: (\S+) (\S+)[ \t]*$")
+
+
+def allow_lines(text):
+    """The (id, path) of each `ALLOW: <id> <path>` line of a brief text; the line starts at column 0 and the
+    path has surrounding backticks stripped. Unknown ids are kept and match nothing."""
+    found = (ALLOW_LINE.match(line) for line in (text or "").splitlines())
+    return [(m.group(1), m.group(2).strip("`")) for m in found if m]
+
+
+def _allowed(path, kind, allows):
+    return any(i in ALLOW_IDS[kind] and ORK["in_scope"](path, [entry]) for i, entry in allows)
+
+
+def _added_lines(diff):
+    added = {}
+    for _sec, path, line, sign, _text in _diff_lines(diff):
+        if sign == "+":
+            added.setdefault(path, []).append(line)
+    return added
+
+
+def _since_paths(wt, since, head):
+    """Each path of since..head as it is at head, mapped to its path at since (None when added)."""
+    parts = steps.step_git(wt, "diff", "--name-status", "-z", "-M", "--no-ext-diff", f"{since}..{head}").split("\0")
+    out, i = {}, 0
+    while i + 1 < len(parts):
+        if parts[i].startswith("R") and i + 2 < len(parts):
+            out[parts[i + 2]] = parts[i + 1]
+            i += 3
+        else:
+            out[parts[i + 1]] = None if parts[i] == "A" else parts[i + 1]
+            i += 2
+    return out
+
+
+def _blob(wt, sha, path):
+    return steps.step_git(wt, "cat-file", "blob", f"{sha}:{path}", check=False)
+
+
+def _tripwire_counts(path, src, globs):
+    full = tripwires(path, src, match_globs(path, globs), range(1, src.count("\n") + 2))
+    return Counter((tid, detail) for tid, _line, detail in full)
+
+
+def _file_tripwires(wt, since, head, path, old, globs, added):
+    """The (id, line, detail) tripwire hits of one file at head on added lines, less the hits of the same id and
+    detail that the file had at since (under its old path): the last ones in line order are kept."""
+    src = _blob(wt, head, path)
+    hits = tripwires(path, src, match_globs(path, globs), added)
+    if not hits:
+        return []
+    net = _tripwire_counts(path, src, globs)
+    if old is not None:
+        net.subtract(_tripwire_counts(old, _blob(wt, since, old), globs))
+    out = []
+    for key in sorted({(tid, detail) for tid, _line, detail in hits}):
+        mine = [h for h in hits if (h[0], h[2]) == key]
+        out += mine[len(mine) - min(max(0, net[key]), len(mine)):]
+    return sorted(out, key=lambda h: (h[0], h[1]))
+
+
+def _tripwire_hits(wt, since, head, globs, added):
+    names = _since_paths(wt, since, head)
+    quoted, hits = [], []
+    for path in sorted(p for p in added if p.endswith(".py")):
+        if path in names:
+            hits += [(path, *h) for h in _file_tripwires(wt, since, head, path, names[path], globs, added[path])]
+        else:
+            quoted.append(f"tripwires not run on a path git quotes: {path}")
+    return quoted, sorted(hits, key=lambda h: (h[0], h[1], h[2]))
+
+
+def _hit_lists(wt, since, head, globs, diff):
+    quoted, tws = _tripwire_hits(wt, since, head, globs, _added_lines(diff))
+    skips = [h for h in skip_hits(diff) if match_globs(h[0], globs)]
+    sups = [h for h in suppression_hits(diff) if h[0].endswith((".py", ".pyi"))]
+    seen = {(p, line) for p, line, _kind in skips}
+    return quoted, [h for h in tws if h[1] != "TW4" or (h[0], h[2]) not in seen], sups, skips
+
+
+def gaming_problems(wt, since, head, globs, text, ignore, advisory):
+    """The test-gaming problems of the diff since..head: tripwires and suppression and skip markers that green
+    added, less the hits the base had and the ones an `ALLOW: <id> <path>` brief line covers. TW6 hits are
+    appended to advisory, never returned."""
+    diff = steps.step_git(wt, *GAMING_DIFF, f"{since}..{head}")
+    quoted, tws, sups, skips = _hit_lists(wt, since, head, globs, diff)
+    allows = allow_lines(text)
+    advisory += [f"tripwire {t}: {p}:{n} {d}" for p, t, n, d in tws if t in ADVISORY_TRIPWIRES and p not in ignore]
+    out = quoted + [f"tripwire {t}: {p}:{n} {d}" for p, t, n, d in tws
+                    if t not in ADVISORY_TRIPWIRES and p not in ignore and not _allowed(p, t, allows)]
+    out += [f"suppression added: {p}:{n} {k}" for p, n, k in sups if p not in ignore and not _allowed(p, k, allows)]
+    return out + [f"skip added: {p}:{n} {k}" for p, n, k in skips if p not in ignore and not _allowed(p, k, allows)]
+
+
 def step_verify(c, ctx):
     """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
@@ -175,6 +276,8 @@ def step_verify(c, ctx):
     marked = conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
     if marked:
         problems.append("conflict markers left in: " + ", ".join(marked))
+    advisory = []
+    problems += gaming_problems(wt, since, head, _globs(cfg["loop.test_globs"]), text, drop, advisory)
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = tdd.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
@@ -220,6 +323,7 @@ def step_verify(c, ctx):
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
     _write_json(os.path.join(u["dir"], VERIFY_FILE),
                 {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems,
+                 "advisory": advisory,
                  "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
                  "stat": steps.step_git(wt, "diff", "--stat", rng)})
     with core.locked():
