@@ -276,6 +276,35 @@ class PRFlow(Base):
         self.assertIn("planned -> failed", self.ork("reconcile", "j"))
 
 
+class Issue286FixesLine(Base):
+    def land_task(self, n, title, *land_args):
+        self.ork("task-add", "j", str(n), "--title", title, "--accept", f"test -f src/t{n}.txt",
+                 "--after", "", "--brief", self.brief)
+        at = self.through_review(n)
+        head = json.loads(self.ork("attempt-show", at["attempt"]))["head"]
+        self.assertIn("MERGED", self.ork("land", at["attempt"], *land_args))
+        with open(self.env["FAKE_GH_STATE"]) as f:
+            prs = json.load(f)["prs"]
+        default = (f"Task T{n} of j.\n\nACCEPT: `test -f src/t{n}.txt`\n"
+                   f"Verified and reviewed by orkestra at {head}.")
+        return prs[str(max(map(int, prs)))]["body"], default
+
+    def test_issue_title_ends_body_with_fixes(self):
+        body, default = self.land_task(1, "#286: loop PR bodies close their issue")
+        self.assertEqual(body, default + "\n\nFixes #286")
+
+    def test_other_titles_get_no_closing_line(self):
+        titles = ["task 2", "see #12: not at the start", "#12 no colon", "#x: not a number",
+                  "#237 part 1/3: a partial fix"]
+        for n, title in enumerate(titles, 2):
+            body, default = self.land_task(n, title)
+            self.assertEqual(body, default, title)
+
+    def test_explicit_body_is_kept_verbatim(self):
+        body, _ = self.land_task(1, "#286: loop PR bodies close their issue", "--body", "hand written")
+        self.assertEqual(body, "hand written")
+
+
 class LandChecks(Base):
     """D15: ork land merges a GitHub PR only once every check on its verified head passed."""
     PENDING = {"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}
@@ -729,6 +758,27 @@ class GiteaFlow(GiteaBase):
         self.assertEqual(self.state(at["attempt"]), "approved")
         self.assertIn("0600", self.ork("plan-set", "j", "--repo", self.repo, code=3))
         self.assertEqual(self.gitea.requests, [])
+
+
+class Issue286FixesLineGitea(GiteaBase):
+    def land_task(self, n, title):
+        self.ork("task-add", "j", str(n), "--title", title, "--accept", f"test -f src/t{n}.txt",
+                 "--after", "", "--brief", self.brief)
+        at = self.through_review(n)
+        head = json.loads(self.ork("attempt-show", at["attempt"]))["head"]
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+        posts = [r for r in self.gitea.requests if r[0] == "POST" and r[1].endswith("/pulls")]
+        default = (f"Task T{n} of j.\n\nACCEPT: `test -f src/t{n}.txt`\n"
+                   f"Verified and reviewed by orkestra at {head}.")
+        return posts[-1][3]["body"], default
+
+    def test_issue_title_ends_body_with_fixes(self):
+        body, default = self.land_task(1, "#286: loop PR bodies close their issue")
+        self.assertEqual(body, default + "\n\nFixes #286")
+
+    def test_plain_title_has_no_closing_line(self):
+        body, default = self.land_task(1, "task 1")
+        self.assertEqual(body, default)
 
 
 class GiteaGate(GiteaBase):
