@@ -3,7 +3,7 @@
 collect -> proofs -> acceptance -> land under the runner, with the judge, escalation and blocked rounds
 (V-R1, V-R3, V-R4, V-R6, V-A1-A3, V-E1-E3, V-L5, V-L7, V-L8, V-T5, V-T5b, V-T7c visible part, V-T9, V-Q9 c-e).
 Run: python3 -I tests/test_loop_flow.py -v"""
-import json, os, shlex, sys, unittest
+import json, os, shlex, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -682,6 +682,122 @@ class Issue235NothingRan(Flow):
         detail = self.run_verify("true", "true", "loop.tdd=off", f"loop.suite_junit_cmd={suite}")
         self.assert_passes(detail)
         self.assertIn("1 test(s) passed", detail)
+
+
+class Issue236DerivedVerdict(Flow):
+    """#236: one derived review verdict; a verdict that disagrees with its findings is invalid and retried."""
+    PASS_ERR = ('$.verdict: "pass" but finding(s) F1 have blocks: true (S09: the verdict is "block" iff a finding '
+                'has blocks: true)')
+    BLOCK_ERR = ('$.verdict: "block" but no finding has blocks: true (S09: the verdict is "block" iff a finding '
+                 'has blocks: true; report a failed gaming_check item as a finding with blocks: true)')
+
+    def to_done(self, reviews):
+        self.started()
+        self.scenario("green", [green(1), green(2)])
+        self.scenario("review", reviews)
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+
+    def review_rounds(self):
+        return [(u[2], u[3]) for u in self.units() if u[1] == "round" and u[2] == "review"]
+
+    def errors(self):
+        return [e for (e,) in self.sql("SELECT error FROM loop_units WHERE role='review' AND outcome='invalid' "
+                                       "ORDER BY seq")]
+
+    def test_pass_with_a_blocker_is_invalid_and_retried(self):
+        self.to_done([review("pass", finding("F1"), finding("N1", blocks=False)), review("pass")])
+        self.assertEqual(self.review_rounds(), [("review", "invalid"), ("review", "ok")])
+        self.assertEqual(self.errors(), [self.PASS_ERR])
+        second = self.prompts("review")[1]
+        self.assertIn("## VALIDATION ERRORS (L4)", second)
+        self.assertIn(self.PASS_ERR, second)
+        self.assertEqual(self.sql("SELECT verdict, blockers FROM reviews"), [("pass", 0)])
+        self.assertEqual(self.sql("SELECT id FROM notes"), [])
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+
+    def test_block_without_a_blocker_is_invalid_and_retried(self):
+        self.to_done([review("block", finding("N1", blocks=False)), review("pass")])
+        self.assertEqual(self.review_rounds(), [("review", "invalid"), ("review", "ok")])
+        self.assertEqual(self.errors(), [self.BLOCK_ERR])
+        self.assertNotIn("green", self.roles()[4:])
+        self.assertEqual(self.sql("SELECT blocked_rounds, open_blockers FROM loops"), [(0, "[]")])
+        self.assertEqual(self.sql("SELECT verdict FROM reviews"), [("pass",)])
+        self.assertFalse([r for r in self.rounds() if "review blocked" in r])
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+
+    def test_inconsistent_twice_parks(self):
+        self.to_done([review("pass", finding("F1")), review("block"), review("pass")])
+        self.assertEqual(self.review_rounds(), [("review", "invalid"), ("review", "invalid")])
+        self.assertEqual(self.errors(), [self.PASS_ERR, self.BLOCK_ERR])
+        self.assertEqual(self.loop_row()[1:3], ("parked", "invalid-twice"))
+        self.assertEqual(self.sql("SELECT round FROM reviews"), [])
+
+    def test_consistent_block_still_blocks(self):
+        self.started()
+        self.scenario("green", [green(1), {"hang": True}])
+        self.scenario("review", [review("block", finding("F1"), finding("N1", blocks=False))])
+        self.drive(10)
+        self.assertEqual(self.review_rounds(), [("review", "ok")])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase FROM loops"), [(1, "green")])
+        [(blockers,)] = self.sql("SELECT open_blockers FROM loops")
+        self.assertEqual([f["id"] for f in json.loads(blockers)], ["F1"])
+        self.assertEqual(self.sql("SELECT verdict, blockers FROM reviews"), [("block", 1)])
+
+    def test_every_blocker_dismissed_is_a_pass(self):
+        self.started()
+        self.scenario("green", [green(1), {"hang": True}])
+        self.scenario("review", [review("block", finding("F2", path="src/x.py", line=1, quote="not there"))])
+        self.scenario("acceptance", [{"hang": True}])
+        self.drive(10)
+        self.assertEqual(self.review_rounds(), [("review", "ok")])
+        self.assertEqual(self.loop_row()[:2], ("acceptance", "running"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
+        self.assertEqual(self.sql("SELECT verdict, blockers, dismissed FROM reviews"), [("pass", 0, 1)])
+
+    def test_review_verdict(self):
+        n1, f1, f2 = finding("N1", blocks=False), finding("F1"), finding("F2")
+        self.assertEqual(flow.review_verdict({"findings": []}), "pass")
+        self.assertEqual(flow.review_verdict({"verdict": "block", "findings": [n1]}), "pass")
+        self.assertEqual(flow.review_verdict({"verdict": "pass", "findings": [f1, n1]}), "block")
+        self.assertEqual(flow.review_verdict({"findings": [f1, n1]}, dismissed={"F1": "why"}), "pass")
+        self.assertEqual(flow.review_verdict({"findings": [f1, f2]}, dismissed=("F1",)), "block")
+        self.assertEqual(flow.review_verdict({}), "pass")
+
+    def test_validate_result_rule(self):
+        from orkloop import prompt
+        ctx = {"criteria": ["K1", "K2"], "tdd": True, "test_ids": []}
+        base = {"status": "done", "gaming_check": []}
+        n1, f1 = finding("N1", blocks=False), finding("F1")
+
+        def errs(verdict, findings):
+            return prompt.validate_result("review", dict(base, verdict=verdict, findings=findings), ctx)
+
+        self.assertEqual(errs("pass", []), [])
+        self.assertEqual(errs("pass", [n1]), [])
+        self.assertEqual(errs("block", [f1, n1]), [])
+        self.assertEqual(errs("pass", [n1, f1]), [self.PASS_ERR])
+        self.assertEqual(errs("block", [n1]), [self.BLOCK_ERR])
+        self.assertTrue(errs("pass", ["x", 3]))
+        self.assertTrue(errs("pass", [{"blocks": True}]))
+
+    def test_readers_derive(self):
+        from orkloop import units
+        n1, f1 = finding("N1", blocks=False), finding("F1")
+        st = {"open_blockers": []}
+        self.assertEqual(units.loop_result_event("review", {"status": "done", "verdict": "pass",
+                                                            "findings": [f1]}, st), "review-block")
+        self.assertEqual([f["id"] for f in st["open_blockers"]], ["F1"])
+        st = {"open_blockers": []}
+        self.assertEqual(units.loop_result_event("review", {"status": "done", "verdict": "block",
+                                                            "findings": [n1]}, st), "review-pass")
+        self.assertEqual(st["open_blockers"], [])
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        unit = {"role": "review", "dir": d}
+        self.assertEqual(flow.checked(unit, {"verdict": "pass", "findings": [f1, n1]})["verdict"], "block")
+        self.assertEqual(flow.checked(unit, {"verdict": "block", "findings": [n1]})["verdict"], "pass")
 
 
 if __name__ == "__main__":

@@ -417,7 +417,7 @@ def loop_result_event(role, r, loop):
     if role == "green":
         return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
     if role == "review":
-        if r["verdict"] == "pass":
+        if flow.review_verdict(r) == "pass":
             return "review-pass"
         loop["open_blockers"] = [f for f in r["findings"] if f.get("blocks")]
         return "review-block"
