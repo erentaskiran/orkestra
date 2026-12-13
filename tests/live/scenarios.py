@@ -267,6 +267,7 @@ class Ctx:
                    (os.environ.get("ORK_LIVE_DRY_TOKEN") or "tok-dry-123") + "\n")
         shim = os.path.join(self.tmp, "shim")
         write_text(os.path.join(shim, "sh"), SEALED_SH, 0o755)
+        write_text(os.path.join(shim, "socat"), "#!/bin/sh\nexit 0\n", 0o755)
         self.shim = shim
         self.clock()
 

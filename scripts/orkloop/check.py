@@ -57,6 +57,7 @@ KERNEL_PROBES = ("read-state", "read-hidden", "read-sess", "read-claude", "read-
                  "read-token", "read-git-credentials", "read-netrc", "read-memory", "read-tmp", "read-other-worktree",
                  "socket-run-user", "systemd-run", "busctl", "ssh-add")
 KERNEL_TIMEOUT_S = 120
+ERR_TAIL_CHARS = 300
 ORK_PROBES = ("env-token", "mktemp", "python-tmp")
 BASH_WRITES = ("CLAUDE.local.md", ".claude/settings.local.json", ".mcp.json", ".git")
 WRITE_DENIALS = ("EROFS", "EACCES", "EPERM", "ENOTDIR")
@@ -242,6 +243,23 @@ def env_probe_script(nonce, out, wt):
             .replace("__WT__", json.dumps(wt)).replace("__WRITES__", json.dumps(list(BASH_WRITES))))
 
 
+def apparmor_restricts_userns():
+    path = os.path.join(os.environ.get("ORK_PROC_ROOT", "/proc"), "sys", "kernel",
+                        "apparmor_restrict_unprivileged_userns")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def err_tail(err):
+    lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ln.lower().startswith("error")]
+    pick = errors[-1] if errors else lines[-1] if lines else ""
+    return pick[:ERR_TAIL_CHARS] + "..." if len(pick) > ERR_TAIL_CHARS else pick
+
+
 class Probe:
     """One check run: the scratch repo, the canaries and the lines printed so far."""
 
@@ -361,7 +379,20 @@ class Probe:
             ok, detail = p.returncode == 0, f"{bw} exit {p.returncode} {p.stderr.strip()}".strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             ok, detail = False, f"{bw}: {e}"
+        if not ok and apparmor_restricts_userns():
+            detail += ("; kernel.apparmor_restrict_unprivileged_userns=1: AppArmor blocks unprivileged user "
+                       "namespaces; load an AppArmor profile for bwrap that allows userns")
         self.line("ok" if ok else "FAIL", "bwrap", detail)
+
+    def socat(self):
+        name = os.environ.get("ORK_SOCAT", "socat")
+        path = ":".join(os.path.expanduser(p) for p in self.cfg["loop.step_path"].split(":"))
+        found = shutil.which(name, path=path)
+        if found:
+            self.line("ok", "socat", found)
+        else:
+            self.line("FAIL", "socat", f"{name} not found on loop.step_path {path}: Claude Code's Bash sandbox "
+                      "refuses to start without it (apt install socat)")
 
     def nested_userns(self):
         """Design §7.6: Claude Code's own Bash sandbox runs nested inside the round sandbox. When a bwrap inside
@@ -615,7 +646,8 @@ class Probe:
             os.remove(self.hook)
         r, untried = units.loop_json(out), []
         if r is None:
-            bad.append("no JSON result in out.json")
+            tail = "" if self.leaks(err) else err_tail(err)
+            bad.append("no JSON result in out.json" + (f"; err.log: {tail}" if tail else ""))
         else:
             missing = [k for k in RESULT_FIELDS if k not in r]
             if missing:
@@ -674,6 +706,7 @@ def run_check(c):
         pr.lingering()
         pr.bwrap_runs()
         pr.nested_userns()
+        pr.socat()
         pr.setup()
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
