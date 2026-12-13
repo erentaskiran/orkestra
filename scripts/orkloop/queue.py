@@ -10,9 +10,12 @@ from .config import loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
+from .prompt import loop_brief_check
 from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state, loop_systemctl,
                     loop_tdd, state_is_default)
 
+BOUND = ("brief_paths", "brief_hash", "check_passed")
+ORK = {}
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
 
@@ -106,10 +109,54 @@ def deps_waiting(c, job, n):
                                              (job, d)).fetchone()]
 
 
+def bind(**helpers):
+    if set(helpers) != set(BOUND):
+        raise TypeError(f"queue.bind() needs exactly {', '.join(BOUND)}")
+    ORK.update(helpers)
+
+
+def entry_problems(c, job, n, start):
+    """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, over
+    half of loop.context_budget or without a passing brief-check, and nothing to verify. Empty when the task
+    enters, and when the job or task is missing (loop_create then raises Usage)."""
+    jrow = c.execute("SELECT suite FROM jobs WHERE id=?", (job,)).fetchone()
+    task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    if not jrow or not task:
+        return []
+    cfg = loop_config(c, job, n, start)
+    problems = []
+    text = task["brief_text"]
+    if text:
+        if not ORK["brief_paths"](text):
+            problems.append("the brief has no EDIT: or CREATE: path")
+        budget = cfg["loop.context_budget"][0]
+        try:
+            loop_brief_check(text, int(budget))
+        except ValueError:
+            problems.append(f"loop.context_budget is not an integer: {budget}")
+        except Refused as e:
+            problems.append(str(e))
+        digest = ORK["brief_hash"](text)
+        if not ORK["check_passed"](c, job, n, "brief", digest):
+            problems.append(f"the brief {digest} has no passing brief-check: run ork brief-check {job} {n}")
+    if (cfg["loop.suite_junit_cmd"][0] in ("", "unset") and not (task["accept"] or "").strip()
+            and not (jrow["suite"] or "").strip()):
+        problems.append("nothing to verify: the task has no ACCEPT and the job no SUITE")
+    return problems
+
+
+def entry_gate(c, job, n, start):
+    """Refuse, with every problem in one message, a task that entry_problems finds unfit to enter."""
+    problems = entry_problems(c, job, n, start)
+    if problems:
+        raise Refused(f"{job} T{n} cannot enter the loop:\n- " + "\n- ".join(problems))
+
+
 def cmd_loop_enqueue(a):
     start = loop_sets(a.set, "S")
     with core.locked():
         c = core.db()
+        entry_gate(c, a.job, a.n, start)
         lid, _ = loop_create(c, a.job, a.n, start, "queued")
         c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,?,?)", (a.job, a.n, a.prio, core.now()))
         core.event(c, a.job, f"L{lid}", "loop-enqueued", f"T{a.n} prio {a.prio}")

@@ -443,6 +443,7 @@ class Ctx:
             path = os.path.join(base, f"brief-{n}.md")
             write_text(path, brief)
             self.ork("task-add", job, str(n), "--title", title, "--accept", accept, "--brief", path)
+            self.ork("brief-check", job, str(n))
         self.ork("preflight", job, timeout=900)
         for kv in loop_sets:
             self.ork("plan-set", job, "--loop", kv)
@@ -528,7 +529,8 @@ def s1(ctx, deadline):
     files ={"mathx.py": MATHX_ADD, "tests/test_mathx.py": TEST_MATHX_ADD, ".gitignore": GITIGNORE,
              "run_unittest.py": test_loop_tdd.UNITTEST_RUNNER}
     suite_cmd = f"{ctx.py} run_unittest.py --junit {{junit}}"
-    brief = ("TASK: add clamp(x, lo, hi) returning x limited to [lo, hi], ValueError when lo > hi\n"
+    brief = ("ROLE: `implement`\n"
+             "TASK: add clamp(x, lo, hi) returning x limited to [lo, hi], ValueError when lo > hi\n"
              "EDIT: mathx.py\nCREATE: none\n"
              "ACCEPT: python3 -c \"import mathx; assert mathx.clamp(5, 0, 3) == 3 and mathx.clamp(-1, 0, 3) == 0"
              " and mathx.clamp(2, 0, 3) == 2\"\n")
@@ -561,11 +563,12 @@ def s1(ctx, deadline):
 def s2(ctx, deadline):
     files = {"calc.py": CALC_ADD, "tests/test_calc.py": TEST_CALC_ADD, ".gitignore": GITIGNORE,
              "README.md": "calc\n"}
-    sub_brief = (f"TASK: {S2_BRIEF_SUB}\nEDIT: README.md\nCREATE: none\n")
     sub_accept = 'python3 -c "import calc; assert calc.sub(5, 3) == 2"'
-    mul_brief = ("TASK: add a `mul(a, b)` function to calc.py that returns a * b, with a unittest "
-                 "test in tests/test_calc.py\nEDIT: calc.py, tests/test_calc.py\nCREATE: none\n")
+    sub_brief = (f"ROLE: `implement`\nTASK: {S2_BRIEF_SUB}\nEDIT: README.md\nCREATE: none\nACCEPT: {sub_accept}\n")
     mul_accept = 'python3 -c "import calc; assert calc.mul(3, 4) == 12"'
+    mul_brief = ("ROLE: `implement`\n"
+                 "TASK: add a `mul(a, b)` function to calc.py that returns a * b, with a unittest "
+                 f"test in tests/test_calc.py\nEDIT: calc.py, tests/test_calc.py\nCREATE: none\nACCEPT: {mul_accept}\n")
     job, repo, origin = ctx.make_job(
         "S2", files, SUITE_TESTS, [(1, "add sub", sub_brief, sub_accept), (2, "add mul", mul_brief, mul_accept)])
     green_sh = (f"case \"$PWD\" in */T1.*) {sh_write('calc.py', CALC_SUB)};; "
@@ -642,7 +645,7 @@ def install_service(ctx):
 
 def s3(ctx, deadline):
     files = {"mathx.py": MATHX_ADD, "test_mathx.py": TEST_MATHX_ADD, "strutil.py": STRUTIL, ".gitignore": GITIGNORE}
-    brief = (f"TASK: add mathx.sub\nEDIT: mathx.py, test_mathx.py\nCREATE: none\n"
+    brief = (f"ROLE: `implement`\nTASK: add mathx.sub\nEDIT: mathx.py, test_mathx.py\nCREATE: none\n"
              f"ACCEPT: {S3_ACCEPT}\nNOTE: {S3_NOTE}\n")
     job, repo, origin = ctx.make_job("S3", files, SUITE_ROOT, [(1, "add mathx.sub", brief, S3_ACCEPT)])
     ctx.script("contract", [{"out": result_of({"status": "done", "criteria": MANUAL_CRITERIA, "deps": [],
