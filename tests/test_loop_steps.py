@@ -564,5 +564,123 @@ class Issue72ParentCheckout(Steps):
         self.assertEqual(p.stdout.strip(), self.repo)
 
 
+TRIAL295 = """import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import ork
+from orkloop import steps
+with steps.trial_worktree(sys.argv[2], int(sys.argv[3]), sys.argv[4]) as path:
+    if len(sys.argv) > 6:
+        with open(sys.argv[5], "w") as f:
+            f.write(path)
+        end = time.time() + 300
+        while not os.path.exists(sys.argv[6]) and time.time() < end:
+            time.sleep(0.02)
+"""
+SHIM295 = """#!{exe}
+import fcntl, glob, os, sys
+args = sys.argv[1:]
+if "worktree" in args:
+    i = args.index("worktree")
+    sub = args[i + 1] if i + 1 < len(args) else ""
+    if sub in ("add", "remove", "prune"):
+        state = "held"
+        for name in glob.glob(os.path.join(os.environ["ORK_STATE"], "repo-*.lock")):
+            f = open(name, "a")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                state = "free"
+            except BlockingIOError:
+                pass
+            f.close()
+        with open("{log}", "a") as out:
+            out.write(sub + " " + state + "\\n")
+os.execv("{git}", ["git"] + args)
+"""
+
+
+class Issue295TrialWorktreeLock(Steps):
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.d, "shim.log")
+        shimdir = os.path.join(self.d, "gitshim")
+        os.makedirs(shimdir)
+        with open(os.path.join(shimdir, "git"), "w") as f:
+            f.write(SHIM295.format(exe=sys.executable, log=self.log, git=shutil.which("git")))
+        os.chmod(os.path.join(shimdir, "git"), 0o755)
+        self.shim_env = dict(self.env, PATH=shimdir + os.pathsep + self.env["PATH"])
+        self.sha = run("git", "-C", self.repo, "rev-parse", "HEAD")
+
+    def trial(self, lid, *extra, env=None, timeout=120):
+        return subprocess.run([sys.executable, "-I", "-c", TRIAL295, SCRIPTS, self.repo, str(lid), self.sha, *extra],
+                              env=env or self.shim_env, capture_output=True, text=True, timeout=timeout)
+
+    def lines(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return f.read().split("\n")[:-1]
+
+    def registered(self):
+        return run("git", "-C", self.repo, "worktree", "list", "--porcelain")
+
+    def locks(self):
+        return [n for n in os.listdir(self.state_dir) if n.startswith("repo-") and n.endswith(".lock")]
+
+    def test_add_remove_prune_hold_the_repo_lock(self):
+        stale = os.path.join(self.d, "stale-wt")
+        leftover = os.path.join(self.state_dir, "trial", "L7")
+        run("git", "-C", self.repo, "worktree", "add", "-q", "--detach", stale, self.sha)
+        shutil.rmtree(stale)
+        run("git", "-C", self.repo, "worktree", "add", "-q", "--detach", leftover, self.sha)
+        p = self.trial(7)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        lines = self.lines()
+        subs = [x.split()[0] for x in lines]
+        self.assertEqual(subs.count("add"), 1, lines)
+        self.assertGreaterEqual(subs.count("remove"), 2, lines)
+        self.assertGreaterEqual(subs.count("prune"), 1, lines)
+        self.assertEqual([x.split()[1] for x in lines], ["held"] * len(lines), lines)
+        self.assertEqual(len(self.locks()), 1, self.locks())
+        listed = self.registered()
+        self.assertNotIn(stale, listed)
+        self.assertNotIn(leftover, listed)
+        self.assertFalse(os.path.exists(leftover))
+
+    def test_no_previous_trial_still_locked(self):
+        p = self.trial(3)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        lines = self.lines()
+        subs = [x.split()[0] for x in lines]
+        self.assertEqual(subs.count("add"), 1, lines)
+        self.assertIn("prune", subs[:subs.index("add")], lines)
+        self.assertIn("prune", subs[subs.index("add"):], lines)
+        self.assertEqual([x.split()[1] for x in lines], ["held"] * len(lines), lines)
+        self.assertEqual(len(self.locks()), 1, self.locks())
+
+    def test_lock_not_held_inside_the_block(self):
+        inside, go = os.path.join(self.d, "inside"), os.path.join(self.d, "go")
+        first = subprocess.Popen([sys.executable, "-I", "-c", TRIAL295, SCRIPTS, self.repo, "1", self.sha, inside, go],
+                                 env=self.shim_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def reap():
+            if first.poll() is None:
+                first.kill()
+            first.wait()
+
+        self.addCleanup(reap)
+        self.until(lambda: os.path.exists(inside), "lid 1 inside its block")
+        with open(inside) as f:
+            path1 = f.read()
+        p = self.trial(2, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(path1, self.registered())
+        self.assertTrue(os.path.isdir(path1))
+        open(go, "w").close()
+        self.assertEqual(first.wait(timeout=120), 0)
+        listed = self.registered()
+        self.assertNotIn(os.path.join(self.state_dir, "trial", "L1"), listed)
+        self.assertNotIn(os.path.join(self.state_dir, "trial", "L2"), listed)
+
+
 if __name__ == "__main__":
     unittest.main()

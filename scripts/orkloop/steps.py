@@ -199,11 +199,11 @@ def trial_worktree(repo, lid, sha, name=""):
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
 
     def drop():
-        if os.path.exists(path):
-            with core.locked(repo):
+        with core.locked(repo):
+            if os.path.exists(path):
                 step_git(repo, "worktree", "remove", "--force", path, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        step_git(repo, "worktree", "prune", check=False)
+                shutil.rmtree(path, ignore_errors=True)
+            step_git(repo, "worktree", "prune", check=False)
 
     drop()
     with core.locked(repo):
