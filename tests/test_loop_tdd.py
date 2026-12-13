@@ -479,7 +479,8 @@ class Issue279ScopeTests(Tdd):
         self.assertEqual(self.contract(), [K1, K2, KM])
 
     def test_tdd_off_keeps_the_cmd_criterion(self):
-        self.begin("loop.tdd=off")
+        one_case = "printf '<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>' > {junit}"
+        self.begin("loop.tdd=off", suite=one_case)
         self.finish(coverage=[{"criterion": k, "manual": "m"} for k in ("K1", "K2", "K3")])
         self.assertNotIn("red", self.roles())
         self.assertEqual(self.contract(), [K1, K2, KS])

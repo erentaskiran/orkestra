@@ -202,6 +202,8 @@ def step_verify(c, ctx):
             except (OSError, ValueError, SyntaxError) as e:
                 problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
             else:
+                if not visible:
+                    problems.append("nothing ran: the loop.suite_junit_cmd report has no test case")
                 if red:
                     visible, bad = tdd.canary_check(visible, can)
                     problems += [bad] if bad else []
@@ -241,6 +243,7 @@ def step_verify(c, ctx):
 UNITTEST_HEAD = re.compile(r"(?:FAIL|ERROR): (\S+ \(.+\))\s*$")
 PYTEST_FAILED = re.compile(r"FAILED (\S+::\S+)")
 RULE = re.compile(r"(?:={10,}|-{10,})\s*$")
+RAN_ZERO = re.compile(r"^Ran 0 tests\b.*$", re.M)
 
 
 def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
@@ -305,7 +308,7 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
     cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", core.get_job(c, ctx["loop"]["job"])["suite"]))
             if (v or "").strip()]
     if not cmds:
-        return out
+        return ["nothing ran: the task has no ACCEPT and the job no SUITE"]
     with trial(repo, lid, head) as t:
         err = tdd.setup_trial(c, ctx, t)
         if err:
@@ -314,10 +317,16 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
         for name, cmd in cmds:
             k, rc = tdd.step_cmd(ctx, "suite", t, cmd)
             ran.append(name)
+            d = os.path.join(ctx["unit"]["dir"], f"c{k}")
             if rc != 0:
-                d = os.path.join(ctx["unit"]["dir"], f"c{k}")
                 out.append(failure_text(f"{name} failed", rc, cmd, (units.loop_read(d, "out.json") or "")
                                         + (units.loop_read(d, "err.log") or "")))
+                continue
+            for fname in ("out.json", "err.log"):
+                m = RAN_ZERO.search(units.loop_read(d, fname) or "")
+                if m:
+                    out.append(f'nothing ran: {name} printed "{m.group(0).strip()}"')
+                    break
         if tdd.env_hash(t) != before:
             out.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during SUITE/ACCEPT")
     return out
