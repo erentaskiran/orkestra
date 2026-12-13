@@ -139,14 +139,14 @@ class Admission(unittest.TestCase):
     def test_orkestra_target(self):
         cs = [claim(), claim(kind="task"), claim(target="orkestra")]
         out = claims.admit_claims(cs, budget=5, depth=0, max_depth=2, self_repo=None)
-        self.assertEqual([s for _, s in out], ["proposed", "proposed", "refused"])
+        self.assertEqual([s for _, s in out], ["proposed", "proposed", "staged-self"])
         out = claims.admit_claims(cs, budget=5, depth=0, max_depth=2, self_repo="me/orkestra")
         self.assertEqual([s for _, s in out], ["proposed"] * 3)
 
     def test_refused_do_not_use_budget(self):
         cs = [claim(target="orkestra"), claim(), claim()]
         out = claims.admit_claims(cs, budget=1, depth=0, max_depth=2, self_repo=None)
-        self.assertEqual([s for _, s in out], ["refused", "proposed", "over-budget"])
+        self.assertEqual([s for _, s in out], ["staged-self", "proposed", "over-budget"])
 
     def test_input_not_mutated(self):
         cs = [claim()]

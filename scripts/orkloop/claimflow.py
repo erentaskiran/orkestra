@@ -41,6 +41,8 @@ NOT_ADMITTED = "not admitted: "
 FETCH_FAILED = "fetch failed: "
 CONTEXT = "context.json"
 APPROVED = "approved.json"
+SELF_ISSUE = "self-issue.json"
+SELF_REASON = "claim-self-recurring"
 CITE = re.compile(r"(?<![\w./-])([\w.-][\w./-]*):(\d+)(?:-(\d+))?")
 CITE_MAX, CITE_AROUND, CITE_LINES, SEARCH_LIMIT = 10, 3, 40, 50
 
@@ -98,6 +100,69 @@ def pending_notice(c, lid, text):
                  "'claim-pending'", (lid,)).fetchone():
         return
     post.outbox_add(c, "notify", lid, {"loop": lid, "reason": "claim-pending", "text": text})
+
+
+def anchors(evidence):
+    """{(path, line)} the evidence cites: the first CITE_MAX matches of CITE whose path contains / or . and is
+    not all digits, so times and ports (10:00, localhost:8080) are not anchors."""
+    out = set()
+    for m in list(CITE.finditer(evidence or ""))[:CITE_MAX]:
+        path = m.group(1)
+        if ("/" in path or "." in path) and not path.isdigit():
+            out.add((path, int(m.group(2))))
+    return frozenset(out)
+
+
+def _self_cluster(c, cl):
+    """The label of the cluster a new staged claim joins: the ref of the lowest-id other staged-self claim that
+    shares an anchor with it or has a similar title, else its own id."""
+    mine = anchors(cl["evidence"])
+    for o in c.execute("SELECT * FROM claims WHERE state='staged-self' AND id<>? ORDER BY id", (cl["id"],)):
+        if (mine & anchors(o["evidence"])) or claims.title_jaccard(cl["title"], o["title"]) >= claims.SELF_JACCARD:
+            return o["ref"] or f"self:c{o['id']}"
+    return f"self:c{cl['id']}"
+
+
+def _self_issue(c, members):
+    """{title, body} of the issue text for a cluster, each member redacted by its own loop's redactor."""
+    reds = {}
+    for m in members:
+        if m["loop"] not in reds:
+            loop = _loop(c, m["loop"])
+            reds[m["loop"]] = redactor(c, loop, units.loop_cfg(c, loop))
+    first = members[0]
+    lines = [f"- L{m['loop']} claim {m['id']}: {reds[m['loop']](m['evidence'])}" for m in members]
+    loops = sorted({m["loop"] for m in members})
+    tail = (f"Reported by ork loops {', '.join(f'L{x}' for x in loops)} "
+            f"(claims {', '.join(str(m['id']) for m in members)}); staged because loop.self_repo is unset.")
+    return {"title": reds[first["loop"]](first["title"]),
+            "body": reds[first["loop"]](first["body"]) + "\n\nEvidence:\n" + "\n".join(lines) + "\n\n" + tail}
+
+
+def stage_self(c, cl):
+    """Cluster a staged-self claim and, the first time its cluster spans claims.SELF_LOOPS distinct loops, write
+    the redacted issue text and one notify row. Runs in the caller's transaction, never commits and never raises
+    for a failure to build the text: that is a claim-self-skipped event and the next member retries."""
+    label = _self_cluster(c, cl)
+    c.execute("UPDATE claims SET ref=? WHERE id=?", (label, cl["id"]))
+    members = c.execute("SELECT * FROM claims WHERE state='staged-self' AND ref=? ORDER BY id", (label,)).fetchall()
+    loops = sorted({m["loop"] for m in members})
+    if len(loops) < claims.SELF_LOOPS or c.execute(
+            "SELECT 1 FROM outbox WHERE kind='notify' AND json_extract(payload, '$.reason')=?"
+            " AND json_extract(payload, '$.cluster')=?", (SELF_REASON, label)).fetchone():
+        return
+    try:
+        root = int(label.split(":c", 1)[1])
+        issue = _self_issue(c, members)
+        _write_json(root, SELF_ISSUE, issue)
+        path = os.path.join(claim_dir(root), SELF_ISSUE)
+        post.outbox_add(c, "notify", cl["loop"], {
+            "loop": cl["loop"], "reason": SELF_REASON, "cluster": label, "claims": [m["id"] for m in members],
+            "loops": loops, "title": issue["title"], "body": issue["body"],
+            "text": f"{SELF_REASON}: cluster {label} spans {len(loops)} loops; issue text in {path}"})
+        _event(c, cl, SELF_REASON, f"cluster {label} spans {len(loops)} loops; issue text in {path}")
+    except (OSError, ValueError, KeyError, TypeError, Refused) as e:
+        _event(c, cl, "claim-self-skipped", f"cluster {label}: {type(e).__name__}: {e}")
 
 
 def _round_name(u):
@@ -208,6 +273,8 @@ def record_claims(c, lid, u, out):
         if state == "refused":
             why = (f"depth {depth} is above loop.claim_depth {max_depth}" if depth > max_depth
                    else "target orkestra and loop.self_repo is unset")
+        elif state == "staged-self":
+            why = "target orkestra and loop.self_repo is unset"
         elif state == "over-budget":
             why = f"over loop.claim_budget {cfg['loop.claim_budget']}"
         elif claim["kind"] == "task" and claim["target"] == "orkestra" and not c.execute(
@@ -223,10 +290,12 @@ def record_claims(c, lid, u, out):
                         (lid, claim["kind"], claim["target"], claim["title"], claim["body"], claim["evidence"],
                          state, why and NOT_ADMITTED + why, core.now())).lastrowid
         cl = _claim(c, cid)
-        _event(c, cl, "claim-refused" if state == "refused" else "claim-proposed",
+        _event(c, cl, {"refused": "claim-refused", "staged-self": "claim-staged"}.get(state, "claim-proposed"),
                f"{_round_name(u)} {claim['kind']} for {claim['target']}, {state}" + (f" ({why})" if why else ""))
         post.dossier_add(c, lid, "Claims", "ork", f"claim {cid} ({claim['kind']} for {claim['target']}, {state}"
                          + (f": {why}" if why else "") + f"): {claim['title']}")
+        if state == "staged-self":
+            stage_self(c, cl)
         if state != "proposed":
             continue
         if claim["kind"] == "issue":
@@ -776,7 +845,7 @@ def cmd_claim_refuse(a):
         try:
             new = claims.claim_next(cl["state"], "refuse", {"kind": cl["kind"]})
         except ValueError:
-            raise Refused(f"claim {cl['id']} is {cl['state']}; only a proposed or confirmed-pending claim is refused")
+            raise Refused(f"claim {cl['id']} is {cl['state']}; only a proposed, confirmed-pending or staged-self claim is refused")
         c.execute("UPDATE claims SET state=? WHERE id=?", (new, cl["id"]))
         why = a.reason or "refused by the user"
         if cl["kind"] == "task" and cl["task_n"]:
