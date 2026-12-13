@@ -447,7 +447,9 @@ def step_sync(c, ctx):
     """Merge the newest base into the attempt worktree (a --no-ff merge commit, recorded as an ork commit): the
     attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict leaves the merge
     in progress in the worktree: the attempt goes live with the new base_sha and sync-conflict sends the loop to a
-    green round that resolves the markers."""
+    green round that resolves the markers. A worktree head that is neither the attempt head nor a sync merge of it
+    (two parents: the attempt head, then an ancestor of the newest base not already in the attempt head) returns
+    git-tamper. A merge that fails with no conflicted files is aborted and fails the step (core.Failed)."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
     lid = loop["id"]
     at = core.get_attempt(c, loop["attempt"])
@@ -459,9 +461,14 @@ def step_sync(c, ctx):
         head = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
         if head != at["head"]:
             parents = _sync_git(wt, "rev-list", "--parents", "-n1", "HEAD").stdout.split()
-            if parents != [head, at["head"], base]:
-                return {"event": "sync-conflict", "detail": "worktree head moved"}
-            return _synced(c, ctx, at, base, head, f"merged {base[:12]} into {at['head'][:12]}: {head}")
+            if (len(parents) != 3 or parents[:2] != [head, at["head"]]
+                    or _sync_git(wt, "merge-base", "--is-ancestor", parents[2], base).returncode
+                    or not _sync_git(wt, "merge-base", "--is-ancestor", parents[2], at["head"]).returncode):
+                return {"event": "git-tamper",
+                        "detail": f"worktree head moved: HEAD {head[:12]} is not the attempt head "
+                                  f"{at['head'][:12]} nor a sync merge of it"}
+            return _synced(c, ctx, at, parents[2], head,
+                           f"merged {parents[2][:12]} into {at['head'][:12]}: {head}")
         if _sync_git(wt, "merge-base", "--is-ancestor", base, head).returncode == 0:
             return _synced(c, ctx, at, base, None, f"{base[:12]} is already in {head[:12]}")
         p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "-m", f"L{lid} u{u['seq']} sync {base[:12]}", base)
@@ -469,7 +476,8 @@ def step_sync(c, ctx):
             files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
             if not files:
                 _sync_git(wt, "merge", "--abort")
-                return {"event": "sync-conflict", "detail": "conflict in " + core.tail(p.stdout + p.stderr, 3)}
+                out = "; ".join(x.strip() for x in (p.stdout + p.stderr).splitlines() if x.strip())
+                raise core.Failed(f"sync of {base[:12]}: git merge failed with no conflicted files: {out[:500]}")
             with core.locked():
                 c.execute("UPDATE attempts SET base_sha=? WHERE id=?", (base, at["id"]))
                 if at["state"] != "live":

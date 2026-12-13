@@ -696,7 +696,133 @@ class Issue164LandSync(SyncBase):
         self.assertEqual(self.loop_row()[:2], ("sync", "running"))
 
 
-RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
+class Issue298SyncNothingToResolve(SyncBase):
+    """#298: a sync step with nothing to resolve never starts a green round. A moved worktree head parks
+    git-tamper at once; a merge that fails with no conflicted files fails the step (one retry, then failed-twice)."""
+
+    def settle(self):
+        """Tick and collect until no unit is open or a round (green, review) is open."""
+        self.tick()
+        for _ in range(20):
+            open_ = self.sql("SELECT seq, kind FROM loop_units WHERE loop=1 AND outcome IS NULL ORDER BY seq")
+            if not open_ or open_[0][1] == "round":
+                return
+            self.wait_rc(1, open_[0][0])
+            self.tick()
+        self.fail("the loop did not settle")
+
+    def in_sync(self):
+        aid, wt, head = self.approved("src/land.txt")
+        self.record(head)
+        base = self.push_other("other.txt", "o\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        self.scenario("green", [{"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        return aid, wt, head, base
+
+    def greens(self):
+        return self.sql("SELECT COUNT(*) FROM loop_units WHERE role='green'")
+
+    def test_moved_head_parks_git_tamper_without_a_green_round(self):
+        aid, wt, head, base = self.in_sync()
+        with open(os.path.join(wt, "src", "sneak.txt"), "w") as f:
+            f.write("s\n")
+        subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "outside the loop"], env=self.env, check=True)
+        moved = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.settle()
+        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "git-tamper"))
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.sync_roles(), [("sync", "ok")])
+        self.assertEqual(self.sync_verdict(2), "git-tamper")
+        [detail] = self.events("git-tamper")
+        self.assertTrue(detail.startswith("u2 sync: worktree head moved"), detail)
+        self.assertEqual(self.events("sync-conflict"), [])
+        self.assertEqual(self.notifies(), ["git-tamper"])
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), moved)
+
+    def test_sync_merge_left_by_a_killed_step_still_syncs(self):
+        aid, wt, head, base = self.in_sync()
+        run("git", "-C", wt, "fetch", "-q", "origin", "main")
+        run("git", "-C", wt, "merge", "-q", "--no-ff", "--no-edit", base)
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.settle()
+        self.assertEqual(self.sync_verdict(2), "synced")
+        self.assertEqual(self.sql("SELECT base_sha, head FROM attempts"), [(base, new)])
+        self.assertEqual(self.events("git-tamper"), [])
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+
+    def test_sync_merge_of_an_older_base_left_by_a_killed_step_still_syncs(self):
+        aid, wt, head, base = self.in_sync()
+        run("git", "-C", wt, "fetch", "-q", "origin", "main")
+        run("git", "-C", wt, "merge", "-q", "--no-ff", "--no-edit", base)
+        new = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.push_other("later.txt", "l\n")
+        self.settle()
+        self.assertEqual(self.sync_verdict(2), "synced")
+        self.assertEqual(self.sql("SELECT base_sha, head FROM attempts"), [(base, new)])
+        self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE sha=?", new), [("sync",)])
+        self.assertEqual(self.events("git-tamper"), [])
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+
+    def test_merge_failure_without_conflicted_files_fails_twice_without_a_green_round(self):
+        aid, wt, head, base = self.in_sync()
+        base = self.push_other("new.txt", "theirs\n")
+        with open(os.path.join(wt, "new.txt"), "w") as f:
+            f.write("mine\n")
+        self.settle()
+        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "failed-twice"))
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.sync_roles(), [("sync", "failed"), ("sync", "failed")])
+        errors = [e for (e,) in self.sql("SELECT error FROM loop_units WHERE role='sync' ORDER BY seq")]
+        for e in errors:
+            self.assertIn("no conflicted files", e)
+            self.assertIn("new.txt", e)
+        self.assertEqual(self.events("sync-conflict"), [])
+        self.assertEqual(self.notifies(), ["failed-twice"])
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), head)
+        self.assertFalse(os.path.exists(os.path.join(run("git", "-C", wt, "rev-parse", "--absolute-git-dir"),
+                                                     "MERGE_HEAD")))
+        self.assertEqual(read_file(os.path.join(wt, "new.txt")), "mine\n")
+
+    def test_merge_of_a_commit_not_in_the_base_parks_git_tamper(self):
+        aid, wt, head, base = self.in_sync()
+        run("git", "-C", wt, "checkout", "-q", "-b", "side", head + "~1")
+        with open(os.path.join(wt, "src", "side.txt"), "w") as f:
+            f.write("s\n")
+        subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "side"], env=self.env, check=True)
+        side = run("git", "-C", wt, "rev-parse", "HEAD")
+        run("git", "-C", wt, "checkout", "-q", "--detach", head)
+        run("git", "-C", wt, "merge", "-q", "--no-ff", "--no-edit", side)
+        moved = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.settle()
+        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "git-tamper"))
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), moved)
+
+    def test_merge_of_a_base_already_in_the_attempt_head_parks_git_tamper(self):
+        aid, wt, head, base = self.in_sync()
+        [(old,)] = self.sql("SELECT base_sha FROM attempts")
+        with open(os.path.join(wt, "src", "evil.txt"), "w") as f:
+            f.write("e\n")
+        subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
+        tree = run("git", "-C", wt, "write-tree")
+        forged = run("git", "-C", wt, "commit-tree", tree, "-p", head, "-p", old, "-m", "L1 u2 sync")
+        run("git", "-C", wt, "reset", "-q", "--soft", forged)
+        self.settle()
+        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "git-tamper"))
+        self.assertEqual(self.greens(), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_commits WHERE sha=?", forged), [(0,)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), forged)
+
+
+RESOLVE_HEAD ="RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
 MARKED = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin\n"
 
 
