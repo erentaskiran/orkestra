@@ -161,9 +161,10 @@ class RedToReview(Tdd):
         self.assertEqual((path, json.loads(ids)), ("tests/test_k2.py", [I]))
         self.assertTrue(os.path.isfile(os.path.join(self.hidden, path)))
         setups = [b for b in self.calls("bwrap") if b["command"][-1] == SETUP]
-        self.assertEqual(len(setups), 1 + 4)
-        self.assertEqual(setups[0]["chdir"], wt)
-        self.assertNotIn("--unshare-net", [o[0] for o in setups[0]["options"]])
+        self.assertEqual(len(setups), 2 + 4)
+        self.assertEqual(setups[0]["chdir"], os.path.join(self.state_dir, "trial", "L1"))
+        self.assertEqual(setups[1]["chdir"], wt)
+        self.assertNotIn("--unshare-net", [o[0] for o in setups[1]["options"]])
         self.assertIn(" SETUP not re-run", self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail "
                                                     "LIKE 'u7 step setup%'")[0][0])
         self.assertFalse(os.path.exists(os.path.join(wt, ".ork-tmp")))

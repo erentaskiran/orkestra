@@ -939,5 +939,56 @@ class Issue237VerifyTripwires(Flow):
         self.assert_fails(detail, rep, ["skip added: spec/test_a.py:5 unittest-skip"])
 
 
+SETUP255 = "mkdir -p .venv && echo ok > .venv/ready"
+CASE255 = "<testsuite><testcase classname=\"t\" name=\"a\"%s</testsuite>"
+SUITE255 = ("test -f .venv/ready || exit 1; if grep -qs 'x = 1' src/x.py; then printf '%s' > {junit}; "
+            "else printf '%s' > {junit}; fi" % (CASE255 % "><failure/></testcase>", CASE255 % "/>"))
+
+
+class Issue255BaselineSetup(Flow):
+    """#255: the start step runs SETUP in its baseline trial; a SETUP failure there fails the step."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write(".venv/\n")
+        self.ork("plan-set", "j", "--setup", SETUP255)
+
+    def test_baseline_runs_setup_and_verify_fails_a_new_failure(self):
+        self.started("loop.tdd=off", f"loop.suite_junit_cmd={SUITE255}")
+        self.assertEqual(self.sql("SELECT test_ids, failing, count FROM baseline"), [('["t.a"]', "[]", 1)])
+        setup = [b for b in self.calls("bwrap") if b["command"][-1] == SETUP255][0]
+        self.assertEqual(setup["chdir"], os.path.join(self.state_dir, "trial", "L1"))
+        self.assertTrue(os.path.isdir(os.path.join(self.udir(1, 1), "c1")))
+        self.assertTrue(os.path.isdir(os.path.join(self.udir(1, 1), "c2")))
+        self.scenario("green", [green(1), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-%'")
+        self.assertIn("verify-fail", detail)
+        self.assertNotIn("verify-pass", detail)
+        self.assertIn("1 test(s) not passed: t.a failed", self.rounds()[0])
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(None,)])
+
+    def test_setup_failing_on_the_base_fails_the_start_step(self):
+        self.preflight()
+        self.sql("UPDATE jobs SET setup=? WHERE id='j'", "exit 7")
+        self.ork("plan-set", "j", "--loop", "loop.tdd=off")
+        self.ork("plan-set", "j", "--loop", f"loop.suite_junit_cmd={SUITE255}")
+        self.start(1, "start")
+        self.tick()
+        self.step(1, 1)
+        self.step(1, 2)
+        self.assertEqual(self.units(), [(1, "step", "start", "failed"), (2, "step", "start", "failed")])
+        self.assertEqual(self.loop_row()[:3], ("start", "parked", "failed-twice"))
+        errors = self.sql("SELECT error FROM loop_units WHERE role='start' ORDER BY seq")
+        self.assertEqual(len(errors), 2)
+        for (error,) in errors:
+            self.assertIn("SETUP failed in the trial worktree (exit 7) before the baseline", error)
+        self.assertEqual(self.sql("SELECT count(*) FROM baseline"), [(0,)])
+        self.assertFalse(os.path.exists(os.path.join(self.udir(1, 1), "c2")))
+        self.assertEqual(os.listdir(os.path.join(self.state_dir, "trial")), [])
+
+
 if __name__ == "__main__":
     unittest.main()
