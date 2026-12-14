@@ -182,8 +182,8 @@ RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min")
 
 def resume_sets(pairs):
     """The --set pairs of `ork loop resume`, all checked before any is used: unknown key or a value that is
-    not a number above 0 or a key given more than once -> Usage, a known key that is not a time limit ->
-    Refused."""
+    not a number above 0, a time limit under 1 second or a key given more than once -> Usage, a known key
+    that is not a time limit -> Refused."""
     sets = loop_sets(pairs, "S")
     for key, value in sets.items():
         if key not in RESUME_SET_KEYS:
@@ -194,6 +194,8 @@ def resume_sets(pairs):
             number = 0.0
         if not 0 < number < float("inf"):
             raise Usage(f"{key} needs a number above 0, got {value!r}")
+        if key.endswith("_timeout_min") and number * 60 < 1:
+            raise Usage(f"{key} needs at least 1 second (1/60 minute), got {value!r}")
     keys = [pair.partition("=")[0] for pair in pairs or ()]
     for key in keys:
         if keys.count(key) > 1:
