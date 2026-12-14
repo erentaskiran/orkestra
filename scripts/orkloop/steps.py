@@ -220,7 +220,8 @@ def step_start(c, ctx):
     """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
-    attempt's base. No baseline with loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
+    attempt's base, after the job's SETUP when it has one (a SETUP failure fails the step). No baseline with
+    loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
     if aid and core.get_attempt(c, aid)["state"] == "planned":
@@ -247,7 +248,11 @@ def step_start(c, ctx):
     with trial_worktree(repo, lid, at["base_sha"]) as trial:
         if os.path.exists(junit):
             os.remove(junit)
-        rc = step_command(ctx, 1, "suite", trial, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)
+        err = tdd.setup_trial(c, ctx, trial)
+        if not err:
+            rc = tdd.step_cmd(ctx, "suite", trial, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
+    if err:
+        raise core.Failed(f"{err} before the baseline; see {u['dir']}/c{ctx['k']}")
     try:
         with open(junit) as f:
             ids = parse_junit(f.read())
