@@ -8,7 +8,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import PROMPT, Sim, claude_argv
+from test_loop import PROMPT, Sim, all_inputs, claude_argv, load_ork
 
 SCRUB = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
 FORCED = "Permission mode forced to default"
@@ -183,6 +183,77 @@ class Issue98FakeClaudeStrict(Sim):
         self.assertEqual(json.loads(p.stdout), {
             "type": "result", "subtype": "success", "is_error": False, "structured_output": {},
             "total_cost_usd": 0.0, "usage": {"input_tokens": 0, "output_tokens": 0}, "session_id": "s-1"})
+
+
+class Issue124FakeClaudeRole(Sim):
+    """#124 part 2: the fake takes the role from ork's `· ROLE <role> ·` header first and from a `^ROLE:` line only
+    when the prompt has no header, so a brief that starts with `ROLE: implement` no longer decides the role."""
+
+    BRIEF = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: none\nACCEPT: true\n"
+    BRIEF_ROLES = ["contract", "red", "green", "review"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = load_ork()
+
+    def setUp(self):
+        super().setUp()
+        self.settings = os.path.join(self.d, "settings.json")
+        with open(self.settings, "w") as f:
+            f.write("{}")
+
+    def script(self, *roles):
+        for role in roles:
+            self.scenario(role, [{"out": f"played {role} 0"}, {"out": f"played {role} 1"}])
+
+    def play(self, prompt):
+        p = self.sh(self.bin("claude"), *claude_argv(self.settings), stdin=prompt)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def built(self, role):
+        text = self.ork.build_prompt(role, all_inputs(brief=self.BRIEF), 60000)
+        self.assertIn("\n## BRIEF\nROLE: implement\n", text)
+        return text
+
+    def test_header_wins_over_a_brief_role_line(self):
+        self.script("implement", *self.BRIEF_ROLES)
+        for role in self.BRIEF_ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(self.play(self.built(role)), f"played {role} 0")
+        calls = self.calls("claude")
+        self.assertEqual([c["role"] for c in calls], self.BRIEF_ROLES)
+        self.assertEqual([c["call"] for c in calls], [0] * len(self.BRIEF_ROLES))
+
+    def test_call_counter_follows_the_header_role(self):
+        self.script("implement", "review")
+        self.assertEqual([self.play(self.built("review")) for _ in range(2)], ["played review 0", "played review 1"])
+        self.assertEqual([(c["role"], c["call"]) for c in self.calls("claude")], [("review", 0), ("review", 1)])
+
+    def test_role_line_is_used_when_there_is_no_header(self):
+        self.script("judge", "distill", "implement")
+        self.assertEqual(self.play("ROLE: judge\nTASK: x\n"), "played judge 0")
+        self.assertEqual(self.play(PROMPT.format(role="distill")), "played distill 0")
+        self.assertEqual([c["role"] for c in self.calls("claude")], ["judge", "distill"])
+
+    def test_header_without_role_line(self):
+        self.script("claim-verify", "acceptance")
+        self.assertEqual(self.play("RULES: orkestra-loop-v1 · ROLE claim-verify · LOOP L2 · UNIT u3\n\nno role line\n"),
+                         "played claim-verify 0")
+        self.assertEqual(self.play(self.ork.build_prompt("acceptance", all_inputs(), 60000)), "played acceptance 0")
+        self.assertEqual([c["role"] for c in self.calls("claude")], ["claim-verify", "acceptance"])
+
+    def test_no_header_and_no_role_line_gives_no_role(self):
+        self.script("implement", "green")
+        out = json.loads(self.play("just a prompt\nrole: green\n"))
+        self.assertEqual(out["structured_output"], {})
+        self.assertEqual([c["role"] for c in self.calls("claude")], [None])
+
+    def test_header_after_other_lines_still_wins(self):
+        self.script("implement", "probe-green")
+        text = "!`true`\n\nRULES: orkestra-loop-v1 · ROLE probe-green · PROBE t1\n\nROLE: implement\n"
+        self.assertEqual(self.play(text), "played probe-green 0")
+        self.assertEqual([c["role"] for c in self.calls("claude")], ["probe-green"])
 
 
 if __name__ == "__main__":
