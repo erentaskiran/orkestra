@@ -1540,6 +1540,101 @@ class Issue239GlobScope(Base):
         self.assertNotIn(".github/workflows/t.yml matches loop.protected_globs", out)
 
 
+class Issue240BriefCheckImpact(BriefCheck):
+    def setUp(self):
+        super().setUp()
+        files = {
+            "src/timer.py": "DEFAULT_WAIT = 30 * 60\n\n\ndef wait_for(seconds):\n    return seconds\n",
+            "tests/test_timer.py": "import unittest\nfrom src.timer import wait_for\n\n\n"
+                                   "class T(unittest.TestCase):\n    def test_a(self):\n"
+                                   "        self.assertEqual(wait_for(1), 30 * 60 + 60)\n"
+                                   "        self.assertIn(\"kind='merge-wait'\", self.id())\n",
+            "tests/test_other.py": "X = 29 * 60\nY = \"merge-waiting\"\nZ = {\"kind\": \"merge\"}\n",
+        }
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.repo, *name.split("/"))), exist_ok=True)
+            with open(os.path.join(self.repo, *name.split("/")), "w") as f:
+                f.write(text)
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "timer")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+
+    def pinned(self, out):
+        return [x for x in out.splitlines() if x.startswith("warning: pinned: ")]
+
+    def test_pinned_findings_are_warnings_and_the_brief_passes(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/timer.py\nCHANGES: `1860`, merge-wait\n"
+                 "CREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertEqual(self.pinned(out), [
+            "warning: pinned: tests/test_timer.py:2 (name wait_for from src/timer.py)",
+            "warning: pinned: tests/test_timer.py:7 (value 1860: 30 * 60 + 60)",
+            "warning: pinned: tests/test_timer.py:8 (kind merge-wait)"])
+        self.assertNotIn("test_other.py", out)
+        self.assertIn("BEFORE on ", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_every_changes_line_counts(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCHANGES: 1800\nCREATE: src/t1.txt\nACCEPT: x\n"
+                 "CHANGES: `merge-wait`\n")
+        self.assertEqual(self.pinned(self.ork("brief-check", "j", "1")), [
+            "warning: pinned: tests/test_timer.py:7 (value 1800: 30 * 60)",
+            "warning: pinned: tests/test_timer.py:8 (kind merge-wait)"])
+
+    def in_scope(self, edit):
+        self.add(f"ROLE: implement\nTASK: x\nEDIT: {edit}\nCHANGES: 1860, merge-wait\n"
+                 "CREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertEqual(self.pinned(out), [])
+        self.assertIn("BRIEF OK", out)
+
+    def test_literal_test_file_in_scope_is_not_reported(self):
+        self.in_scope("src/timer.py, tests/test_timer.py")
+
+    def test_globbed_test_files_in_scope_are_not_reported(self):
+        self.in_scope("src/timer.py, tests/*.py")
+
+    def test_nothing_to_scan_prints_no_pinned_line(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertNotIn("pinned:", out)
+        self.assertIn("BRIEF OK", out)
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCHANGES: none\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertNotIn("pinned:", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_findings_print_when_the_brief_fails(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/timer.py, src/gone.txt\nCHANGES: merge-wait\n"
+                 "CREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("EDIT src/gone.txt does not exist", out)
+        self.assertIn("warning: pinned: tests/test_timer.py:8 (kind merge-wait)", out)
+
+    def test_findings_print_when_accept_passes_on_the_base(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/timer.py\nCHANGES: merge-wait\nCREATE: src/t1.txt\n"
+                 "ACCEPT: x\n", accept="test -f a.txt")
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("ACCEPT passes on the base", out)
+        self.assertIn("warning: pinned: tests/test_timer.py:2 (name wait_for from src/timer.py)", out)
+
+    def test_scan_reads_the_base_not_the_checkout(self):
+        with open(os.path.join(self.repo, "tests", "test_local.py"), "w") as f:
+            f.write("Z = 1860\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "local")
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCHANGES: 1860\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: pinned: tests/test_timer.py:7 (value 1860: 30 * 60 + 60)", out)
+        self.assertNotIn("test_local.py", out)
+
+    def test_brief_changes_parser(self):
+        sys.path.insert(0, os.path.dirname(ORK))
+        from orkloop import impact
+        text = ("TASK: x\nCHANGES: `1800`, merge-wait ,, loop.step_timeout_m\nEDIT: a\nCHANGES: none\n"
+                "CHANGES:wait_for\n  CHANGES: indented\nNOTE CHANGES: x\nCHANGES: ` `\n")
+        self.assertEqual(impact.brief_changes(text), ["1800", "merge-wait", "loop.step_timeout_m", "wait_for"])
+        self.assertEqual(impact.brief_changes("TASK: x\n"), [])
+
+
 class Preflight(Base):
     def test_first_attempt_needs_preflight(self):
         self.ork("plan-new", "Other", "--id", "k")

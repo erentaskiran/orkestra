@@ -19,6 +19,8 @@ CHANGES tokens (each stripped, empties dropped):
   `[A-Za-z0-9_.-]` on both sides: why `string <tok>`. Docstrings never hit.
 - a string token that is a Python identifier also hits a Name, an Attribute attr and a `from ... import <tok>`
   alias equal to it: why `name <tok>`.
+
+The brief line `CHANGES: <comma list>` feeds `changes`, parsed by `brief_changes`; a token cannot contain a comma.
 """
 import ast
 import os
@@ -236,6 +238,16 @@ def _tokens(changes):
         bound_rx = re.compile("(?<![%s])%s(?![%s])" % (_BOUND, e, _BOUND))
         strs[tok] = (tok, kind_rx, bound_rx)
     return ints, strs
+
+
+def brief_changes(text):
+    out = []
+    for m in re.finditer(r"^CHANGES:[ \t\f\v]*(.*)$", text, re.M):
+        for entry in m.group(1).split(","):
+            entry = entry.strip(" ").strip("`").strip(" ")
+            if entry and entry != "none":
+                out.append(entry)
+    return out
 
 
 def pinned_tests(root, edit_paths, changes):
