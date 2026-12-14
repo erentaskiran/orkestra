@@ -12,7 +12,9 @@ PROTECTED_GLOBS = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, 
                    "pnpm-lock.yaml, jest.config.*, vitest.config.*, Makefile, Cargo.toml, Cargo.lock, build.rs, "
                    ".cargo/**, **/sitecustomize.py, **/usercustomize.py, **/*.pth, **/pytest.py, **/_pytest/**, "
                    "**/unittest/**, CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/**, .mcp.json, .github/**, "
-                   ".gitea/**")
+                   ".gitea/**, ruff.toml, **/ruff.toml, .ruff.toml, .flake8, .pylintrc, pylintrc, mypy.ini, "
+                   ".mypy.ini, pyrightconfig.json, ty.toml, .coveragerc, .pre-commit-config.yaml, lefthook.yml, "
+                   ".githooks/**, tsconfig*.json, .eslintrc*, eslint.config.*, biome.json, .golangci.*")
 
 
 def _loop_keys():
@@ -54,9 +56,9 @@ def _loop_keys():
         "loop.hidden_ratio": ("0.3", "PJTS", False, "minimum share of hidden tests"),
         "loop.property_tests": ("auto", "PJTS", False, "auto | on | off"),
         "loop.property_lib": ("hypothesis", "PJTS", False, "property-testing library"),
-        "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False,
+        "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJ", False,
                             "paths that are tests"),
-        "loop.protected_globs": (PROTECTED_GLOBS, "PJT", False, "paths green may not change"),
+        "loop.protected_globs": (PROTECTED_GLOBS, "PJ", False, "paths green may not change"),
         "loop.step_ro_paths": ("~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "
                                "~/.nvm/versions, ~/.pyenv/versions", "P", False,
                                "read-only paths in the step sandbox"),
@@ -143,7 +145,7 @@ def loop_config(c, job, n, start=None):
     for key in keys:
         out[key] = (loop_key(key)[0], "default")
         for level, layer in layers:
-            if key in layer:
+            if key in layer and (level in "PS" or level in loop_key(key)[1]):
                 out[key] = (layer[key], level)
     for role, parent in LOOP_ROLE_PARENT.items():
         for f in ("model", "effort"):

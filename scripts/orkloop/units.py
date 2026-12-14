@@ -520,6 +520,22 @@ def tmp_denies(paths):
     return rules
 
 
+def protected_dirs(wt, globs, have):
+    """Directories a protected glob names as a whole (`<dir>/**` or `<dir>/`) that exist in wt and are not
+    symlinks, as `wt/<dir>` paths not already in have."""
+    out = []
+    for g in globs:
+        g = g.strip()
+        g = g[1:] if g.startswith("/") else g
+        part = g[:-3] if g.endswith("/**") else g[:-1] if g.endswith("/") else ""
+        if not part or any(ch in part for ch in "*?["):
+            continue
+        entry = f"{wt}/{part}"
+        if os.path.isdir(entry) and not os.path.islink(entry) and entry not in have and entry not in out:
+            out.append(entry)
+    return out
+
+
 def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
     Permission rules mark an absolute path with `//`. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes Claude Code 2.1.335
@@ -550,14 +566,17 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)",
             "WebFetch", "WebSearch"]
     allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
+    deny_write = [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md", f"{wt}/.mcp.json"]
     if role == "red":
         allow_read.append(own_hidden)
         allow_write.append(own_hidden)
         edit.append(own_hidden)
     elif role == "green":
-        for g in (x.strip() for x in cfg["loop.protected_globs"].split(",")):
+        globs = [x.strip() for x in cfg["loop.protected_globs"].split(",")]
+        for g in globs:
             if g:
                 deny += [f"Edit({g})", f"Write({g})"]
+        deny_write = deny_write + protected_dirs(wt, globs, deny_write)
     elif role not in LOOP_WRITE_ROLES:
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
         allow_write, edit = [tmp], []
@@ -573,8 +592,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
                "network": {"allowedDomains": [], "allowUnixSockets": [], "allowAllUnixSockets": False},
                "filesystem": {"denyRead": ["~", "/tmp", "/var/tmp", "/dev/shm", "/run/user", state, *outside],
                               "allowRead": allow_read, "allowWrite": allow_write,
-                              "denyWrite": [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md",
-                                            f"{wt}/.mcp.json"]}}
+                              "denyWrite": deny_write}}
     if weaker is None:
         weaker = bool((check.load() or {}).get("enableWeakerNestedSandbox"))
     if weaker:

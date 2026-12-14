@@ -1168,7 +1168,10 @@ PROTECTED = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.
              "requirements*.txt, *.lock, uv.lock, poetry.lock, package.json, package-lock.json, pnpm-lock.yaml, "
              "jest.config.*, vitest.config.*, Makefile, Cargo.toml, Cargo.lock, build.rs, .cargo/**, "
              "**/sitecustomize.py, **/usercustomize.py, **/*.pth, **/pytest.py, **/_pytest/**, **/unittest/**, "
-             "CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/**, .mcp.json, .github/**, .gitea/**")
+             "CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/**, .mcp.json, .github/**, .gitea/**, "
+             "ruff.toml, **/ruff.toml, .ruff.toml, .flake8, .pylintrc, pylintrc, mypy.ini, .mypy.ini, "
+             "pyrightconfig.json, ty.toml, .coveragerc, .pre-commit-config.yaml, lefthook.yml, .githooks/**, "
+             "tsconfig*.json, .eslintrc*, eslint.config.*, biome.json, .golangci.*")
 TABLE = [
     ("loop.parallel", "none", "P", True), ("loop.tick_s", "10", "P", True),
     ("loop.launch_grace_s", "15", "P", True), ("loop.auth_token_file", "unset", "P", False),
@@ -1186,8 +1189,8 @@ TABLE = [
     ("loop.suite_junit_cmd", "unset", "PJ", False), ("loop.canary_template", "pytest", "PJ", False),
     ("loop.setup_keep", ".venv/, node_modules/, target/", "PJ", False), ("loop.hidden_ratio", "0.3", "PJTS", False),
     ("loop.property_tests", "auto", "PJTS", False), ("loop.property_lib", "hypothesis", "PJTS", False),
-    ("loop.test_globs", "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJT", False),
-    ("loop.protected_globs", PROTECTED, "PJT", False),
+    ("loop.test_globs", "test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJ", False),
+    ("loop.protected_globs", PROTECTED, "PJ", False),
     ("loop.step_ro_paths", "~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "
                            "~/.nvm/versions, ~/.pyenv/versions", "P", False),
     ("loop.step_path", "~/.local/bin:/usr/local/bin:/usr/bin:/bin", "P", False),
