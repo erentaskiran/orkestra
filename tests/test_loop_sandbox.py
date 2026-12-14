@@ -10,9 +10,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import test_loop
+import test_loop_flow
 from test_loop import ORK, result
 from orkloop.check import (ENV_PROBE, KERNEL_PROBES, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe,
                            env_probe_script, kernel_verdict, probe_schema)
+from orkloop import flow, guards
 from orkloop.config import LOOP_ROLES
 from orkloop import units
 from orkloop.units import ORK_BASH_DENY
@@ -841,6 +843,93 @@ class Issue223AgentFileRules(test_loop.Rounds):
             self.assertIn(rule, deny)
         for name in ("CLAUDE.local.md", ".mcp.json"):
             self.assertTrue(self.edit_matches(deny, f"{self.repo}/{name}"), name)
+
+
+class Issue238ProtectedConfig(test_loop_flow.Flow):
+    """Issue #238: the default protected globs cover gate configs, the two glob keys are job-level only, and a
+    green round's sandbox also denies writes to the protected directories that exist."""
+
+    settings_of = LiveCompat.settings_of
+    KEYS = ("loop.protected_globs", "loop.test_globs")
+    GATE = ["ruff.toml", "pkg/ruff.toml", ".ruff.toml", ".flake8", ".pylintrc", "pylintrc", "mypy.ini", ".mypy.ini",
+            "lefthook.yml", "pyrightconfig.json", "ty.toml", ".coveragerc", ".pre-commit-config.yaml",
+            ".githooks/pre-commit", "tsconfig.json", "web/tsconfig.build.json", ".eslintrc", ".eslintrc.json",
+            "eslint.config.mjs", "biome.json", ".golangci.yml"]
+
+    def put_file(self, rel):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("x\n")
+
+    def deny_write(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        lid = self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+        self.tick()
+        self.wait_rc(lid, 1)
+        settings = self.settings_of(lid)
+        self.ork("loop", "cancel", f"L{lid}")
+        return settings["sandbox"]["filesystem"]["denyWrite"]
+
+    def effective(self, key):
+        return self.cfg()[key]
+
+    def fixed(self):
+        return [os.path.join(self.repo, p) for p in (".git", ".claude", "CLAUDE.local.md", ".mcp.json")]
+
+    def test_glob_keys_are_job_level_only(self):
+        for key in self.KEYS:
+            with self.subTest(key=key):
+                out = self.ork("task-set", "j", "1", "--loop", f"{key}=src/**", code=3)
+                self.assertIn(f"{key} cannot be set at level T", out)
+                self.assertEqual(self.effective(key)["level"], "default")
+                self.ork("plan-set", "j", "--loop", f"{key}=docs/**")
+                self.assertEqual(self.effective(key), {"value": "docs/**", "level": "J"})
+
+    def test_a_stored_task_value_no_longer_narrows(self):
+        self.sql("UPDATE tasks SET loop_config=? WHERE job='j' AND n=1",
+                 json.dumps({"loop.protected_globs": "src/**", "loop.test_globs": "src/**",
+                             "loop.max_rounds": "5"}))
+        for key in self.KEYS:
+            self.assertEqual(self.effective(key)["level"], "default")
+        self.assertEqual(self.effective("loop.max_rounds"), {"value": "5", "level": "T"})
+        self.ork("plan-set", "j", "--loop", "loop.protected_globs=docs/**")
+        self.assertEqual(self.effective("loop.protected_globs"), {"value": "docs/**", "level": "J"})
+
+    def test_default_protects_gate_configs(self):
+        globs = flow._globs(self.effective("loop.protected_globs")["value"])
+        self.assertEqual(guards.changed_protected(self.GATE, globs), self.GATE)
+        self.assertEqual(guards.changed_protected(["src/app.py", "docs/ruff.md", "githooks/x", "tsconfig"], globs), [])
+
+    def test_green_denies_writes_to_protected_dirs_present(self):
+        for rel in (".github/workflows/t.yml", ".githooks/pre-commit", "ruff.toml", "docs/a.md", "web/b.md"):
+            self.put_file(rel)
+        os.symlink("web", os.path.join(self.repo, "lnk"))
+        fixed, repo = self.fixed(), self.repo
+        self.assertEqual(self.deny_write(1, "green"), fixed + [f"{repo}/.github", f"{repo}/.githooks"])
+        self.assertEqual(self.deny_write(2, "red"), fixed)
+        self.assertEqual(self.deny_write(3, "review"), fixed)
+        self.ork("plan-set", "j", "--loop", "loop.protected_globs=docs/**, /web/, lnk/**, .gitea/**, ruff.toml, "
+                                            "**/conftest.py, src/*/**")
+        self.assertEqual(self.deny_write(4, "green"), fixed + [f"{repo}/docs", f"{repo}/web"])
+
+    def test_green_changing_a_gate_config_fails_verify(self):
+        self.started()
+        self.scenario("green", [{"write": {"src/x.py": "x\n", "ruff.toml": "r\n", ".githooks/pre-commit": "h\n",
+                                           "web/tsconfig.json": "{}\n"},
+                                 "out": result({"status": "done", "summary": "s", "disputes": []})},
+                                {"hang": True}])
+        self.drive(7)
+        rounds = self.rounds()
+        self.assertEqual(len(rounds), 1, self.roles())
+        text = rounds[0]
+        self.assertIn("(T5): ", text)
+        line = next(x for x in text.splitlines() if "(T5): " in x)
+        for name in ("ruff.toml", ".githooks/pre-commit", "web/tsconfig.json"):
+            self.assertIn(name, line)
+        self.assertNotIn("src/x.py", line)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
 
 class Issue111DeterministicProbes(CheckRounds):
