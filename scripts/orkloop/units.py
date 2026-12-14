@@ -18,7 +18,7 @@ from .config import LOOP_KEYS
 from .core import Refused, Usage
 from .isolation import git_config_hash, git_safe_args, round_bwrap_argv
 from .phase import loop_transition
-from .prompt import build_prompt, load_schema, validate_result
+from .prompt import build_prompt, load_schema, scope_command, validate_result
 
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
                    "acceptance": "acceptance", "distill": "distill"}
@@ -38,8 +38,6 @@ ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAU
 LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
 LOOP_TRANSIENT_TICKS = 3
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
-GIT_SCOPE_COMMANDS = ("status", "diff")
-GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
 LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
                              r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
@@ -377,24 +375,11 @@ def loop_usage(r):
 
 
 def file_scope(k):
-    """Whether criterion k is about which files the change touches (#279): its proof is cmd or manual and the
-    first backticked span of its how is a git status or git diff command (git diff --no-index compares two
-    files, not the change)."""
-    if k.get("proof") not in ("cmd", "manual"):
-        return False
-    m = re.search(r"`([^`]+)`", k.get("how") or "")
-    if not m:
-        return False
-    try:
-        words = shlex.split(m.group(1))
-    except ValueError:
-        words = m.group(1).split()
-    if not words or os.path.basename(words[0]) != "git":
-        return False
-    i = 1
-    while i < len(words) and words[i].startswith("-"):
-        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
-    return i < len(words) and words[i] in GIT_SCOPE_COMMANDS and "--no-index" not in words[i + 1:]
+    """Whether criterion k is about which files the change touches (#279, #301): its proof is cmd or manual and
+    the first backticked span of its how is a git status or git diff command (git diff --no-index compares two
+    files, not the change); a cmd criterion whose how has no backticked span counts too when it names git status
+    or git diff in prose."""
+    return k.get("proof") in ("cmd", "manual") and scope_command(k.get("how"), prose=k["proof"] == "cmd")
 
 
 def scope_criteria(criteria):

@@ -54,7 +54,9 @@ read-only: you cannot change the worktree.
    example a PR body template or the code that writes it) are checked like any other criterion. Do not write
    criteria about which files the change touches or about `git status` or `git diff` output; ork checks file
    scope. In a TDD loop, a `cmd` criterion whose command is `git status` or `git diff` counts as `manual` and
-   CONTRACT marks it `file scope`.
+   CONTRACT marks it `file scope`. A `cmd` criterion whose `how` has no backticked command but names
+   `git status` or `git diff` counts the same. In a TDD loop, a `test` or `output` criterion whose first
+   backticked command is `git status` or `git diff` makes the contract invalid.
 5. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
    result), `output` (an observable output of the program) or `manual` (a person or the acceptance round
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the

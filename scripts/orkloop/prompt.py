@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shlex
 
 from . import core
 from .config import LOOP_ROLES
@@ -25,6 +26,30 @@ LOOP_NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",
                       "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
 CRITERION_ID = re.compile(r"K[1-9][0-9]*")
 LEAK_ROLES = ("review", "acceptance", "judge")
+GIT_SCOPE_COMMANDS = ("status", "diff")
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
+GIT_SCOPE_PROSE = re.compile(r"\bgit\s+(?:status|diff)(?![\w-])", re.I)
+
+
+def scope_command(how, prose=False):
+    """Whether how names a git status or git diff command (#279, #301). With a backticked span the first span
+    decides: a git command (leading options skipped) whose subcommand is status or diff, with no --no-index
+    after it (that compares two files, not the change). With no span the answer is True only when prose is set,
+    how names git status or git diff in words and has no --no-index."""
+    how = how or ""
+    m = re.search(r"`([^`]+)`", how)
+    if not m:
+        return prose and bool(GIT_SCOPE_PROSE.search(how)) and "--no-index" not in how
+    try:
+        words = shlex.split(m.group(1))
+    except ValueError:
+        words = m.group(1).split()
+    if not words or os.path.basename(words[0]) != "git":
+        return False
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
+    return i < len(words) and words[i] in GIT_SCOPE_COMMANDS and "--no-index" not in words[i + 1:]
 
 
 def loop_role(role):
@@ -143,7 +168,7 @@ def _strings(v, path="$"):
 def validate_result(role, result, ctx):
     """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
     ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
-    (finding ids; green), tdd (bool; review), test_ids (ids in the verify report; review with tdd off);
+    (finding ids; green), tdd (bool; contract, review), test_ids (ids in the verify report; review with tdd off);
     markers (the loop's T11 marker set; review, acceptance, judge; none when absent): a string naming one makes
     the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
@@ -169,6 +194,14 @@ def validate_result(role, result, ctx):
                 if isinstance(cid, str) and CRITERION_ID.fullmatch(cid) and cid not in crit:
                     errs.append(f"$.{key}[{i}].{field}: {cid} is not a contract criterion; known: "
                                 f"{', '.join(crit) or 'none'}")
+    if stem == "contract" and _ctx(ctx, "tdd", stem):
+        for i, k in _dicts(result, "criteria"):
+            if k.get("proof") in ("test", "output") and isinstance(k.get("how"), str) and scope_command(k["how"]):
+                errs.append(f"$.criteria[{i}].proof: {k.get('id')} is {k['proof']}, but the first backticked "
+                            "command in its how is `git status` or `git diff`: if the criterion is about which "
+                            "files the change touches, drop it (ork checks file scope); if the test only runs git "
+                            "in its own fixture or quotes the command as data, keep it and reword how so its first "
+                            "backticked span is not a git status or git diff command (#301)")
     if stem == "green":
         open_ids = list(_ctx(ctx, "open_blockers", stem))
         for i, d in _dicts(result, "disputes"):
