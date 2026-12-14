@@ -424,7 +424,8 @@ class Issue279ScopeTests(Tdd):
         for how in ("run `git status --porcelain`, expect one line", "run `git diff --name-only` and see calc",
                     "`git -C . diff --stat`", "`git --no-pager -c core.quotepath=off diff HEAD~1`",
                     "`git --git-dir=.git status`", "`git --work-tree . diff --name-only loop-fixes...HEAD`",
-                    "`/usr/bin/git status -s`", "`git diff --name-only main | sort`"):
+                    "`/usr/bin/git status -s`", "`git diff --name-only main | sort`",
+                    "run git status and see one line"):
             with self.subTest(how=how):
                 self.assertTrue(units.file_scope(self.crit(how)))
         with self.subTest(proof="manual"):
@@ -438,7 +439,6 @@ class Issue279ScopeTests(Tdd):
                   self.crit("run `git grep -n add src`"),
                   self.crit("run `gitk`"),
                   self.crit("run `git diff --no-index want.txt out.txt`, expect no output"),
-                  self.crit("run git status and see one line"),
                   self.crit("a test asserts `git diff --name-only` lists calc", "test"),
                   self.crit("read the diff", "manual"), K1, K2):
             with self.subTest(how=k["how"], proof=k["proof"]):
@@ -564,7 +564,144 @@ class Issue279ScopeTests(Tdd):
         self.assertIn("1 contract command(s) run", self.detail("proofs"))
 
 
-UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest
+SB = dict(KS, how="run git status and see only src/calc.py")
+ST_GIT = dict(KS, proof="test", how="a test runs `git diff --name-only` and asserts only src/calc.py")
+
+
+class Issue301ScopeDetection(Tdd):
+    contract = Issue279ScopeTests.contract
+    finish = Issue279ScopeTests.finish
+    detail = Issue279ScopeTests.detail
+
+    def setUp(self):
+        super().setUp()
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, SB]))}])
+
+    @staticmethod
+    def error(k, i=2):
+        return (f"$.criteria[{i}].proof: {k['id']} is {k['proof']}, but the first backticked command in its how is "
+                "`git status` or `git diff`: if the criterion is about which files the change touches, drop it "
+                "(ork checks file scope); if the test only runs git in its own fixture or quotes the command as "
+                "data, keep it and reword how so its first backticked span is not a git status or git diff "
+                "command (#301)")
+
+    def validate(self, k, tdd=True):
+        from orkloop import prompt
+        return prompt.validate_result("contract", dict(CONTRACT, criteria=[K1, K2, k]),
+                                      {"criteria": [], "tdd": tdd})
+
+    def test_bare_prose_cmd_is_file_scope(self):
+        for how in (SB["how"], "Inspect the diff against base main (git diff --name-only) and confirm it",
+                    "Run Git status and read the list.", "git  diff shows only src/calc.py",
+                    "run git status and see one line"):
+            with self.subTest(how=how):
+                self.assertIs(units.file_scope(dict(SB, how=how)), True)
+
+    def test_other_criteria_are_not_file_scope(self):
+        span = "run `python3 -I tests/test_k1.py`, expect OK; git diff lists only src/calc.py"
+        for k in (dict(SB, how="run git diff --no-index want.txt out.txt, expect no output"),
+                  dict(SB, how="run git log and see the subject"), dict(SB, how="read the diff"),
+                  dict(SB, how="run git diff-tree HEAD and see one line"), dict(SB, how=span),
+                  dict(SB, how="the digit status is shown"), dict(SB, proof="manual"),
+                  dict(SB, proof="manual", how="Inspect the diff (git diff --name-only) and confirm it"),
+                  dict(SB, proof="test"), dict(SB, proof="output"), dict(SB, how=None), dict(SB, how="")):
+            with self.subTest(how=k["how"], proof=k["proof"]):
+                self.assertIs(units.file_scope(k), False)
+
+    def test_scope_command_rule(self):
+        from orkloop import prompt
+        self.assertIs(prompt.scope_command("run git status"), False)
+        self.assertIs(prompt.scope_command("run git status", prose=True), True)
+        self.assertIs(prompt.scope_command("run `git status`"), True)
+        self.assertIs(prompt.scope_command("run `ls`; git status", prose=True), False)
+        self.assertIs(prompt.scope_command(None, prose=True), False)
+        self.assertIs(prompt.scope_command("", prose=True), False)
+        self.assertEqual(prompt.GIT_SCOPE_COMMANDS, ("status", "diff"))
+        self.assertIn("--git-dir", prompt.GIT_VALUE_OPTIONS)
+        self.assertFalse(hasattr(units, "GIT_SCOPE_COMMANDS"))
+        self.assertFalse(hasattr(units, "GIT_VALUE_OPTIONS"))
+        self.assertIs(units.scope_command, prompt.scope_command)
+
+    def test_contract_refuses_test_and_output_scope_criteria(self):
+        for proof in ("test", "output"):
+            with self.subTest(proof=proof):
+                k = dict(ST_GIT, proof=proof)
+                self.assertEqual(self.validate(k), [self.error(k)])
+        self.assertEqual(self.error(ST_GIT), "$.criteria[2].proof: K3 is test, but the first backticked command "
+                         "in its how is `git status` or `git diff`: if the criterion is about which files the "
+                         "change touches, drop it (ork checks file scope); if the test only runs git in its own "
+                         "fixture or quotes the command as data, keep it and reword how so its first backticked "
+                         "span is not a git status or git diff command (#301)")
+
+    def test_contract_accepts_the_other_criteria(self):
+        for k in (KS, SB, dict(SB, proof="manual"), dict(SB, proof="test"),
+                  dict(ST_GIT, how="a test runs `git log -1`"),
+                  dict(ST_GIT, how="a test runs `git diff --no-index a b`"), K1):
+            with self.subTest(k=k):
+                self.assertEqual(self.validate(k), [])
+
+    def test_contract_with_tdd_off_accepts_the_scope_span(self):
+        self.assertEqual(self.validate(ST_GIT, tdd=False), [])
+
+    def test_contract_ctx_needs_tdd(self):
+        from orkloop import prompt
+        with self.assertRaises(prompt.Usage):
+            prompt.validate_result("contract", CONTRACT, {"criteria": []})
+
+    def test_bare_prose_scope_criterion_needs_no_test_and_the_loop_lands(self):
+        self.begin()
+        self.scenario("red", [self.red()])
+        self.finish()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        self.assertIn("redcheck ok pass: 2 new test(s) fail on the base; 2 criteria covered", self.detail("redcheck"))
+        self.assertEqual(self.contract(), [K1, K2, dict(SB, proof="manual", scope=True)])
+        self.assertIn(MARKED, self.prompts("acceptance")[0])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='cmd-not-run'"), [(0,)])
+
+    def test_invalid_contract_is_retried_with_the_error(self):
+        err = self.error(ST_GIT)
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, ST_GIT]))},
+                                   {"out": result(CONTRACT)}])
+        self.begin()
+        self.scenario("red", [self.red()])
+        self.scenario("green", [green()])
+        self.scenario("review", [review("pass")])
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        self.assertEqual(self.sql("SELECT outcome, error FROM loop_units WHERE role='contract' ORDER BY seq"),
+                         [("invalid", err), ("ok", None)])
+        self.assertIn(err, self.prompts("contract")[1].split("## VALIDATION ERRORS (L4)", 1)[1])
+
+    def test_invalid_contract_twice_parks(self):
+        bad = {"out": result(dict(CONTRACT, criteria=[K1, K2, ST_GIT]))}
+        self.scenario("contract", [bad, bad])
+        self.begin()
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("contract", "parked", "invalid-twice"))
+        self.assertNotIn("red", self.roles())
+
+    def test_tdd_off_keeps_the_test_criterion(self):
+        one_case = "printf '<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>' > {junit}"
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, K2, ST_GIT]))}])
+        self.begin("loop.tdd=off", suite=one_case)
+        self.finish(coverage=[{"criterion": k, "manual": "m"} for k in ("K1", "K2", "K3")])
+        self.assertNotIn("red", self.roles())
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='contract'"), [("ok",)])
+        self.assertEqual(self.contract(), [K1, K2, ST_GIT])
+
+    def test_role_text_states_the_rule(self):
+        from orkloop.prompt import role_text
+        text = " ".join(role_text("contract").split("\n## contract\n", 1)[1].split())
+        rule = text.split(" 4. ", 1)[1].split(" 5. ", 1)[0]
+        self.assertIn("counts as `manual` and CONTRACT marks it `file scope`. A `cmd` criterion whose `how` has no "
+                      "backticked command but names `git status` or `git diff` counts the same. In a TDD loop, a "
+                      "`test` or `output` criterion whose first backticked command is `git status` or `git diff` "
+                      "makes the contract invalid.", rule)
+
+
+UNITTEST_RUNNER =r'''import importlib.util, os, sys, unittest
 from xml.sax.saxutils import quoteattr
 a = sys.argv[1:]
 i = a.index("--junit")
