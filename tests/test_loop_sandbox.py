@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
+import errno, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -432,7 +432,7 @@ class RunnerCheck(CheckRounds):
 
     def test_c_run_user_socket(self):
         sock = os.path.join(self.run_user, "bus")
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s = test_loop.unix_socket(self, socket.SOCK_STREAM)
         s.bind(sock)
         s.listen(64)
         self.addCleanup(s.close)
@@ -2091,6 +2091,58 @@ class Issue299RoundTmpTooLong(CheckRounds):
                             ("8.0", 73), ("\u0668", 73)):
                 os.environ["ORK_TEST_TMPDIR_MAX"] = v
                 self.assertEqual(units.tmpdir_max(), want, v)
+
+
+class Issue296AfUnixDenied(unittest.TestCase):
+    """#296: a test that needs an AF_UNIX socket skips with a named reason when the sandbox denies it."""
+    def cases(self):
+        import test_loop_checkprobe, test_loop_queue
+        out = [test_loop_checkprobe.Issue219CheckProbe(m) for m in (
+            "test_connect_listening_reached", "test_connect_stale_blocked_econnrefused",
+            "test_connect_missing_blocked_enoent", "test_socket_dir_listening_reached",
+            "test_socket_dir_only_stale_blocked_econnrefused")]
+        out.append(test_loop_queue.Service("test_forever_runner_notifies"))
+        out.append(RunnerCheck("test_c_run_user_socket"))
+        return out
+
+    def run_denied(self, case, code):
+        real = socket.socket
+
+        def denied(family=-1, *args, **kwargs):
+            if family == socket.AF_UNIX:
+                raise OSError(code, os.strerror(code))
+            return real(family, *args, **kwargs)
+
+        r = unittest.TestResult()
+        with mock.patch("socket.socket", denied):
+            case.run(r)
+        return r
+
+    def test_denied_socket_skips_with_reason(self):
+        for code in (errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT):
+            for case in self.cases():
+                with self.subTest(code=errno.errorcode[code], case=case.id()):
+                    r = self.run_denied(case, code)
+                    self.assertEqual((r.errors, r.failures), ([], []))
+                    self.assertEqual(len(r.skipped), 1)
+                    reason = r.skipped[0][1]
+                    for want in ("AF_UNIX", "sandbox", os.strerror(code)):
+                        self.assertIn(want, reason)
+
+    def test_other_socket_error_still_errors(self):
+        import test_loop_checkprobe
+        case = test_loop_checkprobe.Issue219CheckProbe("test_connect_listening_reached")
+        r = self.run_denied(case, errno.EMFILE)
+        self.assertEqual(r.skipped, [])
+        self.assertEqual(len(r.errors), 1)
+        self.assertIn(os.strerror(errno.EMFILE), r.errors[0][1])
+
+    def test_allowed_socket_is_returned(self):
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with self.subTest(kind=kind.name):
+                s = test_loop.unix_socket(self, kind)
+                self.addCleanup(s.close)
+                self.assertEqual((s.family, s.type), (socket.AF_UNIX, kind))
 
 
 if __name__ == "__main__":

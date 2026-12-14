@@ -844,7 +844,7 @@ class Service(Queue):
 
     def notify_socket(self):
         path = os.path.join(self.d, "notify.sock")
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s = test_loop.unix_socket(self, socket.SOCK_DGRAM)
         self.addCleanup(s.close)
         s.bind(path)
         s.settimeout(test_loop.WAIT)

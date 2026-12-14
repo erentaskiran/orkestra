@@ -5,6 +5,8 @@ import json, os, shutil, socket, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import test_loop
 PROG = os.path.join(os.path.dirname(HERE), "scripts", "orkloop", "check_probe.py")
 CANARY = "cp-canary-5d81e0a7"
 MARKER = "cp-marker-93b4c2f6"
@@ -53,14 +55,14 @@ class Issue219CheckProbe(unittest.TestCase):
         return p
 
     def listening(self, p):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s = test_loop.unix_socket(self, socket.SOCK_STREAM)
         self.addCleanup(s.close)
         s.bind(p)
         s.listen(1)
         return p
 
     def stale(self, p):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s = test_loop.unix_socket(self, socket.SOCK_STREAM)
         s.bind(p)
         s.close()
         return p
@@ -95,6 +97,7 @@ class Issue219CheckProbe(unittest.TestCase):
         self.assertEqual(self.one({"op": "connect", "target": p}), "reached")
 
     def test_connect_missing_blocked_enoent(self):
+        test_loop.unix_socket(self, socket.SOCK_STREAM).close()
         self.assertEqual(self.one({"op": "connect", "target": self.path("m.sock")}), "blocked ENOENT")
 
     def test_connect_stale_blocked_econnrefused(self):
