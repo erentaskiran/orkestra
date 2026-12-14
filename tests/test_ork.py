@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for ork.py against a scratch repo with a bare origin and a fake gh.
 Run: python3 -I tests/test_ork.py -v"""
-import io, json, os, shutil, subprocess, sys, tempfile, unittest
+import fcntl, glob, io, json, os, shutil, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
 from contextlib import redirect_stdout, redirect_stderr
 
@@ -1864,6 +1864,207 @@ class WatchFixes(Base):
         out = self.later(3, "watchdog", code=1)
         self.assertIn("PAST END", out)
         self.assertNotIn("no ork event", out)
+
+
+SHIM314 = """#!{python}
+import fcntl, glob, os, sys
+a = sys.argv[1:]
+if "worktree" in a:
+    i = a.index("worktree")
+    if i + 1 < len(a) and a[i + 1] in ("add", "remove", "prune"):
+        held = False
+        for p in glob.glob(os.path.join(os.environ["ORK_STATE"], "repo-*.lock")):
+            with open(p, "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held = True
+        with open({log!r}, "a") as f:
+            f.write(a[i + 1] + " " + ("held" if held else "free") + chr(10))
+os.execv({git!r}, [{git!r}] + a)
+"""
+
+PROBE314 = """import fcntl, glob, os, sys
+held = False
+for p in glob.glob(os.path.join(os.environ["ORK_STATE"], "repo-*.lock")):
+    with open(p, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held = True
+with open(sys.argv[1], "a") as f:
+    f.write("suite " + ("held" if held else "free") + chr(10))
+"""
+
+RECORD314 = """import contextlib, json, sys
+sys.path.insert(0, sys.argv[1])
+import ork
+seen = []
+held = []
+real = ork.locked
+
+
+@contextlib.contextmanager
+def spy(key="state"):
+    seen.append([key, list(held)])
+    with real(key):
+        held.append(key)
+        try:
+            yield
+        finally:
+            held.remove(key)
+
+
+ork.locked = spy
+rc = ork.main(sys.argv[3:])
+with open(sys.argv[2], "w") as f:
+    json.dump(seen, f)
+sys.exit(rc)
+"""
+
+
+class Issue314WorktreeLock(Base):
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.d, "wt.log")
+        shim_dir = os.path.join(self.d, "gitshim")
+        os.makedirs(shim_dir)
+        shim = os.path.join(shim_dir, "git")
+        with open(shim, "w") as f:
+            f.write(SHIM314.format(python=sys.executable, log=self.log, git=shutil.which("git")))
+        os.chmod(shim, 0o755)
+        self.env["PATH"] = shim_dir + os.pathsep + self.env["PATH"]
+        self.probe = os.path.join(self.d, "probe.py")
+        with open(self.probe, "w") as f:
+            f.write(PROBE314)
+        self.record = os.path.join(self.d, "record.py")
+        with open(self.record, "w") as f:
+            f.write(RECORD314)
+
+    def ork(self, *a, code=0):
+        p = subprocess.run([sys.executable, ORK, *a], env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
+        return p.stdout + p.stderr
+
+    def lines(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            out = f.read().split()
+        os.remove(self.log)
+        return [" ".join(out[i:i + 2]) for i in range(0, len(out), 2)]
+
+    def locks(self):
+        return sorted(os.path.basename(p) for p in glob.glob(os.path.join(self.env["ORK_STATE"], "repo-*.lock")))
+
+    def repo_lock_held(self):
+        for p in glob.glob(os.path.join(self.env["ORK_STATE"], "repo-*.lock")):
+            with open(p, "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+        return False
+
+    def ork_behind_state_lock(self, *args):
+        f = open(os.path.join(self.env["ORK_STATE"], "ork.lock"), "a")
+        fcntl.flock(f, fcntl.LOCK_EX)
+        p = subprocess.Popen([sys.executable, ORK, *args], env=self.env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        try:
+            start = time.time()
+            while not self.repo_lock_held():
+                self.assertIsNone(p.poll(), f"ork {' '.join(args)} exited before taking the repo lock")
+                if time.time() - start > 30:
+                    self.fail(f"ork {' '.join(args)} did not take the repo lock before the state lock")
+                time.sleep(0.02)
+        finally:
+            f.close()
+            try:
+                out, _ = p.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                raise
+        self.assertEqual(p.returncode, 0, f"ork {' '.join(args)}\n{out}")
+        return out
+
+    def set_suite(self, cmd):
+        self.ork("plan-set", "j", "--suite", cmd)
+
+    def landed(self):
+        self.task(1)
+        at = self.through_review(1)
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+        self.lines()
+        return at
+
+    def test_preflight_and_brief_check_lock_git_not_the_suite(self):
+        self.set_suite(f"{sys.executable} {self.probe} {self.log} && test -f a.txt")
+        self.lines()
+        self.ork("preflight", "j")
+        self.assertEqual(self.lines(), ["add held", "suite free", "remove held", "prune held"])
+        self.task(1)
+        self.lines()
+        self.ork("brief-check", "j", "1")
+        self.assertEqual(self.lines(), ["add held", "remove held", "prune held"])
+        self.assertEqual(len(self.locks()), 1)
+
+    def test_clean_takes_the_repo_lock_before_the_state_lock(self):
+        at = self.landed()
+        out = self.ork_behind_state_lock("clean", at["attempt"])
+        self.assertIn("remove j/T1.1", out)
+        self.assertEqual(self.lines(), ["remove held", "prune held"])
+        self.assertFalse(os.path.exists(at["wt"]))
+        self.assertEqual(len(self.locks()), 1)
+
+    def test_close_takes_the_repo_lock_before_the_state_lock(self):
+        at = self.landed()
+        out = self.ork_behind_state_lock("close", "j")
+        self.assertIn("Closed: j", out)
+        got = self.lines()
+        self.assertEqual(set(got), {"add held", "remove held", "prune held"})
+        self.assertEqual(got.count("add held"), 1)
+        self.assertFalse(os.path.exists(at["wt"]))
+        self.assertEqual(len(self.locks()), 1)
+
+    def test_reconcile_takes_the_repo_lock_before_the_state_lock(self):
+        at = self.landed()
+        seen_path = os.path.join(self.d, "seen.json")
+        p = subprocess.run([sys.executable, "-I", self.record, os.path.dirname(ORK), seen_path, "reconcile", "j"],
+                           env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(p.returncode, 0, f"{p.stdout}\n{p.stderr}")
+        self.assertIn("remove j/T1.1", p.stdout)
+        self.assertEqual(self.lines(), ["remove held", "prune held"])
+        with open(seen_path) as f:
+            seen = json.load(f)
+        self.assertIn([self.repo, []], seen)
+        for key, held in seen:
+            if "state" in held:
+                self.assertEqual(key, "state", f"{key} locked while the state lock was held")
+        self.assertFalse(os.path.exists(at["wt"]))
+
+    def test_discard_takes_the_repo_lock_before_the_state_lock(self):
+        self.task(1)
+        at = self.start(1)
+        self.lines()
+        self.ork_behind_state_lock("discard", "j", "--yes", "--reason", "x")
+        self.assertEqual(self.lines(), ["remove held", "prune held"])
+        self.assertFalse(os.path.exists(at["wt"]))
+
+    def test_cleanup_takes_the_repo_lock_before_the_state_lock(self):
+        at = self.landed()
+        out = self.ork_behind_state_lock("cleanup")
+        self.assertIn("remove j/T1.1", out)
+        self.assertEqual(self.lines(), ["remove held", "prune held"])
+        self.assertFalse(os.path.exists(at["wt"]))
+
+    def test_land_does_not_wait_for_its_own_lock(self):
+        self.task(1)
+        at = self.through_review(1)
+        self.lines()
+        self.assertIn("MERGED", self.ork("land", at["attempt"]))
+        self.assertEqual(self.lines(), ["add held", "remove held", "prune held"])
 
 
 class NoComments(unittest.TestCase):

@@ -128,14 +128,34 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "job"
 
 
+def lock_name(key="state"):
+    return "ork.lock" if key == "state" else "repo-" + re.sub(r"[^A-Za-z0-9]+", "_", key)[-80:] + ".lock"
+
+
 @contextlib.contextmanager
 def locked(key="state"):
     """"state" guards short database updates; a repo path guards git changes in that
-    repo (worktrees, merges, pushes, cleanup). Long checks (ACCEPT, suite) run unlocked."""
+    repo (worktrees, merges, pushes, cleanup). Lock order: a repo lock before the state lock,
+    never a repo lock while the state lock is held. Most long checks (ACCEPT, suite) run unlocked;
+    cmd_land and cmd_close hold locks across them."""
     os.makedirs(STATE, exist_ok=True)
-    name = "ork.lock" if key == "state" else "repo-" + re.sub(r"[^A-Za-z0-9]+", "_", key)[-80:] + ".lock"
-    with open(os.path.join(STATE, name), "w") as f:
+    with open(os.path.join(STATE, lock_name(key)), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def repo_locks(c, job=None):
+    """Hold the repo lock of every job's repo (or of job `job` only), sorted by lock file name, one per
+    lock file. Lock order: take this before the state lock, never a repo lock while the state lock is held."""
+    sql = "SELECT DISTINCT repo FROM jobs WHERE repo IS NOT NULL"
+    rows = c.execute(sql + " AND id=?", (job,)) if job is not None else c.execute(sql)
+    names = {}
+    for r in rows.fetchall():
+        names.setdefault(lock_name(r[0]), r[0])
+    with contextlib.ExitStack() as stack:
+        for name in sorted(names):
+            stack.enter_context(locked(names[name]))
         yield
 
 
@@ -1194,19 +1214,23 @@ def cmd_review(a):
     print(msg)
 
 
-def in_fresh_worktree(job, base, fn):
+def in_fresh_worktree(job, base, fn, held=False):
     """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP. It lives under STATE/trial/
-    (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone."""
+    (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone.
+    Unless held, the add and the remove+prune each run under the job's repo lock and fn(wt) runs unlocked;
+    held means the caller already holds that repo lock."""
     root = os.path.join(os.path.abspath(STATE), "trial")
     os.makedirs(root, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"p{os.getpid()}-", dir=root) as d:
         wt = os.path.join(d, "wt")
-        git(job["repo"], "worktree", "add", "-q", "--detach", wt, base)
+        with contextlib.nullcontext() if held else locked(job["repo"]):
+            git(job["repo"], "worktree", "add", "-q", "--detach", wt, base)
         try:
             return fn(wt)
         finally:
-            git(job["repo"], "worktree", "remove", "--force", wt, check=False)
-            git(job["repo"], "worktree", "prune", check=False)
+            with contextlib.nullcontext() if held else locked(job["repo"]):
+                git(job["repo"], "worktree", "remove", "--force", wt, check=False)
+                git(job["repo"], "worktree", "prune", check=False)
 
 
 def run_setup(job, wt):
@@ -1219,7 +1243,8 @@ def run_setup(job, wt):
 
 def trial_merge(job, head):
     """Merge head onto the newest base in a throwaway worktree and run SETUP and the suite.
-    Returns (ok, info, blame): blame is "attempt" (conflict, red suite) or "env" (SETUP)."""
+    Returns (ok, info, blame): blame is "attempt" (conflict, red suite) or "env" (SETUP).
+    The caller holds the job's repo lock."""
     base = fresh_base(job)
 
     def go(wt):
@@ -1236,7 +1261,7 @@ def trial_merge(job, head):
                 return False, f"suite fails on the newest base:\n$ {job['suite']}\n{tail(out)}", "attempt"
         return True, base, None
 
-    return in_fresh_worktree(job, base, go)
+    return in_fresh_worktree(job, base, go, held=True)
 
 
 def trial_gate(c, job, at, trial=None):
@@ -1547,6 +1572,8 @@ def removable(c, at):
 
 
 def clean_one(c, at, dry):
+    """Clean one attempt, or only describe it when dry. Without dry the caller holds the repo lock of the
+    attempt's job, taken before the state lock; clean_one takes no lock itself."""
     job = get_job(c, at["job"])
     repo = job["repo"]
     ok, why = removable(c, at)
@@ -1604,7 +1631,8 @@ def gitea_close(repo, n):
 
 
 def cmd_clean(a):
-    with locked():
+    c0 = db()
+    with repo_locks(c0, get_attempt(c0, a.id)["job"] if a.id else a.job), locked():
         c = db()
         rows = [get_attempt(c, a.id)] if a.id else c.execute(
             "SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')"
@@ -1650,7 +1678,7 @@ def cmd_reconcile(a):
                     print(e)
                     continue
                 print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))
-        with locked():
+        with repo_locks(c, job["id"]), locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
                 print(clean_one(c, at, False))
@@ -1658,7 +1686,7 @@ def cmd_reconcile(a):
 
 
 def cmd_discard(a):
-    with locked():
+    with repo_locks(db(), a.job), locked():
         c = db()
         job = get_job(c, a.job)
         rows = c.execute("SELECT * FROM attempts WHERE job=? AND state NOT IN ('merged','cleaned')",
@@ -1695,7 +1723,7 @@ def cmd_cleanup(a):
                     print(f"{repo}: worktree {p}")
     if not a.dry_run:
         print("== cleaning ==")
-        with locked():
+        with repo_locks(db()), locked():
             c = db()
             for at in c.execute("SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')"):
                 print(clean_one(c, at, False))
@@ -1703,7 +1731,7 @@ def cmd_cleanup(a):
 
 
 def cmd_close(a):
-    with locked():
+    with repo_locks(db(), a.job), locked():
         c = db()
         job = get_job(c, a.job)
         open_tasks = [t for t in c.execute("SELECT * FROM tasks WHERE job=?", (a.job,))
@@ -1735,7 +1763,7 @@ def cmd_close(a):
                         print("\n".join(results))
                         raise Failed(f"{name} fails on {job['base']} at {base[:12]}: the job is not done")
 
-        in_fresh_worktree(job, base, proof)
+        in_fresh_worktree(job, base, proof, held=True)
         cleaned = [clean_one(c, at, False) for at in c.execute(
             "SELECT * FROM attempts WHERE job=? AND state IN ('merged','superseded','discarded')", (a.job,)).fetchall()]
         kept = c.execute("SELECT id, state, note FROM attempts WHERE job=? AND state='kept'", (a.job,)).fetchall()
