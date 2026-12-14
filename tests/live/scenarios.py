@@ -248,7 +248,7 @@ class Ctx:
                        ORK_SYSTEMCTL=os.path.join(BIN, "fake_systemctl.py"),
                        ORK_LOGINCTL=os.path.join(BIN, "fake_loginctl.py"),
                        ORK_BWRAP=os.path.join(BIN, "fake_bwrap.py"),
-                       ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc,
+                       ORK_CGROUP_ROOT=cgroup, ORK_PROC_ROOT=proc, ORK_TEST_TMPDIR_MAX="4096",
                        ORK_CLOCK=os.path.join(self.fake, "clock"),
                        XDG_RUNTIME_DIR=os.path.join(self.tmp, "run-user"))
         return env

@@ -3,6 +3,7 @@
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
 import fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
+from unittest import mock
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +14,7 @@ from test_loop import ORK, result
 from orkloop.check import (ENV_PROBE, KERNEL_PROBES, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe,
                            env_probe_script, kernel_verdict, probe_schema)
 from orkloop.config import LOOP_ROLES
+from orkloop import units
 from orkloop.units import ORK_BASH_DENY
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
@@ -1897,6 +1899,109 @@ class Issue233StateOutsideHome(CheckRounds):
         self.assertTrue(rounds)
         for c in steps + kernel + rounds:
             self.assertMasked(c["options"], state)
+
+
+class Issue299RoundTmpTooLong(CheckRounds):
+    """#299: a round TMPDIR longer than the agent CLI's bridge socket allows is refused by `runner --check` and by
+    the launch instead of losing the round's Bash."""
+
+    def setUp(self):
+        super().setUp()
+        for k in ("ORK_TEST_TMPDIR_MAX", "ORK_AGENT_CACHE", "ORK_HIDDEN"):
+            self.env.pop(k, None)
+
+    def line(self, out, status, name="round-tmp"):
+        [ln] = [ln for ln in out.splitlines() if ln.startswith(f"{status:<4} {name}")]
+        return ln
+
+    def blen(self, p):
+        return len(os.fsencode(p))
+
+    def test_a_long_agent_cache_closes_the_gate(self):
+        self.sealed()
+        cache = os.path.join(self.d, "c" * 80)
+        self.env["ORK_AGENT_CACHE"] = cache
+        out = self.check(1)
+        ln = self.line(out, "FAIL")
+        for want in (cache, "73", "claude-socks-", "ORK_AGENT_CACHE"):
+            self.assertIn(want, ln)
+        self.assert_blocked(["round-tmp"])
+
+    def test_b_long_hidden_root_closes_the_gate(self):
+        self.sealed()
+        hidden = os.path.join(self.home, "h" * 80)
+        self.env["ORK_HIDDEN"] = hidden
+        out = self.check(1)
+        ln = self.line(out, "FAIL")
+        self.assertIn(os.path.join(hidden, "L99999", ".tmp"), ln)
+        self.assertIn("ORK_HIDDEN", ln)
+        self.assert_blocked(["round-tmp"])
+
+    def test_c_the_check_limit_is_inclusive(self):
+        self.sealed()
+        state = self.env["ORK_STATE"]
+        worst = max(self.blen(os.path.join(f"{state}-cache", "agent", "L99999", "claim99999-99", "tmp")),
+                    self.blen(os.path.join(f"{state}-hidden", "L99999", ".tmp", "tmp")))
+        self.env["ORK_TEST_TMPDIR_MAX"] = str(worst)
+        out = self.check(0)
+        self.line(out, "ok")
+        names = [ln[5:].split(":", 1)[0] for ln in out.splitlines() if ln[:4].strip() in ("ok", "FAIL", "warn")]
+        at = names.index("round-tmp")
+        self.assertGreater(at, names.index("socat"))
+        later = [i for i, n in enumerate(names) if n.startswith(("kernel ", "round ", "step "))]
+        self.assertTrue(later)
+        self.assertLess(at, min(later))
+        self.env["ORK_TEST_TMPDIR_MAX"] = str(worst - 1)
+        out = self.check(1)
+        self.line(out, "FAIL")
+
+    def test_d_launch_is_refused(self):
+        cache = os.path.join(self.d, "c" * 80)
+        self.env["ORK_AGENT_CACHE"] = cache
+        self.start(1)
+        out = self.tick()
+        self.assertIn("L1: parked loop-error", out)
+        self.assertEqual(self.loop_row()[1:3], ("parked", "loop-error"))
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE ref='L1' AND kind='parked'")
+        self.assertIn("Refused: ", detail)
+        for want in (cache, "73", "claude-socks-"):
+            self.assertIn(want, detail)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units"), [(0,)])
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertFalse(os.path.exists(self.udir(1, 1)))
+
+    def test_d2_launch_limit_is_exact_and_inclusive(self):
+        fit = self.blen(os.path.join(f"{self.env['ORK_STATE']}-cache", "agent", "L1", "u1", "cli"))
+        self.env["ORK_TEST_TMPDIR_MAX"] = str(fit - 1)
+        self.start(1)
+        self.tick()
+        self.assertEqual(self.loop_row()[1:3], ("parked", "loop-error"))
+        self.assertEqual(self.calls("systemd_run"), [])
+        self.env["ORK_TEST_TMPDIR_MAX"] = str(fit)
+        self.scenario("contract", [{"out": result(CONTRACT)}])
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        lid = self.start(2)
+        self.tick()
+        self.wait_rc(lid, 1)
+        self.assertEqual(len(self.calls("systemd_run")), 1)
+        self.assertTrue(os.path.exists(self.udir(lid, 1)))
+
+    def test_e_pure_functions(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ORK_TEST_TMPDIR_MAX", None)
+            self.assertEqual(units.BRIDGE_SOCKET_MAX, 108)
+            self.assertEqual(units.TMPDIR_MAX, 73)
+            self.assertEqual(units.tmpdir_max(), 73)
+            self.assertIsNone(units.round_tmp_problem("/" + "a" * 68))
+            long = "/" + "a" * 69
+            msg = units.round_tmp_problem(long)
+            for want in ("74 bytes", "73", long + "/cli", "claude-socks-", "ORK_AGENT_CACHE", "ORK_HIDDEN"):
+                self.assertIn(want, msg)
+            self.assertIn("74 bytes", units.round_tmp_problem("/" + "\u015f" * 34 + "a"))
+            for v, want in (("4096", 4096), ("80", 80), ("", 73), ("-1", 73), ("7a", 73), (" 80", 73),
+                            ("8.0", 73), ("\u0668", 73)):
+                os.environ["ORK_TEST_TMPDIR_MAX"] = v
+                self.assertEqual(units.tmpdir_max(), want, v)
 
 
 if __name__ == "__main__":

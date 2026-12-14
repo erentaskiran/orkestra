@@ -9,7 +9,8 @@ Round probes run every role's real settings variant (units.loop_settings), envir
 and sandbox (units.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
 probe fails on what ork sees (a canary's or a credential's text in out.json or err.log, a file the round must not
 write, the result fields §4 classifies on) or on the agent's own report (every probe listed, each with its
-expected outcome). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
+expected outcome). The round-tmp probe fails when the worst-case round TMPDIR leaves no room for the agent CLI's
+bridge socket within the 108-byte unix socket path (units.round_tmp_problem). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
 import fcntl
 import json
 import os
@@ -394,6 +395,12 @@ class Probe:
             self.line("FAIL", "socat", f"{name} not found on loop.step_path {path}: Claude Code's Bash sandbox "
                       "refuses to start without it (apt install socat)")
 
+    def round_tmp(self):
+        worst = (os.path.join(units.loop_cache_root(), "L99999", "claim99999-99"),
+                 os.path.join(units.loop_hidden(99999), ".tmp"))
+        bad = [p for p in map(units.round_tmp_problem, worst) if p]
+        self.line("FAIL" if bad else "ok", "round-tmp", "; ".join(bad))
+
     def nested_userns(self):
         """Design §7.6: Claude Code's own Bash sandbox runs nested inside the round sandbox. When a bwrap inside
         the round sandbox's namespaces and dropped capabilities cannot create a user namespace, the rounds get
@@ -707,6 +714,7 @@ def run_check(c):
         pr.bwrap_runs()
         pr.nested_userns()
         pr.socat()
+        pr.round_tmp()
         pr.setup()
         pr.rounds(run_user)
         for kind in ("proofs", "setup"):
