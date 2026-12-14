@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the ork loop: the SIM harness (`Sim`) and the recording test doubles in tests/bin.
 Run: python3 -I tests/test_loop.py -v"""
-import contextlib, copy, io, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time, unittest
+import contextlib, copy, errno, io, json, os, re, shutil, signal, socket, sqlite3, stat, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +28,19 @@ WAIT = _wait_seconds(os.environ.get("ORK_TEST_WAIT"))
 
 def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+AF_UNIX_DENIED = (errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT)
+
+
+def unix_socket(test, kind):
+    """An unbound AF_UNIX socket of `kind`; skips `test` when the sandbox denies AF_UNIX sockets (#296)."""
+    try:
+        return socket.socket(socket.AF_UNIX, kind)
+    except OSError as e:
+        if e.errno not in AF_UNIX_DENIED:
+            raise
+        test.skipTest(f"AF_UNIX sockets denied (sandbox): {e}")
 
 
 class Sim(unittest.TestCase):
