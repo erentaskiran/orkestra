@@ -420,6 +420,67 @@ class Issue117Timeouts(Queue):
         self.assertIn("loop.step_timeout_min", out)
 
 
+class Issue261RepeatedSet(Queue):
+    """Issue #261: `ork loop resume --set` refuses a time-limit key given in more than one pair."""
+
+    def snapshot(self):
+        return (self.sql("SELECT * FROM loops WHERE id=1"),
+                self.sql("SELECT * FROM loop_units ORDER BY id"),
+                self.sql("SELECT kind, detail FROM events WHERE ref='L1' ORDER BY rowid"))
+
+    def resume(self, *pairs, code=0):
+        args = []
+        for pair in pairs:
+            args += ["--set", pair]
+        return self.ork("loop", "resume", "L1", *args, code=code)
+
+    def test_running_loop_refuses_a_repeated_key(self):
+        self.start(1, "green")
+        before = self.snapshot()
+        cases = (
+            ("loop.round_timeout_min", ("loop.round_timeout_min=200", "loop.round_timeout_min=150")),
+            ("loop.step_timeout_min", ("loop.step_timeout_min=90", "loop.step_timeout_min=90")),
+            ("loop.round_timeout_min", ("loop.round_timeout_min=200", "loop.step_timeout_min=90",
+                                        "loop.round_timeout_min=150")),
+        )
+        for key, pairs in cases:
+            out = self.resume(*pairs, code=2)
+            self.assertIn(key, out)
+            self.assertIn("more than once", out)
+            self.assertEqual(self.snapshot(), before, pairs)
+        self.resume("loop.max_rounds=9", "loop.max_rounds=9", code=3)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.events("loop-config"), [])
+
+    def test_parked_paused_and_waiting_loops_stay_as_they_are(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', park_reason='max-rounds', blocked_rounds=3, total_rounds=3 "
+                 "WHERE id=1")
+        before = self.snapshot()
+        out = self.resume("loop.step_timeout_min=90", "loop.step_timeout_min=75", code=2)
+        self.assertIn("more than once", out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "max-rounds"))
+        self.assertEqual(self.events("resumed"), [])
+        for state in ("paused", "waiting:merge"):
+            self.sql("UPDATE loops SET state=?, park_reason=NULL WHERE id=1", state)
+            before = self.snapshot()
+            self.resume("loop.round_timeout_min=150", "loop.round_timeout_min=150", code=2)
+            self.assertEqual(self.snapshot(), before, state)
+            self.assertEqual(self.loop_row()[1], state)
+        self.assertEqual(self.events("resumed"), [])
+        self.assertEqual(self.events("loop-config"), [])
+
+    def test_distinct_keys_still_apply(self):
+        self.start(1, "green")
+        out = self.resume("loop.round_timeout_min=200", "loop.step_timeout_min=90")
+        self.assertIn("L1 loop.round_timeout_min = 200", out)
+        self.assertIn("L1 loop.step_timeout_min = 90", out)
+        config = self.show()["config"]
+        self.assertEqual(config["loop.round_timeout_min"], {"value": "200", "level": "resume"})
+        self.assertEqual(config["loop.step_timeout_min"], {"value": "90", "level": "resume"})
+
+
 class Issue91GateClosedWithoutCheck(Queue):
     """Issue #91 (design §7.5): with no runner check recorded the tick starts no unit and says why."""
 
