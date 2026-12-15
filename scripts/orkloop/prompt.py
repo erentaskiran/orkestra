@@ -29,6 +29,12 @@ LEAK_ROLES = ("review", "acceptance", "judge")
 GIT_SCOPE_COMMANDS = ("status", "diff")
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
 GIT_SCOPE_PROSE = re.compile(r"\bgit\s+(?:status|diff)(?![\w-])", re.I)
+REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
+REF_SUFFIX = re.compile(r"[\^~:]|@\{")
+GIT_SEPARATORS = ("|", "||", "&&", ";", "&")
+BACKTICKED = re.compile(r"`([^`]+)`")
+LAND_TEXT = re.compile(r"\b(?:commit|PR|pull request|squash|merge)(?:\s*/\s*(?:commit|PR))?\s+"
+                       r"(?:message|text|body|title|description|subject)s?\b", re.I)
 
 
 def scope_command(how, prose=False):
@@ -165,10 +171,101 @@ def _strings(v, path="$"):
             yield from _strings(x, f"{path}[{i}]")
 
 
+def _words(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _span_words(span):
+    """The shell words of span; a word that still holds whitespace (the script of sh -c) is split once more, in
+    place and never recursively."""
+    out = []
+    for w in _words(span):
+        out += _words(w) if re.search(r"\s", w) else [w]
+    return out
+
+
+def _segments(words):
+    seg = []
+    for w in words:
+        if w in GIT_SEPARATORS:
+            yield seg
+            seg = []
+            continue
+        seg.append(w[:-1] if w.endswith(";") else w)
+        if w.endswith(";"):
+            yield seg
+            seg = []
+    yield seg
+
+
+def _git_args(seg):
+    """The arguments of the first git command in the segment, up to --; none for no subcommand or grep."""
+    words = [(w[2:] if w.startswith("$(") else w).replace("(", "").replace(")", "") for w in seg]
+    i = next((n for n, w in enumerate(words) if os.path.basename(w) == "git"), None)
+    if i is None:
+        return []
+    i += 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
+    if i >= len(words) or words[i] == "grep":
+        return []
+    args = words[i + 1:]
+    return args[:args.index("--")] if "--" in args else args
+
+
+def _is_ref(word, branch):
+    for part in re.split(r"\.\.\.?", word):
+        part = next((part[len(p):] for p in REF_PREFIXES if part.startswith(p)), part)
+        m = REF_SUFFIX.search(part)
+        if (part[:m.start()] if m else part) == branch:
+            return True
+    return False
+
+
+def names_branch(span, branch):
+    """Whether a git command in the shell span uses branch as a revision (#221): a plain, origin/ or refs/ name,
+    on either side of .. or ..., with a ^ ~ : or @{ suffix allowed. Never raises."""
+    if not branch:
+        return False
+    return any(_is_ref(w, branch) for seg in _segments(_span_words(span)) for w in _git_args(seg))
+
+
+def land_text(k):
+    """Whether a cmd or manual criterion is about commit or PR text, which ork writes at land time (#221)."""
+    return k.get("proof") in ("cmd", "manual") and any(
+        isinstance(k.get(f), str) and bool(LAND_TEXT.search(k[f])) for f in ("text", "how"))
+
+
+def contract_errors(result, branch):
+    """Errors for cmd and manual criteria that name the base branch in a backticked command or are about commit
+    or PR text (#221); an empty branch turns the base check off."""
+    errs = []
+    for i, k in _dicts(result, "criteria"):
+        if k.get("proof") not in ("cmd", "manual"):
+            continue
+        how = k.get("how")
+        span = next((s for s in BACKTICKED.findall(how) if names_branch(s, branch)), None) \
+            if isinstance(how, str) else None
+        if span is not None:
+            errs.append(f"$.criteria[{i}].how: {k.get('id')} names the base branch {branch} in `{span}`, which in "
+                        "the round's worktree can be a stale local branch: if the criterion only checks which "
+                        "files the change touches, drop it (ork checks file scope); otherwise write {base} instead "
+                        "(ork replaces it with the base commit) (#221)")
+        if land_text(k):
+            errs.append(f"$.criteria[{i}]: {k.get('id')} is about commit or PR text, which ork writes at land "
+                        "time and no round can check (contract rule 4): drop it; a criterion about code that "
+                        "writes such text is proved by a test (#221)")
+    return errs
+
+
 def validate_result(role, result, ctx):
     """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
     ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
-    (finding ids; green), tdd (bool; contract, review), test_ids (ids in the verify report; review with tdd off);
+    (finding ids; green), tdd (bool; contract, review), base_branch (str; contract; absent or empty turns the
+    base check off), test_ids (ids in the verify report; review with tdd off);
     markers (the loop's T11 marker set; review, acceptance, judge; none when absent): a string naming one makes
     the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
@@ -202,6 +299,7 @@ def validate_result(role, result, ctx):
                             "files the change touches, drop it (ork checks file scope); if the test only runs git "
                             "in its own fixture or quotes the command as data, keep it and reword how so its first "
                             "backticked span is not a git status or git diff command (#301)")
+    errs += contract_errors(result, ctx.get("base_branch") or "") if stem == "contract" else []
     if stem == "green":
         open_ids = list(_ctx(ctx, "open_blockers", stem))
         for i, d in _dicts(result, "disputes"):

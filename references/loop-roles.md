@@ -64,7 +64,11 @@ read-only: you cannot change the worktree.
    example: run `pytest -q tests/test_x.py`, expect 3 passed); ork runs the first backticked span for
    acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`. A criterion
    that existing behaviour stays unchanged may be proved by an existing test that passes today: name that
-   test in `how`.
+   test in `how`. When a command needs the base commit, write `{base}` (for example
+   `git show {base}:<path>`), never the base branch's name or `origin/<branch>`: ork puts the loop's base
+   commit in its place before it runs the command and in CONTRACT. A `cmd` or `manual` criterion whose
+   command names the base branch makes the contract invalid. A criterion about code or files that produce
+   or contain commit or PR text takes proof `test` or `output`.
 6. Set `generatable: true` when the criterion's inputs can be generated (a property test can range over
    them), else `false`.
 7. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer
