@@ -1559,7 +1559,12 @@ claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts,
 
 
 def removable(c, at):
-    """(yes/no, why). The only place that decides what may be deleted."""
+    """(yes/no, why). The only place that decides what may be deleted. An attempt whose loop is not done or
+    cancelled is never removable, whatever its state."""
+    lp = c.execute("SELECT id, phase, state FROM loops WHERE attempt=? AND state NOT IN ('done','cancelled') "
+                   "ORDER BY id LIMIT 1", (at["id"],)).fetchone()
+    if lp:
+        return False, f"loop live: L{lp['id']} {lp['phase']}/{lp['state']}"
     s = at["state"]
     if s == "merged":
         return True, "merged"
