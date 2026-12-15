@@ -481,6 +481,52 @@ class Issue261RepeatedSet(Queue):
         self.assertEqual(config["loop.step_timeout_min"], {"value": "90", "level": "resume"})
 
 
+class Issue262TinyTimeout(Queue):
+    """Issue #262: `ork loop resume --set` refuses a time limit that is above 0 but under 1 second."""
+
+    TINY = ("0.001", "0.01", "0.0166", "1e-9", "1e-320")
+
+    def snapshot(self):
+        return (self.sql("SELECT * FROM loops WHERE id=1"),
+                self.sql("SELECT * FROM loop_units ORDER BY id"),
+                self.sql("SELECT kind, detail FROM events WHERE ref='L1' ORDER BY rowid"))
+
+    def test_running_loop_refuses_a_tiny_limit(self):
+        self.start(1, "green")
+        before = self.snapshot()
+        for key in ("loop.round_timeout_min", "loop.step_timeout_min"):
+            for value in self.TINY:
+                out = self.ork("loop", "resume", "L1", "--set", f"{key}={value}", code=2)
+                self.assertIn(key, out)
+                self.assertIn("needs at least 1 second", out)
+                self.assertEqual(self.snapshot(), before, (key, value))
+        self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=200", "--set",
+                 "loop.step_timeout_min=0.001", code=2)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_parked_paused_and_waiting_loops_stay_as_they_are(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', park_reason='max-rounds', blocked_rounds=3, total_rounds=3 "
+                 "WHERE id=1")
+        before = self.snapshot()
+        self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=0.01", code=2)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "max-rounds"))
+        for state in ("paused", "waiting:merge"):
+            self.sql("UPDATE loops SET state=?, park_reason=NULL WHERE id=1", state)
+            before = self.snapshot()
+            self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=0.001", code=2)
+            self.assertEqual(self.snapshot(), before, state)
+            self.assertEqual(self.loop_row()[1], state)
+
+    def test_one_second_and_more_are_kept(self):
+        self.start(1, "green")
+        for value in ("0.0167", "0.5", "1e308"):
+            out = self.ork("loop", "resume", "L1", "--set", f"loop.step_timeout_min={value}")
+            self.assertIn(f"L1 loop.step_timeout_min = {value}", out)
+            self.assertEqual(self.show()["config"]["loop.step_timeout_min"], {"value": value, "level": "resume"})
+
+
 class Issue91GateClosedWithoutCheck(Queue):
     """Issue #91 (design §7.5): with no runner check recorded the tick starts no unit and says why."""
 
