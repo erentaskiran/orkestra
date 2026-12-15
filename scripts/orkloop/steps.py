@@ -21,7 +21,7 @@ from .isolation import git_config_hash, git_safe_args, step_bwrap_argv, worktree
 from .phase import loop_transition
 
 STEP_SLICE = "orksteps.slice"
-STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation")
+STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation", "worktree-missing")
 
 
 def step_git(cwd, *args, check=True):
@@ -178,8 +178,12 @@ def held_round(c, u):
 
 def git_tamper(ctx, rnd):
     """Design §7.2, S4: the loop worktree's .git must point into the repo's common dir (checked before any git
-    call on it), and the hooks and code-executing config must hash as they did when round rnd started."""
+    call on it), and the hooks and code-executing config must hash as they did when round rnd started. A worktree
+    directory that no longer exists is not tampering: it returns worktree-missing."""
     wt, common = ctx["wt"], ctx["common"]
+    if not wt or not os.path.isdir(wt):
+        return {"event": "worktree-missing", "detail": f"the attempt worktree {wt} is gone (removed by ork clean, "
+                                                       f"cleanup or reconcile, or by hand)"}
     if not worktree_pointer_ok(wt, common):
         return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {common}/worktrees/<name>"}
     want = (units.loop_read(rnd["dir"], "githash") or "").strip()

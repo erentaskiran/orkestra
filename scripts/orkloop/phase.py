@@ -40,6 +40,7 @@ LOOP_PARK_ANYWHERE = {
     "budget-hit-twice": "budget-hit twice", "policy": "policy", "no-sandbox": "no-sandbox",
     "git-tamper": "git-tamper", "secret-in-diff": "secret-in-diff", "readonly-violation": "readonly-violation",
     "provider-wait-max": "provider wait > provider_wait_max_h", "failed-twice": "failed twice",
+    "worktree-missing": "worktree-missing",
 }
 
 
