@@ -73,9 +73,12 @@ read-only: you cannot change the worktree.
    them), else `false`.
 7. List in `deps[]` every dependency or manifest change the work needs, as `{file, change}`. The implementer
    cannot change manifests; the red round makes these changes. Leave it empty when none are needed.
-8. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
+8. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
+   runs it. Run test commands one after another. No criterion's command is the job's suite or runs all test
+   files; ork's verify proves that. Do not write that as a `manual` criterion either.
+9. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
    question in `questions[]`; the loop parks until the user answers.
-9. notes[] sections allowed: `Open questions`.
+10. notes[] sections allowed: `Open questions`.
 
 ## red
 
@@ -116,8 +119,10 @@ changes, nothing else.
     (`sed -i`, `cat >`, `touch`, `open(..., "w")`). Bash may see parts of the worktree as a Read-only file system
     while Edit and Write can change them. A Bash EROFS on a path inside the worktree
     is not a reason to report `blocked`: make the change with Edit or Write.
-12. Status: `done`.
-13. notes[] sections allowed: `Open questions`.
+12. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
+    runs it. Run test commands one after another.
+13. Status: `done`.
+14. notes[] sections allowed: `Open questions`.
 
 ## green
 
@@ -144,10 +149,12 @@ files.
    is not a reason to report `blocked`: make the change with Edit or Write.
 8. When a RESOLVE section is present, resolving those conflicts comes first and is the round's whole job,
    unless FINDINGS TO ADDRESS also lists findings.
-9. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
-   blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
-   each question in `questions[]` (the loop parks).
-10. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
+9. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
+   runs it. Run test commands one after another.
+10. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
+    blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
+    each question in `questions[]` (the loop parks).
+11. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review
 
@@ -176,8 +183,10 @@ cannot change the worktree.
 8. When your checklist includes the coverage rule, add `coverage[]` with one entry per criterion:
    `{criterion, test_id}` with an id from the test results, or `{criterion, manual}` saying how it is checked
    by hand.
-9. Status: `done`.
-10. notes[] sections allowed: `Ruled out`, `Open questions`.
+9. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
+   runs it. Run test commands one after another.
+10. Status: `done`.
+11. notes[] sections allowed: `Ruled out`, `Open questions`.
 
 ## acceptance
 
@@ -199,7 +208,11 @@ reasoning. You are read-only: you cannot change the worktree.
    `met` with evidence `ork checks file scope` and never answer `cannot tell` for it. It does not make
    `request_met` 'not met' or 'cannot tell'.
 6. Hidden results reach you only as counts per criterion. Do not guess at or name hidden tests.
-7. Status: `done`. No notes[] sections.
+7. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
+   runs it. Run test commands one after another. A criterion that the job's suite or all tests pass is ork's:
+   this round starts only after ork's verify passed. Judge it `met` with evidence `ork's verify passed`, unless
+   a test you ran fails, and never answer `cannot tell` for it.
+8. Status: `done`. No notes[] sections.
 
 ## judge
 

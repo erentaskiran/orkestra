@@ -2,7 +2,7 @@
 """Tests for references/loop-schemas/*.json as the claude CLI takes them (`--json-schema` rejects an empty `enum`)
 and for a `cmd` criterion whose `how` has no backticked command (D10: it is not run, and the proofs step says so).
 Run: python3 -I tests/test_loop_schemas.py -v"""
-import glob, json, os, sys, unittest
+import glob, json, os, re, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -218,6 +218,41 @@ class Issue221ContractBase(Flow):
         finally:
             db.close()
         self.assertIn(good["how"], "\n".join(t for (t,) in self.sql("SELECT text FROM dossier WHERE section='Contract'")))
+
+
+class Issue339RoleTests(unittest.TestCase):
+    """#339: rounds run only the tests their work concerns; ork runs the job's suite."""
+    RULE = ("**Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; "
+            "ork runs it. Run test commands one after another.")
+    MORE = {"contract": " No criterion's command is the job's suite or runs all test files; ork's verify proves that. "
+                        "Do not write that as a `manual` criterion either.",
+            "red": "", "green": "", "review": "",
+            "acceptance": " A criterion that the job's suite or all tests pass is ork's: this round starts only after "
+                          "ork's verify passed. Judge it `met` with evidence `ork's verify passed`, unless a test you "
+                          "ran fails, and never answer `cannot tell` for it."}
+
+    def items(self, role):
+        """The numbered items of the role's own section, without their numbers, whitespace joined."""
+        from orkloop import prompt
+        text = prompt.role_text(role)
+        section = text[text.index(f"\n## {role}\n"):]
+        return [" ".join(x.split()) for x in re.split(r"\n\d+\. ", section)[1:]]
+
+    def test_rule_stands_before_status_word_for_word(self):
+        for role, more in self.MORE.items():
+            with self.subTest(role=role):
+                items = self.items(role)
+                [status] = [i for i, x in enumerate(items) if x.startswith("Status:")]
+                self.assertEqual(items[status - 1], self.RULE + more)
+
+    def test_no_other_section_has_the_rule(self):
+        from orkloop import prompt
+        for role in ("judge", "claim-verify", "distill"):
+            with self.subTest(role=role):
+                self.assertNotIn("Run only the tests", prompt.role_text(role))
+        for role in self.MORE:
+            with self.subTest(role=role):
+                self.assertEqual(prompt.role_text(role).count("Run only the tests"), 1)
 
 
 if __name__ == "__main__":

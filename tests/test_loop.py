@@ -1719,7 +1719,7 @@ class Issue122EditWriteRule(unittest.TestCase):
     HEAD = "**Write files with Edit and Write.**"
     PHRASES = (HEAD, "Read-only file system", "is not a reason to report `blocked`")
     FIRST = {"green": 7, "red": 11}
-    EXTRA = {"green": 1}
+    EXTRA = {"green": 2, "red": 1}
 
     @classmethod
     def setUpClass(cls):
@@ -1790,7 +1790,7 @@ class Issue202UncheckableCriteria(unittest.TestCase):
             "never blocks",
         ),
     }
-    POSITION = {"contract": (4, 9), "acceptance": (5, 7), "review": (6, 10)}
+    POSITION = {"contract": (4, 10), "acceptance": (5, 8), "review": (6, 11)}
 
     @classmethod
     def setUpClass(cls):
