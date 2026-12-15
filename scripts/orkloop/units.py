@@ -43,6 +43,7 @@ LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavaila
                              r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
                              r"|the sandbox cannot run on this machine yet", re.I)
 LOOP_NO_SANDBOX_BWRAP = re.compile(r"^bwrap: .*", re.M)
+LOOP_NO_SANDBOX_RESULT = re.compile(r"^[ \t]*(?:error:[ \t]*)?(?:" + LOOP_NO_SANDBOX.pattern + ")", re.I | re.M)
 
 
 def loop_clock():
@@ -320,7 +321,8 @@ def loop_json(text):
 
 def classify_round(out, err, rc):
     """Design §4's classification table, rows in order, before schema validation: (outcome, result object or
-    None, detail). rc 124/137 is the wrapper's timeout; "ok" means the structured output is validated next."""
+    None, detail). rc 124/137 is the wrapper's timeout; "ok" means the structured output is validated next.
+    No-sandbox phrases count anywhere in stderr and terminal_reason, but in the result only at the start of a line."""
     if rc in (124, 137):
         return "timeout", None, f"timeout(1) exit {rc}"
     r = loop_json(out or "")
@@ -337,10 +339,10 @@ def classify_round(out, err, rc):
         return "provider-limit", r, f"api_error_status {d.get('api_error_status')}; {term}".strip()
     if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
-    said = "\n".join([err or "", str(d.get("result") or ""), term])
-    m = LOOP_NO_SANDBOX.search(said) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
+    m = (LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
+         or LOOP_NO_SANDBOX_RESULT.search(str(d.get("result") or "")))
     if m:
-        return "no-sandbox", r, m.group(0)
+        return "no-sandbox", r, m.group(0).strip()
     return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
                                          else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
 

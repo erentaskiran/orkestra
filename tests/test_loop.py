@@ -2429,10 +2429,10 @@ class Issue73NoSandboxWording(Rounds):
     FATAL = [
         "Error: sandbox required but unavailable: bwrap not found",
         "sandbox unavailable detail: no bwrap",
-        "Sandbox needs bwrap. Set sandbox.failIfUnavailable=false to allow unsandboxed execution.",
         "The sandbox cannot run on this machine yet: missing bwrap",
         "ERROR: Sandbox Required But Unavailable: x",
     ]
+    STDERR_ONLY = ["Sandbox needs bwrap. Set sandbox.failIfUnavailable=false to allow unsandboxed execution."]
 
     @staticmethod
     def err_result(text):
@@ -2446,6 +2446,7 @@ class Issue73NoSandboxWording(Rounds):
                 ("", "noise\nbwrap: setting up uid map: Permission denied\n")]
         for text in self.FATAL:
             rows += [("", text + "\n"), (self.err_result(text), "")]
+        rows += [("", text + "\n") for text in self.STDERR_ONLY]
         for out, err in rows:
             with self.subTest(out=out, err=err):
                 got = ork.classify_round(out, err, 1)
@@ -2481,6 +2482,72 @@ class Issue73NoSandboxWording(Rounds):
         self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
         self.round(lid, 2)
         self.assertEqual(len([c for c in self.calls("claude") if c.get("role") == "contract"]), 2)
+        self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
+
+
+class Issue300NoSandboxQuote(Rounds):
+    """#300: the fatal sandbox wording counts anywhere in stderr and terminal_reason, but in the result text only at
+    the start of a line, so a round that quotes it inside a sentence is failed and retried, not parked."""
+
+    QUOTED = [
+        'I traced it: the CLI prints "sandbox required but unavailable" when bwrap is missing; tests fail',
+        "Fixed the regex. The CLI prints `Error: sandbox required but unavailable: bwrap not found` on stderr.",
+        "Note: sandbox.failIfUnavailable=false to allow unsandboxed execution is only a hint",
+        "Summary\n- the round quoted 'The sandbox cannot run on this machine yet: x' from the docs\n- tests fail",
+        "two failures:\n  1. test_x: sandbox unavailable detail: is not parsed\nexit 1",
+        "Errors: sandbox required but unavailable was quoted here",
+        "Sandbox needs bwrap. Set sandbox.failIfUnavailable=false to allow unsandboxed execution.",
+        "Seen:\n- Error: sandbox required but unavailable: bwrap not found",
+        "Seen:\n> Error: sandbox required but unavailable: bwrap not found",
+    ]
+
+    @staticmethod
+    def err_result(text, **over):
+        return json.dumps(dict({"is_error": True, "result": text}, **over))
+
+    def test_quoted_phrase_in_result_is_failed(self):
+        ork = load_ork()
+        for text in self.QUOTED:
+            for err in ("", "warning: noise\n"):
+                with self.subTest(text=text, err=err):
+                    self.assertEqual(ork.classify_round(self.err_result(text), err, 1)[0], "failed")
+
+    def test_phrase_at_line_start_in_result_is_no_sandbox(self):
+        ork = load_ork()
+        for text in ["Error: sandbox required but unavailable: bwrap not found",
+                     "noise\nError: sandbox required but unavailable: bwrap not found\nmore",
+                     "  sandbox required but unavailable: bwrap not found",
+                     "ERROR: Sandbox Required But Unavailable: x",
+                     "error:sandbox unavailable detail: no bwrap",
+                     "first line\nThe sandbox cannot run on this machine yet: missing bwrap"]:
+            with self.subTest(text=text):
+                got = ork.classify_round(self.err_result(text), "", 1)
+                self.assertEqual(got[0], "no-sandbox")
+                self.assertIsInstance(got[2], str)
+                self.assertTrue(got[2].strip())
+
+    def test_stderr_and_terminal_reason_match_anywhere(self):
+        ork = load_ork()
+        rows = [(self.err_result(self.QUOTED[0]), "warning: x\nError: sandbox required but unavailable: no socat\n"),
+                ("", "warning: x\nsandbox: the sandbox cannot run on this machine yet: missing bwrap\n"),
+                ("", "Sandbox needs bwrap. Set sandbox.failIfUnavailable=false to allow unsandboxed execution.\n"),
+                (self.err_result("boom", terminal_reason="startup: sandbox required but unavailable"), "")]
+        for out, err in rows:
+            with self.subTest(out=out, err=err):
+                self.assertEqual(ork.classify_round(out, err, 1)[0], "no-sandbox")
+
+    def test_quoting_round_is_retried(self):
+        lid = self.start()
+        self.scenario("contract", [
+            {"out": {"type": "result", "is_error": True, "result": self.QUOTED[0]}, "rc": 1},
+            {"out": result({"status": "done", "criteria": [], "deps": []})}])
+        self.tick()
+        self.round(lid, 1)
+        self.assertEqual(self.show(lid)["units"][0]["outcome"], "failed")
+        self.assertNotEqual(self.loop_row(lid)[1], "parked")
+        self.round(lid, 2)
+        self.assertEqual(len([c for c in self.calls("claude") if c.get("role") == "contract"]), 2)
+        self.assertEqual([u["outcome"] for u in self.show(lid)["units"]][:2], ["failed", "ok"])
         self.assertNotEqual(self.loop_row(lid)[2], "no-sandbox")
 
 
