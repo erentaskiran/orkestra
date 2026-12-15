@@ -129,7 +129,7 @@ class GitHub(Land):
         self.assertEqual(self.sql("SELECT file, text, state FROM memory_entries ORDER BY id"),
                          [("lessons", "pin the venv", "proposed"), ("reviewer", "look for retries", "proposed")])
         self.posts()
-        archived = os.path.join(self.mem, "archive", "j T1 t.md")
+        archived = os.path.join(self.mem, "archive", "j T1 L1 t.md")
         self.assertIn("# j T1 t", read_file(archived))
         self.assertFalse(os.path.exists(os.path.join(self.mem, "tasks", "j T1 t.md")))
         self.assertEqual(self.events("distilled"), [f"dossier archived to {archived}"])
@@ -1438,7 +1438,7 @@ class Issue97ArchiveAtDone(Land):
     def setUp(self):
         super().setUp()
         self.tasks = os.path.join(self.mem, "tasks", "j T1 t.md")
-        self.archived = os.path.join(self.mem, "archive", "j T1 t.md")
+        self.archived = os.path.join(self.mem, "archive", "j T1 L1 t.md")
 
     def done(self):
         self.approved()
@@ -1477,6 +1477,96 @@ class Issue97ArchiveAtDone(Land):
         self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
         self.posts()
         self.assertEqual(self.events("distilled"), [f"dossier archived to {self.archived}"])
+
+
+class Issue303ArchivePerLoop(Land):
+    def setUp(self):
+        super().setUp()
+        self.tasks = os.path.join(self.mem, "tasks", "j T1 t.md")
+        self.first = os.path.join(self.mem, "archive", "j T1 L1 t.md")
+        self.second = os.path.join(self.mem, "archive", "j T1 L2 t.md")
+        self.legacy = os.path.join(self.mem, "archive", "j T1 t.md")
+
+    def done(self, posts=True):
+        self.approved()
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        if posts:
+            self.posts()
+
+    def distilled(self):
+        return [tuple(r) for r in self.sql("SELECT ref, detail FROM events WHERE kind='distilled' ORDER BY rowid")]
+
+    def edited(self):
+        return glob.glob(os.path.join(self.mem, "*", "*.edited-*.md"))
+
+    def test_first_loop_archive_name_has_the_loop_id(self):
+        self.done()
+        self.assertIn("# j T1 t", read_file(self.first))
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertFalse(os.path.exists(self.legacy))
+        self.assertEqual(self.distilled(), [("L1", f"dossier archived to {self.first}")])
+        self.assertEqual(self.show()["dossier_path"], self.first)
+
+    def test_second_loop_on_the_same_task_keeps_both_archives(self):
+        self.done()
+        self.sql("INSERT INTO loops(id, job, n, phase, state, seq, blocked_rounds, total_rounds, usd, tokens, depth,"
+                 " config, open_blockers, judged_at_max, created, updated)"
+                 " SELECT 2, job, n, 'land', 'cancelled', 0, 0, 0, 0, 0, 0, config, '[]', 0, created, updated"
+                 " FROM loops WHERE id=1")
+        self.ork("loop", "say", "L2", "second run note")
+        self.posts()
+        self.assertIn("second run note", read_file(self.tasks))
+        self.ork("loop", "say", "L1", "late note while L2 runs")
+        self.posts()
+        self.assertIn("second run note", read_file(self.tasks))
+        self.assertIn("late note while L2 runs", read_file(self.first))
+        self.assertNotIn("second run", read_file(self.first))
+        self.sql("UPDATE loops SET phase='done', state='done' WHERE id=2")
+        self.ork("loop", "say", "L2", "second run done")
+        self.posts()
+        self.assertFalse(os.path.exists(self.tasks))
+        self.assertNotIn("second run", read_file(self.first))
+        text = read_file(self.second)
+        self.assertIn("second run note", text)
+        self.assertIn("second run done", text)
+        self.assertTrue(text.splitlines()[1].startswith("State: done/done"))
+        self.assertEqual(self.distilled(), [("L1", f"dossier archived to {self.first}"),
+                                            ("L2", f"dossier archived to {self.second}")])
+        self.assertEqual(self.show(1)["dossier_path"], self.first)
+        self.assertEqual(self.show(2)["dossier_path"], self.second)
+        self.ork("loop", "say", "L1", "late note for L1")
+        self.posts()
+        self.assertIn("late note for L1", read_file(self.first))
+        self.assertNotIn("late note for L1", read_file(self.second))
+        self.assertEqual(len(self.distilled()), 2)
+        self.assertEqual(self.edited(), [])
+
+    def test_distilled_dedupe_is_per_loop(self):
+        self.done(posts=False)
+        self.sql("INSERT INTO events VALUES('2026-01-01T00:00:00Z', 'j', 'L9', 'distilled', ?)",
+                 f"dossier archived to {self.first}")
+        self.posts()
+        self.assertIn("# j T1 t", read_file(self.first))
+        expected = [("L9", f"dossier archived to {self.first}"), ("L1", f"dossier archived to {self.first}")]
+        self.assertEqual(self.distilled(), expected)
+        self.ork("loop", "say", "L1", "late note")
+        self.posts()
+        self.assertEqual(self.distilled(), expected)
+
+    def test_older_archive_path_from_the_distilled_event_is_kept(self):
+        self.done()
+        os.replace(self.first, self.legacy)
+        self.sql("UPDATE events SET detail=? WHERE kind='distilled'", f"dossier archived to {self.legacy}")
+        self.sql("UPDATE renders SET path=? WHERE path=?", self.legacy, self.first)
+        self.assertEqual(self.show()["dossier_path"], self.legacy)
+        self.ork("loop", "say", "L1", "late note")
+        self.posts()
+        self.assertIn("late note", read_file(self.legacy))
+        self.assertFalse(os.path.exists(self.first))
+        self.assertEqual(len(self.distilled()), 1)
+        self.assertEqual(self.edited(), [])
 
 
 class Issue76LandingHelpers(Land):

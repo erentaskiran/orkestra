@@ -397,14 +397,23 @@ def project_paths(cfg, name, repo):
                         else os.path.join(os.path.abspath(core.STATE), "memory"))
 
 
+ARCHIVED = "dossier archived to "
+
+
 def dossier_path(c, loop, done=None):
-    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md, and under ork/archive/ with the same name
-    once the loop's phase is done (done=False gives the tasks/ path regardless)."""
+    """M1, M2: <project memory dir>/ork/tasks/<job> T<n> <title>.md, and under ork/archive/ as
+    <job> T<n> L<id> <title>.md once the loop's phase is done (done=False gives the tasks/ path regardless). A loop
+    that already has a "distilled" event keeps the path that event names."""
     paths = project_paths(frozen(loop) or {}, *project_name(c, loop["job"]))
     title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
-    name = f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-")
     done = loop["phase"] == "done" if done is None else done
-    return os.path.join(paths["archive" if done else "tasks_dir"], name)
+    if not done:
+        return os.path.join(paths["tasks_dir"], f"{loop['job']} T{loop['n']} {title}.md".replace("/", "-"))
+    row = c.execute("SELECT detail FROM events WHERE kind='distilled' AND ref=? ORDER BY rowid LIMIT 1",
+                    (f"L{loop['id']}",)).fetchone()
+    if row and row["detail"].startswith(ARCHIVED):
+        return row["detail"][len(ARCHIVED):]
+    return os.path.join(paths["archive"], f"{loop['job']} T{loop['n']} L{loop['id']} {title}.md".replace("/", "-"))
 
 
 def cmd_loops(a):
