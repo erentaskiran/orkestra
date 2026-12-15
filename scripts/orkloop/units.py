@@ -418,7 +418,7 @@ def loop_ctx(c, loop):
     return {"criteria": [k["id"] for k in contract.get("criteria", [])],
             "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"],
             "test_ids": sorted((flow.last_verify(c, loop["id"]) or {}).get("visible", {})),
-            "markers": tdd.loop_markers(loop["id"])}
+            "markers": tdd.loop_markers(loop["id"]), "base_branch": core.get_job(c, loop["job"])["base"] or ""}
 
 
 def loop_result_event(role, r, loop):
@@ -608,13 +608,15 @@ def resolve_text(c, loop):
 
 
 def loop_prompt(c, loop, cfg, role, seq, retry):
-    """build_prompt over what the tables hold so far; a retry of an invalid result appends its validation
-    errors (L4)."""
+    """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
+    commit (#221); a retry of an invalid result appends its validation errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": task["title"],
               "hidden_dir": loop_hidden(loop["id"]),
               "brief": task["brief_text"] or "", "contract": loop_contract_text(loop_contract(c, loop["id"])),
               "findings": loop["open_blockers"], **flow.prompt_inputs(c, loop)}
+    base = core.get_attempt(c, loop["attempt"])["base_sha"] if loop["attempt"] else None
+    inputs["contract"] = inputs["contract"].replace("{base}", base or "{base}")
     if role == "green" and not loop["tdd"] and inputs["brief"]:
         inputs["brief"] += ("\n\nTDD IS OFF in this loop (no red round): green rule 2 does not cover the test "
                             "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "

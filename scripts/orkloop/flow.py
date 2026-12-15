@@ -481,7 +481,8 @@ def _command_output(u, k):
 def step_proofs(c, ctx):
     """After an accepted review's collect: re-run each command proof of a blocker in the step sandbox with the
     trial bound read-only (R3; a run whose output lacks `expect` dismisses it) and, when the review passed and
-    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1); a `cmd`
+    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1), with
+    {base} replaced by the attempt's base commit (#221); a `cmd`
     criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event."""
     loop, u, cfg = ctx["loop"], ctx["unit"], ctx["cfg"]
     lid = loop["id"]
@@ -495,11 +496,12 @@ def step_proofs(c, ctx):
     rerun_ids = {f["id"] for f in reruns}
     could_pass = review_verdict(result, set(dismissed) | rerun_ids) == "pass"
     criteria, bare = [], []
+    base = core.get_attempt(c, loop["attempt"])["base_sha"] or "{base}"
     if cfg["loop.acceptance"] == "on" and could_pass:
         for k in (units.loop_contract(c, lid) or {}).get("criteria", ()):
             m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
             if m:
-                criteria.append((k["id"], m.group(1)))
+                criteria.append((k["id"], m.group(1).replace("{base}", base)))
             elif k["proof"] == "cmd":
                 bare.append(k["id"])
     outputs, n = [], 0
