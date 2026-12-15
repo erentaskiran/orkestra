@@ -990,5 +990,53 @@ class Issue255BaselineSetup(Flow):
         self.assertEqual(os.listdir(os.path.join(self.state_dir, "trial")), [])
 
 
+CASE321 = "<testcase classname=\"t\" name=\"%s\"%s"
+PASS321, FAIL321, SKIP321 = "/>", "><failure/></testcase>", "><skipped/></testcase>"
+
+
+class Issue321NoBaseline(Flow):
+    """#321: without a baseline row, verify fails on failed or errored visible tests."""
+
+    def run_verify(self, **after):
+        cases = "".join(CASE321 % (name, end) for name, end in after.items())
+        suite = (f"if grep -qs 'x = 1' src/x.py; then printf '<testsuite>{cases}</testsuite>' > {{junit}}; "
+                 "else exit 4; fi")
+        self.started("loop.tdd=off", f"loop.suite_junit_cmd={suite}")
+        self.assertEqual(self.sql("SELECT count(*) FROM baseline"), [(0,)])
+        self.scenario("green", [green(1), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-%'")
+        return detail
+
+    def test_failed_and_errored_tests_fail_verify(self):
+        detail = self.run_verify(a=PASS321, b=FAIL321, c="><error/></testcase>", s=SKIP321)
+        text = "2 test(s) not passed (no baseline, so none is excused): t.b failed, t.c error"
+        self.assertIn("verify-fail", detail)
+        self.assertIn(text, detail)
+        self.assertNotIn("t.s", detail)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        self.assertEqual(self.sql("SELECT blocked_rounds, phase, verified_head FROM loops"), [(1, "green", None)])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
+        self.assertIn(text, self.rounds()[0])
+        self.assertIn(text, self.prompts("green")[1])
+
+    def test_passed_and_skipped_tests_pass_verify(self):
+        detail = self.run_verify(a=PASS321, s=SKIP321)
+        self.assertIn("verify-pass", detail)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "review"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        self.assertEqual(self.rounds(), [])
+
+    def test_red_tests_must_be_present_and_pass(self):
+        visible = {"t.a": "passed", "t.s": "skipped", "t.n": "skipped"}
+        self.assertEqual(flow.visible_problems(visible, None), [])
+        self.assertEqual(flow.visible_problems(visible, None, ["t.a"]), [])
+        want = ["1 expected test id(s) missing from the report: t.gone",
+                "1 test(s) not passed (no baseline, so none is excused): t.n skipped"]
+        self.assertEqual(flow.visible_problems(visible, None, ["t.n", "t.gone"]), want)
+        self.assertEqual(flow.no_baseline_problems(visible, ["t.n", "t.gone"]), want)
+
+
 if __name__ == "__main__":
     unittest.main()
