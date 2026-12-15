@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import admission, check, claimflow, core, post, steps
+from . import admission, check, claimflow, core, post, provider, steps
 from .config import loop_sets
 from .core import Refused
 from .phase import loop_transition
@@ -157,17 +157,6 @@ def wait_long(c, loop, kind, since, prof):
     notify(c, loop["id"], "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})")
 
 
-def provider_streak(c, lid):
-    """Epochs at which the loop's trailing provider-limit rounds ended, oldest first (B1: the wait so far)."""
-    out = []
-    for r in c.execute("SELECT outcome, ended FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC",
-                       (lid,)):
-        if r["outcome"] != "provider-limit" or not r["ended"]:
-            break
-        out.append(loop_epoch(r["ended"]))
-    return out[::-1]
-
-
 def merge_wait(c, loop, prof):
     """S1, Q7: waiting:merge. The wait starts at the end of the land step that first reported merge-pending
     (wait_kind merge, backoff loop.tick_s; the land step clears both when it reports anything else); past
@@ -220,16 +209,32 @@ def loop_wait(c, lid, prof):
                 return
         wait_long(c, loop, "merge" if merging else "admission", since, prof)
         return
-    streak = provider_streak(c, lid)
-    if loop["state"] != "waiting:provider" or not streak:
+    if loop["state"] == "waiting:provider":
+        provider_wait(c, loop, prof)
+
+
+def provider_wait(c, loop, prof):
+    """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
+    backoff). Otherwise parked past loop.provider_wait_max_h, counted from the first provider-limit round that
+    began at or after the reset, else back to running once the backoff of 1, 2, 4 ... 60 min has passed."""
+    lid, now = loop["id"], loop_clock()
+    rounds, reset = provider.streak(c, lid)
+    if reset is not None and reset > now:
+        provider.hold_event(c, loop, reset)
         return
+    if not rounds:
+        if reset is not None:
+            c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=0, updated=?"
+                      " WHERE id=?", (core.now(), lid))
+        return
+    first, last = rounds[0][1], rounds[-1][1]
     cfg = loop_cfg(c, loop)
-    if now - streak[0] > float(cfg["loop.provider_wait_max_h"]) * 3600:
+    if now - first > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
         return
-    wait_long(c, loop, "provider", streak[0], prof)
-    backoff = min(60 * 2 ** (len(streak) - 1), 3600)
-    if now >= streak[-1] + backoff:
+    wait_long(c, loop, "provider", first, prof)
+    backoff = min(60 * 2 ** (len(rounds) - 1), 3600)
+    if now >= last + backoff:
         c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=?, updated=?"
                   " WHERE id=?", (backoff, core.now(), lid))
     else:
@@ -375,7 +380,7 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
     due = unit_due(c, loop)
     if not due:
         return
-    if due[0] == "round" and loop_park_check(c, lid):
+    if due[0] == "round" and (loop_park_check(c, lid) or provider.held(c, loop, loop_clock())):
         return
     ok, reason = admit_unit(c, prof, meas, starts)
     if not ok:
