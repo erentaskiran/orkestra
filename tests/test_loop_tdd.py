@@ -350,8 +350,7 @@ class Issue273BaselineTests(Tdd):
         self.begin()
         skip = dict(KT, id="tests.test_skip.test_skip", path="tests/test_skip.py")
         self.refused(self.red(tests=TESTS + [skip]),
-                     "tests[2] tests.test_skip.test_skip is an existing test and is skipped on the base, not "
-                     "passed (T3)")
+                     "tests[2] tests.test_skip.test_skip is skipped on the base, not failing (T3)")
 
     def test_baseline_failing_test_counts_as_new(self):
         self.commit("test_bad.py", "def test_bad():\n    from calc import add\n    assert add(1, 2) == 3\n")
@@ -1398,6 +1397,74 @@ class LeakValidation(unittest.TestCase):
         self.assertEqual(self.check("judge", judge, markers=()), [])
         green = {"status": "done", "summary": f"x {I}", "disputes": []}
         self.assertEqual(self.check("green", green), [])
+
+
+CASE256 = "<testcase classname=\"t\" name=\"%s\"%s"
+SKIP256 = "><skipped/></testcase>"
+BASE256 = "<testsuite>" + CASE256 % ("a", "/>") + CASE256 % ("s", SKIP256) + "</testsuite>"
+TODO256 = "def test_todo():\n    from calc import sub\n    assert sub(3, 1) == 2\n"
+
+
+class Issue256SkippedBaseline(Tdd):
+    def verify_detail(self):
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-%'")
+        return detail
+
+    def run_verify(self, after):
+        suite = ("if grep -qs 'def add' src/calc.py; then printf '%s' > {junit}; else printf '%s' > {junit}; fi"
+                 % (after, BASE256))
+        self.begin("loop.tdd=off", suite=suite)
+        self.scenario("green", [green(), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(7)
+        return self.verify_detail()
+
+    def test_skipped_on_the_base_and_still_skipped_passes(self):
+        detail = self.run_verify(BASE256)
+        [row] = self.sql("SELECT test_ids, failing, count FROM baseline")
+        self.assertEqual((json.loads(row[0]), json.loads(row[1]), row[2]), (["t.a", "t.s"], ["t.s"], 2))
+        [(start,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%step start ok%'")
+        self.assertIn("baseline 2 tests, 1 not passed", start)
+        self.assertIn("verify-pass", detail)
+        self.assertNotIn("not passed", detail)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "review"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        self.assertEqual(self.rounds(), [])
+
+    def test_passed_on_the_base_and_skipped_after_green_fails(self):
+        detail = self.run_verify("<testsuite>" + CASE256 % ("a", SKIP256) + CASE256 % ("s", SKIP256) + "</testsuite>")
+        self.assertIn("verify-fail", detail)
+        self.assertIn("1 test(s) not passed: t.a skipped", detail)
+        self.assertNotIn("t.s skipped", detail)
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(None,)])
+        self.assertIn("1 test(s) not passed: t.a skipped", self.rounds()[0])
+
+    def test_skipped_on_the_base_and_failing_after_green_passes(self):
+        detail = self.run_verify("<testsuite>" + CASE256 % ("a", "/>") + CASE256 % ("s", "><failure/></testcase>")
+                                 + "</testsuite>")
+        self.assertIn("verify-pass", detail)
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+
+    def test_red_unskipping_a_base_skipped_test_must_make_it_pass(self):
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "tests", "test_todo.py"), "w") as f:
+            f.write(TODO256 + "\n\ntest_todo.skip = True\n")
+        run("git", "-C", self.repo, "add", "tests")
+        run("git", "-C", self.repo, "commit", "-qm", "todo")
+        self.begin()
+        step = self.red(tests=TESTS + [{"id": "tests.test_todo.test_todo", "path": "tests/test_todo.py",
+                                        "criterion": "K1", "hidden": False, "kind": "example"}])
+        step["write"]["tests/test_todo.py"] = TODO256
+        self.scenario("red", [step])
+        self.scenario("green", [green(), {"hang": True}])
+        self.scenario("review", [{"hang": True}])
+        self.drive(11)
+        [(failing,)] = self.sql("SELECT failing FROM baseline")
+        self.assertEqual(json.loads(failing), ["tests.test_todo.test_todo"])
+        detail = self.verify_detail()
+        self.assertIn("verify-fail", detail)
+        self.assertIn("1 test(s) not passed: tests.test_todo.test_todo error", detail)
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(None,)])
 
 
 if __name__ == "__main__":
