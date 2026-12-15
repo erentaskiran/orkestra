@@ -74,7 +74,7 @@ def visible_problems(visible, base, new=()):
     test id present, at least the base count plus the new tests collected, and every test passed unless it
     already failed on the base."""
     if base is None:
-        return []
+        return no_baseline_problems(visible, new)
     ids, failing = json.loads(base["test_ids"]), set(json.loads(base["failing"]))
     ids += [t for t in new if t not in ids]
     out = []
@@ -87,6 +87,20 @@ def visible_problems(visible, base, new=()):
     bad = sorted(f"{t} {o}" for t, o in visible.items() if o != "passed" and t not in failing)
     if bad:
         out.append(f"{len(bad)} test(s) not passed: " + ", ".join(bad[:10]))
+    return out
+
+
+def no_baseline_problems(visible, new=()):
+    """The visible-test problems when the loop has no baseline row: every failed or errored test fails, nothing
+    is excused as already failing on the base; every id of red's new tests (new) must be in the report and
+    must have passed; a skipped test that is not one of red's tests does not fail."""
+    out = []
+    missing = [t for t in new if t not in visible]
+    if missing:
+        out.append(f"{len(missing)} expected test id(s) missing from the report: " + ", ".join(missing[:10]))
+    bad = sorted(f"{t} {o}" for t, o in visible.items() if o != "passed" and (o != "skipped" or t in new))
+    if bad:
+        out.append(f"{len(bad)} test(s) not passed (no baseline, so none is excused): " + ", ".join(bad[:10]))
     return out
 
 
