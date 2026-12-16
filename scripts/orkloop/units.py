@@ -295,8 +295,11 @@ def loop_lost_error(u):
 
 def loop_scope(unit):
     """(active, timed out) of a round's scope. systemd-run --scope --unit=U names it U.scope, while systemctl
-    reads a bare U as U.service, so both spellings are asked and either one counts."""
-    _, out = loop_systemctl("show", "-p", "ActiveState", "-p", "Result", f"{unit}.scope", unit)
+    reads a bare U as U.service, so both spellings are asked and either one counts. active is None when
+    systemctl cannot say (show exits non-zero)."""
+    rc, out = loop_systemctl("show", "-p", "ActiveState", "-p", "Result", f"{unit}.scope", unit)
+    if rc != 0:
+        return None, False
     lines = set(out.split())
     active = bool(lines & {f"ActiveState={s}" for s in ("active", "activating", "deactivating", "reloading")})
     return active, "Result=timeout" in lines
@@ -876,11 +879,11 @@ def loop_after(c, lid, u, outcome, result):
 
 def loop_unit_gone(u, prof):
     """A unit without rc (design §4): None while it may still finish (younger than loop.launch_grace_s, or its
-    scope active), else (outcome, error): timeout when systemd says Result=timeout (then reset-failed), else lost."""
+    scope active) or while systemctl cannot say (show failed), else (outcome, error): timeout when systemd says Result=timeout (then reset-failed), else lost."""
     if loop_clock() - loop_epoch(u["started"]) < float(loop_live(prof, "loop.launch_grace_s")):
         return None
     active, timed_out = loop_scope(u["unit"])
-    if active:
+    if active is not False:
         return None
     if timed_out:
         for name in (f"{u['unit']}.scope", u["unit"]):

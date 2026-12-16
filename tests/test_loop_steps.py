@@ -769,5 +769,86 @@ class Issue270LiveLoopWorktree(Steps):
         self.assertEqual(self.attempt_state(aid), "cleaned")
 
 
+class Issue337ShowFails(Steps):
+    """#337: a `systemctl show` that fails says nothing about the unit, so its row stays open."""
+
+    def fail_show(self, on=True):
+        """Point ORK_SYSTEMCTL at a wrapper whose `show` exits 1, or back at the fake."""
+        fake = self.bin("fake_systemctl.py")
+        wrapper = os.path.join(self.d, "show-fails")
+        with open(wrapper, "w") as f:
+            f.write("#!/bin/sh\ncase \" $* \" in *\" show \"*) echo 'Failed to connect to bus' >&2; exit 1;; esac\n"
+                    f"exec {fake} \"$@\"\n")
+        os.chmod(wrapper, 0o755)
+        self.env["ORK_SYSTEMCTL"] = wrapper if on else fake
+
+    def lost(self):
+        return self.sql("SELECT detail FROM events WHERE kind='unit-lost'")
+
+    def test_running_step_survives_a_failing_show(self):
+        marker = os.path.join(self.d, "hang")
+        open(marker, "w").close()
+        self.preflight()
+        self.ork("plan-set", "j", "--loop",
+                 f"loop.suite_junit_cmd=while [ -e {marker} ]; do sleep 0.1; done; {JUNIT}")
+        self.start(1, "start")
+        self.tick()
+        self.active("ork-L1-u1-c1")
+        self.advance(20)
+        self.fail_show()
+        self.collect()
+        self.tick()
+        self.assertEqual(self.units(), [(1, "step", "start", None)])
+        self.assertEqual(self.lost(), [])
+        self.assertEqual([c["args"] for c in self.calls("systemctl") if c["command"] == ["stop"]], [])
+        self.fail_show(False)
+        self.collect()
+        self.assertEqual(self.units(), [(1, "step", "start", None)])
+        os.remove(marker)
+        self.wait_rc(1, 1)
+        self.collect()
+        self.assertEqual(self.units(), [(1, "step", "start", "ok")])
+
+    def test_dead_step_is_lost_once_show_answers(self):
+        self.preflight()
+        self.ork("plan-set", "j", "--loop", "loop.suite_junit_cmd=sleep 600")
+        self.start(1, "start")
+        self.tick()
+        self.active("ork-L1-u1-c1")
+        fakelib.kill_tree(self.state("units.json")["ork-L1-u1"]["pgid"])
+        self.until(lambda: self.state("units.json").get("ork-L1-u1", {}).get("ActiveState") != "active",
+                   "step scope ended")
+        self.advance(20)
+        self.fail_show()
+        self.collect()
+        self.assertEqual(self.units(), [(1, "step", "start", None)])
+        self.fail_show(False)
+        self.collect()
+        self.assertEqual(self.units(), [(1, "step", "start", "lost")])
+
+    def test_running_round_survives_a_failing_show(self):
+        self.scenario("contract", [{"hang": True}])
+        self.start(1, "contract")
+        self.tick()
+        self.active("ork-L1-u1")
+        self.advance(20)
+        self.fail_show()
+        self.tick()
+        self.assertEqual([(u[1], u[3]) for u in self.units()], [("round", None)])
+        self.assertEqual(self.lost(), [])
+
+    def test_scope_tells_unknown_from_gone(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import ork; from orkloop import units; "
+                "print(units.loop_scope('nope'))")
+
+        def scope():
+            p = self.sh(sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(HERE), "scripts"))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.strip()
+        self.assertEqual(scope(), "(False, False)")
+        self.fail_show()
+        self.assertEqual(scope(), "(None, False)")
+
+
 if __name__ == "__main__":
     unittest.main()
