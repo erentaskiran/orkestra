@@ -35,13 +35,14 @@ jobs:
           ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
-          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.shard }}/3 --jobs 4 --timeout 600 .test-logs/junit.xml tests/test_ork.py tests/test_version.py tests/test_loop*.py
+          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.shard }}/3 --jobs 4 --timeout 480 .test-logs/junit.xml tests/test_ork.py tests/test_version.py tests/test_loop*.py
       - name: Upload test logs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: test-logs-${{ matrix.python }}-${{ matrix.shard }}
           path: .test-logs
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
 
@@ -64,12 +65,13 @@ jobs:
           ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
-          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.run.shard }} --jobs 4 --timeout 1200 .test-logs/junit.xml ${{ matrix.run.files }}
+          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.run.shard }} --jobs 4 --timeout 900 .test-logs/junit.xml ${{ matrix.run.files }}
       - name: Upload test logs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: test-logs-spawn-${{ matrix.run.id }}
           path: .test-logs
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore

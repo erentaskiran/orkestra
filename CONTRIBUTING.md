@@ -16,7 +16,7 @@ The last line runs the whole suite, one process per test class, and takes a few 
 
 Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/test_ork.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
 
-CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and `tests/test_ork.py` once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. A failed `tests` run on `main` becomes an issue.
+CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and `tests/test_ork.py` once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
 
 ## Design constraints
 
