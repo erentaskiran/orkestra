@@ -147,7 +147,7 @@ class RedToReview(Tdd):
         self.drive()
         self.assertEqual(self.roles(), ["start", "contract", "collect", "setup", "red", "commit", "setup",
                                         "redcheck", "green", "commit", "verify", "review", "collect", "proofs",
-                                        "acceptance", "collect", "land", "distill", "collect"])
+                                        "acceptance", "collect", "land", "trial", "land", "distill", "collect"])
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
         self.assertEqual(self.loop_row()[:2], ("done", "done"))
         [(red_head,)] = self.sql("SELECT red_head FROM loops")
