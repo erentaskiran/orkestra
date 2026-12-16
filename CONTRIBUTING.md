@@ -9,14 +9,14 @@ Clone the repository and verify the baseline checks before making changes:
 ```bash
 ./install.sh --check
 bash -n install.sh scripts/snap.sh scripts/overlap.sh
-python3 -I tests/test_ork.py -v
-for f in tests/test_loop*.py; do python3 -I "$f" -v || exit 1; done
-python3 -I tests/test_version.py -v
+python3 -I scripts/junit_unittest.py --by class - tests/test_ork.py tests/test_version.py tests/test_loop*.py
 ```
+
+The last line runs the whole suite, one process per test class, and takes a few minutes; `--jobs N` limits how many run at once. While you work, run only the tests you need: `python3 -I tests/test_loop_land.py Land -v`. The tests fork `ork.py` from a prepared process; `ORK_TEST_SPAWN=1` starts it as a new process each time.
 
 Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/test_ork.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
 
-CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tests/test_ork.py -v`, all `tests/test_loop*.py` files, and `python3 -I tests/test_version.py -v` on Ubuntu across Python 3.10 through 3.14.
+CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and `tests/test_ork.py` once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. A failed `tests` run on `main` becomes an issue.
 
 ## Design constraints
 
@@ -46,8 +46,9 @@ CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh`, `python3 -I tes
 Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG.md`; nobody adds `## [Unreleased]` entries. A release is cut only by a deliberate release pull request to `main` made by the maintainer; nobody tags by hand.
 
 1. The maintainer opens a release pull request to `main` that bumps `VERSION` (major, minor, or patch relative to `main`'s `VERSION`) and adds a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` written from the pull requests merged since the last release (they say `Fixes #n`).
-2. The `version` workflow (`.github/workflows/version.yml`) runs `python3 scripts/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
-3. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 scripts/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
+2. Before that pull request is merged, the newest commit of `main` has a green `tests` run: `gh run list --workflow test.yml --event push --commit "$(git ls-remote origin refs/heads/main | cut -f1)"`. A failed run gets an issue and a fix first; a cancelled one is run again.
+3. The `version` workflow (`.github/workflows/version.yml`) runs `python3 scripts/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
+4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 scripts/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
 
 ## Reporting bugs
 
