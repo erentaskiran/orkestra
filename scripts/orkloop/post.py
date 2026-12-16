@@ -235,8 +235,10 @@ def _finish(c, u, rows, err=None, after=None):
 
 def _archive_dossier(c, loop, src, dst):
     """M7: a done loop's dossier moves from tasks/ to ork/archive/ with its renders row (so the move is not read as
-    a hand edit); the "distilled" event is written once per archive path."""
+    a hand edit); the "distilled" event is written once per loop, and a loop that has one moves nothing again."""
     lid = loop["id"]
+    if c.execute("SELECT 1 FROM events WHERE kind='distilled' AND ref=?", (f"L{lid}",)).fetchone():
+        return
     if os.path.exists(src):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.replace(src, dst)
@@ -247,11 +249,9 @@ def _archive_dossier(c, loop, src, dst):
                           (dst, row["hash"], core.now()))
                 c.execute("DELETE FROM renders WHERE path=?", (src,))
             c.commit()
-    detail = f"dossier archived to {dst}"
-    if not c.execute("SELECT 1 FROM events WHERE kind='distilled' AND detail=?", (detail,)).fetchone():
-        with core.locked():
-            core.event(c, loop["job"], f"L{lid}", "distilled", detail)
-            c.commit()
+    with core.locked():
+        core.event(c, loop["job"], f"L{lid}", "distilled", f"{queue.ARCHIVED}{dst}")
+        c.commit()
 
 
 def render_loop(c, lid):
