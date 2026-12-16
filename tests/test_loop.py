@@ -1190,7 +1190,7 @@ PROTECTED = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.
              "pyrightconfig.json, ty.toml, .coveragerc, .pre-commit-config.yaml, lefthook.yml, .githooks/**, "
              "tsconfig*.json, .eslintrc*, eslint.config.*, biome.json, .golangci.*")
 TABLE = [
-    ("loop.parallel", "none", "P", True), ("loop.tick_s", "10", "P", True),
+    ("loop.parallel", "none", "P", True), ("loop.max_heavy", "1", "P", True), ("loop.tick_s", "10", "P", True),
     ("loop.launch_grace_s", "15", "P", True), ("loop.auth_token_file", "unset", "P", False),
     ("loop.implementer.model", "sonnet", "PJTS", False), ("loop.implementer.effort", "high", "PJTS", False),
     ("loop.reviewer.model", "opus", "PJTS", False), ("loop.reviewer.effort", "high", "PJTS", False),
@@ -1230,7 +1230,7 @@ TABLE = [
     ("admission.cpu_weight", "20", "P", True), ("admission.cpus", "unset", "P", True),
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
-CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4"}
+CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}
@@ -1358,7 +1358,7 @@ class ConfigErrors(LoopJob):
 COLUMNS = {
     "loops": "id job n attempt phase state seq blocked_rounds total_rounds usd tokens depth config red_head "
              "verified_head open_blockers judged_at_max created updated park_reason wait_since wait_kind "
-             "backoff_s merge_probe",
+             "backoff_s merge_probe heavy_since",
     "loop_units": "id loop seq kind role phase model session unit dir token started ended outcome usd tokens "
                   "peak_bytes compacted retry_of error runner_build",
     "loop_commits": "loop unit sha role",
@@ -1965,7 +1965,8 @@ class Rounds(LoopJob):
         with open(self.token, "w") as f:
             f.write("tok-123\n")
         self.ork("plan-set", "j", "--repo", self.repo)
-        for k, v in (("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"), ("admission.reserve_gb", "0")):
+        for k, v in (("loop.max_heavy", "none"), ("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"),
+                     ("admission.reserve_gb", "0")):
             self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
         self.ork("config-set", "loop.auth_token_file", self.token)
         self.ork("config-set", "loop.timeout_bin", self.bin("fake_timeout.py"))

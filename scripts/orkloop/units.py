@@ -287,6 +287,7 @@ def loop_apply(c, loop, new, detail=None):
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
     if new["state"] == "parked":
         end_merge_wait(c, loop["id"])
+        c.execute("UPDATE loops SET heavy_since=NULL WHERE id=?", (loop["id"],))
     if new["state"] == "parked" and loop["state"] != "parked":
         reason = new.get("park_reason") or ""
         core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
@@ -301,8 +302,11 @@ def end_merge_wait(c, lid):
 
 def loop_park(c, lid, reason, detail):
     """Park a loop outside the phase table, needing no config: Q8's loop-error."""
-    job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
-    c.execute("UPDATE loops SET state='parked', park_reason=?, updated=? WHERE id=?", (reason, core.now(), lid))
+    row = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
+    job = row["job"]
+    c.execute("UPDATE loops SET state='parked', park_reason=?, heavy_since=NULL, updated=? WHERE id=?",
+              (reason, core.now(), lid))
+    c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (job, row["n"]))
     end_merge_wait(c, lid)
     if reason == "loop-error":
         core.event(c, job, f"L{lid}", "loop-error", detail)

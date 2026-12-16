@@ -11,8 +11,8 @@ from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
 from .prompt import loop_brief_check
-from .units import (LOOP_PHASE_ROLE, end_merge_wait, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state,
-                    loop_systemctl, loop_tdd, state_is_default)
+from .units import (LOOP_PHASE_ROLE, end_merge_wait, loop_apply, loop_cfg, loop_clock, loop_epoch, loop_profile,
+                    loop_state, loop_systemctl, loop_tdd, state_is_default)
 
 BOUND = ("brief_paths", "brief_hash", "check_passed")
 ORK = {}
@@ -171,7 +171,8 @@ def cmd_loop_pause(a):
         loop = get_loop(c, a.loop)
         if loop["state"] not in LIVE_STATES:
             raise Refused(f"L{loop['id']} is {loop['state']}; only a running or waiting loop can be paused")
-        c.execute("UPDATE loops SET state='paused', updated=? WHERE id=?", (core.now(), loop["id"]))
+        c.execute("UPDATE loops SET state='paused', heavy_since=NULL, updated=? WHERE id=?",
+                  (core.now(), loop["id"]))
         core.event(c, loop["job"], f"L{loop['id']}", "paused", f"was {loop['state']}")
         c.commit()
     print(f"L{loop['id']} paused")
@@ -275,7 +276,7 @@ def cmd_loop_cancel(a):
         lid, ref = loop["id"], f"L{loop['id']}"
         if loop["state"] in ("done", "cancelled"):
             raise Refused(f"{ref} is {loop['state']}")
-        c.execute("UPDATE loops SET state='cancelled', updated=? WHERE id=?", (core.now(), lid))
+        c.execute("UPDATE loops SET state='cancelled', heavy_since=NULL, updated=? WHERE id=?", (core.now(), lid))
         c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
         detail = f"was {loop['phase']}/{loop['state']}"
         if loop["attempt"]:
@@ -373,6 +374,8 @@ def loop_summary(c, loop):
         flags.append("budget-stop")
     if loop["state"] == "queued" and os.path.exists(refused_flag()):
         flags.append("waiting:admission")
+    if loop["heavy_since"]:
+        flags.append(f"heavy-wait {max(0, loop_clock() - loop_epoch(loop['heavy_since'])) // 60} min")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
             "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(LOOP_PHASE_ROLE.values()))} if cfg else {},

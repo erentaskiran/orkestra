@@ -20,6 +20,7 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts)
+from . import places
 
 RUNNER_UNIT = "ork-loop-runner.service"
 MERGE_BACKOFF_MAX = 60
@@ -396,15 +397,18 @@ def park_candidates(c):
     return out
 
 
-def loop_admitted_start(c, lid, prof, meas, starts, out):
+def loop_admitted_start(c, lid, prof, meas, starts, out, light=False):
     """Q5, B2: the next unit of a running or admission-waiting loop starts only when admitted. A refusal puts
     the loop in waiting:admission (one admission-wait event when it starts waiting); an admitted start clears
-    the wait. out["refused"] is set on a refusal."""
+    the wait. out["refused"] is set on a refusal. With light set (the light pass of a tick with a heavy limit) a
+    step that runs a suite is left to the heavy pass; a config that cannot be read raises."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] not in ("running", "waiting:admission"):
         return
     due = unit_due(c, loop)
     if not due:
+        return
+    if light and due[0] == "step" and places.heavy(due[1], loop_cfg(c, loop)):
         return
     if due[0] == "round" and (loop_park_check(c, lid) or provider.held(c, loop, loop_clock())):
         return
@@ -425,6 +429,159 @@ def loop_admitted_start(c, lid, prof, meas, starts, out):
         else:
             c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, updated=? WHERE id=?",
                       (core.now(), lid))
+    loop_start_next(c, lid, prof)
+
+
+NO_ANSWER = "systemctl, which gives no answer"
+WAITING_STATES = ("queued", "running", "waiting:admission")
+
+
+def light_open(c):
+    """The open units that count toward loop.parallel when places are limited: every open unit of a loop and every
+    claim round, except the steps that run a suite. A loop with a broken config does not raise here."""
+    return sum(not places.heavy_unit(c, u) for u in c.execute(
+        "SELECT * FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
+        (claimflow.ROLE,)).fetchall())
+
+
+def heavy_due(c, stop_new, cap):
+    """(candidates, held): the candidates are (loop id, step kind, queued) for the loops that want a place now, the
+    started loops whose due step runs a suite by rank and id, then, unless draining or stop_new, the queued loops
+    in queue order that have met their dependencies and whose start runs a suite; held is the ids of those
+    queued loops while the open light units fill loop.parallel. A loop that raises here is left out, so that the
+    light pass parks it alone."""
+    started, queued, held = [], [], []
+    for loop in c.execute("SELECT * FROM loops WHERE state IN ('running', 'waiting:admission') ORDER BY id"
+                          ).fetchall():
+        try:
+            due = unit_due(c, loop)
+            if due and due[0] == "step" and places.heavy(due[1], loop_cfg(c, loop)):
+                started.append((places.RANK[due[1]], loop["id"], due[1]))
+        except Exception:
+            continue
+    if not (draining() or stop_new):
+        filled = cap is not None and light_open(c) >= cap
+        for lid in queued_loops(c):
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+            try:
+                if deps_waiting(c, loop["job"], loop["n"]) or not places.heavy("start", loop_cfg(c, loop)):
+                    continue
+            except Exception:
+                continue
+            (held if filled else queued).append(lid)
+    cands = [(lid, kind, False) for _, lid, kind in sorted(started)] + [(lid, "start", True) for lid in queued]
+    return cands, held
+
+
+def heavy_start(c, lid, prof, meas, starts, out, queued, res):
+    """The heavy pass for one candidate, in one locked guard call: prune the entries, look for a place, then admission,
+    promotion of a queued loop and the start, then end the turn. res gets "holder" when no place is free and
+    "unknown" when systemctl gives no answer; out["refused"] is set on an admission refusal."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if queued:
+        if loop["state"] != "queued" or deps_waiting(c, loop["job"], loop["n"]) \
+                or not places.heavy("start", loop_cfg(c, loop)):
+            return
+    else:
+        due = unit_due(c, loop) if loop["state"] in ("running", "waiting:admission") else None
+        if not due or due[0] != "step" or not places.heavy(due[1], loop_cfg(c, loop)):
+            return
+    try:
+        places.prune(c, prof)
+        why = places.holder(c, prof)
+    except places.Unknown:
+        res["unknown"] = True
+        return
+    if why:
+        res["holder"] = why
+        return
+    before = loop["seq"] or 0
+    if queued:
+        ok, _ = admit_unit(c, prof, meas, starts)
+        if not ok:
+            out["refused"] = True
+            return
+        loop_promote(c, lid)
+        loop_start_next(c, lid, prof)
+    else:
+        loop_admitted_start(c, lid, prof, meas, starts, out)
+    if (c.execute("SELECT seq FROM loops WHERE id=?", (lid,)).fetchone()[0] or 0) != before:
+        places.end_turn()
+
+
+def heavy_waits(c, prof, cands, held, why):
+    """One transaction after the heavy pass: clear heavy_since on every loop that is neither candidate nor held; when
+    why is set (the pass ended for want of a place or by Unknown) every candidate without an open unit waits: its
+    heavy_since is set with one heavy-wait event, or else the wait-long notice is checked. A loop in
+    waiting:admission goes back to running and keeps the fields of a merge wait only."""
+    keep = {lid for lid, _, _ in cands} | set(held)
+    for (lid,) in c.execute("SELECT id FROM loops WHERE heavy_since IS NOT NULL").fetchall():
+        if lid not in keep:
+            c.execute("UPDATE loops SET heavy_since=NULL WHERE id=?", (lid,))
+    for lid, kind, _ in cands if why else ():
+        loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        if loop["state"] not in WAITING_STATES or c.execute(
+                "SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (lid,)).fetchone():
+            continue
+        if loop["state"] == "waiting:admission":
+            keeps = "" if loop["wait_kind"] == "merge" else ", wait_since=NULL, wait_kind=NULL"
+            c.execute(f"UPDATE loops SET state='running'{keeps}, updated=? WHERE id=?", (core.now(), lid))
+        if loop["heavy_since"] is None:
+            c.execute("UPDATE loops SET heavy_since=? WHERE id=?", (loop_ts(loop_clock()), lid))
+            core.event(c, loop["job"], f"L{lid}", "heavy-wait", f"{kind}: waits for {why}")
+        else:
+            wait_long(c, loop, "heavy", loop_epoch(loop["heavy_since"]), prof)
+
+
+def cap_holder(c, prof):
+    """The holder that keeps the remaining candidates waiting after the start cap ended the heavy pass, or None
+    while a place is free."""
+    try:
+        return places.holder(c, prof)
+    except places.Unknown:
+        return NO_ANSWER
+
+
+def heavy_pass(c, prof, meas, starts, max_starts, cands, held, out):
+    """Design of #341: each candidate once, nearest to the merge first, while the start cap allows. No place or no
+    answer from systemctl ends the pass, and so does an admission refusal. Returns the starts of the pass."""
+    why, done = None, 0
+    for lid, kind, queued in cands:
+        if starts + done >= max_starts:
+            why = tick_guard(c, "places", cap_holder, prof)
+            break
+        before = c.execute("SELECT seq FROM loops WHERE id=?", (lid,)).fetchone()[0] or 0
+        res = {}
+        loop_guard(c, lid, heavy_start, prof, meas, starts + done, out, queued, res)
+        done += (c.execute("SELECT seq FROM loops WHERE id=?", (lid,)).fetchone()[0] or 0) != before
+        if res.get("unknown"):
+            print("places: systemctl gives no answer; no heavy step starts this tick", file=sys.stderr)
+            why = NO_ANSWER
+            break
+        if res.get("holder"):
+            why = res["holder"]
+            break
+        if out.get("refused"):
+            break
+    tick_guard(c, "places", heavy_waits, prof, cands, held, why)
+    return done
+
+
+def clear_heavy(c):
+    c.execute("UPDATE loops SET heavy_since=NULL WHERE heavy_since IS NOT NULL")
+
+
+def light_queued(c, lid, prof, meas, starts, out):
+    """The light pass for one queued loop (a tick with a heavy limit), in one locked guard call: a start that runs a
+    suite is left to the heavy pass; a config that cannot be read raises."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if not loop or loop["state"] != "queued" or places.heavy("start", loop_cfg(c, loop)):
+        return
+    ok, _ = admit_unit(c, prof, meas, starts)
+    if not ok:
+        out["refused"] = True
+        return
+    loop_promote(c, lid)
     loop_start_next(c, lid, prof)
 
 
@@ -504,21 +661,39 @@ def loop_tick():
             meas = {"error": f"measurement failed: {type(e).__name__}: {e}"}
             tick_guard(c, "admission", measure_streak, meas["error"])
         starts = 0
+        heavy_limit = places.limit(prof)
 
         def full():
-            return starts >= max_starts or cap is not None and c.execute(
-                "SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
-                (claimflow.ROLE,)).fetchone()[0] >= cap
+            if starts >= max_starts:
+                return True
+            if cap is None:
+                return False
+            if heavy_limit is not None:
+                return light_open(c) >= cap
+            return c.execute("SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL AND (loop IS NOT NULL OR role=?)",
+                             (claimflow.ROLE,)).fetchone()[0] >= cap
 
         def seq(lid):
             return c.execute("SELECT seq FROM loops WHERE id=?", (lid,)).fetchone()[0] or 0
-        out = {}
+        out, skip = {}, set()
+        if heavy_limit is None:
+            tick_guard(c, "places", clear_heavy)
+        else:
+            plan = tick_guard(c, "places", heavy_due, stop_new, cap, default=None)
+            if plan is not None:
+                skip = {lid for lid, _, _ in plan[0]} | set(plan[1])
+                starts += heavy_pass(c, prof, meas, starts, max_starts, *plan, out)
+        light = heavy_limit is not None
         for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('running', 'waiting:admission') ORDER BY id"
                                 ).fetchall():
+            if out.get("refused") and light:
+                break
             if full():
                 break
+            if lid in skip:
+                continue
             before = seq(lid)
-            loop_guard(c, lid, loop_admitted_start, prof, meas, starts, out)
+            loop_guard(c, lid, loop_admitted_start, prof, meas, starts, out, light)
             starts += seq(lid) != before
             if out.get("refused"):
                 break
@@ -534,15 +709,23 @@ def loop_tick():
         for lid in [] if draining() or stop_new or out.get("refused") else queued_loops(c):
             if full():
                 break
+            if lid in skip:
+                continue
             blocked = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
             if blocked and deps_waiting(c, blocked["job"], blocked["n"]):
+                continue
+            before = seq(lid)
+            if light:
+                loop_guard(c, lid, light_queued, prof, meas, starts, out)
+                starts += seq(lid) != before
+                if out.get("refused"):
+                    break
                 continue
             ok, _ = tick_guard(c, "admission", admit_unit, prof, meas, starts, default=(False, None))
             if not ok:
                 out["refused"] = True
                 break
             loop_guard(c, lid, loop_promote)
-            before = seq(lid)
             loop_guard(c, lid, loop_start_next, prof)
             starts += seq(lid) != before
         refused_mark(bool(out.get("refused")))
@@ -705,6 +888,8 @@ def cmd_loop_show(a):
           f"updated {loop['updated']}{flags}\n  dossier {out['dossier_path']}")
     def local(ts):
         return time.strftime(SHOW_TIME, time.localtime(loop_epoch(ts))) if ts else "-"
+    if loop["heavy_since"]:
+        print(f"  waits for a place since {local(loop['heavy_since'])}")
     for u in units:
         head = f"  u{u['seq']} {u['kind']} {u['role']}"
         if u["kind"] == "round":
