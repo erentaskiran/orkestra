@@ -1,5 +1,6 @@
 """ork loop: configuration (design §13): the loop config keys, their levels and the effective values."""
 import json
+import re
 
 from . import core
 from .core import Refused, Usage
@@ -95,6 +96,10 @@ def _loop_keys():
         "admission.min_disk_gb": ("20", "P", True, "min free disk to start a unit"),
         "admission.slice": ("ork.slice", "P", True, "systemd slice of rounds and step commands"),
         "admission.slice_max": ("60%", "P", True, "slice MemoryMax, share of MemTotal"),
+        "admission.cpu_weight": ("20", "P", True, "slice CPUWeight, a whole number from 1 to 10000"),
+        "admission.cpus": ("unset", "P", True,
+                           "slice CPU cap in cores (above 0, below 10000, at most 2 decimals); none removes it, "
+                           "unset leaves it as it is"),
         "notify.cmd": ("unset", "P", True, "notification command"),
         "notify.wait_hours": ("2", "P", True, "hours of waiting before one notification"),
     })
@@ -113,6 +118,28 @@ def loop_key(key):
     return LOOP_KEYS.get(key)
 
 
+def _weight_ok(value):
+    return re.fullmatch(r"[0-9]{1,5}", value) is not None and 1 <= int(value) <= 10000
+
+
+def _cpus_ok(value):
+    return value in ("unset", "none") or (
+        re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,2})?", value) is not None and float(value) > 0)
+
+
+VALUE_CHECKS = {
+    "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
+    "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),
+}
+
+
+def check_value(key, value):
+    """Usage (exit 2) when a key with a check in VALUE_CHECKS gets a value it does not accept."""
+    check = VALUE_CHECKS.get(key)
+    if check and not check[1](value):
+        raise Usage(f"{key} must be {check[0]}, got {value!r}")
+
+
 def loop_sets(pairs, level):
     """Parse repeated k=v (--loop, --set) for one level: unknown key -> Usage (exit 2), a key §13 does
     not allow at this level -> Refused (exit 3). Nothing is written before every pair passes."""
@@ -126,6 +153,7 @@ def loop_sets(pairs, level):
             raise Usage(f"unknown key {key}; known: {', '.join(LOOP_KEYS)}")
         if level not in row[1]:
             raise Refused(f"{key} cannot be set at level {level}; its levels are {row[1]}")
+        check_value(key, value)
         out[key] = value
     return out
 

@@ -1223,8 +1223,10 @@ TABLE = [
     ("admission.settle_s", "30", "P", True), ("admission.reserve_gb", "1.5", "P", True),
     ("admission.max_starts_per_tick", "1", "P", True), ("admission.min_disk_gb", "20", "P", True),
     ("admission.slice", "ork.slice", "P", True), ("admission.slice_max", "60%", "P", True),
+    ("admission.cpu_weight", "20", "P", True), ("admission.cpus", "unset", "P", True),
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
+CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}
@@ -1271,10 +1273,10 @@ class ConfigLevels(LoopJob):
             out = {}
             for k, _, levels, _ in keys:
                 top = [lv for lv in "PJTS"[:"PJTS".index(stage) + 1] if lv in levels][-1]
-                out[k] = {"value": f"{top}:{k}", "level": top}
+                out[k] = {"value": CHECKED.get(k, f"{top}:{k}"), "level": top}
             return out
         for k, _, _, _ in keys:
-            self.ork("config-set", k, f"P:{k}")
+            self.ork("config-set", k, CHECKED.get(k, f"P:{k}"))
         self.assertEqual(self.cfg(), want("P"))
         self.ork("plan-set", "j", *[a for k, _, lv, _ in keys if "J" in lv for a in ("--loop", f"{k}=J:{k}")])
         self.assertEqual(self.cfg(), want("J"))

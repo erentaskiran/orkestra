@@ -134,15 +134,32 @@ def proc_root():
 
 
 def slice_ensure(c, prof):
-    """Design §15, B3: give admission.slice its MemoryMax and MemoryHigh when it has no MemoryMax."""
+    """Design §15, B3: give admission.slice its MemoryMax and MemoryHigh when it has no MemoryMax, and keep its
+    CPUWeight and optional CPU cap at admission.cpu_weight and admission.cpus. Nothing is set when `show` fails;
+    a failed set-property does not hold back the other, and one error names every failed call."""
     name = loop_live(prof, "admission.slice")
-    _, out = loop_systemctl("show", "-p", "MemoryMax", name)
-    m = re.search(r"^MemoryMax=(.*)$", out, re.M)
-    if (m.group(1).strip() if m else "") in ("", "infinity"):
-        args = admission.slice_limits(admission.read_meminfo(proc_root())["MemTotal"], prof)
-        rc, _ = loop_systemctl(*args)
+    args = ["show", "-p", "MemoryMax", "-p", "CPUWeight", "-p", "CPUQuotaPerSecUSec", name]
+    rc, out = loop_systemctl(*args)
+    if rc:
+        raise RuntimeError(f"systemctl --user {' '.join(args)} exit {rc}")
+    shown = {}
+    for line in out.splitlines():
+        key, eq, value = line.partition("=")
+        if eq:
+            shown[key.strip()] = value.strip()
+    calls = []
+    if shown.get("MemoryMax", "") in ("", "infinity"):
+        calls.append(admission.slice_limits(admission.read_meminfo(proc_root())["MemTotal"], prof))
+    cpu = admission.slice_cpu(shown, prof)
+    if cpu:
+        calls.append(["set-property", name, *cpu])
+    failed = []
+    for call in calls:
+        rc, _ = loop_systemctl(*call)
         if rc:
-            raise RuntimeError(f"systemctl --user {' '.join(args)} exit {rc}")
+            failed.append(f"systemctl --user {' '.join(call)} exit {rc}")
+    if failed:
+        raise RuntimeError("; ".join(failed))
 
 
 def wait_long(c, loop, kind, since, prof):
