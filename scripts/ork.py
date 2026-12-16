@@ -60,7 +60,7 @@ from orkloop.phase import LOOP_PARK_ANYWHERE, LOOP_PHASES, PHASE_EDGES, loop_tra
 from orkloop.prompt import (LOOP_NOTE_SECTIONS, build_prompt, load_schema, loop_brief_check, role_text,
                             schema_errors, validate_result)
 from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_tick
-from orkloop.units import classify_round, loop_start_next
+from orkloop.units import ORK_BASH_DENY, classify_round, loop_start_next
 from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,
                            cmd_loop_resume, cmd_loops)
 from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_memory_list,
@@ -2079,6 +2079,9 @@ def cmd_preflight(a):
 BRIEF_FIELDS = {"implement": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT"),
                 "design": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT")}
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)|_test\.|\.test\.|_spec\.|\.spec\.")
+ALLOW_PROTECTED = re.compile(r"^ALLOW-PROTECTED:[ \t]*(\S.*?)[ \t]*$", re.M)
+LAND_TEXT_GIT = ("log", "show", "shortlog", "rev-list")
+LAND_TEXT_OPTS = ("--format", "--pretty", "--oneline", "--grep")
 
 
 def split_commands(text):
@@ -2121,6 +2124,39 @@ def command_tokens(parts):
     return out
 
 
+def deny_hits(cmd, rules):
+    cmd = (cmd or "").strip()
+    if not cmd:
+        return []
+    parts = [" ".join(cmd.split())] + [p for p in split_commands(cmd)[::2] if p]
+    hits = []
+    for rule in rules:
+        body = rule[len("Bash("):-1]
+        if body.endswith(":*"):
+            hit = any(p.startswith(body[:-2]) for p in parts)
+        else:
+            hit = any(fnmatch.fnmatchcase(p, body) for p in parts)
+        if hit and rule not in hits:
+            hits.append(rule)
+    return hits
+
+
+def land_text_part(cmd):
+    for part in split_commands(cmd or "")[::2]:
+        toks = command_tokens([part])
+        if not toks:
+            continue
+        words = toks[0]
+        names = [os.path.basename(w) for w in words]
+        for i, name in enumerate(names):
+            if name == "gh" and words[i + 1:i + 2] == ["pr"]:
+                return part
+            if name == "git" and any(w in LAND_TEXT_GIT for w in words[i + 1:]) \
+                    and any(w.startswith(LAND_TEXT_OPTS) for w in words[i + 1:]):
+                return part
+    return None
+
+
 def accept_repeats(accept, suite):
     accept, suite = (accept or "").strip(), (suite or "").strip()
     if not accept or not suite:
@@ -2151,7 +2187,10 @@ def cmd_brief_check(a):
     exist on the base and CREATE paths that do not, every --uses decision present in the plan
     and named in the brief, test files beside EDIT paths that are out of scope (warning), tests
     outside the scope that pin the EDIT files' names or the CHANGES: tokens (warning), and
-    ACCEPT failing on the newest base (a passing ACCEPT proves nothing)."""
+    ACCEPT failing on the newest base (a passing ACCEPT proves nothing). EDIT/CREATE paths that
+    match loop.protected_globs are a problem unless the brief has an ALLOW-PROTECTED: <reason>
+    line, an ACCEPT or SUITE that matches the round Bash deny is a warning, and an ACCEPT that
+    reads commit or PR text is a problem."""
     c = db()
     job = get_job(c, a.job)
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
@@ -2173,6 +2212,7 @@ def cmd_brief_check(a):
         scope = brief_paths(text)
         protected = [g.strip() for g in loop_config(c, a.job, a.n)["loop.protected_globs"][0].split(",")
                      if g.strip()]
+        allow = ALLOW_PROTECTED.search(text)
         for line in text.splitlines():
             m = re.match(r"^(EDIT|CREATE):\s*(.*)$", line)
             if not m:
@@ -2183,8 +2223,12 @@ def cmd_brief_check(a):
                 for p in hits:
                     g = next((g for g in protected if match_globs(p, [g])), None)
                     if g:
-                        warnings.append(f"{m.group(1)} {p} matches loop.protected_globs ({g}): a loop round "
-                                        "cannot edit it; do this change outside the loop or drop it")
+                        hit = f"{m.group(1)} {p} matches loop.protected_globs ({g}): a loop round cannot edit it"
+                        if allow:
+                            warnings.append(f"{hit}; allowed by ALLOW-PROTECTED: {allow.group(1)}")
+                        else:
+                            problems.append(f"{hit}; do this change outside the loop, drop it, or add a line "
+                                            "ALLOW-PROTECTED: <reason>")
                 if m.group(1) == "EDIT":
                     if globby and not any(match_globs(p, [e]) for p in tree):
                         warnings.append(f"EDIT {e} matches nothing on the base")
@@ -2213,6 +2257,16 @@ def cmd_brief_check(a):
     repeats = accept_repeats(t["accept"], job["suite"])
     if repeats:
         warnings.append("ACCEPT repeats the SUITE: " + ", ".join(repeats) + "; keep only the new test class in ACCEPT")
+    for label, cmd in (("ACCEPT", t["accept"]), ("SUITE", job["suite"])):
+        hits = deny_hits(cmd, ORK_BASH_DENY)
+        if hits:
+            warnings.append(f"{label} matches the round Bash deny {', '.join(hits)}: green cannot run it in a "
+                            "round (ork's verify step runs it outside the round); give green a command it can "
+                            "run under PITFALLS")
+    part = land_text_part(t["accept"])
+    if part:
+        problems.append(f"ACCEPT reads commit or PR text (`{part}`): ork writes that text when it lands, after "
+                        "verify ran ACCEPT; test the code that writes it instead")
     changes = brief_changes(text)
     run_accept = bool(not problems and t["accept"])
     scan = bool(base and (changes or any(e.endswith(".py") and not any(ch in e for ch in "*?[")

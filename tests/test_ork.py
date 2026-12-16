@@ -1427,20 +1427,22 @@ class Issue190ProtectedEdit(BriefCheck):
         run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "workflow")
         run("git", "-C", self.repo, "push", "-q", "origin", "main")
 
-    def test_protected_edit_and_create_warn_and_the_brief_still_passes(self):
+    ALLOW = "ALLOW-PROTECTED: a person makes this change\n"
+
+    def test_allowed_protected_edit_warns_and_the_brief_passes(self):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt, .github/workflows/t.yml\nCREATE: src/t1.txt\n"
-                 "ACCEPT: x\n")
+                 + self.ALLOW + "ACCEPT: x\n")
         out = self.ork("brief-check", "j", "1")
         self.assertIn("warning: EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
-        self.assertIn(": a loop round cannot edit it; do this change outside the loop or drop it", out)
+        self.assertIn(": a loop round cannot edit it; allowed by ALLOW-PROTECTED: a person makes this change", out)
         self.assertIn("BRIEF OK", out)
         self.assertNotIn("EDIT src/m.txt matches loop.protected_globs", out)
 
-    def test_protected_create_warns(self):
+    def test_protected_create_fails(self):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: CLAUDE.md\nACCEPT: x\n")
-        out = self.ork("brief-check", "j", "1")
-        self.assertIn("CREATE CLAUDE.md matches loop.protected_globs (CLAUDE.md)", out)
-        self.assertIn("BRIEF OK", out)
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("- CREATE CLAUDE.md matches loop.protected_globs (CLAUDE.md)", out)
+        self.assertIn("BRIEF CHECK FAILED", out)
 
     def test_unprotected_paths_do_not_warn(self):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
@@ -1449,14 +1451,14 @@ class Issue190ProtectedEdit(BriefCheck):
     def test_task_override_replaces_the_defaults(self):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
         self.ork("plan-set", "j", "--loop", "loop.protected_globs=src/**")
-        out = self.ork("brief-check", "j", "1")
-        self.assertIn("warning: EDIT src/m.txt matches loop.protected_globs (src/**)", out)
-        self.assertIn("CREATE src/t1.txt matches loop.protected_globs (src/**)", out)
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("- EDIT src/m.txt matches loop.protected_globs (src/**)", out)
+        self.assertIn("- CREATE src/t1.txt matches loop.protected_globs (src/**)", out)
 
     def test_globby_edit_warns_for_each_matching_base_file(self):
-        self.add("ROLE: implement\nTASK: x\nEDIT: .github/**\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.add("ROLE: implement\nTASK: x\nEDIT: .github/**\nCREATE: src/t1.txt\n" + self.ALLOW + "ACCEPT: x\n")
         out = self.ork("brief-check", "j", "1")
-        self.assertIn("EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
+        self.assertIn("warning: EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)", out)
 
 
 class Issue239GlobScope(Base):
@@ -1633,6 +1635,126 @@ class Issue240BriefCheckImpact(BriefCheck):
                 "CHANGES:wait_for\n  CHANGES: indented\nNOTE CHANGES: x\nCHANGES: ` `\n")
         self.assertEqual(impact.brief_changes(text), ["1800", "merge-wait", "loop.step_timeout_m", "wait_for"])
         self.assertEqual(impact.brief_changes("TASK: x\n"), [])
+
+
+class Issue241BriefContradiction(BriefCheck):
+    PROBLEM = ": a loop round cannot edit it; do this change outside the loop, drop it, or add a line ALLOW-PROTECTED: <reason>"
+    DENY_TAIL = (": green cannot run it in a round (ork's verify step runs it outside the round); "
+                 "give green a command it can run under PITFALLS")
+    W1_SUITE = "printf '%s\\n' tests/test_ork.py tests/test_version.py tests/test_loop*.py | xargs -P 6 -n 1 python3 -I"
+    RULES = ["Bash(*/ork.py*)", "Bash(ork.py*)", "Bash(* ork.py*)", "Bash(ork:*)", "Bash(* ork *)"]
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.repo, ".github", "workflows"))
+        with open(os.path.join(self.repo, ".github", "workflows", "t.yml"), "w") as f:
+            f.write("on: push\n")
+        run("git", "-C", self.repo, "add", "."); run("git", "-C", self.repo, "commit", "-qm", "workflow")
+        run("git", "-C", self.repo, "push", "-q", "origin", "main")
+
+    def deny_lines(self, out):
+        return [x for x in out.splitlines() if "matches the round Bash deny" in x]
+
+    def ork_module(self):
+        sys.path.insert(0, os.path.dirname(ORK))
+        import ork as module
+        return module
+
+    def test_protected_paths_without_an_allow_line_fail(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt, .github/workflows/t.yml\nCREATE: CLAUDE.md\n"
+                 "ACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("BRIEF CHECK FAILED", out)
+        self.assertIn("- EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)" + self.PROBLEM, out)
+        self.assertIn("- CREATE CLAUDE.md matches loop.protected_globs (CLAUDE.md)" + self.PROBLEM, out)
+        self.assertNotIn("warning: EDIT .github/workflows/t.yml", out)
+        self.assertNotIn("src/m.txt matches loop.protected_globs", out)
+        self.assertNotIn("BEFORE on ", out)
+
+    def test_allow_line_turns_the_problem_into_a_warning(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt, .github/workflows/t.yml\nCREATE: src/t1.txt\n"
+                 "ALLOW-PROTECTED: a person edits the workflow by hand\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("warning: EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**): "
+                      "a loop round cannot edit it; allowed by ALLOW-PROTECTED: a person edits the workflow by hand",
+                      out)
+        self.assertIn("BEFORE on ", out)
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("BRIEF CHECK FAILED", out)
+
+    def test_only_a_column_zero_line_with_a_reason_counts(self):
+        for line in ("ALLOW-PROTECTED:", "ALLOW-PROTECTED:   ", "  ALLOW-PROTECTED: x", "NOTE ALLOW-PROTECTED: x"):
+            with self.subTest(line=line):
+                self.add(f"ROLE: implement\nTASK: x\nEDIT: .github/workflows/t.yml\n{line}\nACCEPT: x\n")
+                out = self.ork("brief-check", "j", "1", code=1)
+                self.assertIn("- EDIT .github/workflows/t.yml matches loop.protected_globs (.github/**)"
+                              + self.PROBLEM, out)
+
+    def test_accept_matching_the_round_deny_warns_and_still_runs(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n",
+                 accept="python3 -I scripts/ork.py x")
+        out = self.ork("brief-check", "j", "1")
+        self.assertEqual(self.deny_lines(out), ["warning: ACCEPT matches the round Bash deny Bash(*/ork.py*)"
+                                                + self.DENY_TAIL])
+        self.assertIn("BEFORE on ", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_suite_matching_the_round_deny_warns(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        self.ork("plan-set", "j", "--suite", "test -f a.txt && ork loops")
+        out = self.ork("brief-check", "j", "1")
+        self.assertEqual(self.deny_lines(out), ["warning: SUITE matches the round Bash deny Bash(ork:*), "
+                                                "Bash(* ork *)" + self.DENY_TAIL])
+        self.assertIn("BRIEF OK", out)
+
+    def test_test_ork_accept_and_the_real_suite_do_not_warn(self):
+        self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n",
+                 accept="python3 -I tests/test_ork.py Issue286FixesLine")
+        self.ork("plan-set", "j", "--suite", self.W1_SUITE)
+        out = self.ork("brief-check", "j", "1")
+        self.assertEqual(self.deny_lines(out), [])
+        self.assertNotIn("commit or PR text", out)
+        self.assertIn("BEFORE on ", out)
+        self.assertIn("BRIEF OK", out)
+
+    def test_deny_hits(self):
+        ork = self.ork_module()
+        one = ["Bash(*/ork.py*)"]
+        cases = [("python3 scripts/ork.py loops", one), ("python3 -I scripts/ork.py loop show L1", one),
+                 ("./scripts/ork.py loops", one), ("/abs/path/scripts/ork.py loops", one),
+                 ("python3 ork.py loops", ["Bash(* ork.py*)"]), ("ork loops", ["Bash(ork:*)"]),
+                 ("test -f a.txt && ork", ["Bash(ork:*)"]),
+                 ("python3 -I tests/test_ork.py X && ork loops", ["Bash(ork:*)", "Bash(* ork *)"]),
+                 ("python3 -I tests/test_ork.py", []), ("python3 -I tests/test_ork.py NoComments", []),
+                 ("python3 foo_ork.py", []), ("git log --oneline", []), (self.W1_SUITE, []), ("", [])]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ork.deny_hits(cmd, self.RULES), want)
+        self.assertEqual(ork.deny_hits(None, self.RULES), [])
+
+    def test_accept_reading_commit_or_pr_text_fails(self):
+        for accept in ("git log -1 --format=%B | grep -q 'Fixes #1'", "gh pr view 1 --json body",
+                       "test -f src/t1.txt && git -C . show -s --pretty=%s HEAD",
+                       "git log --grep 'Fixes #1' --oneline"):
+            with self.subTest(accept=accept):
+                self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n", accept=accept)
+                out = self.ork("brief-check", "j", "1", code=1)
+                self.assertIn("- ACCEPT reads commit or PR text (`", out)
+                self.assertNotIn("BEFORE on ", out)
+
+    def test_land_text_part(self):
+        ork = self.ork_module()
+        cases = [("git log -1 --format=%B | grep -q 'Fixes #1'", "git log -1 --format=%B"),
+                 ("gh pr view 1 --json body", "gh pr view 1 --json body"),
+                 ("test -f a && /usr/bin/git -C x show -s --pretty=%s HEAD", "/usr/bin/git -C x show -s --pretty=%s HEAD"),
+                 ("git log --grep 'Fixes #1' --oneline", "git log --grep 'Fixes #1' --oneline"),
+                 ("git shortlog --format=%s HEAD~1..", "git shortlog --format=%s HEAD~1.."),
+                 ("python3 -I tests/test_ork.py Issue286FixesLine", None), ("git rev-list --count HEAD", None),
+                 ("git show HEAD:src/m.txt", None), ("git diff --name-only HEAD~1 | grep -q src/t1.txt", None),
+                 ("grep -q 'gh pr view' notes.txt", None), ("echo 'oops", None), ("", None)]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ork.land_text_part(cmd), want)
 
 
 class Preflight(Base):
