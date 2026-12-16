@@ -24,6 +24,8 @@ PHASE_EDGES = {
     ("judge", "judged"): (("no-blockers", "verify"), ("below-max", "green"), (None, "park:max-rounds")),
     ("land", "merged"): ((None, "distill"),),
     ("land", "merge-pending"): ((None, "wait:merge"),),
+    ("land", "trial-due"): ((None, "land"),),
+    ("land", "trial-pass"): ((None, "land"),),
     ("land", "land-conflict"): (("below-max-syncs", "sync"), (None, "park:conflict")),
     ("land", "land-suite-red"): (("below-max-syncs", "sync"), (None, "park:red-suite")),
     ("sync", "synced"): ((None, "verify"),),

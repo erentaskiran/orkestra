@@ -80,7 +80,8 @@ class HappyPath(Flow):
         self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
         self.drive()
         self.assertEqual(self.roles(), ["start", "contract", "collect", "green", "commit", "verify", "review",
-                                        "collect", "proofs", "acceptance", "collect", "land", "distill", "collect"])
+                                        "collect", "proofs", "acceptance", "collect", "land", "trial", "land",
+                                        "distill", "collect"])
         self.assertTrue(all(u[3] == "ok" for u in self.units()), self.units())
         self.assertEqual(self.loop_row()[:2], ("done", "done"))
         head = run("git", "-C", wt, "rev-parse", "HEAD")
@@ -119,9 +120,9 @@ class HappyPath(Flow):
         self.scenario("green", [green(1)])
         self.scenario("review", [review("pass")])
         self.scenario("distill", [{"hang": True}])
-        self.drive(11)
+        self.drive(13)
         self.assertNotIn("acceptance", self.roles())
-        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.roles()[-5:], ["proofs", "land", "trial", "land", "distill"])
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
 
@@ -495,10 +496,10 @@ class Issue77DismissedBlockers(Flow):
         self.started("loop.acceptance=off")
         self.scenario_all_dismissed()
         self.scenario("distill", [{"hang": True}])
-        self.drive(11)
+        self.drive(13)
         self.assertNotIn("acceptance", self.roles())
         self.assertNotIn("green", self.roles()[7:])
-        self.assertEqual(self.roles()[-3:], ["proofs", "land", "distill"])
+        self.assertEqual(self.roles()[-5:], ["proofs", "land", "trial", "land", "distill"])
         self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
 
@@ -606,7 +607,7 @@ class Issue182FailureExcerpt(Flow, test_loop_land.Land):
         self.approved("src/land.txt", "l\n", "loop.max_syncs=0")
         self.drive()
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "red-suite"))
-        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='land' AND outcome='ok'")
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE role='trial' AND outcome='ok'")
         with open(os.path.join(self.udir(1, seq), "out.json")) as f:
             verdict = json.load(f)
         self.assertEqual(verdict["event"], "land-suite-red")

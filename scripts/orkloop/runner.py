@@ -174,14 +174,25 @@ def wait_long(c, loop, kind, since, prof):
     notify(c, loop["id"], "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})")
 
 
+def merge_expired(c, loop):
+    """S1: past loop.merge_wait_max_h since the loop's wait_since the loop parks merge-wait-max (which ends the
+    merge wait) and this returns True."""
+    cfg = loop_cfg(c, loop)
+    if loop_clock() - loop_epoch(loop["wait_since"]) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
+        return False
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+    return True
+
+
 def merge_wait(c, loop, prof):
-    """S1, Q7: waiting:merge. The wait starts at the end of the land step that first reported merge-pending
-    (wait_kind merge, backoff loop.tick_s; the land step clears both when it reports anything else); past
+    """S1, Q7: waiting:merge. The merge wait starts at the first trial-due verdict of a land step, or else at the
+    end of the land step that first reported merge-pending (wait_kind merge, backoff loop.tick_s), and runs on over
+    the trial steps; any other verdict of a land step, every park and every resume end it. Past
     loop.merge_wait_max_h it parks; otherwise the loop runs again, so its land step is due (steps.step_due), once
-    the backoff after the last land step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX."""
+    the backoff after the last land or trial step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX."""
     lid, now = loop["id"], loop_clock()
-    last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND ended IS NOT NULL"
-                     " ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
+                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
     ended = loop_epoch(last["ended"]) if last else now
     if loop["wait_kind"] != "merge":
         tick = int(float(loop_live(prof, "loop.tick_s")))
@@ -189,13 +200,9 @@ def merge_wait(c, loop, prof):
                   (loop_ts(ended), tick, lid))
         core.event(c, loop["job"], f"L{lid}", "merge-wait", f"land step re-run after {tick} s")
         loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
-    cfg = loop_cfg(c, loop)
-    since = loop_epoch(loop["wait_since"])
-    if now - since > float(cfg["loop.merge_wait_max_h"]) * 3600:
-        c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=?", (lid,))
-        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+    if merge_expired(c, loop):
         return
-    wait_long(c, loop, "merge", since, prof)
+    wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
     if now >= ended + loop["backoff_s"]:
         c.execute("UPDATE loops SET state='running', backoff_s=?, updated=? WHERE id=?",
                   (min(loop["backoff_s"] * 2, MERGE_BACKOFF_MAX), core.now(), lid))
@@ -205,11 +212,16 @@ def loop_wait(c, lid, prof):
     """Design §15 waits for one loop. waiting:provider: parked past loop.provider_wait_max_h, else back to
     running (its next round starts through admission) once the backoff of 1, 2, 4 ... 60 min after its last
     provider-limit round has passed (B1, Q7). waiting:admission: the wait-long notification. waiting:merge:
-    merge_wait."""
+    merge_wait. A running loop in phase land with a merge wait and no open unit (the trial step is due, or one
+    just ended) is parked by merge_expired past the limit, else gets the wait-long notification."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     now = loop_clock()
     if loop["state"] == "waiting:merge":
         merge_wait(c, loop, prof)
+        return
+    if loop["state"] == "running":
+        if loop["phase"] == "land" and loop["wait_kind"] == "merge" and not merge_expired(c, loop):
+            wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
         return
     if loop["state"] == "waiting:admission":
         try:
@@ -217,13 +229,10 @@ def loop_wait(c, lid, prof):
         except (TypeError, ValueError):
             since = now
             c.execute("UPDATE loops SET wait_since=? WHERE id=?", (loop_ts(now), lid))
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         merging = loop["wait_kind"] == "merge"
-        if merging:
-            cfg = loop_cfg(c, loop)
-            if now - since > float(cfg["loop.merge_wait_max_h"]) * 3600:
-                c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=?", (lid,))
-                loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
-                return
+        if merging and merge_expired(c, loop):
+            return
         wait_long(c, loop, "merge" if merging else "admission", since, prof)
         return
     if loop["state"] == "waiting:provider":
@@ -470,7 +479,9 @@ def loop_tick():
         tick_guard(c, "claims", claimflow.release)
         tick_guard(c, "slice", slice_ensure, prof)
         for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission',"
-                                " 'waiting:merge') ORDER BY id").fetchall():
+                                " 'waiting:merge') OR (state='running' AND phase='land' AND wait_kind='merge'"
+                                " AND NOT EXISTS (SELECT 1 FROM loop_units WHERE loop=loops.id AND"
+                                " outcome IS NULL)) ORDER BY id").fetchall():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
         closed = gate_closed()

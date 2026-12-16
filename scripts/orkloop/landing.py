@@ -1,12 +1,15 @@
 """ork loop: the land step and the end of a loop (design §3, §9, §14; S1, M7, Q3, B4).
 
 The land step branches on the attempt state (design §14): `approved` and a Gitea `pr_open` go through ork.py's
-cmd_land (the Gitea one through its re-entry path), with the trial merge run here in the step sandbox; a GitHub
+cmd_land (the Gitea one through its re-entry path); a GitHub
 `pr_open` is settled with settle_pr and, still open, goes through ork.py's pr_merge again, which merges with
 --match-head-commit only once every check on the verified head passed (D15); `merged`
-is success, so a re-run after a kill finds a merge that already happened (Q3). A trial merge runs only when the PR
-head, the newest base sha or the gate state differ from loops.merge_probe, the probe of the last trial that passed.
-The step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
+is success, so a re-run after a kill finds a merge that already happened (Q3). The land step runs no trial and no
+suite. When the PR head, the newest base sha or the gate state differ from loops.merge_probe, the probe of the last
+trial that passed, its verdict is `trial-due` and the next step is a trial step (step_trial): the trial merge,
+SETUP and suite run there in the step sandbox, its verdict `trial-pass` leads back to a land step, a red suite or
+a conflict to the sync phase. The merge wait starts at the first trial-due and runs on over trials.
+The land step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
 a backoff (runner.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
 text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
@@ -25,6 +28,7 @@ import shutil
 import subprocess
 
 from . import core, flow, post, queue, steps, units
+from .config import LOOP_KEYS
 from .isolation import git_safe_args, worktree_pointer_ok
 
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge",
@@ -47,10 +51,19 @@ def bind(**helpers):
 
 
 def land_due(c, loop):
-    """steps.step_due in phase land: a retry of a lost, timed-out or failed step, else a land step."""
+    """steps.step_due in phase land: a retry of a lost, timed-out or failed step; a trial step when the last unit
+    is a land step with the verdict trial-due and the loop still has its merge wait (a park, a pause and a resume
+    end the wait, so then the land step settles the attempt first, also after a failed trial step); else a land
+    step."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
-    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+    if last is None or last["kind"] != "step" or (last["role"] == "trial" and loop["wait_kind"] != "merge"):
+        return "land", None
+    if last["outcome"] in ("lost", "timeout", "failed"):
         return last["role"], last
+    if last["role"] == "land" and last["outcome"] == "ok" and loop["wait_kind"] == "merge":
+        verdict = units.loop_json(units.loop_read(last["dir"], "out.json") or "") or {}
+        if verdict.get("event") == "trial-due":
+            return "trial", None
     return "land", None
 
 
@@ -106,12 +119,9 @@ def loop_trial(ctx, job, head, base):
             drop()
 
 
-def _newest(c, ctx, job, head, gates):
-    """(newest base, probe of head on it, the stored probe): the base is read under the repo lock (it fetches)."""
-    with core.locked(job["repo"]):
-        base = ORK["fresh_base"](job)
-    probe = json.dumps({"head": head, "base": base, "gates": gates})
-    return base, probe, c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()[0]
+def _gates(at, job):
+    """The gate state a probe records: "green" for a Gitea pr_open attempt, else None."""
+    return "green" if at["state"] == "pr_open" and job["landing"] == "gitea" else None
 
 
 def _moved(c, ctx, job, head, gates, base):
@@ -124,28 +134,9 @@ def _moved(c, ctx, job, head, gates, base):
     return f"base moved since the trial: {old[:12]} -> {base[:12]}"
 
 
-def _pretrial(c, ctx, job, head, gates, seen):
-    """The loop's trial, with no lock held: loop_trial, run only when (head, newest base, gates) differ from
-    loops.merge_probe; a passed trial records its probe (merge-probe event). seen gets kind and info."""
-    lid = ctx["loop"]["id"]
-    base, probe, stored = _newest(c, ctx, job, head, gates)
-    if stored == probe:
-        seen["probe"] = "unchanged"
-        return True, base, None
-    ok, info, blame, kind = loop_trial(ctx, job, head, base)
-    seen.update(kind=kind, info=info)
-    with core.locked():
-        if ok:
-            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (probe, lid))
-        core.event(c, job["id"], f"L{lid}", "merge-probe",
-                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
-        c.commit()
-    return ok, info, blame
-
-
 def _check(c, ctx, gates, seen):
     """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
-    newest base and compares the probe the pre-trial recorded. A moved base is seen kind base-moved."""
+    newest base and compares the probe the trial step recorded. A moved base is seen kind base-moved."""
     def check(job, head):
         base = ORK["fresh_base"](job)
         why = _moved(c, ctx, job, head, gates, base)
@@ -191,11 +182,14 @@ def _network_verdict(text):
 
 def _refusal(c, u, text):
     """S1: a merge refusal ork cannot classify waits like a pending merge, until the REFUSALS-th identical one
-    in a row (counted over this loop's earlier land step verdicts) parks the loop."""
+    in a row (counted over this loop's earlier land step verdicts, trial-due ones skipped) parks the loop."""
     n = 1
     for r in c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND outcome='ok'"
                        " AND seq<? ORDER BY seq DESC", (u["loop"], u["seq"])):
-        if (units.loop_json(units.loop_read(r["dir"], "out.json") or "") or {}).get("refusal") != text:
+        verdict = units.loop_json(units.loop_read(r["dir"], "out.json") or "") or {}
+        if verdict.get("event") == "trial-due":
+            continue
+        if verdict.get("refusal") != text:
             break
         n += 1
     if n >= REFUSALS:
@@ -304,7 +298,7 @@ def _ci_rerun(c, ctx, job, at, verdict):
 def _github(c, ctx, job, at, seen):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
-    since the pre-trial leaves the PR open (merge-pending) and the next step re-trials."""
+    since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due."""
     def before_merge():
         base = ORK["fresh_base"](job)
         why = _moved(c, ctx, job, at["head"], None, base)
@@ -347,14 +341,15 @@ def _land(c, ctx):
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
     seen = {}
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
-    gates = None if github or at["state"] == "approved" else "green"
+    gates = _gates(at, job)
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
         ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:])
-    ok, info, blame = (True, None, None) if gated else _pretrial(c, ctx, job, at["head"], gates, seen)
-    if not ok:
-        if seen.get("kind") in ("conflict", "suite"):
-            return {"event": "land-conflict" if seen["kind"] == "conflict" else "land-suite-red", "detail": info}
-        ORK["trial_gate"](c, job, at, lambda j, h: (ok, info, blame))
+    if not gated:
+        with core.locked(job["repo"]):
+            base = ORK["fresh_base"](job)
+        if _moved(c, ctx, job, at["head"], gates, base) is not None:
+            return {"event": "trial-due",
+                    "detail": f"no passed trial of {at['head'][:12]} on {base[:12]} (gates {gates})"}
     if github:
         return _github(c, ctx, job, at, seen)
     err, printed = _cmd_land(c, ctx, at, gates, seen)
@@ -365,11 +360,8 @@ def _land(c, ctx):
         return _merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")
     if err is None and at["state"] == "pr_open":
         return {"event": "merge-pending", "detail": core.tail(printed, 1)}
-    if err is None or at["state"] != "pr_open" or seen.get("kind") == "setup":
-        exc = err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
-        if seen.get("kind") == "setup":
-            exc.no_network = True
-        raise exc
+    if err is None or at["state"] != "pr_open":
+        raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
     if job["landing"] == "gitea":
         pending, failed, missing = ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:]
         if failed:
@@ -383,8 +375,8 @@ def _land(c, ctx):
 
 
 def _transient(e):
-    """The network merge-pending verdict for an exception out of _land, else None: never for a failed trial merge
-    or an exception _land marked no_network (a SETUP failure)."""
+    """The network merge-pending verdict for an exception out of _land or _trial, else None: never for a failed
+    trial merge (a SETUP failure, whatever it printed) or an exception marked no_network."""
     if getattr(e, "no_network", False):
         return None
     text = str(e)
@@ -396,19 +388,81 @@ def _transient(e):
     return _network_verdict(text)
 
 
-def step_land(c, ctx):
-    """Design §14: the land step (see the module doc). Any verdict but merge-pending ends the merge wait. A
-    transient network error out of the land is a merge-pending verdict (`network: <line>`), anything else is raised."""
+def _verdict(run, c, ctx):
+    """run(c, ctx) for a land or trial step: a transient network error out of it is a merge-pending verdict
+    (`network: <line>`), any other core.Failed or CalledProcessError is raised."""
     try:
-        v = _land(c, ctx)
+        return run(c, ctx)
     except (core.Failed, subprocess.CalledProcessError) as e:
         v = _transient(e)
         if v is None:
             raise
-    if v["event"] != "merge-pending":
+        return v
+
+
+def _trial(c, ctx):
+    loop = ctx["loop"]
+    at = core.get_attempt(c, loop["attempt"])
+    job = core.get_job(c, loop["job"])
+    state = _settle(c, job, at) if at["state"] == "pr_open" else at["state"]
+    if state not in ("approved", "pr_open"):
+        return {"event": "trial-pass", "detail": f"attempt {at['id']} is {state}: the land step settles it"}
+    at = core.get_attempt(c, at["id"])
+    head, gates, lid = at["head"], _gates(at, job), loop["id"]
+    with core.locked(job["repo"]):
+        base = ORK["fresh_base"](job)
+    if _moved(c, ctx, job, head, gates, base) is None:
+        return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
+    ok, info, blame, kind = loop_trial(ctx, job, head, base)
+    with core.locked():
+        if ok:
+            c.execute("UPDATE loops SET merge_probe=? WHERE id=?",
+                      (json.dumps({"head": head, "base": base, "gates": gates}), lid))
+        core.event(c, job["id"], f"L{lid}", "merge-probe",
+                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
+        c.commit()
+    if ok:
+        return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed"}
+    if kind in ("conflict", "suite"):
+        return {"event": "land-conflict" if kind == "conflict" else "land-suite-red", "detail": info}
+    ORK["trial_gate"](c, job, at, lambda j, h: (ok, info, blame))
+    raise core.Failed("TRIAL MERGE FAILED: " + info)
+
+
+def step_trial(c, ctx):
+    """Design §14: the trial step, the only step that runs the trial merge, SETUP and the suite (loop_trial). It
+    settles a pr_open attempt first: one merged or closed by hand while the trial waited gets trial-pass without a
+    trial, and the land step settles it. Else the newest base is read under the repo lock and a trial runs only
+    when (head, base, gates) differ from loops.merge_probe, which a passed trial stores. Verdicts: trial-pass,
+    land-conflict and land-suite-red (these two end the merge wait). A SETUP failure fails the step. A transient
+    network error is a merge-pending verdict (`network: <line>`)."""
+    v = _verdict(_trial, c, ctx)
+    if v["event"] in ("land-conflict", "land-suite-red"):
         with core.locked():
-            c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=? AND wait_kind="
-                      "'merge'", (ctx["loop"]["id"],))
+            units.end_merge_wait(c, ctx["loop"]["id"])
+            c.commit()
+    return v
+
+
+def step_land(c, ctx):
+    """Design §14: the land step (see the module doc); it runs no trial. Its verdict trial-due starts the merge
+    wait (when the loop has none) and the next step is the trial step. merge-pending leaves the wait, any other
+    verdict ends it. A transient network error out of the land is a merge-pending verdict (`network: <line>`),
+    anything else is raised."""
+    v = _verdict(_land, c, ctx)
+    if v["event"] == "merge-pending":
+        return v
+    lid = ctx["loop"]["id"]
+    if v["event"] == "trial-due":
+        with core.locked():
+            if c.execute("SELECT wait_kind FROM loops WHERE id=?", (lid,)).fetchone()[0] != "merge":
+                tick = int(float(ctx["cfg"].get("loop.tick_s", LOOP_KEYS["loop.tick_s"][0])))
+                c.execute("UPDATE loops SET wait_since=?, wait_kind='merge', backoff_s=? WHERE id=?",
+                          (units.loop_ts(units.loop_clock()), tick, lid))
+            c.commit()
+    else:
+        with core.locked():
+            units.end_merge_wait(c, lid)
             c.commit()
     return v
 
@@ -491,4 +545,4 @@ def step_sync(c, ctx):
     return _synced(c, ctx, at, base, sha, f"merged {base[:12]} into {head[:12]}: {sha}")
 
 
-steps.STEP_KINDS.update(land=step_land, sync=step_sync)
+steps.STEP_KINDS.update(land=step_land, trial=step_trial, sync=step_sync)

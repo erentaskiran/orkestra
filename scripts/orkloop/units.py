@@ -285,16 +285,25 @@ def loop_apply(c, loop, new, detail=None):
     ref = f"L{loop['id']}"
     if new["phase"] != loop["phase"]:
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
+    if new["state"] == "parked":
+        end_merge_wait(c, loop["id"])
     if new["state"] == "parked" and loop["state"] != "parked":
         reason = new.get("park_reason") or ""
         core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
     flow.applied(c, loop, new)
 
 
+def end_merge_wait(c, lid):
+    """End loop lid's merge wait (wait_since, wait_kind, backoff_s to NULL); any other wait is left as it is."""
+    c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=? AND wait_kind='merge'",
+              (lid,))
+
+
 def loop_park(c, lid, reason, detail):
     """Park a loop outside the phase table, needing no config: Q8's loop-error."""
     job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
     c.execute("UPDATE loops SET state='parked', park_reason=?, updated=? WHERE id=?", (reason, core.now(), lid))
+    end_merge_wait(c, lid)
     if reason == "loop-error":
         core.event(c, job, f"L{lid}", "loop-error", detail)
     core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")

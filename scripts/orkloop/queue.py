@@ -11,8 +11,8 @@ from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
 from .prompt import loop_brief_check
-from .units import (LOOP_PHASE_ROLE, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state, loop_systemctl,
-                    loop_tdd, state_is_default)
+from .units import (LOOP_PHASE_ROLE, end_merge_wait, loop_apply, loop_cfg, loop_clock, loop_profile, loop_state,
+                    loop_systemctl, loop_tdd, state_is_default)
 
 BOUND = ("brief_paths", "brief_hash", "check_passed")
 ORK = {}
@@ -252,6 +252,7 @@ def cmd_loop_resume(a):
                     raised.append(f"{key} {old} -> {new}")
             c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        end_merge_wait(c, lid)
         if loop["state"] == "paused":
             c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
         else:
