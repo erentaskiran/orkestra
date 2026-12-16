@@ -1810,6 +1810,201 @@ class Issue93InstancePaths(test_loop.Rounds):
         self.assertIn("--unit=ork-L1-u1", self.calls("systemd_run")[0]["argv"])
 
 
+class Issue302StoreGuards(CheckRounds):
+    """#302: ORK_HIDDEN is refused when it overlaps STATE, the sessions dir, the agent-cache root, the loop's worktree
+    or git common dir, or lies inside a loop.step_ro_paths entry; ORK_AGENT_CACHE is refused when it lies inside
+    STATE, the sessions dir, the hidden root, the loop's worktree or git common dir. The launch check runs for every
+    round that builds its settings (loop, claim-verify, probe) and whether or not the env vars are set. Siblings
+    stay accepted."""
+
+    def units_cmd(self):
+        return self.sh(sys.executable, ORK, "loop", "runner", "--units")
+
+    def state_under_home(self):
+        state = os.path.join(self.home, "st")
+        shutil.move(self.env["ORK_STATE"], state)
+        self.env["ORK_STATE"] = state
+        return state
+
+    def assertUnitsRefused(self, var, where):
+        p = self.units_cmd()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(var, p.stderr)
+        self.assertIn(os.path.realpath(where), p.stderr)
+
+    def assertLaunchParked(self, lid, var, where):
+        out = self.tick()
+        self.assertIn(f"L{lid}: parked loop-error", out)
+        self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE ref=? AND kind='parked'", f"L{lid}")
+        self.assertIn(var, detail)
+        self.assertIn(os.path.realpath(where), detail)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=?", lid), [(0,)])
+        self.assertEqual(self.calls("systemd_run"), [])
+
+    def new_loop(self, n, role):
+        if n > 1:
+            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        return self.start(n, role, *(["--set", "loop.tdd=on"] if role == "red" else []))
+
+    def test_path_within(self):
+        root = os.path.join(self.d, "root")
+        os.makedirs(root)
+        link = os.path.join(self.d, "link")
+        os.symlink(root, link)
+        self.assertTrue(units.path_within(root, root))
+        self.assertTrue(units.path_within(os.path.join(root, "a"), root))
+        self.assertTrue(units.path_within(os.path.join(link, "a"), root))
+        self.assertFalse(units.path_within(root + "-hidden", root))
+        self.assertFalse(units.path_within(root + "x", root))
+        self.assertFalse(units.path_within(self.d, root))
+
+    def test_a_hidden_overlapping_state_is_refused(self):
+        state = self.state_under_home()
+        link = os.path.join(self.home, "lnk")
+        os.symlink(state, link)
+        for value in (os.path.join(state, "h"), state, os.path.join(link, "h")):
+            with self.subTest(value=value):
+                self.env["ORK_HIDDEN"] = value
+                self.assertUnitsRefused("ORK_HIDDEN", state)
+        outer = os.path.join(self.home, "x")
+        inner = os.path.join(outer, "st")
+        os.makedirs(outer)
+        shutil.move(state, inner)
+        self.env["ORK_STATE"] = inner
+        self.env["ORK_HIDDEN"] = outer
+        self.assertUnitsRefused("ORK_HIDDEN", inner)
+
+    def test_b_hidden_overlapping_sessions_or_cache_is_refused(self):
+        sess = os.path.join(self.home, "sess")
+        self.env["ORK_SESSIONS"] = sess
+        self.env["ORK_HIDDEN"] = os.path.join(sess, "h")
+        self.assertUnitsRefused("ORK_HIDDEN", sess)
+        self.env["ORK_SESSIONS"] = os.path.join(self.d, "sess")
+        cache = os.path.join(self.home, "c")
+        self.env["ORK_AGENT_CACHE"] = cache
+        self.env["ORK_HIDDEN"] = os.path.join(cache, "h")
+        self.assertUnitsRefused("ORK_HIDDEN", cache)
+
+    def test_c_hidden_launch_is_parked(self):
+        state = self.state_under_home()
+        self.env["ORK_HIDDEN"] = os.path.join(state, "h")
+        lid = self.new_loop(1, "red")
+        self.assertLaunchParked(lid, "ORK_HIDDEN", state)
+        self.assertFalse(os.path.exists(os.path.join(state, "h", f"L{lid}")))
+
+    def linked_repo(self, root):
+        main = os.path.join(root, "r")
+        wt = os.path.join(root, "w")
+        test_loop.run("git", "clone", "-q", self.repo, main)
+        test_loop.run("git", "-C", main, "worktree", "add", "-q", wt)
+        self.ork("plan-set", "j", "--repo", wt)
+        return wt, os.path.join(main, ".git")
+
+    def test_d_hidden_inside_worktree_common_or_ro_path_is_parked(self):
+        wt, common = self.linked_repo(self.home)
+        tools = os.path.join(self.home, "tools")
+        os.makedirs(tools)
+        self.ork("config-set", "loop.step_ro_paths", tools)
+        cases = [(os.path.join(wt, "hid"), "red", wt), (os.path.join(common, "hid"), "contract", common),
+                 (wt, "review", wt), (os.path.join(tools, "hid"), "red", tools)]
+        for n, (value, role, where) in enumerate(cases, 1):
+            with self.subTest(value=value, role=role):
+                self.env["ORK_HIDDEN"] = value
+                lid = self.new_loop(n, role)
+                self.assertLaunchParked(lid, "ORK_HIDDEN", where)
+                self.assertFalse(os.path.exists(os.path.join(value, f"L{lid}")))
+
+    def test_e_cache_inside_state_sessions_or_hidden_is_refused(self):
+        cases = [(os.path.join(self.env["ORK_STATE"], "c"), self.env["ORK_STATE"]),
+                 (os.path.join(self.env["ORK_SESSIONS"], "c"), self.env["ORK_SESSIONS"]),
+                 (os.path.join(self.d, "state-hidden", "c"), os.path.join(self.d, "state-hidden")),
+                 (self.env["ORK_STATE"], self.env["ORK_STATE"])]
+        for n, (value, where) in enumerate(cases, 1):
+            with self.subTest(value=value):
+                self.env["ORK_AGENT_CACHE"] = value
+                lid = self.new_loop(n, "contract")
+                self.assertLaunchParked(lid, "ORK_AGENT_CACHE", where)
+                self.assertFalse(os.path.exists(os.path.join(value, f"L{lid}")))
+
+    def test_f_cache_inside_worktree_or_common_is_parked(self):
+        wt, common = self.linked_repo(self.d)
+        for n, (value, where) in enumerate([(os.path.join(wt, "cache"), wt),
+                                            (os.path.join(common, "cache"), common)], 1):
+            with self.subTest(value=value):
+                self.env["ORK_AGENT_CACHE"] = value
+                lid = self.new_loop(n, "review")
+                self.assertLaunchParked(lid, "ORK_AGENT_CACHE", where)
+                self.assertFalse(os.path.exists(os.path.join(value, f"L{lid}")))
+
+    def test_h_runner_check_fails_round_setup(self):
+        self.sealed()
+        tools = os.path.join(self.home, "tools")
+        os.makedirs(tools)
+        self.ork("config-set", "loop.step_ro_paths", tools)
+        self.env["ORK_HIDDEN"] = os.path.join(tools, "hid")
+        out = self.check(1)
+        [ln] = [ln for ln in out.splitlines() if ln.startswith("FAIL round setup")]
+        self.assertIn("ORK_HIDDEN", ln)
+        self.assertIn(os.path.realpath(tools), ln)
+
+    def test_i_units_refuses_cache_inside_state(self):
+        self.env["ORK_AGENT_CACHE"] = os.path.join(self.env["ORK_STATE"], "c")
+        self.assertUnitsRefused("ORK_AGENT_CACHE", self.env["ORK_STATE"])
+
+    def test_j_hidden_containing_sessions_or_cache_is_refused(self):
+        state = self.state_under_home()
+        self.env["ORK_SESSIONS"] = os.path.join(self.home, "h", "sess")
+        self.env["ORK_HIDDEN"] = os.path.join(self.home, "h")
+        self.assertUnitsRefused("ORK_HIDDEN", self.env["ORK_SESSIONS"])
+        self.env["ORK_SESSIONS"] = os.path.join(self.d, "sess")
+        self.env["ORK_HIDDEN"] = state + "-cache"
+        self.assertUnitsRefused("ORK_HIDDEN", os.path.join(state + "-cache", "agent"))
+
+    def test_k_hidden_containing_worktree_and_common_is_parked(self):
+        p = os.path.join(self.home, "p")
+        os.makedirs(p)
+        wt, common = self.linked_repo(p)
+        self.env["ORK_HIDDEN"] = p
+        lid = self.new_loop(1, "review")
+        self.assertLaunchParked(lid, "ORK_HIDDEN", wt)
+
+    def test_l_default_roots_inside_worktree_are_parked(self):
+        wt, common = self.linked_repo(self.home)
+        state = os.path.join(wt, "st")
+        shutil.move(self.env["ORK_STATE"], state)
+        self.env["ORK_STATE"] = state
+        lid = self.new_loop(1, "review")
+        self.assertLaunchParked(lid, "ORK_HIDDEN", wt)
+
+    def started(self, lid):
+        return [c for c in self.calls("systemd_run") if f"--unit=ork-L{lid}-u1" in c["argv"]]
+
+    def test_g_siblings_and_separate_roots_still_launch(self):
+        state = self.state_under_home()
+        self.env["ORK_HIDDEN"] = state + "-hidden"
+        self.env["ORK_AGENT_CACHE"] = state + "x"
+        p = self.units_cmd()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lid = self.new_loop(1, "red")
+        self.tick()
+        self.wait_rc(lid, 1)
+        self.assertEqual(len(self.started(lid)), 1)
+        self.assertTrue(os.path.isdir(os.path.join(state + "-hidden", f"L{lid}")))
+        lid = self.new_loop(2, "review")
+        self.tick()
+        self.wait_rc(lid, 1)
+        self.assertEqual(len(self.started(lid)), 1)
+        self.assertTrue(os.path.isdir(os.path.join(state + "x", f"L{lid}", "u1")))
+        self.env.pop("ORK_HIDDEN")
+        self.env.pop("ORK_AGENT_CACHE")
+        lid = self.new_loop(3, "review")
+        self.tick()
+        self.wait_rc(lid, 1)
+        self.assertEqual(len(self.started(lid)), 1)
+        self.assertTrue(os.path.isdir(os.path.join(state + "-cache", "agent", f"L{lid}", "u1")))
+
+
 class Issue96TmpWorktreeReadable(CheckRounds):
     """#96: the blanket Read deny of /tmp, /var/tmp and /dev/shm is dropped for the dir that holds a path the round
     may read, and kept for every other dir."""

@@ -96,22 +96,49 @@ def unit_name(rest):
     return f"ork-{tag}-{rest}" if tag else f"ork-{rest}"
 
 
-def loop_hidden_root():
-    """The directory holding every loop's HIDDEN dir: ORK_HIDDEN (refused unless its realpath is under $HOME, so the
-    hidden store stays inside the round sandbox's denied home), else <STATE>-hidden for a non-default STATE, else
-    ~/.local/share/orkestra-hidden."""
+def path_within(path, root):
+    """True when the realpath of path equals the realpath of root or lies inside it."""
+    real, base = os.path.realpath(path), os.path.realpath(root)
+    return real == base or real.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def raw_hidden_root():
     env = os.environ.get("ORK_HIDDEN")
     if env:
-        root = os.path.abspath(os.path.expanduser(env))
+        return os.path.abspath(os.path.expanduser(env))
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-hidden"
+    return os.path.expanduser("~/.local/share/orkestra-hidden")
+
+
+def raw_cache_root():
+    env = os.environ.get("ORK_AGENT_CACHE")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    if not state_is_default():
+        return os.path.abspath(core.STATE) + "-cache/agent"
+    return os.path.expanduser("~/.cache/orkestra/agent")
+
+
+def loop_hidden_root():
+    """The directory holding every loop's HIDDEN dir: ORK_HIDDEN (refused unless its realpath is under $HOME, so the
+    hidden store stays inside the round sandbox's denied home, and refused when its realpath equals, lies inside or
+    contains STATE, the sessions dir or the agent-cache root), else <STATE>-hidden for a non-default STATE, else
+    ~/.local/share/orkestra-hidden."""
+    root = raw_hidden_root()
+    env = os.environ.get("ORK_HIDDEN")
+    if env:
         home = os.path.realpath(os.path.expanduser("~"))
         real = os.path.realpath(root)
         if real == home or not real.startswith(home.rstrip(os.sep) + os.sep):
             raise Usage(f"ORK_HIDDEN {env!r} must be under $HOME ({home}); the hidden tests must stay inside the "
                         "sandbox's unreadable home")
-        return root
-    if not state_is_default():
-        return os.path.abspath(core.STATE) + "-hidden"
-    return os.path.expanduser("~/.local/share/orkestra-hidden")
+        for name, other in (("STATE", core.STATE), ("the sessions dir", loop_sess()),
+                            ("the agent-cache root", raw_cache_root())):
+            if path_within(root, other) or path_within(other, root):
+                raise Usage(f"ORK_HIDDEN {env!r} ({real}) overlaps {name} {os.path.realpath(other)}; the hidden "
+                            "tests would be readable by a round or cut a round off from its own files")
+    return root
 
 
 def sandbox_masks():
@@ -129,14 +156,17 @@ def sandbox_masks():
 
 
 def loop_cache_root():
-    """The directory holding L<id>/u<seq> round caches: ORK_AGENT_CACHE, else <STATE>-cache/agent for a non-default
-    STATE, else ~/.cache/orkestra/agent."""
-    env = os.environ.get("ORK_AGENT_CACHE")
-    if env:
-        return os.path.abspath(os.path.expanduser(env))
-    if not state_is_default():
-        return os.path.abspath(core.STATE) + "-cache/agent"
-    return os.path.expanduser("~/.cache/orkestra/agent")
+    """The directory holding L<id>/u<seq> round caches: ORK_AGENT_CACHE (refused when its realpath equals or lies
+    inside STATE, the sessions dir or the hidden root), else <STATE>-cache/agent for a non-default STATE, else
+    ~/.cache/orkestra/agent."""
+    root = raw_cache_root()
+    if os.environ.get("ORK_AGENT_CACHE"):
+        for name, other in (("STATE", core.STATE), ("the sessions dir", loop_sess()),
+                            ("the hidden root", raw_hidden_root())):
+            if path_within(root, other):
+                raise Usage(f"ORK_AGENT_CACHE {os.environ['ORK_AGENT_CACHE']!r} ({os.path.realpath(root)}) lies "
+                            f"inside {name} {os.path.realpath(other)}; a round could not use its cache")
+    return root
 
 
 def loop_hidden(lid):
@@ -171,6 +201,25 @@ def round_tmp_problem(tmp):
                     f"<TMPDIR>/claude-socks-<16 hex>.sock must fit in {BRIDGE_SOCKET_MAX} bytes, so TMPDIR may be "
                     f"at most {limit}; shorten ORK_AGENT_CACHE, ORK_HIDDEN or ORK_STATE")
     return None
+
+
+def round_store_overlap(wt, common, ro):
+    """Raise Refused when the hidden root equals, lies inside or contains the worktree or the git common dir, or lies
+    inside a loop.step_ro_paths entry, or when the agent-cache root equals or lies inside the worktree or the common
+    dir: a round could read the hidden tests or lose its own files."""
+    hidden, cache = loop_hidden_root(), loop_cache_root()
+    for name, other in (("the worktree", wt), ("the git common dir", common)):
+        if path_within(hidden, other) or path_within(other, hidden):
+            raise Refused(f"ORK_HIDDEN root {os.path.realpath(hidden)} overlaps {name} {os.path.realpath(other)}; "
+                          "the hidden tests would be readable by a round or hide its worktree")
+    for r in ro:
+        if path_within(hidden, r):
+            raise Refused(f"ORK_HIDDEN root {os.path.realpath(hidden)} lies inside the loop.step_ro_paths entry "
+                          f"{os.path.realpath(r)}; the hidden tests would be readable by a round")
+    for name, other in (("the worktree", wt), ("the git common dir", common)):
+        if path_within(cache, other):
+            raise Refused(f"ORK_AGENT_CACHE root {os.path.realpath(cache)} lies inside {name} "
+                          f"{os.path.realpath(other)}")
 
 
 def loop_unit_paths(lid, seq):
@@ -539,7 +588,8 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     hidden_root = os.path.dirname(own_hidden)
     common = steps.loop_common(c, loop)
     ro = [os.path.expanduser(p.strip()) for p in cfg["loop.step_ro_paths"].split(",") if p.strip()]
-    others = [r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
+    round_store_overlap(wt, common, ro)
+    others =[r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
                                          " AND l.state NOT IN ('done','cancelled') AND a.wt IS NOT NULL", (lid,))]
     if role == "red":
         hidden = [f"Read(/{os.path.join(hidden_root, n)}/**)" for n in sorted(os.listdir(hidden_root))

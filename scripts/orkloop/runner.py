@@ -19,7 +19,7 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
                     loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
-                    loop_hidden_root, loop_state, loop_systemctl, loop_ts)
+                    loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts)
 
 RUNNER_UNIT = "ork-loop-runner.service"
 MERGE_BACKOFF_MAX = 60
@@ -600,7 +600,8 @@ def runner_units():
         return unit(v).replace("$", "$$")
     me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(core.ORK_SCRIPT))}"
     loop_hidden_root()
-    env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
+    loop_cache_root()
+    env ="".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
                   for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
                             "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
     path = unit(shlex.quote(os.environ.get("PATH", os.defpath)))
