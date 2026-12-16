@@ -2340,7 +2340,8 @@ class UnitCollect(Rounds):
         self.assertEqual((u1["outcome"], u2["outcome"]), ("invalid", None))
         self.assertEqual(self.sql("SELECT retry_of FROM loop_units WHERE seq=2"), [(1,)])
         self.round(1, 2)
-        p1, p2 = [c["prompt"] for c in self.calls("claude")]
+        self.until(lambda: len(self.calls("claude")) == 3, "acceptance started")
+        p1, p2 = [c["prompt"] for c in self.calls("claude") if c["role"] == "review"]
         self.assertNotIn("VALIDATION ERRORS", p1)
         self.assertIn("## VALIDATION ERRORS (L4)", p2)
         self.assertIn("$: missing required field 'verdict'", p2)
