@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/junit_unittest.py (#124 part 1): the stdlib JUnit runner reads back through
 guards.parse_junit. Run: python3 -I tests/test_loop_junit.py -v"""
-import os, shutil, subprocess, sys, tempfile, time, unittest
+import importlib.util, os, shutil, subprocess, sys, tempfile, time, unittest
 import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 
@@ -361,6 +361,352 @@ class Issue124JunitRunner(unittest.TestCase):
         if not gone:
             os.kill(pid, 9)
         self.assertTrue(gone, "the grandchild survived the timeout")
+
+
+FX333_TIMED = r'''import os, time, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Base(unittest.TestCase):
+    def test_note(self):
+        start = time.time()
+        time.sleep(1)
+        with open(os.path.join(HERE, type(self).__name__ + ".note"), "w") as fh:
+            fh.write(f"{os.getpid()} {start} {time.time()}")
+
+
+class A(Base):
+    pass
+
+
+class B(Base):
+    pass
+
+
+class C(Base):
+    pass
+'''
+
+FX333_IMPORTED = r'''import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_fx_ok import Ok
+
+
+class Own(unittest.TestCase):
+    def test_own(self):
+        self.assertTrue(True)
+'''
+
+FX333_STOPS = r'''import unittest
+
+
+class Stops(unittest.TestCase):
+    def test_a(self):
+        self._outcome.result.stop()
+
+    def test_b(self):
+        self.assertTrue(True)
+
+    def test_c(self):
+        self.fail("hidden by the stop")
+'''
+
+FX333_SHRINKS = r'''import os, unittest
+
+MARK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen")
+FIRST = not os.path.exists(MARK)
+open(MARK, "w").close()
+
+
+class Shrinks(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)
+
+    if FIRST:
+        def test_gone(self):
+            self.assertTrue(True)
+'''
+
+FX333_GREEN = r'''import unittest
+
+
+class SetUpSkips(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("not here")
+
+    def test_one(self):
+        self.fail("never runs")
+
+
+class SubSkips(unittest.TestCase):
+    def test_sub(self):
+        with self.subTest(i=1):
+            self.skipTest("one part")
+
+
+class Expected(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertTrue(False)
+'''
+
+FX333_EMPTY = "import unittest\n"
+
+FX333_LOAD = r'''import unittest
+
+
+class Loaded(unittest.TestCase):
+    def test_x(self):
+        self.assertTrue(True)
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite()
+'''
+
+FX333_SKIP_THEN_STOP = r'''import unittest
+
+
+class SkipStop(unittest.TestCase):
+    def test_a(self):
+        with self.subTest(i=1):
+            self.skipTest("one part")
+
+    def test_b(self):
+        self._outcome.result.stop()
+
+    def test_c(self):
+        self.fail("hidden by the stop")
+'''
+
+FX333_TEARDOWN = r'''import unittest
+
+
+class Down(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        raise RuntimeError("class fixture broke")
+
+    def test_a(self):
+        self.assertTrue(True)
+'''
+
+FX333_KILLED = "import os\nos.kill(os.getpid(), 9)\n"
+
+FX333_UNREACHED = r'''import unittest
+
+
+class Kept(unittest.TestCase):
+    def test_k(self):
+        self.assertTrue(True)
+
+
+def make():
+    class Inner(unittest.TestCase):
+        def test_i(self):
+            self.fail("not run")
+    return Inner
+
+
+Made = make()
+'''
+
+DNF = ".__file_did_not_finish__"
+
+
+class Issue333ClassMode(unittest.TestCase):
+    """#333: --by class runs every class apart, counts first and can take a shard."""
+    setUp, tearDown = Issue124JunitRunner.setUp, Issue124JunitRunner.tearDown
+    write, write_standard = Issue124JunitRunner.write, Issue124JunitRunner.write_standard
+    run_script, outcomes = Issue124JunitRunner.run_script, Issue124JunitRunner.outcomes
+
+    def by_class(self, files, *opts, report=None, timeout=300):
+        return self.run_script(files, opts=("--by", "class", *opts), report=report, timeout=timeout)
+
+    def load_runner(self):
+        spec = importlib.util.spec_from_file_location("junit_unittest_333", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def assert_unfinished(self, r, name, *texts):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.outcomes().get(name + DNF), "error", self.outcomes())
+        self.assertIn(f"ERROR: {name.rsplit('.', 1)[-1]} ({name})", r.stdout)
+        self.assertIn("FAILED (", r.stdout.splitlines()[-1])
+        for text in texts:
+            self.assertIn(text, r.stdout)
+
+    def test_classes_run_apart_within_jobs(self):
+        self.write("test_fx_timed.py", FX333_TIMED)
+        r = self.by_class(["test_fx_timed.py"], "--jobs", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        notes = []
+        for name in ("Base", "A", "B", "C"):
+            with open(os.path.join(self.fx, name + ".note")) as fh:
+                notes.append([float(x) for x in fh.read().split()])
+        self.assertEqual(len({n[0] for n in notes}), 4)
+        busy = [sum(a[1] <= b[1] < a[2] for a in notes) for b in notes]
+        self.assertLessEqual(max(busy), 2, notes)
+
+    def test_classes_of_one_file_run_at_once(self):
+        self.write("test_fx_meet.py", FX_BARRIER % {"mine": "a", "other": "b"}
+                   + FX_BARRIER.replace("class Barrier", "class Other") % {"mine": "b", "other": "a"})
+        r = self.by_class(["test_fx_meet.py"], "--jobs", "2", "--timeout", "120")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_same_ids_as_file_mode(self):
+        self.write_standard()
+        self.by_class(["test_fx_basic.py", "test_fx_fixture.py"])
+        self.assertEqual(self.outcomes(), dict(BASIC_EXPECTED, **{"test_fx_fixture.Broken.setUpClass": "error",
+                                                                  "test_fx_fixture.Fine.test_b": "passed"}))
+        names = [s.get("name") for s in ET.parse(self.report).getroot().findall("testsuite")]
+        self.assertEqual(sorted(names), ["test_fx_basic.py::Basic", "test_fx_basic.py::SkippedClass",
+                                         "test_fx_basic.py::TestCanaryShape", "test_fx_fixture.py::Broken",
+                                         "test_fx_fixture.py::Fine"])
+
+    def test_broken_files_fail_and_the_others_run(self):
+        self.write_standard()
+        for name, text, why in (("test_fx_import_exit.py", FX_IMPORT_EXIT, "no result file"),
+                                ("test_fx_empty.py", FX333_EMPTY, "has no tests"),
+                                ("test_fx_load.py", FX333_LOAD, "load_tests")):
+            with self.subTest(name=name):
+                self.write(name, text)
+                r = self.by_class([name, "test_fx_ok.py"])
+                self.assert_unfinished(r, name[:-3], why, "Ran 1 test in ")
+                self.assertEqual(self.outcomes()["test_fx_ok.Ok.test_ok"], "passed")
+
+    def test_lost_tests_are_an_error(self):
+        self.write_standard()
+        self.write("test_fx_stops.py", FX333_STOPS)
+        self.write("test_fx_shrinks.py", FX333_SHRINKS)
+        self.assert_unfinished(self.by_class(["test_fx_os_exit.py"]), "test_fx_os_exit.Dies", "exit code 0")
+        self.assert_unfinished(self.by_class(["test_fx_stops.py"]), "test_fx_stops.Stops", "test_b, test_c",
+                               "Ran 1 test in ")
+        self.assert_unfinished(self.by_class(["test_fx_shrinks.py"]), "test_fx_shrinks.Shrinks", "test_gone")
+
+    def test_hanging_class_is_killed(self):
+        self.write("test_fx_hang.py", FX_HANG)
+        r = self.by_class(["test_fx_hang.py"], "--timeout", "5", timeout=120)
+        self.assert_unfinished(r, "test_fx_hang.Hang", "timed out after 5 s")
+
+    def test_skips_and_expected_failures_pass(self):
+        self.write("test_fx_green.py", FX333_GREEN)
+        self.write("test_fx_skip_only.py", FX_SKIP_ONLY)
+        r = self.by_class(["test_fx_green.py", "test_fx_skip_only.py"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outcomes(), {})
+        self.assertTrue(r.stdout.rstrip().endswith("\n\nOK"), r.stdout)
+        self.assertRegex(r.stdout, r"(?m)^Ran 5 tests in ")
+
+    def test_imported_class_runs_once(self):
+        self.write_standard()
+        self.write("test_fx_imported.py", FX333_IMPORTED)
+        r = self.by_class(["test_fx_ok.py", "test_fx_imported.py", "test_fx_ok.py"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^Ran 2 tests in ")
+
+    def test_output_names_every_failure(self):
+        from orkloop import flow
+        self.write_standard()
+        self.write("test_fx_stops.py", FX333_STOPS)
+        r = self.by_class(["test_fx_basic.py", "test_fx_fixture.py", "test_fx_import_exit.py", "test_fx_stops.py"])
+        ids, _ = flow.failure_excerpt(r.stdout)
+        basic = [n.rsplit(".", 1)[1] for n, o in BASIC_EXPECTED.items() if o != "passed" and ".Basic." in n]
+        self.assertEqual(sorted(ids), sorted(
+            [f"{m} (test_fx_basic.Basic.{m})" for m in basic]
+            + ["test_canary_fail (test_fx_basic.TestCanaryShape.test_canary_fail)",
+               "setUpClass (test_fx_fixture.Broken)", "test_fx_import_exit (test_fx_import_exit)",
+               "Stops (test_fx_stops.Stops)"]))
+        self.assertIsNone(flow.RAN_ZERO.search(r.stdout))
+
+    def test_shards_are_a_partition(self):
+        runner = self.load_runner()
+        rows = [(f"test_{i % 5}.py", f"C{i}", ["t"] * (i * 7 % 11 + 1)) for i in range(40)]
+        def names(rows, k, n):
+            return [u.name for u in runner.shard_units([runner.Unit(*r) for r in rows], (k, n))]
+        for n in (1, 2, 3, 7, 50):
+            parts = [names(rows, k, n) for k in range(1, n + 1)]
+            self.assertEqual(sorted(sum(parts, [])), sorted(f"test_{i % 5}.C{i}" for i in range(40)))
+            self.assertEqual(parts, [names(rows[::-1], k, n) for k in range(1, n + 1)])
+        sizes = [sum(len(r[2]) for r in rows if f"{r[0][:-3]}.{r[1]}" in names(rows, k, 3)) for k in (1, 2, 3)]
+        self.assertLessEqual(max(sizes) - min(sizes), 11)
+
+    def test_shard_option(self):
+        self.write_standard()
+        files = ["test_fx_ok.py", "test_fx_helper.py"]
+        seen = []
+        for k in ("1/2", "2/2"):
+            r = self.by_class(files, "--shard", k)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            seen += self.outcomes()
+        self.assertEqual(sorted(seen), ["test_fx_helper.Helper.test_helper_value", "test_fx_ok.Ok.test_ok"])
+        r = self.by_class(files, "--shard", "3/3")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.splitlines()[-1], "FAILED (nothing ran)")
+
+    def test_usage_errors(self):
+        self.write_standard()
+        for opts, report in ((["--by", "class", "--shard", "0/3"], None), (["--by", "class", "--shard", "4/3"], None),
+                             (["--by", "class", "--shard", "x"], None), (["--by", "other"], None),
+                             (["--shard", "1/2"], None), ([], "-")):
+            with self.subTest(opts=opts, report=report):
+                r = self.run_script(["test_fx_ok.py"], opts=opts, report=report)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertFalse(os.path.exists(self.report))
+
+    def test_no_report_and_silent_file_mode(self):
+        self.write_standard()
+        before = sorted(os.listdir(self.fx))
+        r = self.by_class(["test_fx_ok.py"], report="-")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(os.listdir(self.fx)), before)
+        self.assertEqual(self.run_script(["test_fx_basic.py"]).stdout, "")
+
+    def test_summary(self):
+        runner = self.load_runner()
+        units = []
+        for i in range(12):
+            unit = runner.Unit("test_x.py", f"C{i}", ["a", "b"])
+            unit.seconds, unit.ran = (i * 5 % 12) + 0.25, 2
+            units.append(unit)
+        out = runner.summary_lines(units, 9.5)
+        order = sorted(range(12), key=lambda i: -(i * 5 % 12))[:10]
+        self.assertEqual(out[:10], [f"slowest: {i * 5 % 12 + 0.25:.1f}s test_x.C{i} (2 tests)" for i in order])
+        self.assertEqual(out[10:], ["units: 12, sum of unit times 69 s, wall 9.5 s", "Ran 24 tests in 9.5s", "", "OK"])
+
+    def test_nothing_goes_missing_silently(self):
+        self.write_standard()
+        for name, text, case in (("test_fx_skipstop.py", FX333_SKIP_THEN_STOP, "test_fx_skipstop.SkipStop" + DNF),
+                                 ("test_fx_down.py", FX333_TEARDOWN, "test_fx_down.Down.tearDownClass"),
+                                 ("test_fx_killed.py", FX333_KILLED, "test_fx_killed" + DNF),
+                                 ("test_fx_unreached.py", FX333_UNREACHED, "test_fx_unreached" + DNF)):
+            with self.subTest(name=name):
+                self.write(name, text)
+                r = self.by_class([name, "test_fx_ok.py"])
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(self.outcomes().get(case), "error", r.stdout)
+
+    def test_every_shard_reports_a_broken_file(self):
+        self.write_standard()
+        for k in ("1/2", "2/2"):
+            r = self.by_class(["test_fx_ok.py", "test_fx_helper.py", "test_fx_import_exit.py"], "--shard", k)
+            self.assert_unfinished(r, "test_fx_import_exit", "Ran 1 test in ")
+
+    def test_failure_without_a_report(self):
+        self.write_standard()
+        r = self.by_class(["test_fx_basic.py"], report="-")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"FAILED \(failures=5, errors=3\)\s*$")
+
+    def test_shard_order(self):
+        runner = self.load_runner()
+        rows = [("b.py", "Z", ["t"]), ("a.py", "Y", ["t"] * 3), ("b.py", "X", ["t"] * 2), ("a.py", "Z", ["t"]),
+                ("a.py", "X", ["t"] * 3)]
+        parts = [[u.name for u in runner.shard_units([runner.Unit(*r) for r in rows], (k, 2))] for k in (1, 2)]
+        self.assertEqual(parts, [["a.X", "b.X"], ["a.Y", "a.Z", "b.Z"]])
 
 
 if __name__ == "__main__":
