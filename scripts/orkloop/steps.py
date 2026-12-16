@@ -224,7 +224,8 @@ def step_start(c, ctx):
     """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
-    attempt's base, after the job's SETUP when it has one (a SETUP failure fails the step). No baseline with
+    attempt's base, after the job's SETUP when it has one (a SETUP failure fails the step). The baseline's failing
+    list holds every test that did not pass on the base, skipped included. No baseline with
     loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
@@ -264,12 +265,12 @@ def step_start(c, ctx):
         _tdd_off(c, loop, ctx["cfg"], f"loop.suite_junit_cmd gave no JUnit report on the base (exit {rc})")
         return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
                                               f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
-    failing = sorted(t for t, o in ids.items() if o in ("failed", "error"))
+    failing = sorted(t for t, o in ids.items() if o != "passed")
     with core.locked():
         c.execute("INSERT OR REPLACE INTO baseline(loop, base, test_ids, failing, count) VALUES(?,?,?,?,?)",
                   (lid, at["base_sha"], json.dumps(sorted(ids)), json.dumps(failing), len(ids)))
         c.commit()
-    return {"event": "started", "detail": f"attempt {aid}; baseline {len(ids)} tests, {len(failing)} failing"}
+    return {"event": "started", "detail": f"attempt {aid}; baseline {len(ids)} tests, {len(failing)} not passed"}
 
 
 def _tdd_off(c, loop, cfg, why):

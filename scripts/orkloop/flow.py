@@ -71,12 +71,13 @@ def _git_run(wt):
 
 def visible_problems(visible, base, new=()):
     """T7's visible part against the baseline and red's new visible tests (new: their ids): every base and new
-    test id present, at least the base count plus the new tests collected, and every test passed unless it
-    already failed on the base."""
+    test id present, at least the base count plus the new tests collected, and every test passed unless it did
+    not pass on the base; red's tests are never excused."""
     if base is None:
         return no_baseline_problems(visible, new)
     ids, failing = json.loads(base["test_ids"]), set(json.loads(base["failing"]))
     ids += [t for t in new if t not in ids]
+    failing -= set(new)
     out = []
     missing = [t for t in ids if t not in visible]
     if missing:
