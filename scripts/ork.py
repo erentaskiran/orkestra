@@ -51,7 +51,7 @@ import urllib.request
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orkloop import claimflow, core, flow, landing, queue, runner
-from orkloop.config import LOOP_KEYS, cmd_loop_config, loop_config, loop_key, loop_sets
+from orkloop.config import LOOP_KEYS, check_value, cmd_loop_config, loop_config, loop_key, loop_sets
 from orkloop.guards import match_globs
 from orkloop.impact import brief_changes, pinned_tests
 from orkloop.core import Failed, Refused, Usage
@@ -1878,6 +1878,7 @@ CONFIG_KEYS = {
 def cmd_config_set(a):
     if a.key not in CONFIG_KEYS and loop_key(a.key) is None:
         raise Usage(f"unknown key {a.key}; known: {', '.join([*CONFIG_KEYS, *LOOP_KEYS])}")
+    check_value(a.key, a.value)
     with locked():
         c = db()
         c.execute("INSERT OR REPLACE INTO config VALUES(?,?,?)", (a.key, a.value, now()))

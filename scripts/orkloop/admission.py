@@ -20,6 +20,7 @@ DEFAULTS = {
     "admission.max_starts_per_tick": 1,
     "admission.min_disk_gb": 20.0,
     "admission.slice": "ork.slice",
+    "admission.cpu_weight": 20,
     "budget.round_usd": 5.0,
 }
 
@@ -132,6 +133,37 @@ def slice_limits(memtotal_bytes, cfg):
         maximum = int(smax)
     return ["set-property", str(_val(cfg, "admission.slice")),
             f"MemoryMax={maximum}", f"MemoryHigh={int(maximum * 0.9)}"]
+
+
+SPAN_UNITS = {"h": 3600.0, "min": 60.0, "s": 1.0, "ms": 0.001, "us": 0.000001}
+
+
+def span_seconds(text):
+    """Seconds of a systemd time span ("1min 4s", "2.500000s", "500ms"); None for infinity or no span."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)(h|min|ms|us|s)\b", text or "")
+    if not parts or re.sub(r"(\d+(?:\.\d+)?)(h|min|ms|us|s)\b|\s", "", text):
+        return None
+    return sum(float(n) * SPAN_UNITS[u] for n, u in parts)
+
+
+def slice_cpu(shown, cfg):
+    """The CPUWeight and CPUQuota assignments of the ork slice that differ from what `show` gave (design §15).
+
+    admission.cpu_weight is a whole number; admission.cpus is unset (leave the quota), none (remove it) or
+    a number of cores.
+    """
+    out = []
+    weight = str(int(_val(cfg, "admission.cpu_weight")))
+    if str(shown.get("CPUWeight", "")).strip() != weight:
+        out.append(f"CPUWeight={weight}")
+    cpus = _val(cfg, "admission.cpus")
+    have = span_seconds(shown.get("CPUQuotaPerSecUSec", ""))
+    if isinstance(cpus, str):
+        if cpus.strip().lower() == "none" and have is not None:
+            out.append("CPUQuota=")
+    elif cpus is not None and (have is None or abs(have - cpus) > 0.001):
+        out.append(f"CPUQuota={100 * cpus:g}%")
+    return out
 
 
 def budget_state(spend_rows, today, cfg):

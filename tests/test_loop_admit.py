@@ -171,7 +171,8 @@ class Gate(Admit):
         self.tick()
         sets = [c["args"] for c in self.calls("systemctl") if c["command"] == ["set-property"]]
         top = int(32000000 * 1024 * 0.6)
-        self.assertEqual(sets, [["ork.slice", f"MemoryMax={top}", f"MemoryHigh={int(top * 0.9)}"]])
+        self.assertEqual(sets, [["ork.slice", f"MemoryMax={top}", f"MemoryHigh={int(top * 0.9)}"],
+                                ["ork.slice", "CPUWeight=20"]])
         self.assertEqual(self.state("slices.json")["ork.slice"]["MemoryMax"], str(top))
 
     def test_long_admission_wait_notifies_once(self):
@@ -751,6 +752,87 @@ class Issue246ProviderReset(Admit):
         self.tick()
         self.tick()
         self.assertEqual(len(self.units(1)), 2)
+
+
+class Issue338SliceCpu(Admit):
+    """#338: the runner keeps the slice's CPU weight and optional cap at admission.cpu_weight and admission.cpus."""
+
+    def sets(self):
+        return [c["args"][1:] for c in self.calls("systemctl") if c["command"] == ["set-property"]]
+
+    def new_sets(self, **shown):
+        """What one tick sets on a slice that shows these properties (and has its memory limit)."""
+        if shown:
+            self.put("slices.json", {"ork.slice": dict({"MemoryMax": "1000", "CPUWeight": "20"}, **shown)})
+        before = len(self.sets())
+        self.tick()
+        return self.sets()[before:]
+
+    def test_weight_is_set_only_when_it_differs(self):
+        for shown, want in (("[not set]", [["CPUWeight=20"]]), ("50", [["CPUWeight=20"]]), ("20", [])):
+            with self.subTest(shown=shown):
+                self.assertEqual(self.new_sets(CPUWeight=shown), want)
+                self.assertEqual(self.new_sets(), [])
+        self.ork("config-set", "admission.cpu_weight", "30")
+        self.assertEqual(self.new_sets(), [["CPUWeight=30"]])
+        self.assertEqual(self.state("slices.json")["ork.slice"]["CPUWeight"], "30")
+
+    def test_cap_is_set_only_when_it_differs(self):
+        for cpus, shown, want in (
+                ("unset", "16s", []), ("unset", "infinity", []), ("16", "16s", []), ("12", "16s", [["CPUQuota=1200%"]]),
+                ("2.5", "2.500000s", []), ("2.5", "infinity", [["CPUQuota=250%"]]), ("64", "1min 4s", []),
+                ("0.5", "500ms", []), ("120", "2min", []), ("3600", "1h", []), ("none", "infinity", []), ("none", "16s", [["CPUQuota="]])):
+            with self.subTest(cpus=cpus, shown=shown):
+                self.ork("config-set", "admission.cpus", cpus)
+                self.assertEqual(self.new_sets(CPUQuotaPerSecUSec=shown), want)
+                self.assertEqual(self.new_sets(), [])
+
+    def test_memory_weight_and_cap_together(self):
+        self.ork("config-set", "admission.cpus", "12")
+        self.assertEqual([s[0].split("=")[0] for s in self.new_sets()], ["MemoryMax", "CPUWeight"])
+        self.assertEqual(self.sets()[1], ["CPUWeight=20", "CPUQuota=1200%"])
+        self.assertEqual(self.new_sets(), [])
+
+    def test_failed_calls_are_tried_again(self):
+        fake, wrapper = self.bin("fake_systemctl.py"), os.path.join(self.d, "fails")
+        self.env["ORK_SYSTEMCTL"] = wrapper
+        for command in ("set-property", "show"):
+            with self.subTest(command=command):
+                self.put("slices.json", {"ork.slice": {"MemoryMax": "1000"}})
+                with open(wrapper, "w") as f:
+                    f.write(f"#!/bin/sh\ncase \" $* \" in *\" {command} \"*ork.slice*) exit 1;; esac\nexec {fake} \"$@\"\n")
+                os.chmod(wrapper, 0o755)
+                self.assertIn("slice: RuntimeError", self.tick())
+                self.assertEqual(self.state("slices.json")["ork.slice"], {"MemoryMax": "1000"})
+                with open(wrapper, "w") as f:
+                    f.write(f"#!/bin/sh\nexec {fake} \"$@\"\n")
+                self.assertEqual(self.new_sets(), [["CPUWeight=20"]])
+
+    def test_failed_memory_call_does_not_hold_back_the_weight(self):
+        fake, wrapper = self.bin("fake_systemctl.py"), os.path.join(self.d, "fails")
+        with open(wrapper, "w") as f:
+            f.write(f"#!/bin/sh\ncase \" $* \" in *\" MemoryMax=\"*) exit 1;; esac\nexec {fake} \"$@\"\n")
+        os.chmod(wrapper, 0o755)
+        self.env["ORK_SYSTEMCTL"] = wrapper
+        self.assertIn("slice: RuntimeError", self.tick())
+        self.assertEqual(self.state("slices.json")["ork.slice"], {"CPUWeight": "20"})
+        self.env["ORK_SYSTEMCTL"] = fake
+        self.assertEqual([s[0].split("=")[0] for s in self.new_sets()], ["MemoryMax"])
+
+    def test_the_configured_slice_is_used(self):
+        self.ork("config-set", "admission.slice", "x.slice")
+        self.tick()
+        self.assertEqual({c["args"][0] for c in self.calls("systemctl") if c["command"] == ["set-property"]},
+                         {"x.slice"})
+        self.assertEqual(self.state("slices.json")["x.slice"]["CPUWeight"], "20")
+
+    def test_bad_values_are_refused(self):
+        for key, values in (("admission.cpu_weight", ("0", "10001", "-1", "2.5", "unset", "x", "")),
+                            ("admission.cpus", ("0", "0.0", "-1", "1.333", "10000", "x", "inf", "nan", ""))):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self.assertIn(f"{key} must be", self.ork("config-set", key, "--", value, code=2))
+        self.assertEqual(self.sql("SELECT key FROM config WHERE key LIKE 'admission.cpu%'"), [])
 
 
 if __name__ == "__main__":

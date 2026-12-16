@@ -3,8 +3,12 @@
 $HOME/.fake/log/systemctl.jsonl. State: $HOME/.fake/units.json and $HOME/.fake/slices.json.
 
   show [-p K]... [--value] <unit|slice>   K=V lines (or values); a missing unit is
-                                          ActiveState=inactive, LoadState=not-found
-  set-property <unit|slice> K=V...        updates slices.json, or a unit's props
+                                          ActiveState=inactive, LoadState=not-found; a name
+                                          ending in .slice also shows CPUWeight=[not set] and
+                                          CPUQuotaPerSecUSec=infinity under the stored values
+  set-property <unit|slice> K=V...        updates slices.json, or a unit's props; on a slice
+                                          CPUQuota=<p>% is stored as CPUQuotaPerSecUSec, the
+                                          time span span() gives, and CPUQuota= as infinity
   stop <unit>...                          marks Result=signal, ActiveState=inactive, kills its pgid
   reset-failed [unit]                     removes failed units
   list-jobs [flags]                       one `<id> <unit> <type> <state>` line per job in
@@ -15,6 +19,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fakelib
 
 MISSING = {"ActiveState": "inactive", "LoadState": "not-found", "Result": "success"}
+SLICE = {"CPUWeight": "[not set]", "CPUQuotaPerSecUSec": "infinity"}
+
+
+def span(percent):
+    """The time span systemd shows for a CPUQuota of so many percent ("" is no quota)."""
+    if not percent:
+        return "infinity"
+    us = round(float(percent.rstrip("%")) * 10_000)
+    if us < 1_000_000:
+        return f"{us / 1000:g}ms"
+    minutes, rest = divmod(us, 60_000_000)
+    s = f"{rest // 1_000_000}s" if rest % 1_000_000 == 0 else f"{rest / 1_000_000:.6f}s"
+    return s if not minutes else f"{minutes}min" + (f" {s}" if rest else "")
 
 
 def parse(a):
@@ -44,8 +61,8 @@ def resolve(units, name):
 
 
 def show(name, props, value):
-    if name in fakelib.load("slices.json"):
-        d = dict(fakelib.load("slices.json")[name], LoadState="loaded")
+    if name in fakelib.load("slices.json") or name.endswith(".slice"):
+        d = dict(SLICE, **fakelib.load("slices.json").get(name, {}), LoadState="loaded")
     else:
         units = fakelib.load("units.json")
         u = units.get(resolve(units, name))
@@ -60,6 +77,8 @@ def show(name, props, value):
 def set_property(name, assigns):
     kv = dict(x.split("=", 1) for x in assigns)
     if name.endswith(".slice") or name in fakelib.load("slices.json"):
+        if "CPUQuota" in kv:
+            kv["CPUQuotaPerSecUSec"] = span(kv.pop("CPUQuota"))
         with fakelib.state("slices.json") as slices:
             slices.setdefault(name, {}).update(kv)
         return 0
