@@ -23,6 +23,7 @@ def _loop_keys():
     T task (task-set --loop), S start (--set). Every value is a string; users coerce at use."""
     k = {
         "loop.parallel": ("none", "P", True, "max loop units at once, or none (admission still applies)"),
+        "loop.max_heavy": ("1", "P", True, "max steps running a suite at once over all loops, or none"),
         "loop.tick_s": ("10", "P", True, "seconds between runner ticks"),
         "loop.launch_grace_s": ("15", "P", True, "seconds before a unit without rc and scope counts as lost"),
         "loop.auth_token_file": ("unset", "P", False, "agent token file under ~/.config/ (required)"),
@@ -127,7 +128,12 @@ def _cpus_ok(value):
         re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,2})?", value) is not None and float(value) > 0)
 
 
+def _heavy_ok(value):
+    return value == "none" or (re.fullmatch(r"[0-9]{1,4}", value) is not None and 1 <= int(value) <= 9999)
+
+
 VALUE_CHECKS = {
+    "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
     "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
     "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),
 }

@@ -100,17 +100,19 @@ def step_launch(c, loop, cfg, kind, retry):
     """Start step u<seq+1> (design §4): record the loop_units row (kind step, role = the step kind) and commit,
     then launch the supervisor detached in orksteps.slice."""
     lid, seq = loop["id"], (loop["seq"] or 0) + 1
+    since = c.execute("SELECT heavy_since FROM loops WHERE id=?", (lid,)).fetchone()[0]
 
     def record(D, unit):
         c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of,"
                   " runner_build) VALUES(?,?,'step',?,?,?,?,?,?,?)",
                   (lid, seq, kind, loop["phase"], unit, D, units.loop_ts(units.loop_clock()), retry and retry["id"],
                    core.runner_build()))
-        c.execute("UPDATE loops SET seq=?, updated=? WHERE id=?", (seq, core.now(), lid))
+        c.execute("UPDATE loops SET seq=?, heavy_since=NULL, updated=? WHERE id=?", (seq, core.now(), lid))
         if retry is not None:
             core.event(c, loop["job"], f"L{lid}", "unit-retry",
                        f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
-        core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}")
+        waited = f", waited {max(0, units.loop_clock() - units.loop_epoch(since))} s" if since else ""
+        core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}{waited}")
         c.commit()
     unit_launch(cfg, lid, seq, kind, record)
 
