@@ -7,6 +7,8 @@ from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import orkfork
 
 
 def run(*a, cwd=None):
@@ -56,7 +58,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def ork(self, *a, code=0):
-        p = subprocess.run([sys.executable, ORK, *a], env=self.env, capture_output=True, text=True)
+        p = orkfork.run(a, self.env)
         self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
         return p.stdout + p.stderr
 
@@ -2064,7 +2066,7 @@ class Issue314WorktreeLock(Base):
             f.write(RECORD314)
 
     def ork(self, *a, code=0):
-        p = subprocess.run([sys.executable, ORK, *a], env=self.env, capture_output=True, text=True, timeout=180)
+        p = orkfork.run(a, self.env, timeout=180)
         self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
         return p.stdout + p.stderr
 
