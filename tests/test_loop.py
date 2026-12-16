@@ -9,6 +9,7 @@ BIN = os.path.join(HERE, "bin")
 ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
 sys.path.insert(0, BIN)
 import fakelib
+import orkfork
 from unittest import mock
 
 
@@ -197,7 +198,7 @@ class Sim(unittest.TestCase):
         return fakelib.read_records(os.path.join(self.fake, "log", f"{name}.jsonl"))
 
     def ork(self, *a, code=0):
-        p = subprocess.run([sys.executable, ORK, *a], env=self.env, capture_output=True, text=True)
+        p = orkfork.run(a, self.env)
         self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
         return p.stdout + p.stderr
 
@@ -355,7 +356,7 @@ class Sim(unittest.TestCase):
         rows = p.stdout.splitlines()
         if not rows:
             return ["ps printed nothing"]
-        keep = [ln for ln in rows[1:] if self.d in ln or BIN in ln]
+        keep = [ln for ln in rows[1:] if (self.d in ln or BIN in ln) and " --serve " not in ln]
         return [rows[0]] + keep[:40]
 
     def _diag_events(self):
