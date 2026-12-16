@@ -7,19 +7,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: New version?
         id: v
         run: |
@@ -30,26 +34,42 @@ jobs:
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+
+  tests:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
-        if: steps.v.outputs.new == 'true'
         with:
           python-version: "3.12"
       - name: Tests
-        if: steps.v.outputs.new == 'true'
-        run: python3 -I tests/test_ork.py && python3 -I tests/test_version.py && for f in tests/test_loop*.py; do python3 -I "$f" || exit 1; done
+        run: python3 -I scripts/junit_unittest.py --by class --jobs 4 --timeout 600 - tests/test_ork.py tests/test_version.py tests/test_loop*.py
+
+  release:
+    needs: [version, tests]
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Release notes from CHANGELOG.md
-        if: steps.v.outputs.new == 'true'
-        run: python3 -I scripts/version.py notes "${VERSION#v}" > notes.md
-        env:
-          VERSION: ${{ steps.v.outputs.tag }}
+        run: python3 -I scripts/version.py notes "${TAG#v}" > notes.md
       - name: Archive
-        if: steps.v.outputs.new == 'true'
         run: git archive --format=tar.gz --prefix="orkestra-${TAG}/" -o "orkestra-${TAG}.tar.gz" HEAD
-        env:
-          TAG: ${{ steps.v.outputs.tag }}
       - name: Publish
-        if: steps.v.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.v.outputs.tag }}
         run: gh release create "$TAG" --target "$GITHUB_SHA" --title "orkestra $TAG" --notes-file notes.md "orkestra-${TAG}.tar.gz"

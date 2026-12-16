@@ -152,8 +152,7 @@ cd ~/.local/share/orkestra-src
 alias ork='python3 ~/.claude/skills/orkestra/scripts/ork.py'
 
 # Optional: run the test suite
-python3 -I tests/test_ork.py
-for f in tests/test_loop*.py; do python3 -I "$f" || exit 1; done
+python3 -I scripts/junit_unittest.py --by class - tests/test_ork.py tests/test_version.py tests/test_loop*.py
 ```
 
 `install.sh` symlinks `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup` instead of copying, so `git pull` updates in place.

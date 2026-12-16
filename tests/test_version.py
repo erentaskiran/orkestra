@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/version.py. Run: python3 -I tests/test_version.py -v"""
-import os, shutil, subprocess, sys, tempfile, unittest
+import fnmatch, json, os, re, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -149,6 +149,99 @@ class Issue232PrCheck(Version):
     def test_malformed_version_fails(self):
         self.write("### Fixed\n\n- a bug.\n", "x")
         self.assertIn("not a version", self.pr("--base", "0.1.0", code=1))
+
+
+class WorkflowFiles(unittest.TestCase):
+    """The test and release workflows: triggers, time limits, permissions, check names, runner calls, log upload, and
+    what stops a release."""
+    ROOT = os.path.dirname(HERE)
+    FILES = "tests/test_ork.py tests/test_version.py tests/test_loop*.py"
+    RUNNER = "python3 -I scripts/junit_unittest.py --by class "
+
+    def text(self, *path):
+        with open(os.path.join(self.ROOT, *path), encoding="utf-8") as f:
+            return f.read()
+
+    def jobs(self, name):
+        """(the text before `jobs:`, {job: its text}) of a workflow file."""
+        head, body = self.text(".github", "workflows", name).split("\njobs:\n")
+        parts = re.split(r"(?m)^  ([\w-]+):\n", body)
+        return head, dict(zip(parts[1::2], parts[2::2]))
+
+    def trigger(self, head):
+        return re.search(r"(?ms)^on:\n(.*?)\n\n", head).group(1)
+
+    def conditions(self, name):
+        """The text of every `if:` of a workflow file, in order."""
+        return re.findall(r"(?m)^ *(?:- )?if: (.*)$", self.text(".github", "workflows", name))
+
+    def assert_limits(self, job, minutes):
+        self.assertIn(f"\n    timeout-minutes: {minutes}\n", job)
+        [limit] = re.findall(r"--timeout ([0-9]+) ", job)
+        self.assertLess(int(limit), minutes * 60)
+
+    def test_tests_workflow(self):
+        head, jobs = self.jobs("test.yml")
+        self.assertIn("\npermissions:\n  contents: read\n", head)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", head)
+        self.assertEqual(sorted(jobs), ["spawn", "test"])
+        self.assertEqual(self.trigger(head), "  push:\n    branches: [main]\n  pull_request:")
+        self.assertEqual(self.conditions("test.yml"), ["failure() || cancelled()"] * 2)
+        self.assert_limits(jobs["test"], 15)
+        self.assert_limits(jobs["spawn"], 25)
+        self.assertIn("    name: test (${{ matrix.python }}) ${{ matrix.shard }}/3\n", jobs["test"])
+        self.assertIn("        shard: [1, 2, 3]\n", jobs["test"])
+        self.assertIn("""fromJSON(github.event_name == 'pull_request' && '["3.10", "3.14"]' || """
+                      """'["3.10", "3.11", "3.12", "3.13", "3.14"]')""", jobs["test"])
+        self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.shard }}}}/3 --jobs 4 --timeout 480 .test-logs/junit.xml "
+                      f"{self.FILES}\n", jobs["test"])
+        self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.run.shard }}}} --jobs 4 --timeout 900 .test-logs/junit.xml "
+                      "${{ matrix.run.files }}\n", jobs["spawn"])
+        self.assertIn('ORK_TEST_SPAWN: "1"', jobs["spawn"])
+        for text in jobs.values():
+            self.assertNotIn("permissions", text)
+            self.assertNotIn("continue-on-error", text)
+            self.assertIn("          path: .test-logs\n          include-hidden-files: true\n", text)
+
+    def test_every_test_file_is_in_the_suite(self):
+        for name in os.listdir(HERE):
+            if fnmatch.fnmatch(name, "test_*.py"):
+                with self.subTest(file=name):
+                    self.assertTrue(any(fnmatch.fnmatch(f"tests/{name}", p) for p in self.FILES.split()))
+
+    def test_cold_runs(self):
+        _, jobs = self.jobs("test.yml")
+        pull, main = (json.loads(x) for x in re.findall(r"'(\[\{.*?\}\])'", jobs["spawn"]))
+        self.assertEqual(pull, [{"id": "pr", "name": "test-spawn", "shard": "1/1", "files": "tests/test_ork.py"}])
+        self.assertEqual(main, [{"id": str(k), "name": f"test-spawn {k}/3", "shard": f"{k}/3", "files": self.FILES}
+                                for k in (1, 2, 3)])
+
+    def test_release_workflow(self):
+        head, jobs = self.jobs("release.yml")
+        self.assertIn("\npermissions:\n  contents: read\n", head)
+        self.assertEqual(sorted(jobs), ["release", "tests", "version"])
+        self.assertEqual(self.trigger(head), "  push:\n    branches: [main]\n  workflow_dispatch:")
+        self.assertEqual(self.conditions("release.yml"), ["needs.version.outputs.new == 'true'"] * 2)
+        self.assert_limits(jobs["tests"], 45)
+        self.assertIn(f"run: {self.RUNNER}--jobs 4 --timeout 600 - {self.FILES}\n", jobs["tests"])
+        self.assertIn("    needs: version\n    if: needs.version.outputs.new == 'true'\n", jobs["tests"])
+        self.assertIn("    needs: [version, tests]\n    if: needs.version.outputs.new == 'true'\n", jobs["release"])
+        self.assertEqual([n for n, text in jobs.items() if "permissions" in text], ["release"])
+        self.assertIn("\n    permissions:\n      contents: write\n    env:\n", jobs["release"])
+        self.assertNotIn("junit_unittest", jobs["release"])
+        self.assertIn("          fetch-depth: 0\n", jobs["version"])
+        for name, text in jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual(text.count("actions/checkout@"), 1)
+                self.assertIn("          persist-credentials: false\n", text)
+                self.assertNotIn("continue-on-error", text)
+                self.assertNotIn("always()", text)
+                self.assertNotIn("cancelled()", text)
+
+    def test_pre_commit_hook_runs_no_tests(self):
+        hook = self.text(".githooks", "pre-commit")
+        self.assertIn("check_comments.py", hook)
+        self.assertNotIn("test", hook)
 
 
 if __name__ == "__main__":
