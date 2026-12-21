@@ -2,18 +2,20 @@
 """Tests for the loop queue and lifecycle (scripts/orkloop/queue.py, runner.py): enqueue and queue priority,
 pause, resume, cancel, drain, `ork loops`, `ork loop show --json`, and the runner service (V-Q1, V-Q2, V-Q4,
 V-Q6, V-Q9 b/f, V-O1 schema part). Run: python3 -I tests/test_loop_queue.py -v"""
-import ast, calendar, glob, json, os, re, shutil, socket, subprocess, sys, time, unittest
+import ast, calendar, glob, json, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, HERE)
+import ork
 from orkloop.phase import loop_transition
 from orkloop.prompt import role_text, schema_errors
 import test_loop
 from test_loop import result, run
 from test_loop_steps import Steps
+from test_ork import Base
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 DISTILL = {"status": "done", "lessons": [], "reviewer_patterns": []}
@@ -678,10 +680,7 @@ class Issue121QueueAfter(Queue):
         self.assertEqual(self.ork("loop", "drain", "--off").strip(), "drain off: 2 queued start again")
 
 
-class Issue126EnqueueGates(Queue):
-    """Issue #126: enqueue and start refuse a brief with no scope path, over half the context budget or without a
-    passing brief-check, and a task with nothing to verify."""
-
+class EntryGate:
     def brief(self, n, edit="a.txt", create="none", task="change a", accept="false", check=0, add_accept=None):
         path = os.path.join(self.d, f"brief-{n}.md")
         with open(path, "w") as f:
@@ -703,6 +702,11 @@ class Issue126EnqueueGates(Queue):
                 self.assertIn(needle, out, cmd)
             self.assertNotIn("Traceback", out)
             self.assertEqual(self.rows(n), ([], []), cmd)
+
+
+class Issue126EnqueueGates(EntryGate, Queue):
+    """Issue #126: enqueue and start refuse a brief with no scope path, over half the context budget or without a
+    passing brief-check, and a task with nothing to verify."""
 
     def test_brief_less_tasks_enter(self):
         self.assertEqual(self.enqueue(1), 1)
@@ -765,11 +769,275 @@ class Issue126EnqueueGates(Queue):
 
     def test_entry_gate_api(self):
         from orkloop import queue
-        self.assertEqual(queue.BOUND, ("brief_paths", "brief_hash", "check_passed"))
+        self.assertEqual(queue.BOUND, ("brief_paths", "brief_key", "check_passed"))
         with self.assertRaises(TypeError):
             queue.bind(brief_paths=len)
         with self.assertRaises(TypeError):
-            queue.bind(brief_paths=len, brief_hash=len, check_passed=len, extra=len)
+            queue.bind(brief_paths=len, brief_key=len, check_passed=len, extra=len)
+
+
+class Issue360AcceptChecked(EntryGate, Queue):
+    """Issue #360: a passed brief-check counts only for the brief and the ACCEPT it ran."""
+
+    NEEDLES = ("has no passing brief-check: run ork brief-check j 5", "ACCEPT")
+
+    def row(self, n):
+        return self.sql("SELECT * FROM tasks WHERE job='j' AND n=?", n)
+
+    def stored(self, n):
+        return self.sql("SELECT brief_text, brief FROM tasks WHERE job='j' AND n=?", n)[0]
+
+    def file(self, name, text):
+        path = os.path.join(self.d, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def add(self, n, accept, *args, code=0):
+        return self.ork("task-add", "j", str(n), "--title", "new title", "--accept", accept, *args, code=code)
+
+    def test_a_changed_accept_needs_a_new_check(self):
+        self.brief(5)
+        self.brief(5, add_accept="test -f nope", check=None)
+        self.refused(5, *self.NEEDLES)
+        self.ork("brief-check", "j", "5")
+        self.assertEqual(self.enqueue(5), 1)
+
+    def test_b_the_checked_accept_restored_still_counts(self):
+        self.brief(5)
+        self.brief(5, add_accept="test -f nope", check=None)
+        self.brief(5, check=None)
+        self.assertEqual(self.enqueue(5), 1)
+
+    def test_c_a_failed_check_of_the_new_accept_keeps_the_gate_closed(self):
+        self.brief(5)
+        self.brief(5, add_accept="true", check=1)
+        self.refused(5, *self.NEEDLES)
+
+    def test_d_task_add_without_brief_keeps_the_stored_brief(self):
+        self.brief(5)
+        before = self.stored(5)
+        self.add(5, "test -f nope")
+        self.assertEqual(self.stored(5), before)
+        self.refused(5, *self.NEEDLES)
+
+    def test_d_an_empty_brief_is_a_usage_error(self):
+        self.brief(5)
+        before = self.row(5)
+        for path in ("", self.file("empty.md", ""), self.file("blank.md", " \n\t\n")):
+            out = self.add(5, "false", "--brief", path, code=2)
+            self.assertNotIn("Traceback", out, path)
+            self.assertEqual(self.row(5), before, path)
+
+    def test_e_a_live_loop_keeps_the_accept(self):
+        self.brief(5)
+        self.assertEqual(self.enqueue(5), 1)
+        path = self.stored(5)[1]
+        with open(path) as f:
+            content = f.read()
+        before = self.row(5)
+        other = self.file("other.md", "ROLE: implement\nTASK: other\nEDIT: a.txt\nCREATE: none\nACCEPT: true\n")
+        for state in ("queued", "paused", "parked"):
+            self.sql("UPDATE loops SET state=? WHERE id=1", state)
+            out = self.add(5, "true", "--brief", other, code=3)
+            for needle in ("j T5", "L1", "ork loop cancel L1"):
+                self.assertIn(needle, out, state)
+            self.assertEqual(self.row(5), before, state)
+            with open(path) as f:
+                self.assertEqual(f.read(), content, state)
+        self.sql("UPDATE loops SET state='queued' WHERE id=1")
+        self.brief(5, task="change a again", check=None)
+        self.assertIn("change a again", self.stored(5)[0])
+        self.ork("loop", "cancel", "L1")
+        self.add(5, "true")
+        self.assertEqual(self.sql("SELECT accept FROM tasks WHERE job='j' AND n=5"), [("true",)])
+
+    def test_e_a_null_accept_equals_an_empty_one(self):
+        self.assertEqual(self.enqueue(1), 1)
+        self.sql("UPDATE tasks SET accept=NULL WHERE job='j' AND n=1")
+        self.add(1, "")
+
+    def test_f_a_check_under_the_old_key_does_not_count(self):
+        self.brief(5, check=None)
+        self.sql("INSERT INTO checks VALUES('j', 5, 'brief', ?, 1, 'ok', '2100-01-01 00:00')",
+                 ork.brief_hash(self.stored(5)[0]))
+        self.refused(5, *self.NEEDLES)
+
+    def test_g_the_key_covers_brief_and_accept(self):
+        text = "ROLE: implement\n"
+        self.assertEqual(ork.brief_key(text, None), ork.brief_key(text, ""))
+        self.assertEqual(ork.brief_key(text, "true"), ork.brief_hash(text + "\0true"))
+        self.assertNotEqual(ork.brief_key(text, None), ork.brief_hash(text))
+        self.assertNotEqual(ork.brief_key(text, "true"), ork.brief_key(text, "false"))
+        self.brief(5, check=None)
+        self.assertIn(f"hash {ork.brief_hash(self.stored(5)[0])}", self.ork("brief-check", "j", "5"))
+
+    def test_the_check_records_the_accept_it_ran(self):
+        script = self.file("swap.py", "import sqlite3, sys\n"
+                                      "c = sqlite3.connect(sys.argv[1])\n"
+                                      "c.execute(\"UPDATE tasks SET accept='false' WHERE job='j' AND n=5\")\n"
+                                      "c.commit()\n"
+                                      "sys.exit(1)\n")
+        db = os.path.join(self.env["ORK_STATE"], "ork.db")
+        accept = shlex.join([sys.executable, script, db])
+        self.brief(5, add_accept=accept)
+        self.assertEqual(self.sql("SELECT accept FROM tasks WHERE job='j' AND n=5"), [("false",)])
+        self.assertEqual(self.sql("SELECT key, ok FROM checks WHERE kind='brief' ORDER BY rowid DESC LIMIT 1"),
+                         [(ork.brief_key(self.stored(5)[0], accept), 1)])
+        self.refused(5, *self.NEEDLES)
+
+
+class Issue360OpenAttempt(Base):
+    """Issue #360: a task's ACCEPT cannot change under an open attempt, and a kept attempt needs a passed check."""
+
+    landing = "local"
+    ACCEPT = "test -f src/t1.txt"
+
+    def sql(self, q, *args):
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        try:
+            rows = c.execute(q, args).fetchall()
+            c.commit()
+            return rows
+        finally:
+            c.close()
+
+    def add(self, accept=ACCEPT, code=0):
+        return self.ork("task-add", "j", "1", "--title", "task 1", "--accept", accept, "--brief", self.brief,
+                        code=code)
+
+    def row(self):
+        return self.sql("SELECT * FROM tasks WHERE job='j' AND n=1")
+
+    def state(self, aid):
+        return self.sql("SELECT state FROM attempts WHERE id=?", aid)[0][0]
+
+    def brief_text(self):
+        with open(self.brief) as f:
+            return f.read()
+
+    def set_state(self, aid, state):
+        self.ork("attempt-set", aid, "--state", state)
+
+    def assert_verifies_the_first_accept(self, aid):
+        out = self.ork("verify", aid)
+        self.assertIn(f"$ {self.ACCEPT}", out)
+        self.assertIn("VERIFIED", out)
+        self.assertNotIn("$ true", out)
+
+    def assert_verify_refused(self, aid):
+        out = self.ork("verify", aid, code=3)
+        self.assertIn("ork brief-check j 1", out)
+        self.assertNotIn("$ true", out)
+        self.assertNotIn("VERIFY FAILED", out)
+        self.assertEqual(self.state(aid), "kept")
+
+    def worked(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        return at
+
+    def test_h_an_attempt_before_dispatch_keeps_the_accept(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        aid = json.loads(self.ork("attempt-new", "j", "1"))["attempt"]
+        before = self.row()
+        out = self.add("true", code=3)
+        self.assertIn(f"ork attempt-set {aid} --state failed", out)
+        self.assertEqual(self.row(), before)
+        self.ork("dispatch", aid)
+        digest = ork.brief_hash(self.brief_text())
+        self.assertEqual(self.sql("SELECT hash FROM dispatches"), [(digest,)])
+        [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='dispatch'")
+        self.assertIn(digest, detail)
+
+    def test_i_dispatch_needs_a_check_of_the_current_accept(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        self.add("true")
+        aid = json.loads(self.ork("attempt-new", "j", "1"))["attempt"]
+        out = self.ork("dispatch", aid, code=3)
+        self.assertIn("has not passed a brief-check with its current ACCEPT", out)
+        self.assertIn(f"(hash {ork.brief_hash(self.brief_text())})", out)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM dispatches"), [(0,)])
+
+    def test_j_dispatched_and_approved_attempts_keep_the_accept(self):
+        at = self.worked()
+        aid = at["attempt"]
+        before = self.row()
+        self.assertIn(aid, self.add("true", code=3))
+        self.assertEqual(self.row(), before)
+        self.assert_verifies_the_first_accept(aid)
+        self.review(aid, "--round", "1", "--verdict", "pass")
+        self.assertEqual(self.state(aid), "approved")
+        self.assertIn(aid, self.add("true", code=3))
+        self.set_state(aid, "failed")
+        self.add("true")
+
+    def test_k_accept_changed_before_the_attempt_is_kept(self):
+        at = self.worked()
+        aid = at["attempt"]
+        self.set_state(aid, "failed")
+        self.add("true")
+        self.set_state(aid, "kept")
+        self.assert_verify_refused(aid)
+        dirty = os.path.join(at["wt"], "left.txt")
+        with open(dirty, "w") as f:
+            f.write("x\n")
+        self.assert_verify_refused(aid)
+        os.remove(dirty)
+        self.add()
+        self.sql("INSERT INTO checks VALUES('j', 1, 'brief', ?, 0, 'no', '2100-01-01 00:00')",
+                 ork.brief_key(self.brief_text(), self.ACCEPT))
+        self.assert_verify_refused(aid)
+        self.sql("DELETE FROM checks WHERE ok=0")
+        self.assert_verifies_the_first_accept(aid)
+
+    def test_k_accept_changed_after_the_attempt_is_kept(self):
+        aid = self.worked()["attempt"]
+        self.set_state(aid, "kept")
+        self.add("true")
+        self.assert_verify_refused(aid)
+        self.add()
+        self.assert_verifies_the_first_accept(aid)
+
+    def test_k_a_kept_attempt_of_a_never_checked_task_verifies(self):
+        self.task(1)
+        at = json.loads(self.ork("attempt-new", "j", "1"))
+        self.work(at["wt"], "src/t1.txt")
+        self.set_state(at["attempt"], "kept")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM checks WHERE kind='brief'"), [(0,)])
+        self.assert_verifies_the_first_accept(at["attempt"])
+
+    def test_a_live_attempt_with_a_changed_brief_verifies(self):
+        aid = self.worked()["attempt"]
+        with open(self.brief, "a") as f:
+            f.write("NOTE: more\n")
+        self.add()
+        self.assert_verifies_the_first_accept(aid)
+
+    def test_live_work(self):
+        c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE loops(id INTEGER PRIMARY KEY, job TEXT, n INTEGER, state TEXT)")
+        c.execute("CREATE TABLE attempts(id TEXT, job TEXT, n INTEGER, a INTEGER, role TEXT, state TEXT)")
+        self.assertIsNone(ork.live_work(c, "j", 1))
+        c.execute("INSERT INTO attempts VALUES('j/T1.1', 'j', 1, 1, 'implement', 'failed')")
+        c.execute("INSERT INTO attempts VALUES('j/T1.2', 'j', 1, 2, 'review', 'live')")
+        self.assertIsNone(ork.live_work(c, "j", 1))
+        c.execute("INSERT INTO attempts VALUES('j/T1.3', 'j', 1, 3, 'implement', 'live')")
+        for state in ork.OPEN_STATES:
+            c.execute("UPDATE attempts SET state=? WHERE id='j/T1.3'", (state,))
+            self.assertEqual(ork.live_work(c, "j", 1), "j/T1.3", state)
+        c.execute("INSERT INTO loops VALUES(7, 'j', 1, 'queued')")
+        for state in ("queued", "running", "paused", "parked", "waiting:merge"):
+            c.execute("UPDATE loops SET state=?", (state,))
+            self.assertEqual(ork.live_work(c, "j", 1), "L7", state)
+        for state in ("done", "cancelled"):
+            c.execute("UPDATE loops SET state=?", (state,))
+            self.assertEqual(ork.live_work(c, "j", 1), "j/T1.3", state)
 
 
 class Listing(Queue):

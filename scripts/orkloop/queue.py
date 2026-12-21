@@ -14,7 +14,7 @@ from .prompt import loop_brief_check
 from .units import (LOOP_PHASE_ROLE, end_merge_wait, loop_apply, loop_cfg, loop_clock, loop_epoch, loop_profile,
                     loop_state, loop_systemctl, loop_tdd, state_is_default)
 
-BOUND = ("brief_paths", "brief_hash", "check_passed")
+BOUND = ("brief_paths", "brief_key", "check_passed")
 ORK = {}
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
@@ -136,9 +136,10 @@ def entry_problems(c, job, n, start):
             problems.append(f"loop.context_budget is not an integer: {budget}")
         except Refused as e:
             problems.append(str(e))
-        digest = ORK["brief_hash"](text)
+        digest = ORK["brief_key"](text, task["accept"])
         if not ORK["check_passed"](c, job, n, "brief", digest):
-            problems.append(f"the brief {digest} has no passing brief-check: run ork brief-check {job} {n}")
+            problems.append(f"the brief and ACCEPT ({digest}) has no passing brief-check: run ork brief-check "
+                            f"{job} {n}")
     if (cfg["loop.suite_junit_cmd"][0] in ("", "unset") and not (task["accept"] or "").strip()
             and not (jrow["suite"] or "").strip()):
         problems.append("nothing to verify: the task has no ACCEPT and the job no SUITE")
