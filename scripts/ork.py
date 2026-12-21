@@ -235,6 +235,11 @@ def brief_hash(text):
     return hashlib.sha256((text or "").encode()).hexdigest()[:16]
 
 
+def brief_key(text, accept):
+    """The key of a brief-check: it counts only for the brief and the ACCEPT it ran."""
+    return brief_hash(f"{text or ''}\0{accept or ''}")
+
+
 def brief_file(job, n, text):
     """Write the task's brief from the database to the persistent briefs dir; its path."""
     path = os.path.join(BRIEFS, job, f"T{n}.md")
@@ -883,19 +888,41 @@ def cmd_task_add(a):
         get_job(c, a.job)
         after = ",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
-        if a.brief and not os.path.isfile(a.brief):
+        if a.brief is not None and not os.path.isfile(a.brief):
             raise Usage(f"--brief takes a brief file; {a.brief!r} is not a file")
-        text = open(a.brief).read() if a.brief else None
+        text = open(a.brief).read() if a.brief is not None else None
+        if text is not None and not text.strip():
+            raise Usage(f"--brief takes a brief file; {a.brief!r} is empty")
+        old = c.execute("SELECT accept, brief, brief_text, loop_config FROM tasks WHERE job=? AND n=?",
+                        (a.job, a.n)).fetchone()
+        if old and (old["accept"] or "") != (a.accept or ""):
+            work = live_work(c, a.job, a.n)
+            if work:
+                end = f"ork attempt-set {work} --state failed" if "/" in work else f"ork loop cancel {work}"
+                raise Refused(f"{a.job} T{a.n} has live work {work}, so its ACCEPT cannot change: end it "
+                              f"first ({end})")
         path = brief_file(a.job, a.n, text) if text is not None else None
-        old = c.execute("SELECT loop_config FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
+        stored = (old["brief"], old["brief_text"]) if text is None and old else (path, text)
         c.execute("INSERT OR REPLACE INTO tasks(job, n, title, role, model, after, accept, brief, state, uses,"
                   " brief_text, loop_config) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, path, "queued", uses, text,
+                  (a.job, a.n, a.title, a.role, a.model, after, a.accept, stored[0], "queued", uses, stored[1],
                    old["loop_config"] if old else None))
         event(c, a.job, f"T{a.n}", "task", a.title)
         c.commit()
     print(f"{a.job} T{a.n} queued" + (f" | brief {path}" if text is not None else "")
           + " | next: ork brief-check " + f"{a.job} {a.n}")
+
+
+def live_work(c, job, n):
+    """What still runs on task <job> T<n>: its live loop as L<id>, else its open implement attempt's id, else
+    None."""
+    loop = c.execute("SELECT id FROM loops WHERE job=? AND n=? AND state NOT IN ('done', 'cancelled')",
+                     (job, n)).fetchone()
+    if loop:
+        return f"L{loop['id']}"
+    at = c.execute("SELECT id FROM attempts WHERE job=? AND n=? AND role='implement' AND state IN"
+                   f" ({','.join('?' * len(OPEN_STATES))}) ORDER BY a DESC", (job, n, *OPEN_STATES)).fetchone()
+    return at["id"] if at else None
 
 
 def jobs_waited_on(c, job):
@@ -1072,6 +1099,11 @@ def cmd_verify(a):
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
     if at["state"] not in ("live", "review_block", "verified", "kept", "approved"):
         raise Refused(f"{a.id} is {at['state']}; verify needs live, review_block, verified, kept or approved")
+    if at["state"] == "kept" \
+            and c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief'", (at["job"], at["n"])).fetchone() \
+            and not check_passed(c, at["job"], at["n"], "brief", brief_key(t["brief_text"], t["accept"])):
+        raise Refused(f"{a.id} is kept and its task's current brief and ACCEPT have no passing brief-check: run "
+                      f"ork brief-check {at['job']} {at['n']}")
     wt = at["wt"]
     head = git(wt, "rev-parse", "HEAD")
     problems = tree_problems(lambda *args: sh(["git", "-C", wt, *args], check=False), at, head)
@@ -1984,7 +2016,7 @@ def record_check(c, job, n, kind, key, ok, detail):
     event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
 
 
-queue.bind(brief_paths=brief_paths, brief_hash=brief_hash, check_passed=check_passed)
+queue.bind(brief_paths=brief_paths, brief_key=brief_key, check_passed=check_passed)
 
 
 def report(problems, warnings, ok_line, fail_line):
@@ -2291,7 +2323,7 @@ def cmd_brief_check(a):
         problems += in_fresh_worktree(job, base, go)
     with locked():
         c = db()
-        record_check(c, a.job, a.n, "brief", brief_hash(text), not problems,
+        record_check(c, a.job, a.n, "brief", brief_key(text, t["accept"]), not problems,
                      "; ".join(p.splitlines()[0] for p in problems) or "ok")
         c.commit()
     report(problems, warnings, f"BRIEF OK {a.job} T{a.n} | hash {brief_hash(text)} | ork dispatch can use it",
@@ -2322,9 +2354,9 @@ def cmd_dispatch(a):
         if a.role == "implement":
             if at["state"] != "live":
                 raise Refused(f"{a.id} is {at['state']}; an implement worker starts on a live attempt")
-            if not check_passed(c, at["job"], at["n"], "brief", h):
-                raise Refused(f"the stored brief of T{at['n']} (hash {h}) has not passed a brief-check: "
-                              f"ork brief-check {at['job']} {at['n']}")
+            if not check_passed(c, at["job"], at["n"], "brief", brief_key(text, t["accept"])):
+                raise Refused(f"the stored brief of T{at['n']} (hash {h}) has not passed a brief-check with its "
+                              f"current ACCEPT: ork brief-check {at['job']} {at['n']}")
             lines = [rules_line(), f"Then read {path} completely. It is your task.",
                      f"REPO: {at['wt']}. Your shell may start elsewhere: run every command as `cd {at['wt']} && "
                      "<command>`, and never read or write outside REPO except the brief file.",
