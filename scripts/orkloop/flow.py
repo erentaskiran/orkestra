@@ -15,7 +15,7 @@ from .guards import (ADVISORY_TRIPWIRES, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRE
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings, review_verdict
 
-BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope")
+BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope", "unverify")
 ORK = {}
 VERIFY_FILE = "verify.json"
 DIFF_FILE = "diff.txt"
@@ -254,8 +254,8 @@ def step_verify(c, ctx):
     trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
     trial; the mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the
-    reasons go to the dossier's Rounds (D9); a wrong canary, a changed environment or a T12 hit is also a
-    tampered event."""
+    reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
+    wrong canary, a changed environment or a T12 hit is also a tampered event."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
@@ -349,6 +349,7 @@ def step_verify(c, ctx):
         if problems:
             dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} verify failed at {head}:\n"
                         + "\n".join(f"- {p}" for p in problems), u["id"])
+            ORK["unverify"](c, at["id"], head)
         else:
             c.execute("UPDATE loops SET verified_head=?, updated=? WHERE id=?", (head, core.now(), lid))
             ORK["move"](c, core.get_attempt(c, at["id"]), "verified", f"head {head[:12]} (L{lid} u{u['seq']})")

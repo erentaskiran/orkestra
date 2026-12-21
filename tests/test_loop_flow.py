@@ -3,7 +3,7 @@
 collect -> proofs -> acceptance -> land under the runner, with the judge, escalation and blocked rounds
 (V-R1, V-R3, V-R4, V-R6, V-A1-A3, V-E1-E3, V-L5, V-L7, V-L8, V-T5, V-T5b, V-T7c visible part, V-T9, V-Q9 c-e).
 Run: python3 -I tests/test_loop_flow.py -v"""
-import json, os, shlex, shutil, sys, tempfile, unittest
+import contextlib, json, os, shlex, shutil, sqlite3, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,6 +11,8 @@ sys.path.insert(0, HERE)
 from test_loop import result, run
 import test_loop_land
 from test_loop_steps import JUNIT, Steps
+from test_ork import Base
+import ork
 from orkloop import flow
 
 K1 = {"id": "K1", "text": "x is set", "proof": "cmd", "how": "run `cat src/x.py` and see x", "generatable": False}
@@ -1037,6 +1039,196 @@ class Issue321NoBaseline(Flow):
                 "1 test(s) not passed (no baseline, so none is excused): t.n skipped"]
         self.assertEqual(flow.visible_problems(visible, None, ["t.n", "t.gone"]), want)
         self.assertEqual(flow.no_baseline_problems(visible, ["t.n", "t.gone"]), want)
+
+
+class Issue361FailedVerify(Base):
+    """A failed `ork verify` takes the earlier pass back (#361), and a `--brief` other than the stored one is
+    refused."""
+    landing = "local"
+
+    def show(self, aid):
+        return json.loads(self.ork("attempt-show", aid))
+
+    def head(self, wt):
+        return run("git", "-C", wt, "rev-parse", "HEAD")
+
+    def main_head(self):
+        return run("git", "-C", self.repo, "rev-parse", "main")
+
+    def query(self, q, *args):
+        with contextlib.closing(sqlite3.connect(os.path.join(self.d, "state", "ork.db"))) as c:
+            return c.execute(q, args).fetchall()
+
+    def failures(self, aid):
+        return self.query("SELECT COUNT(*) FROM events WHERE ref=? AND kind='verify-failed'", aid)[0][0]
+
+    def drop(self, wt, name):
+        os.remove(os.path.join(wt, *name.split("/")))
+        subprocess.run(["git", "-C", wt, "commit", "-qam", f"drop {name}"], check=True, env=self.env)
+        return self.head(wt)
+
+    def stray(self, wt):
+        path = os.path.join(wt, "src", "wip.txt")
+        with open(path, "w") as f:
+            f.write("wip\n")
+        return path
+
+    def brief_with(self, text):
+        path = os.path.join(self.d, "other.md")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def verified(self):
+        self.task(1)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        return at["attempt"], at["wt"]
+
+    def test_broken_accept_after_approval_needs_a_new_pass_and_review(self):
+        self.task(1)
+        at = self.through_review(1)
+        aid, wt = at["attempt"], at["wt"]
+        before = self.main_head()
+        broken = self.drop(wt, "src/t1.txt")
+        self.assertIn("VERIFY FAILED", self.ork("verify", aid, code=1))
+        row = self.show(aid)
+        self.assertEqual((row["state"], row["head"], row["note"]),
+                         ("live", broken, f"verify failed at {broken[:12]}"))
+        self.ork("land", aid, code=3)
+        self.assertEqual(self.main_head(), before)
+        self.work(wt, "src/t1.txt")
+        self.ork("verify", aid)
+        self.ork("land", aid, code=3)
+        self.assertEqual(self.main_head(), before)
+        self.review(aid, "--round", "1", "--verdict", "pass")
+        self.assertIn("MERGED", self.ork("land", aid))
+        self.assertEqual(self.show(aid)["state"], "merged")
+
+    def test_failure_on_the_approved_head_takes_the_approval_back(self):
+        self.task(1)
+        at = self.through_review(1)
+        aid, wt = at["attempt"], at["wt"]
+        head = self.head(wt)
+        self.stray(wt)
+        self.assertIn("uncommitted files", self.ork("verify", aid, code=1))
+        row = self.show(aid)
+        self.assertEqual((row["state"], row["head"]), ("live", head))
+        self.ork("land", aid, code=3)
+
+    def test_failure_on_a_verified_attempt_refuses_the_review(self):
+        aid, wt = self.verified()
+        self.drop(wt, "src/t1.txt")
+        self.ork("verify", aid, code=1)
+        self.assertEqual(self.show(aid)["state"], "live")
+        self.ork("dispatch", aid, "--role", "review", code=3)
+        self.ork("review", aid, "--round", "1", "--verdict", "pass", code=3)
+
+    def test_review_block_stays_and_the_round_goes_on(self):
+        aid, wt = self.verified()
+        self.review(aid, "--round", "1", "--verdict", "block", "--blockers", "1")
+        stray = self.stray(wt)
+        self.ork("verify", aid, code=1)
+        self.assertEqual(self.show(aid)["state"], "review_block")
+        os.remove(stray)
+        self.work(wt, "src/t1.txt", "fixed\n")
+        self.ork("verify", aid)
+        stray = self.stray(wt)
+        self.ork("verify", aid, code=1)
+        self.assertEqual(self.show(aid)["state"], "live")
+        os.remove(stray)
+        self.work(wt, "src/t1.txt", "repaired\n")
+        self.ork("verify", aid)
+        self.assertEqual(self.query("SELECT round, verdict FROM reviews WHERE attempt=?", aid), [(1, "block")])
+        self.review(aid, "--round", "2", "--verdict", "pass")
+        self.assertEqual(self.show(aid)["state"], "approved")
+
+    def test_kept_stays_kept(self):
+        aid, wt = self.verified()
+        self.ork("attempt-set", aid, "--state", "kept")
+        self.stray(wt)
+        self.assertIn("VERIFY FAILED", self.ork("verify", aid, code=1))
+        self.assertEqual(self.show(aid)["state"], "kept")
+
+    def test_a_different_brief_is_refused_before_any_check(self):
+        aid, wt = self.verified()
+        checked_head = self.head(wt)
+        self.work(wt, "a.txt", "changed\n")
+        with open(self.brief) as f:
+            wide = f.read().replace("EDIT: src/*", "EDIT: src/*, a.txt")
+        out = self.ork("verify", aid, "--brief", self.brief_with(wide), code=3)
+        for part in ("T1", "task-add", "brief-check"):
+            self.assertIn(part, out)
+        self.assertNotIn("VERIFY FAILED", out)
+        self.assertNotIn("$ test -f", out)
+        row = self.show(aid)
+        self.assertEqual((row["state"], row["head"]), ("verified", checked_head))
+        self.assertEqual(self.failures(aid), 0)
+
+    def test_the_stored_brief_as_a_file_is_accepted(self):
+        aid = self.verified()[0]
+        shown = self.ork("attempt-show", aid, "--brief")
+        for text in (shown, shown.rstrip("\n"), shown + "\n\n"):
+            self.ork("verify", aid, "--brief", self.brief_with(text))
+            self.assertEqual(self.show(aid)["state"], "verified")
+
+    def test_a_task_without_a_stored_brief_takes_the_file(self):
+        self.ork("task-add", "j", "1", "--title", "task 1", "--accept", "test -f src/t1.txt")
+        at = self.start(1, dispatch=False)
+        aid = at["attempt"]
+        self.work(at["wt"], "src/t1.txt")
+        narrow = self.brief_with("EDIT: nothing.txt\nCREATE: none\n")
+        self.assertIn("outside EDIT/CREATE", self.ork("verify", aid, "--brief", narrow, code=1))
+        self.ork("verify", aid, "--brief", self.brief)
+        self.assertEqual(self.show(aid)["state"], "verified")
+
+
+class Issue361LoopVerify(Flow):
+    def test_a_failed_verify_step_makes_the_attempt_live_until_it_passes_again(self):
+        aid, wt = self.started("loop.tdd=off")[:2]
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", "! grep -q 'x = 2' src/x.py")
+        self.scenario("green", [green(i) for i in range(1, 4)])
+        self.scenario("review", [review("pass")] * 2)
+        self.scenario("acceptance", [{"out": result(dict(MET, request_met="not met", evidence="no"))},
+                                     {"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive(15)
+        self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])
+        failed = run("git", "-C", wt, "rev-parse", "HEAD")
+        passed = run("git", "-C", wt, "rev-parse", "HEAD^")
+        self.assertEqual(self.sql("SELECT state, head, note FROM attempts"),
+                         [("live", failed, f"verify failed at {failed[:12]}")])
+        self.assertEqual(self.sql("SELECT verified_head FROM loops"), [(passed,)])
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        [(head,)] = self.sql("SELECT verified_head FROM loops")
+        self.assertNotIn(head, (passed, failed))
+        self.assertEqual(self.sql("SELECT state, head FROM attempts WHERE id=?", aid), [("merged", head)])
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", "main^2"), head)
+
+    def test_unverify_moves_only_a_passed_attempt(self):
+        aid = self.started()[0]
+        self.assertIn("unverify", flow.BOUND)
+        self.assertIs(flow.ORK["unverify"], ork.unverify)
+        events = "SELECT COUNT(*) FROM events WHERE ref=?"
+        for state in ork.FLOW:
+            with self.subTest(state=state):
+                self.sql("UPDATE attempts SET state=? WHERE id=?", state, aid)
+                [(before,)] = self.sql(events, aid)
+                with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+                    c.row_factory = sqlite3.Row
+                    self.assertIsNone(ork.unverify(c, aid, "0" * 40))
+                    c.commit()
+                taken_back = state in ("verified", "approved", "pr_open")
+                self.assertEqual(self.sql("SELECT state FROM attempts"), [("live" if taken_back else state,)])
+                self.assertEqual(self.sql(events, aid) == [(before,)], not taken_back)
+
+    def test_flow_allows_the_way_back_to_live(self):
+        for state in ("approved", "review_block", "kept", "failed", "superseded", "discarded", "verified", "live"):
+            self.assertIn(state, ork.FLOW["verified"])
+        for state in ("approved", "pr_open"):
+            self.assertIn("live", ork.FLOW[state])
 
 
 if __name__ == "__main__":
