@@ -79,7 +79,7 @@ GITEA_ENV = os.path.expanduser(os.environ.get("ORK_GITEA_ENV", "~/.config/orkest
 FLOW = {
     "planned": {"live", "failed"},
     "live": {"verified", "failed", "superseded", "discarded", "kept"},
-    "verified": {"approved", "review_block", "kept", "failed", "superseded", "discarded", "verified"},
+    "verified": {"approved", "review_block", "kept", "failed", "superseded", "discarded", "verified", "live"},
     "review_block": {"verified", "failed", "superseded", "discarded", "kept"},
     "approved": {"pr_open", "merged", "failed", "kept", "discarded", "verified", "superseded", "live"},
     "pr_open": {"merged", "failed", "kept", "discarded", "pr_open", "superseded", "live"},
@@ -1092,6 +1092,14 @@ def cmd_attempt_set(a):
     print(f"{a.id} updated")
 
 
+def unverify(c, aid, head):
+    """A failed verify of head takes an earlier pass back (#361): a verified, approved or pr_open attempt is live
+    again, so it needs a passing verify and a new review before it can land."""
+    at = get_attempt(c, aid)
+    if at["state"] in ("verified", "approved", "pr_open"):
+        move(c, at, "live", f"verify failed at {head[:12]}")
+
+
 def cmd_verify(a):
     c = db()
     at = get_attempt(c, a.id)
@@ -1104,12 +1112,19 @@ def cmd_verify(a):
             and not check_passed(c, at["job"], at["n"], "brief", brief_key(t["brief_text"], t["accept"])):
         raise Refused(f"{a.id} is kept and its task's current brief and ACCEPT have no passing brief-check: run "
                       f"ork brief-check {at['job']} {at['n']}")
+    given = None
+    if a.brief:
+        with open(a.brief) as f:
+            given = f.read()
+        if t["brief_text"] and given.rstrip("\n") != t["brief_text"].rstrip("\n"):
+            raise Refused(f"{at['job']} T{at['n']} has a stored brief and {a.brief} differs from it: change the "
+                          f"brief with ork task-add and check it again (ork brief-check {at['job']} {at['n']})")
     wt = at["wt"]
     head = git(wt, "rev-parse", "HEAD")
     problems = tree_problems(lambda *args: sh(["git", "-C", wt, *args], check=False), at, head)
     changed = git(wt, "diff", "--name-only", at["base_sha"], head).splitlines()
     if a.brief:
-        text = open(a.brief).read()
+        text = given
     elif t["brief_text"]:
         text = t["brief_text"]
     else:
@@ -1151,6 +1166,7 @@ def cmd_verify(a):
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, a.id))
         if problems:
             event(c, at["job"], a.id, "verify-failed", "; ".join(p.splitlines()[0] for p in problems))
+            unverify(c, a.id, head)
             c.commit()
             print("\n".join(results))
             raise Failed("VERIFY FAILED\n- " + "\n- ".join(problems))
@@ -1184,7 +1200,7 @@ def scope_problems(changed, text):
 
 
 flow.bind(tree_problems=tree_problems, scope_problems=scope_problems, move=move, brief_paths=brief_paths,
-          in_scope=in_scope)
+          in_scope=in_scope, unverify=unverify)
 
 
 def review_round(c, at):
