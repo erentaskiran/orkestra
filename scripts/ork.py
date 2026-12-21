@@ -50,7 +50,7 @@ import urllib.request
 
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from orkloop import claimflow, core, flow, landing, queue, runner
+from orkloop import claimflow, core, flow, landing, queue, runner, spec
 from orkloop.config import LOOP_KEYS, check_value, cmd_loop_config, loop_config, loop_key, loop_sets
 from orkloop.guards import match_globs
 from orkloop.impact import brief_changes, pinned_tests
@@ -214,6 +214,14 @@ def db():
     CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, kind TEXT, loop INTEGER, payload TEXT,
       state TEXT, attempts INTEGER DEFAULT 0, next_at TEXT, ts TEXT);
     CREATE TABLE IF NOT EXISTS spend(day TEXT PRIMARY KEY, usd REAL, tokens INTEGER);
+    CREATE TABLE IF NOT EXISTS specs(id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, doc TEXT,
+      created TEXT);
+    CREATE TABLE IF NOT EXISTS promises(id TEXT PRIMARY KEY, spec TEXT NOT NULL REFERENCES specs(id),
+      n INTEGER NOT NULL, text TEXT NOT NULL, why TEXT,
+      state TEXT NOT NULL CHECK(state IN ('new','active','accepted','dropped')), state_why TEXT,
+      ask TEXT CHECK(ask IN ('add','drop','accept')), ask_why TEXT, replaces TEXT);
+    CREATE TABLE IF NOT EXISTS task_promises(job TEXT NOT NULL, n INTEGER NOT NULL,
+      promise TEXT NOT NULL REFERENCES promises(id), proof TEXT NOT NULL, PRIMARY KEY(job, n, promise));
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
                        ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config"),
@@ -2534,7 +2542,7 @@ def cmd_handoff(a):
 
 ROUND_READ_ONLY = {"plans", "plan-show", "program-show", "run-show", "attempt-show", "uses", "ready", "status",
                    "log", "config-show", "handoff", "loops", "loop show", "loop config", "loop event",
-                   "memory list"}
+                   "memory list", "spec show"}
 
 
 def round_guard(argv):
@@ -2545,7 +2553,7 @@ def round_guard(argv):
             os.path.expanduser(rs)):
         return
     words = [w for w in argv if not w.startswith("-")]
-    name = " ".join(words[:2]) if words[:1] in (["loop"], ["memory"]) else " ".join(words[:1])
+    name = " ".join(words[:2]) if words[:1] in (["loop"], ["memory"], ["spec"]) else " ".join(words[:1])
     if name not in ROUND_READ_ONLY:
         raise Refused(f"`ork {name}` from an agent round (ORK_ROUND) against its own state dir {STATE} (S2)")
 
@@ -2705,6 +2713,7 @@ def main(argv=None):
     y.add_argument("ids", nargs="+", type=int); y.set_defaults(f=cmd_memory_accept)
     y = ms.add_parser("reject", help="reject proposed entries")
     y.add_argument("ids", nargs="+", type=int); y.set_defaults(f=cmd_memory_reject)
+    spec.add_parser(s)
 
     x = s.add_parser("attempt-show", help="every field of an attempt (base, head, wt, pr ...)")
     x.add_argument("id"); x.add_argument("--brief", action="store_true", help="print the stored brief")
