@@ -1,6 +1,8 @@
 """ork spec: the promises a project owes (#362). A promise is one outcome a user of the system would miss.
 Its text never changes; `add`, `drop` and `accept` are requests that count after `ork spec approve <spec> <code>`
-with the code `ork spec show` printed for exactly that content. db() makes the tables."""
+with the code `ork spec show` printed for exactly that content. db() makes the tables.
+`ork task-add --covers` ties a task to promises (#363); what its tasks have done for a promise is computed at
+each show and never stored."""
 import hashlib
 import json
 import os
@@ -13,7 +15,18 @@ from .isolation import git_safe_args
 
 SPEC_ID = r"[A-Z][A-Z0-9]*"
 SOURCE_REFERENCE = re.compile(r"\w\.(?:py|rs|ts|tsx|js|jsx|go|kt|java|c|h|cpp|cs|rb|php|swift|sh|sql|md)\b|\w\(\)")
-STATUSES = ("not approved", "asks to drop", "asks to accept", "accepted", "dropped", "no task")
+STATUSES = ("not approved", "asks to drop", "asks to accept", "accepted", "dropped", "no task", "queued",
+            "in work", "stalled", "needs a look", "unproven")
+PART = "part"
+MANUAL = "manual"
+CLOSED = ("built", "accepted", "dropped", "queued", "in work")
+BOUND = ("OPEN_STATES", "live_work", "draining")
+ORK = {}
+
+
+def bind(**names):
+    """ork.py hands in what it owns (the names of BOUND)."""
+    ORK.update(names)
 
 
 def one_line(text):
@@ -204,20 +217,267 @@ def cmd_approve(a):
     print(f"{a.spec} approved")
 
 
-def status(p):
-    """(name, lines) of the promise's status, as show prints and counts it."""
+def parse_covers(pairs):
+    """The `--covers` values as promise -> proof; None when none was given, {} for the single value `none`."""
+    if pairs is None:
+        return None
+    if pairs == ["none"]:
+        return {}
+    covers = {}
+    for pair in pairs:
+        pid, eq, proof = pair.partition("=")
+        proof = proof.strip()
+        if not eq:
+            raise Usage(f"--covers takes <promise>=<proof command | part | manual>, or none alone; got "
+                        f"{one_line(pair)!r}")
+        if not proof:
+            raise Usage(f"--covers {one_line(pid)}: the proof is empty")
+        if not proof.isprintable():
+            raise Usage(f"--covers {one_line(pid)}: the proof holds a character that is not printable")
+        if pid in covers:
+            raise Usage(f"--covers names {one_line(pid)} twice")
+        covers[pid] = proof
+    commands = [one_line(proof) for proof in covers.values() if proof not in (PART, MANUAL)]
+    if len(set(commands)) != len(commands):
+        raise Refused("two promises have the same proof command; each needs its own proof")
+    return covers
+
+
+def merge_of(c, job, n):
+    """The newest `merged` event of an implement attempt of the task, as a row (at, head), or None."""
+    return c.execute("SELECT e.rowid AS at, a.head FROM events e JOIN attempts a ON a.id=e.ref WHERE e.kind='merged'"
+                     " AND a.job=? AND a.n=? AND a.role='implement' ORDER BY e.rowid DESC LIMIT 1",
+                     (job, n)).fetchone()
+
+
+def merged_head(c, job, n):
+    """The head of the task's merged attempt, "" when it has none recorded, None when nothing was merged."""
+    merge = merge_of(c, job, n)
+    return None if merge is None else merge["head"] or ""
+
+
+class Walk:
+    """One task_state call. Every task and job is looked at once; `path` holds those being looked at, so a
+    cycle ends. A cause is (job, n or None for the job itself, why) of what a stalled or gone state comes from."""
+
+    def __init__(self, c):
+        self.c, self.tasks, self.jobs, self.path = c, {}, {}, set()
+
+    def task(self, job, n):
+        """(state, detail, cause) of task <job> T<n>."""
+        if (job, n) not in self.tasks:
+            self.path.add((job, n))
+            self.tasks[job, n] = self.look(job, n)
+            self.path.discard((job, n))
+        return self.tasks[job, n]
+
+    def look(self, job, n):
+        c = self.c
+
+        def own(state, why):
+            return state, why, (job, n, why)
+
+        if merged_head(c, job, n) is not None:
+            return "merged", "", None
+        t = c.execute("SELECT state, after FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+        if not t:
+            return own("gone", "missing")
+        j = c.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()
+        if not j or j["state"] in ("done", "discarded"):
+            return own("gone", "job closed")
+        if t["state"] == "cancelled" and ORK["live_work"](c, job, n) is None:
+            return own("gone", "cancelled")
+        loop = c.execute("SELECT id, phase, state, park_reason FROM loops WHERE job=? AND n=? ORDER BY id DESC"
+                         " LIMIT 1", (job, n)).fetchone()
+        loop_state = loop["state"] if loop else ""
+        if t["state"] in ("parked", "proposed"):
+            return own("stalled", t["state"])
+        if j["state"] == "draft":
+            return own("stalled", "job is a draft")
+        if loop_state == "parked":
+            reason = one_line(loop["park_reason"] or "")
+            return own("stalled", f"L{loop['id']} parked" + (f": {reason}" if reason else ""))
+        if loop_state == "paused":
+            return own("stalled", f"L{loop['id']} paused")
+        if loop_state == "running" or loop_state.startswith("waiting:"):
+            return "in work", f"L{loop['id']} {loop['phase']}", None
+        attempts = c.execute("SELECT id, state FROM attempts WHERE job=? AND n=? AND role='implement' ORDER BY a DESC",
+                             (job, n)).fetchall()
+        at = next((x for x in attempts if x["state"] in ORK["OPEN_STATES"]), None)
+        if at:
+            return "in work", f"{at['id']} {at['state']}", None
+        for d in [int(x) for x in (t["after"] or "").split(",") if x]:
+            if (job, d) in self.path:
+                return self.waits(job, n, f"T{d}", (job, d, "waits for itself"))
+            state, _, cause = self.task(job, d)
+            if state in ("gone", "stalled"):
+                return self.waits(job, n, f"T{d}", cause)
+        held = self.held(job)
+        if held:
+            return self.waits(job, n, *held)
+        if loop_state == "queued":
+            if ORK["draining"]():
+                return own("stalled", "loops are drained")
+            return "queued", f"L{loop['id']}", None
+        if attempts:
+            return own("stalled", f"{attempts[0]['id']} {attempts[0]['state']}")
+        if loop:
+            return own("stalled", f"L{loop['id']} {loop_state}")
+        return "queued", "", None
+
+    def waits(self, job, n, dependency, cause):
+        if cause == (job, n, "waits for itself"):
+            return "stalled", "waits for itself", cause
+        other, m, why = cause
+        who = other if m is None else f"T{m}" if other == job else f"{other} T{m}"
+        return "stalled", f"waits for {dependency} ({who} {why})", cause
+
+    def held(self, job):
+        """(job id, cause) of the first --after-jobs job that holds `job` back, or None."""
+        j = self.c.execute("SELECT after_jobs FROM jobs WHERE id=?", (job,)).fetchone()
+        for d in [x for x in (j["after_jobs"] or "").split(",") if x]:
+            cause = self.job(d)
+            if cause:
+                return d, cause
+        return None
+
+    def job(self, job):
+        """What keeps a job that another one comes after from being done, as a cause, or None."""
+        if ("job", job) in self.path:
+            return job, None, "waits for itself"
+        if job not in self.jobs:
+            self.path.add(("job", job))
+            self.jobs[job] = self.blocked(job)
+            self.path.discard(("job", job))
+        return self.jobs[job]
+
+    def blocked(self, job):
+        j = self.c.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()
+        if not j:
+            return job, None, "is missing"
+        if j["state"] in ("done", "discarded"):
+            return None
+        if j["state"] == "draft":
+            return job, None, "is a draft"
+        held = self.held(job)
+        if held:
+            return held[1]
+        for t in self.c.execute("SELECT n FROM tasks WHERE job=? ORDER BY n", (job,)).fetchall():
+            if (job, t["n"]) not in self.path:
+                state, _, cause = self.task(job, t["n"])
+                if state == "stalled":
+                    return cause
+        return None
+
+
+def task_state(c, job, n):
+    """(state, detail) of task <job> T<n>: merged, gone, stalled, in work or queued."""
+    state, detail, _ = Walk(c).task(job, n)
+    return state, detail
+
+
+def status(c, p):
+    """(word, detail) of a promise row, as show prints and counts it."""
     if p["ask"] == "add":
-        return "not approved", ["not approved"]
-    if p["ask"] == "drop":
-        lines = [f"asks to drop: {p['ask_why']}"]
-        if p["state"] == "accepted":
-            lines.append(f"now accepted: {p['state_why']}")
-        return "asks to drop", lines
-    if p["ask"] == "accept":
-        return "asks to accept", [f"asks to accept: {p['ask_why']}"]
+        return "not approved", ""
+    if p["ask"] in ("drop", "accept"):
+        return f"asks to {p['ask']}", p["ask_why"]
     if p["state"] in ("accepted", "dropped"):
-        return p["state"], [f"{p['state']}: {p['state_why']}"]
-    return "no task", ["no task"]
+        return p["state"], p["state_why"]
+    links = []
+    for link in c.execute("SELECT job, n, proof FROM task_promises WHERE promise=? ORDER BY rowid",
+                          (p["id"],)).fetchall():
+        state, detail = task_state(c, link["job"], link["n"])
+        if state != "gone":
+            links.append((link, state, detail))
+    full = [x for x in links if x[0]["proof"] != PART]
+    if not full:
+        named = ", ".join(f"{link['job']} T{link['n']} {state}" for link, state, _ in links)
+        return "no task", f"only preparation: {named}" if named else ""
+    owed = [x for x in full if x[1] != "merged"]
+    if owed:
+        link, state, detail = owed[-1]
+        return state, f"{link['job']} T{link['n']} {detail}".rstrip()
+    link = max(full, key=lambda x: merge_of(c, x[0]["job"], x[0]["n"])["at"])[0]
+    if link["proof"] == MANUAL:
+        return "needs a look", f"{link['job']} T{link['n']}"
+    return "unproven", f"{link['job']} T{link['n']} merged, no proof run is recorded"
+
+
+def stored_covers(c, job, n):
+    rows = c.execute("SELECT promise, proof FROM task_promises WHERE job=? AND n=? ORDER BY rowid", (job, n))
+    return {r["promise"]: r["proof"] for r in rows.fetchall()}
+
+
+def check_covers(c, job, n, covers):
+    """Refuse covers that task <job> T<n> may not hold now."""
+    root = None
+    for pid, proof in covers.items():
+        p = promise_row(c, pid)
+        if p["ask"] or p["state"] != "active":
+            raise Refused(f"{pid} is {status(c, p)[0]}; a task covers only an active promise without an open request")
+        if root is None:
+            repo = c.execute("SELECT repo FROM jobs WHERE id=?", (job,)).fetchone()["repo"]
+            if not repo:
+                raise Refused(f"{job} has no repository, so its tasks cover no promise (ork plan-set {job} --repo)")
+            root = root_of(repo)
+        spec = spec_row(c, p["spec"])
+        if spec["repo"] != root:
+            raise Refused(f"{pid} is a promise of {spec['repo']}, not of the repository of {job}, {root}")
+        if proof == PART:
+            continue
+        others = c.execute("SELECT job, n FROM task_promises WHERE promise=? AND proof<>? AND NOT (job=? AND n=?)"
+                           " ORDER BY rowid", (pid, PART, job, n)).fetchall()
+        for o in others:
+            if task_state(c, o["job"], o["n"])[0] not in ("merged", "gone"):
+                raise Refused(f"{o['job']} T{o['n']} covers {pid}: cancel it, clear it with --covers none, or cover "
+                              f"{pid} with part")
+
+
+def set_covers(c, job, n, covers):
+    """Store what task-add says task <job> T<n> covers (None: what it covers already); the lines to print.
+    Every refusal comes before the first write."""
+    old = stored_covers(c, job, n)
+    new = old if covers is None else covers
+    if not old and not new:
+        return []
+    if new == old:
+        row = c.execute("SELECT state FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+        if task_state(c, job, n)[0] != "gone" and not (row and row["state"] == "cancelled"):
+            return []
+    else:
+        work = ORK["live_work"](c, job, n)
+        why = "is merged" if merged_head(c, job, n) is not None else f"has live work {work}" if work else None
+        if why:
+            raise Refused(f"{job} T{n} {why}, so what it covers cannot change: use a new task")
+    check_covers(c, job, n, new)
+    if new == old:
+        return []
+    c.execute("DELETE FROM task_promises WHERE job=? AND n=?", (job, n))
+    c.executemany("INSERT INTO task_promises(job, n, promise, proof) VALUES(?,?,?,?)",
+                  [(job, n, pid, proof) for pid, proof in new.items()])
+    core.event(c, job, f"T{n}", "covers", ", ".join(new) or "none")
+    let_go = [pid for pid in old if pid not in new]
+    return [f"{job} T{n} no longer covers {', '.join(let_go)}"] if let_go else []
+
+
+def check_revive(c, job, n):
+    """A cancelled task keeps its covers; refuse to start it again when it may not hold them now."""
+    t = c.execute("SELECT state FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    if t and t["state"] == "cancelled":
+        check_covers(c, job, n, stored_covers(c, job, n))
+
+
+def check_repo(c, job, path):
+    """Refuse to move a job whose tasks cover promises to another repository."""
+    rows = c.execute("SELECT DISTINCT s.repo FROM task_promises t JOIN promises p ON p.id=t.promise"
+                     " JOIN specs s ON s.id=p.spec WHERE t.job=?", (job,)).fetchall()
+    if not rows:
+        return
+    root = root_of(path)
+    for r in rows:
+        if r["repo"] != root:
+            raise Refused(f"{job} cannot move to {root}: its tasks cover promises of {r['repo']}")
 
 
 def cmd_show(a):
@@ -226,21 +486,23 @@ def cmd_show(a):
     try:
         spec = spec_row(c, a.spec)
         promises = promises_of(c, a.spec)
+        statuses = [status(c, p) for p in promises]
     finally:
         c.rollback()
     out = [f"{spec['id']}: {spec['title']}", f"repo: {spec['repo']}"]
     if spec["doc"]:
         out.append(f"doc: {spec['doc']}")
     counts = dict.fromkeys(STATUSES, 0)
-    for p in promises:
+    for p, (word, detail) in zip(promises, statuses):
         out.append(f"- {p['id']} {p['text']}")
         if p["why"]:
             out.append(f"    why: {p['why']}")
         if p["replaces"]:
             out.append(f"    replaces {p['replaces']}")
-        name, lines = status(p)
-        counts[name] += 1
-        out += [f"    {line}" for line in lines]
+        counts[word] += 1
+        out.append(f"    {word}: {detail}" if detail else f"    {word}")
+        if p["ask"] == "drop" and p["state"] == "accepted":
+            out.append(f"    now accepted: {p['state_why']}")
     summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v)
     out.append(f"{len(promises)} promises: {summary}")
     if any(p["ask"] for p in promises):

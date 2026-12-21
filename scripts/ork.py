@@ -646,6 +646,7 @@ def cmd_plan_set(a):
             fields["repo"] = repo
             fields["base"] = a.base or job["base"] or git(repo, "branch", "--show-current")
             fields["landing"] = detect_landing(repo) if a.landing in (None, "auto") else a.landing
+            spec.check_repo(c, a.job, repo)
         elif a.base:
             fields["base"] = a.base
         if sets:
@@ -891,6 +892,7 @@ def cmd_run_end(a):
 
 
 def cmd_task_add(a):
+    covers = spec.parse_covers(getattr(a, "covers", None))
     with locked():
         c = db()
         get_job(c, a.job)
@@ -909,6 +911,7 @@ def cmd_task_add(a):
                 end = f"ork attempt-set {work} --state failed" if "/" in work else f"ork loop cancel {work}"
                 raise Refused(f"{a.job} T{a.n} has live work {work}, so its ACCEPT cannot change: end it "
                               f"first ({end})")
+        let_go = spec.set_covers(c, a.job, a.n, covers)
         path = brief_file(a.job, a.n, text) if text is not None else None
         stored = (old["brief"], old["brief_text"]) if text is None and old else (path, text)
         c.execute("INSERT OR REPLACE INTO tasks(job, n, title, role, model, after, accept, brief, state, uses,"
@@ -917,6 +920,8 @@ def cmd_task_add(a):
                    old["loop_config"] if old else None))
         event(c, a.job, f"T{a.n}", "task", a.title)
         c.commit()
+    for line in let_go:
+        print(line)
     print(f"{a.job} T{a.n} queued" + (f" | brief {path}" if text is not None else "")
           + " | next: ork brief-check " + f"{a.job} {a.n}")
 
@@ -931,6 +936,9 @@ def live_work(c, job, n):
     at = c.execute("SELECT id FROM attempts WHERE job=? AND n=? AND role='implement' AND state IN"
                    f" ({','.join('?' * len(OPEN_STATES))}) ORDER BY a DESC", (job, n, *OPEN_STATES)).fetchone()
     return at["id"] if at else None
+
+
+spec.bind(OPEN_STATES=OPEN_STATES, live_work=live_work, draining=queue.draining)
 
 
 def jobs_waited_on(c, job):
@@ -969,6 +977,8 @@ def cmd_task_set(a):
             raise Usage(f"no task T{a.n} in {a.job}")
         if task_merged(c, a.job, a.n):
             raise Refused(f"T{a.n} is merged")
+        if a.state in ("queued", "parked"):
+            spec.check_revive(c, a.job, a.n)
         if a.state:
             c.execute("UPDATE tasks SET state=? WHERE job=? AND n=?", (a.state, a.job, a.n))
             event(c, a.job, f"T{a.n}", f"task-{a.state}", a.note or "")
@@ -1048,6 +1058,7 @@ def cmd_attempt_new(a):
         t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
         if not t:
             raise Usage(f"no task T{a.n} in {a.job}")
+        spec.check_revive(c, a.job, a.n)
         if job["state"] == "next":
             c.execute("UPDATE jobs SET state='open' WHERE id=?", (a.job,))
             event(c, a.job, a.job, "open")
@@ -2633,6 +2644,9 @@ def main(argv=None):
     x.add_argument("--role", default="implement"); x.add_argument("--model", default="sonnet")
     x.add_argument("--after", default=""); x.add_argument("--accept", required=True); x.add_argument("--brief")
     x.add_argument("--uses", default="", help="decisions the brief carries, e.g. D1,D3")
+    x.add_argument("--covers", action="append", metavar="ID=PROOF",
+                   help="a promise the task covers, with its proof command, part or manual (repeatable); none alone "
+                        "clears them")
     x.set_defaults(f=cmd_task_add)
 
     x = s.add_parser("task-set", help="cancel (drop), park or re-queue a task; --loop sets its loop config")

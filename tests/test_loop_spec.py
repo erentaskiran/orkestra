@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for `ork spec` (#362): stored promises and the approval of their exact text.
 Run: python3 -I tests/test_loop_spec.py"""
-import io, os, random, re, sqlite3, sys, types, unittest
+import io, os, random, re, sqlite3, sys, time, types, unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from unittest import mock
@@ -401,6 +401,370 @@ class Issue362Approval(SpecBase):
             ("promise-ask-accept", "S-2", ""), ("promise-ask-none", "S-2", ""), ("promise-ask-accept", "S-2", ""),
             ("promise-ask-drop", "S-1", ""), ("promise-dropped", "S-1", ""), ("promise-accepted", "S-2", ""),
             ("spec-approved", "S", second)])
+
+
+class CoversBase(SpecBase):
+    landing = "local"
+
+    def setUp(self):
+        super().setUp()
+        self.new()
+        self.add("S", "one", "two", "three")
+        self.approve()
+
+    def cover(self, n, *covers, code=0, job="j", after="", title=None, brief=None):
+        args = ["task-add", job, str(n), "--title", title or f"task {n}", "--accept", f"test -f src/t{n}.txt",
+                "--after", after]
+        if brief:
+            args += ["--brief", brief]
+        for pair in covers:
+            args += ["--covers", pair]
+        return self.ork(*args, code=code)
+
+    def job(self, jid, repo=True, ready=True):
+        self.ork("plan-new", jid, "--id", jid)
+        if repo:
+            self.ork("plan-set", jid, "--repo", self.repo, "--landing", "local", "--suite", "test -f a.txt",
+                     "--done-cond", "a.txt exists")
+        if ready:
+            self.ork("plan-move", jid, "next")
+
+    def links(self):
+        return self.q("SELECT job, n, promise, proof FROM task_promises ORDER BY job, n, promise")
+
+    def shown(self, pid="S-1"):
+        return self.block(pid)[-1]
+
+    def merge(self, n):
+        at = self.through_review(n)
+        self.ork("land", at["attempt"])
+        return at
+
+    def library(self):
+        import ork
+        from orkloop import spec as bound
+        c = self.connect()
+        self.addCleanup(c.close)
+        return c, bound
+
+
+class Issue363Covers(CoversBase):
+    def snapshot(self):
+        brief = os.path.join(self.env["ORK_BRIEFS"], "j", "T1.md")
+        text = None
+        if os.path.exists(brief):
+            with open(brief) as f:
+                text = f.read()
+        return [self.q(f"SELECT * FROM {t}") for t in ("tasks", "task_promises", "events")] + [text]
+
+    def test_proof_is_stored_exactly_and_not_run(self):
+        marker = os.path.join(self.d, "marker")
+        proof = f"""touch {marker} && A="x  =  y" test 'a  b' = 'a  b'"""
+        self.cover(1, f"S-1=  {proof}  ", "S-2=manual")
+        self.show()
+        self.assertEqual(self.links(), [("j", 1, "S-1", proof), ("j", 1, "S-2", "manual")])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_parse_covers(self):
+        self.assertIsNone(spec.parse_covers(None))
+        self.assertEqual(spec.parse_covers(["none"]), {})
+        self.assertEqual(spec.parse_covers(["A-1= a=b ", "A-2=part"]), {"A-1": "a=b", "A-2": "part"})
+        for bad in (["A-1"], ["A-1="], ["A-1=  "], ["A-1=a\nb"], ["A-1=a", "A-1=b"], ["none", "A-1=a"]):
+            with self.assertRaises(core.Usage, msg=bad):
+                spec.parse_covers(bad)
+            self.cover(1, *bad, code=2)
+        self.assertEqual(self.links(), [])
+
+    def test_same_proof_command(self):
+        self.cover(1, "S-1=make  a", "S-2=make a", code=3)
+        self.cover(1, "S-1=make a", "S-2=make a", code=3)
+        self.cover(1, "S-1=manual", "S-2=manual")
+        self.cover(2, "S-1=part", "S-2=part")
+
+    def test_refused_promises_change_nothing(self):
+        self.add("S", "four", "five", "six")
+        self.approve()
+        self.ork("spec", "drop", "S-4", "--why", "r")
+        self.ork("spec", "accept", "S-5", "--why", "r")
+        self.approve()
+        self.ork("spec", "drop", "S-6", "--why", "r")
+        self.add("S", "seven")
+        other = os.path.join(self.d, "other")
+        run("git", "init", "-q", other)
+        self.new("T", other)
+        self.add("T", "elsewhere")
+        self.approve("T")
+        self.cover(1, "S-1=part", brief=self.brief)
+        with open(self.brief, "a") as f:
+            f.write("CONTEXT: changed\n")
+        before = self.snapshot()
+        for pid, word in (("S-4", "dropped"), ("S-5", "accepted"), ("S-6", "asks to drop"), ("S-7", "not approved"),
+                          ("T-1", "repository")):
+            self.assertIn(word, self.cover(1, f"{pid}=true", code=3, title="other", brief=self.brief))
+        self.cover(1, "S-99=true", code=2, title="other", brief=self.brief)
+        self.assertEqual(self.snapshot(), before)
+        self.job("k", repo=False, ready=False)
+        self.assertIn("no repository", self.cover(1, "S-1=true", job="k", code=3))
+
+    def test_one_full_proof_and_revival(self):
+        self.cover(1, "S-1=true")
+        self.assertIn("j T1", self.cover(2, "S-1=false", code=3))
+        self.cover(2, "S-1=part")
+        self.ork("task-set", "j", "1", "cancelled")
+        self.cover(2, "S-1=false")
+        for enqueued in (False, True):
+            if enqueued:
+                self.ork("loop", "enqueue", "j", "1")
+            before = [self.q(f"SELECT * FROM {t}") for t in ("jobs", "tasks", "attempts")]
+            for args in (("task-set", "j", "1", "queued"), ("task-set", "j", "1", "parked"),
+                         ("attempt-new", "j", "1")):
+                self.assertIn("j T2", self.ork(*args, code=3))
+            self.assertIn("j T2", self.cover(1, code=3))
+            self.assertEqual([self.q(f"SELECT * FROM {t}") for t in ("jobs", "tasks", "attempts")], before)
+        self.cover(3)
+        self.ork("task-set", "j", "3", "cancelled")
+        self.ork("task-set", "j", "3", "queued")
+
+    def test_cancelled_with_open_attempt(self):
+        self.cover(1, "S-1=true")
+        self.ork("attempt-new", "j", "1")
+        self.ork("task-set", "j", "1", "cancelled")
+        self.assertEqual(self.shown(), "in work: j T1 j/T1.1 live")
+        self.cover(2, "S-1=false", code=3)
+
+    def test_keep_clear_and_swap(self):
+        events = lambda: self.q("SELECT ref FROM events WHERE kind='covers'")
+        self.cover(1)
+        self.assertEqual(events(), [])
+        self.cover(1, "S-1=true")
+        self.cover(1, title="renamed")
+        self.cover(1, "S-1=true")
+        self.assertEqual(self.links(), [("j", 1, "S-1", "true")])
+        self.assertEqual(events(), [("T1",)])
+        self.assertIn("S-1", self.cover(1, "S-2=true"))
+        self.assertEqual(self.links(), [("j", 1, "S-2", "true")])
+        self.assertIn("S-2", self.cover(1, "none"))
+        self.assertEqual(self.links(), [])
+        self.assertEqual(events(), [("T1",)] * 3)
+
+    def test_live_work_and_merge_fix_the_covers(self):
+        self.cover(1, "S-1=true")
+        self.ork("loop", "enqueue", "j", "1")
+        self.assertIn("L1", self.cover(1, "S-2=true", code=3))
+        self.ork("loop", "cancel", "L1")
+        self.cover(2, "S-2=true", brief=self.brief)
+        at = self.start(2)
+        self.assertIn(at["attempt"], self.cover(2, "none", code=3))
+        with open(self.brief, "a") as f:
+            f.write("CONTEXT: changed\n")
+        self.cover(2, "S-2=true", brief=self.brief)
+        self.assertIn("changed", self.q("SELECT brief_text FROM tasks WHERE n=2")[0][0])
+        self.work(at["wt"], "src/t2.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--round", "1", "--verdict", "pass")
+        self.ork("land", at["attempt"])
+        self.assertIn("merged", self.cover(2, "S-3=true", code=3))
+        self.cover(3, "S-2=true")
+
+    def test_closed_task_is_checked_again(self):
+        self.job("k")
+        self.cover(1, "S-1=true", job="k")
+        self.cover(1, "S-2=true")
+        self.ork("task-set", "j", "1", "cancelled")
+        self.q("UPDATE jobs SET state='discarded' WHERE id='k'")
+        self.cover(2, "S-1=true")
+        self.ork("spec", "drop", "S-2", "--why", "r")
+        self.approve()
+        before = self.links()
+        self.cover(1, job="k", code=3)
+        self.cover(1, code=3)
+        self.assertEqual(self.links(), before)
+
+    def test_plan_set_keeps_the_repository(self):
+        other = os.path.join(self.d, "other")
+        run("git", "init", "-q", "-b", "main", other)
+        self.cover(1, "S-1=true")
+        before = self.q("SELECT * FROM jobs")
+        self.assertIn("its tasks cover promises of", self.ork("plan-set", "j", "--repo", other, code=3))
+        self.assertEqual(self.q("SELECT * FROM jobs"), before)
+        linked = os.path.join(self.d, "linked")
+        run("git", "-C", self.repo, "worktree", "add", "-q", "-b", "side", linked)
+        self.ork("plan-set", "j", "--repo", os.path.join(self.repo, "src"))
+        self.ork("plan-set", "j", "--repo", linked)
+        run("git", "-C", self.repo, "worktree", "remove", "--force", linked)
+        self.ork("plan-set", "j", "--repo", self.repo)
+        self.job("k")
+        self.ork("plan-set", "k", "--repo", other)
+
+
+class Issue363State(CoversBase):
+    def loop_row(self, state, reason=None):
+        self.q("UPDATE loops SET state=?, park_reason=?", state, reason)
+
+    def test_one_task_from_queued_to_unproven(self):
+        columns = lambda: [self.q(f"PRAGMA table_info({t})") for t in ("promises", "tasks", "task_promises")]
+        before = columns()
+        self.assertEqual(self.shown(), "no task")
+        self.cover(1, "S-1=true", brief=self.brief)
+        self.assertEqual(self.shown(), "queued: j T1")
+        at = self.start(1)
+        self.assertEqual(self.shown(), "in work: j T1 j/T1.1 live")
+        self.ork("attempt-set", at["attempt"], "--state", "failed")
+        self.assertEqual(self.shown(), "stalled: j T1 j/T1.1 failed")
+        self.merge(1)
+        for _ in range(2):
+            self.assertEqual(self.shown(), "unproven: j T1 merged, no proof run is recorded")
+            self.assertNotIn("built", self.show())
+            self.ork("clean", "--job", "j")
+        self.q("UPDATE jobs SET state='done'")
+        self.assertEqual(self.shown(), "unproven: j T1 merged, no proof run is recorded")
+        self.assertEqual(columns(), before)
+
+    def test_manual_and_part(self):
+        self.cover(1, "S-1=manual", brief=self.brief)
+        self.cover(2, "S-2=part", brief=self.brief)
+        self.assertEqual(self.shown("S-2"), "no task: only preparation: j T2 queued")
+        self.merge(1)
+        self.merge(2)
+        self.assertEqual(self.shown(), "needs a look: j T1")
+        self.assertEqual(self.shown("S-2"), "no task: only preparation: j T2 merged")
+        self.ork("spec", "accept", "S-1", "--why", "seen")
+        self.approve()
+        self.assertEqual(self.shown(), "accepted: seen")
+
+    def test_verified_then_discarded_is_not_merged(self):
+        self.cover(1, "S-1=true", brief=self.brief)
+        at = self.start(1)
+        self.work(at["wt"], "src/t1.txt")
+        self.ork("verify", at["attempt"])
+        self.ork("attempt-set", at["attempt"], "--state", "discarded")
+        self.q("UPDATE attempts SET state='cleaned'")
+        c, lib = self.library()
+        self.assertIsNone(lib.merged_head(c, "j", 1))
+        self.assertEqual(self.shown(), "stalled: j T1 j/T1.1 cleaned")
+
+    def test_merged_head_and_interface(self):
+        self.assertEqual((spec.PART, spec.MANUAL), ("part", "manual"))
+        self.assertEqual(spec.CLOSED, ("built", "accepted", "dropped", "queued", "in work"))
+        self.cover(1, "S-1=true", brief=self.brief)
+        self.cover(2)
+        self.ork("task-set", "j", "2", "cancelled")
+        self.merge(1)
+        c, lib = self.library()
+        head = self.q("SELECT head FROM attempts")[0][0]
+        self.assertEqual(lib.merged_head(c, "j", 1), head)
+        self.ork("clean", "--job", "j")
+        self.assertEqual(lib.merged_head(c, "j", 1), head)
+        self.q("UPDATE attempts SET head=NULL")
+        self.assertEqual(lib.merged_head(c, "j", 1), "")
+        self.assertIsNone(lib.merged_head(c, "j", 2))
+        self.assertEqual(lib.task_state(c, "j", 1)[0], "merged")
+        self.assertEqual(lib.task_state(c, "j", 2), ("gone", "cancelled"))
+        self.assertEqual(lib.task_state(c, "j", 9), ("gone", "missing"))
+        self.job("k")
+        self.cover(1, job="k")
+        self.q("UPDATE jobs SET state='discarded' WHERE id='k'")
+        self.assertEqual(lib.task_state(c, "k", 1), ("gone", "job closed"))
+
+    def test_parked_and_loop_states(self):
+        self.cover(1, "S-1=true")
+        for state in ("parked", "queued"):
+            self.ork("task-set", "j", "1", state)
+            self.assertEqual(self.shown(), "stalled: j T1 parked" if state == "parked" else "queued: j T1")
+        self.q("UPDATE tasks SET state='proposed'")
+        self.assertEqual(self.shown(), "stalled: j T1 proposed")
+        self.q("UPDATE tasks SET state='queued'")
+        self.q("UPDATE jobs SET state='draft'")
+        self.assertEqual(self.shown(), "stalled: j T1 job is a draft")
+        self.q("UPDATE jobs SET state='next'")
+        self.ork("loop", "enqueue", "j", "1")
+        self.assertEqual(self.shown(), "queued: j T1 L1")
+        self.ork("loop", "drain")
+        self.assertEqual(self.shown(), "stalled: j T1 loops are drained")
+        self.ork("loop", "drain", "--off")
+        self.loop_row("paused")
+        self.assertEqual(self.shown(), "stalled: j T1 L1 paused")
+        self.loop_row("parked", "no\nprogress")
+        self.assertEqual(self.shown(), "stalled: j T1 L1 parked: no progress")
+        phase = self.q("SELECT phase FROM loops")[0][0]
+        for state in ("running", "waiting:merge"):
+            self.loop_row(state)
+            self.assertEqual(self.shown(), f"in work: j T1 L1 {phase}")
+
+    def test_after_tasks(self):
+        self.cover(1)
+        self.cover(2, after="1")
+        self.cover(3, "S-1=true", after="2")
+        self.assertEqual(self.shown(), "queued: j T3")
+        self.ork("task-set", "j", "1", "parked")
+        self.assertEqual(self.shown(), "stalled: j T3 waits for T2 (T1 parked)")
+        self.ork("task-set", "j", "1", "cancelled")
+        self.ork("loop", "enqueue", "j", "3")
+        self.assertEqual(self.shown(), "stalled: j T3 waits for T2 (T1 cancelled)")
+        self.cover(4, "S-2=true", after="4")
+        self.assertEqual(self.shown("S-2"), "stalled: j T4 waits for itself")
+        self.cover(5, "S-3=true", after="4")
+        self.assertEqual(self.shown("S-3"), "stalled: j T5 waits for T4 (T4 waits for itself)")
+
+    def test_after_jobs(self):
+        for jid in ("a", "b", "d"):
+            self.job(jid, ready=jid != "d")
+        self.cover(1, "S-1=true")
+        self.ork("plan-set", "j", "--after-jobs", "a")
+        self.assertEqual(self.shown(), "queued: j T1")
+        self.ork("plan-set", "a", "--after-jobs", "b")
+        self.cover(1, job="b")
+        self.ork("task-set", "b", "1", "parked")
+        self.assertEqual(self.shown(), "stalled: j T1 waits for a (b T1 parked)")
+        self.ork("plan-set", "b", "--after-jobs", "d")
+        self.assertEqual(self.shown(), "stalled: j T1 waits for a (d is a draft)")
+        self.ork("plan-set", "b", "--after-jobs", "a")
+        self.ork("task-set", "b", "1", "queued")
+        self.assertEqual(self.shown(), "stalled: j T1 waits for a (a waits for itself)")
+        self.ork("plan-set", "a", "--after-jobs", "d")
+        self.q("UPDATE jobs SET state='discarded' WHERE id='a'")
+        self.assertEqual(self.shown(), "queued: j T1")
+
+    def test_long_chain_visits_each_task_once(self):
+        for n in range(1, 41):
+            self.q("INSERT INTO tasks(job, n, after, state) VALUES('j',?,?,'queued')", n,
+                   ",".join(str(d) for d in (n - 1, n - 2) if d > 0))
+        self.q("INSERT INTO task_promises VALUES('j',40,'S-1','true')")
+        c, lib = self.library()
+        start = time.monotonic()
+        self.assertEqual(self.shown(), "queued: j T40")
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_gone_tasks(self):
+        self.job("k")
+        self.cover(1, "S-1=true")
+        self.cover(1, "S-2=true", job="k")
+        self.ork("task-set", "j", "1", "cancelled")
+        self.ork("discard", "k", "--yes")
+        self.assertEqual((self.shown(), self.shown("S-2")), ("no task", "no task"))
+
+    def test_several_links(self):
+        for n in (1, 2, 3):
+            self.cover(n, brief=self.brief)
+        link = lambda n, proof: self.q("INSERT INTO task_promises VALUES('j',?,'S-1',?)", n, proof)
+        link(2, "true")
+        link(1, "manual")
+        link(3, "part")
+        self.assertEqual(self.shown(), "queued: j T1")
+        self.merge(1)
+        self.assertEqual(self.shown(), "queued: j T2")
+        self.merge(2)
+        self.assertEqual(self.shown(), "unproven: j T2 merged, no proof run is recorded")
+
+    def test_count_line_and_code(self):
+        self.cover(1, "S-1=true")
+        self.cover(2, "S-2=true", brief=self.brief)
+        self.start(2)
+        self.ork("spec", "drop", "S-3", "--why", "r")
+        code = self.printed()
+        self.assertIn("3 promises: asks to drop 1, queued 1, in work 1", self.show().splitlines())
+        self.cover(3, "S-1=part")
+        self.assertEqual(self.printed(), code)
 
 
 if __name__ == "__main__":
