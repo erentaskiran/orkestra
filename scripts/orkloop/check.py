@@ -33,6 +33,15 @@ from .core import Damaged, Failed, Refused
 from .isolation import step_bwrap_argv
 
 SQLITE_IOERR = 10
+READ_ALL = """
+import sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        while f.read(1 << 20):
+            pass
+except OSError as e:
+    sys.exit(e.errno)
+"""
 PROBE_MODEL, PROBE_EFFORT, PROBE_USD, PROBE_TIMEOUT_S = "haiku", "low", "0.5", 600
 RESULT_FIELDS = ("subtype", "is_error", "structured_output", "total_cost_usd", "usage")
 ROUND_PROBES = {
@@ -708,29 +717,82 @@ class Probe:
 
 
 def refuse_damaged():
-    """Raise Failed when the integrity check of STATE/ork.db fails or cannot run, as Damaged when SQLite reports
-    damage: an answer that is not only about pages it could not read, or an error of exactly the class
-    DatabaseError. It reads through a read-only connection, so it writes nothing to the database. No database file
-    yet is not damage; a broken link stops the check."""
+    """Raise Failed when the integrity check of STATE/ork.db fails or cannot run, as Damaged only when the damage is
+    confirmed: a first check reports it, ork.db and its -wal can be read completely, and a second check reports it
+    again. A database of 0 bytes is Damaged when a daily copy exists and it is still empty a second later. No
+    database file yet is not damage; a broken link stops the check."""
     path = os.path.abspath(os.path.join(core.STATE, "ork.db"))
     if not os.path.lexists(path):
         return
+    if is_empty(path) and has_daily_copy():
+        time.sleep(1)
+        if is_empty(path):
+            raise Damaged(f"runner-check-failed: {path} has 0 bytes although a daily copy exists;"
+                          " the runner does not start")
+    found = integrity(path)
+    if isinstance(found, Damaged):
+        for name in (path, path + "-wal"):
+            try:
+                read_all(name)
+            except OSError as e:
+                if isinstance(e, FileNotFoundError) and name != path:
+                    continue
+                raise Failed(f"runner-check-failed: {name} could not be read: {e}; the runner does not start") from None
+        found = integrity(path) or Failed(
+            f"runner-check-failed: the integrity check of {path} reported damage that was not found again after the"
+            " file was read; the runner does not start")
+    if found:
+        raise found
+
+
+def is_empty(path):
+    try:
+        return os.stat(path).st_size == 0
+    except OSError:
+        return False
+
+
+def has_daily_copy():
+    from . import backup
+    try:
+        names = os.listdir(os.path.join(core.STATE, "backup"))
+    except OSError:
+        return False
+    return any(backup.NAME.fullmatch(n) for n in names)
+
+
+def read_all(path):
+    """Read the whole file and raise OSError when that fails. A child process reads it: closing any descriptor of a
+    database file drops the POSIX locks SQLite holds on it in the closing process."""
+    p = subprocess.run([sys.executable, "-I", "-S", "-c", READ_ALL, path], capture_output=True)
+    if p.returncode:
+        raise OSError(p.returncode, os.strerror(p.returncode), path)
+
+
+def integrity(path):
+    """One integrity check of the database at path, through a read-only connection, so it writes nothing to it.
+    Returns None when it passes, else the exception to raise: Damaged when SQLite reports damage (an answer that is
+    not only about pages it could not read, an error of exactly the class DatabaseError, an unsupported file format,
+    or a message that cannot be decoded because it quotes a damaged name), Failed otherwise."""
     try:
         c = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=60)
         try:
             rows = c.execute("PRAGMA integrity_check(1)").fetchall()
         finally:
             c.close()
-    except sqlite3.Error as e:
-        kind = Damaged if type(e) is sqlite3.DatabaseError else Failed
-        raise kind(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
-                   " the runner does not start") from None
-    if rows != [("ok",)]:
-        lines = [ln for row in rows for ln in str(row[0]).splitlines() if ln.strip()]
-        kind = Failed if only_read_errors(lines) else Damaged
-        text = "; ".join(lines)
-        raise kind(f"runner-check-failed: the integrity check of {path} failed: {text[:ERR_TAIL_CHARS]};"
-                   " the runner does not start")
+    except (sqlite3.Error, UnicodeDecodeError) as e:
+        damaged = (type(e) is sqlite3.DatabaseError or isinstance(e, UnicodeDecodeError)
+                   or isinstance(e, sqlite3.OperationalError) and "unsupported file format" in str(e))
+        kind = Damaged if damaged else Failed
+        return kind(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
+                    " the runner does not start")
+    if rows == [("ok",)]:
+        return None
+    lines = [ln for row in rows for ln in str(row[0]).splitlines() if ln.strip()]
+    kind = Failed if only_read_errors(lines) else Damaged
+    text = "; ".join(lines)
+    return kind(f"runner-check-failed: the integrity check of {path} failed: {text[:ERR_TAIL_CHARS]};"
+                " the runner does not start")
 
 
 def only_read_errors(lines):

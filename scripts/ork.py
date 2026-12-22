@@ -3011,8 +3011,8 @@ def main(argv=None):
         a.f(a)
     except core.Damaged as e:
         print(e, file=sys.stderr)
-        print(f"restore ork.db from {STATE}/backup, then start the runner again: systemctl --user start"
-              f" {runner.RUNNER_UNIT}", file=sys.stderr)
+        print(f"move ork.db, ork.db-wal and ork.db-shm away, copy the newest good copy of {STATE}/backup to ork.db,"
+              f" then start the runner again: systemctl --user start {runner.RUNNER_UNIT}", file=sys.stderr)
         return core.DAMAGED_EXIT
     except Failed as e:
         print(e, file=sys.stderr); return 1
