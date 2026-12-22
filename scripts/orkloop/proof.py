@@ -1,0 +1,116 @@
+"""The proofs of the promises a task covers (#364): what a proof run showed, the lines the brief must carry and
+the gate on proofs not seen failing on the base. `ork brief-check` runs each proof and records it in `checks`."""
+import hashlib
+import re
+
+from . import spec
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n+(OK|FAILED|NO TESTS RAN)[ \t]*(?:\((.*)\))?", re.M)
+UNITTEST_SKIPPED = re.compile(r"(?:skipped|expected failures)=(\d+)")
+PYTEST = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?: [a-z]+)?, )*\d+ [a-z]+(?: [a-z]+)?|no tests ran) in \d[\d.]*s\b", re.M)
+CARGO = re.compile(r"^test result: (\w+)\. (\d+) passed; \d+ failed; (\d+) ignored;", re.M)
+CARGO_NO_TARGET = re.compile(r"^warning: target filter .* this is a no-op$", re.M)
+GO = re.compile(r"^(?:ok[ \t]+\S+[ \t]+(?:\d[\d.]*s|\(cached\)).*|\?[ \t]+\S+[ \t]+\[no test files\]|FAIL[ \t]+\S+.*)$",
+                re.M)
+GO_PASS = re.compile(r"--- PASS: [^/\s]+ \(")
+GO_SKIP = re.compile(r"--- SKIP: [^/\s]+ \(")
+PROOF_LINE = re.compile(r"^- [A-Z][A-Z0-9]*-\d+ .* PROOF: ")
+
+
+def unittest_summaries(out):
+    found = []
+    for m in UNITTEST.finditer(out):
+        skipped = sum(int(n) for n in UNITTEST_SKIPPED.findall(m.group(3) or ""))
+        found.append((max(int(m.group(1)) - skipped, 0), skipped, m.group(2) == "FAILED"))
+    return found
+
+
+def summaries_of_pytest(out):
+    found = []
+    for m in PYTEST.finditer(out):
+        passed = skipped = failed = 0
+        for number, word in re.findall(r"(\d+) ([a-z]+(?: [a-z]+)?)", m.group(1)):
+            if word == "passed":
+                passed += int(number)
+            elif word in ("skipped", "xfailed", "xpassed"):
+                skipped += int(number)
+            elif word in ("failed", "error", "errors"):
+                failed += int(number)
+        found.append((passed, skipped, failed > 0))
+    return found
+
+
+def cargo_summaries(out):
+    found = [(int(m.group(2)), int(m.group(3)), m.group(1) != "ok") for m in CARGO.finditer(out)]
+    return found + [(0, 0, False) for _ in CARGO_NO_TARGET.finditer(out)]
+
+
+def go_summaries(out):
+    found, start = [], 0
+    for m in GO.finditer(out):
+        block, start = out[start:m.end()], m.end()
+        ran = "no tests to run" not in block
+        found.append((len(GO_PASS.findall(block)) if ran else 0, len(GO_SKIP.findall(block)) if ran else 0,
+                      m.group(0).startswith("FAIL")))
+    return found
+
+
+def result(rc, out):
+    """What a proof run with exit code `rc` and output `out` showed: passed, failed, skipped or no test. An
+    output without a known test summary counts by its exit code."""
+    text = ANSI.sub("", out or "").replace("\r\n", "\n")
+    found = unittest_summaries(text) + summaries_of_pytest(text) + cargo_summaries(text) + go_summaries(text)
+    if rc != 0 or any(failed for _, _, failed in found):
+        return "failed"
+    if not found or any(passed for passed, _, _ in found):
+        return "passed"
+    if any(skipped for _, skipped, _ in found):
+        return "skipped"
+    return "no test"
+
+
+def passed(rc, out):
+    return result(rc, out) == "passed"
+
+
+def proofs(c, job, n):
+    """(promise id, command) of every proof of task <job> T<n> that is a command."""
+    return [(pid, proof) for pid, proof in spec.stored_covers(c, job, n).items()
+            if proof not in (spec.PART, spec.MANUAL)]
+
+
+def key(promise, command):
+    return f"{promise} {hashlib.sha256(command.encode()).hexdigest()[:16]}"
+
+
+def line_of(p, proof):
+    return f"- {p['id']} {p['text']} PROOF: {proof}"
+
+
+def problems(c, job, n, text):
+    """Where the brief `text` and the promises of task <job> T<n> do not match its covers."""
+    lines = (text or "").splitlines()
+    whole = {line.rstrip() for line in lines}
+    out, wanted = [], set()
+    for pid, proof in spec.stored_covers(c, job, n).items():
+        p = spec.promise_row(c, pid)
+        line = line_of(p, proof)
+        wanted.add(line)
+        if p["ask"] or p["state"] != "active":
+            out.append(f"{pid}: {spec.status(c, p)[0]}; a task builds approved promises only")
+        elif line not in whole:
+            out.append(f"the brief does not carry this line: {line}")
+    return out + [f"the brief has a PROOF line that no --covers of the task matches: {line.rstrip()}"
+                  for line in lines if PROOF_LINE.match(line) and line.rstrip() not in wanted]
+
+
+def unseen(c, job, n):
+    """The proofs of task <job> T<n> whose newest proof-red row is missing or not ok."""
+    out = []
+    for pid, command in proofs(c, job, n):
+        row = c.execute("SELECT ok FROM checks WHERE job=? AND n=? AND kind='proof-red' AND key=?"
+                        " ORDER BY rowid DESC LIMIT 1", (job, n, key(pid, command))).fetchone()
+        if not row or not row["ok"]:
+            out.append(f"the proof of {pid} was not seen failing on the base: run ork brief-check {job} {n}")
+    return out

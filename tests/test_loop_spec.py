@@ -421,6 +421,26 @@ class CoversBase(SpecBase):
             args += ["--covers", pair]
         return self.ork(*args, code=code)
 
+    def proof_brief(self, *covers):
+        """A copy of the brief that holds the PROOF lines of the covers."""
+        path = os.path.join(self.d, "proof-brief.md")
+        with open(self.brief) as f:
+            text = f.read()
+        for pair in covers:
+            pid, _, proof = pair.partition("=")
+            text += f"- {pid} {self.row(pid)['text']} PROOF: {proof}\n"
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def proven(self, n, cover, **kw):
+        """Cover with a brief that brief-check can pass."""
+        return self.cover(n, cover, brief=self.proof_brief(cover), **kw)
+
+    def checked(self, n, cover):
+        self.proven(n, cover)
+        self.ork("brief-check", "j", str(n))
+
     def job(self, jid, repo=True, ready=True):
         self.ork("plan-new", jid, "--id", jid)
         if repo:
@@ -507,7 +527,7 @@ class Issue363Covers(CoversBase):
         self.assertIn("no repository", self.cover(1, "S-1=true", job="k", code=3))
 
     def test_one_full_proof_and_revival(self):
-        self.cover(1, "S-1=true")
+        self.checked(1, "S-1=test -f src/t1.txt")
         self.assertIn("j T1", self.cover(2, "S-1=false", code=3))
         self.cover(2, "S-1=part")
         self.ork("task-set", "j", "1", "cancelled")
@@ -548,16 +568,17 @@ class Issue363Covers(CoversBase):
         self.assertEqual(events(), [("T1",)] * 3)
 
     def test_live_work_and_merge_fix_the_covers(self):
-        self.cover(1, "S-1=true")
+        self.checked(1, "S-1=test -f src/t1.txt")
         self.ork("loop", "enqueue", "j", "1")
         self.assertIn("L1", self.cover(1, "S-2=true", code=3))
         self.ork("loop", "cancel", "L1")
-        self.cover(2, "S-2=true", brief=self.brief)
+        proof = "S-2=test -f src/t2.txt"
+        self.proven(2, proof)
         at = self.start(2)
         self.assertIn(at["attempt"], self.cover(2, "none", code=3))
         with open(self.brief, "a") as f:
             f.write("CONTEXT: changed\n")
-        self.cover(2, "S-2=true", brief=self.brief)
+        self.proven(2, proof)
         self.assertIn("changed", self.q("SELECT brief_text FROM tasks WHERE n=2")[0][0])
         self.work(at["wt"], "src/t2.txt")
         self.ork("verify", at["attempt"])
@@ -605,7 +626,7 @@ class Issue363State(CoversBase):
         columns = lambda: [self.q(f"PRAGMA table_info({t})") for t in ("promises", "tasks", "task_promises")]
         before = columns()
         self.assertEqual(self.shown(), "no task")
-        self.cover(1, "S-1=true", brief=self.brief)
+        self.proven(1, "S-1=test -f src/t1.txt")
         self.assertEqual(self.shown(), "queued: j T1")
         at = self.start(1)
         self.assertEqual(self.shown(), "in work: j T1 j/T1.1 live")
@@ -621,8 +642,8 @@ class Issue363State(CoversBase):
         self.assertEqual(columns(), before)
 
     def test_manual_and_part(self):
-        self.cover(1, "S-1=manual", brief=self.brief)
-        self.cover(2, "S-2=part", brief=self.brief)
+        self.proven(1, "S-1=manual")
+        self.proven(2, "S-2=part")
         self.assertEqual(self.shown("S-2"), "no task: only preparation: j T2 queued")
         self.merge(1)
         self.merge(2)
@@ -633,7 +654,7 @@ class Issue363State(CoversBase):
         self.assertEqual(self.shown(), "accepted: seen")
 
     def test_verified_then_discarded_is_not_merged(self):
-        self.cover(1, "S-1=true", brief=self.brief)
+        self.proven(1, "S-1=test -f src/t1.txt")
         at = self.start(1)
         self.work(at["wt"], "src/t1.txt")
         self.ork("verify", at["attempt"])
@@ -646,7 +667,7 @@ class Issue363State(CoversBase):
     def test_merged_head_and_interface(self):
         self.assertEqual((spec.PART, spec.MANUAL), ("part", "manual"))
         self.assertEqual(spec.CLOSED, ("built", "accepted", "dropped", "queued", "in work"))
-        self.cover(1, "S-1=true", brief=self.brief)
+        self.proven(1, "S-1=test -f src/t1.txt")
         self.cover(2)
         self.ork("task-set", "j", "2", "cancelled")
         self.merge(1)
@@ -667,7 +688,7 @@ class Issue363State(CoversBase):
         self.assertEqual(lib.task_state(c, "k", 1), ("gone", "job closed"))
 
     def test_parked_and_loop_states(self):
-        self.cover(1, "S-1=true")
+        self.checked(1, "S-1=test -f src/t1.txt")
         for state in ("parked", "queued"):
             self.ork("task-set", "j", "1", state)
             self.assertEqual(self.shown(), "stalled: j T1 parked" if state == "parked" else "queued: j T1")
@@ -694,7 +715,8 @@ class Issue363State(CoversBase):
     def test_after_tasks(self):
         self.cover(1)
         self.cover(2, after="1")
-        self.cover(3, "S-1=true", after="2")
+        self.proven(3, "S-1=test -f src/t3.txt", after="2")
+        self.ork("brief-check", "j", "3")
         self.assertEqual(self.shown(), "queued: j T3")
         self.ork("task-set", "j", "1", "parked")
         self.assertEqual(self.shown(), "stalled: j T3 waits for T2 (T1 parked)")
@@ -744,10 +766,10 @@ class Issue363State(CoversBase):
         self.assertEqual((self.shown(), self.shown("S-2")), ("no task", "no task"))
 
     def test_several_links(self):
-        for n in (1, 2, 3):
-            self.cover(n, brief=self.brief)
+        for n, proof in ((1, "manual"), (2, "test -f src/t2.txt"), (3, "part")):
+            self.cover(n, brief=self.proof_brief(f"S-1={proof}"))
         link = lambda n, proof: self.q("INSERT INTO task_promises VALUES('j',?,'S-1',?)", n, proof)
-        link(2, "true")
+        link(2, "test -f src/t2.txt")
         link(1, "manual")
         link(3, "part")
         self.assertEqual(self.shown(), "queued: j T1")
@@ -758,7 +780,7 @@ class Issue363State(CoversBase):
 
     def test_count_line_and_code(self):
         self.cover(1, "S-1=true")
-        self.cover(2, "S-2=true", brief=self.brief)
+        self.proven(2, "S-2=test -f src/t2.txt")
         self.start(2)
         self.ork("spec", "drop", "S-3", "--why", "r")
         code = self.printed()

@@ -50,7 +50,7 @@ import urllib.request
 
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from orkloop import claimflow, core, flow, landing, queue, runner, spec
+from orkloop import claimflow, core, flow, landing, proof, queue, runner, spec
 from orkloop.config import LOOP_KEYS, check_value, cmd_loop_config, loop_config, loop_key, loop_sets
 from orkloop.guards import match_globs
 from orkloop.impact import brief_changes, pinned_tests
@@ -1308,6 +1308,19 @@ def run_setup(job, wt):
     return None if code == 0 else f"SETUP failed in a fresh worktree:\n$ {cmd}\n{tail(out)}"
 
 
+def proof_run(job, sha, cmd, held=False):
+    """Run one proof after SETUP in its own fresh worktree at sha: (None, exit code, output), or
+    (error text, None, "") when SETUP fails. held is in_fresh_worktree's."""
+    def go(wt):
+        err = run_setup(job, wt)
+        if err:
+            return err, None, ""
+        code, out = sh(cmd, cwd=wt, check=False)
+        return None, code, out
+
+    return in_fresh_worktree(job, sha, go, held=held)
+
+
 def trial_merge(job, head):
     """Merge head onto the newest base in a throwaway worktree and run SETUP and the suite.
     Returns (ok, info, blame): blame is "attempt" (conflict, red suite) or "env" (SETUP).
@@ -2225,6 +2238,21 @@ def land_text_part(cmd):
     return None
 
 
+def go_test_hides_skips(cmd):
+    """True when cmd has a `go test` whose output does not show its skipped tests."""
+    for words in command_tokens(split_commands(cmd)):
+        for i, word in enumerate(words):
+            if os.path.basename(word) != "go":
+                continue
+            at = i + 3 if words[i + 1:i + 2] == ["-C"] else i + 1
+            if words[at:at + 1] == ["test"]:
+                args = set(words[at + 1:])
+                if not args & {"-v", "-v=true", "-test.v", "-test.v=true"} \
+                        or args & {"-json", "--json", "-json=true", "--json=true"}:
+                    return True
+    return False
+
+
 def accept_repeats(accept, suite):
     accept, suite = (accept or "").strip(), (suite or "").strip()
     if not accept or not suite:
@@ -2258,7 +2286,9 @@ def cmd_brief_check(a):
     ACCEPT failing on the newest base (a passing ACCEPT proves nothing). EDIT/CREATE paths that
     match loop.protected_globs are a problem unless the brief has an ALLOW-PROTECTED: <reason>
     line, an ACCEPT or SUITE that matches the round Bash deny is a warning, and an ACCEPT that
-    reads commit or PR text is a problem."""
+    reads commit or PR text is a problem. The brief carries the PROOF line of every promise the task
+    covers and no other PROOF line of a promise, and each proof command runs alone on the base and
+    must not pass or only skip there (recorded as proof-red)."""
     c = db()
     job = get_job(c, a.job)
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
@@ -2335,8 +2365,27 @@ def cmd_brief_check(a):
     if part:
         problems.append(f"ACCEPT reads commit or PR text (`{part}`): ork writes that text when it lands, after "
                         "verify ran ACCEPT; test the code that writes it instead")
+    problems += proof.problems(c, a.job, a.n, text)
+    proofs = proof.proofs(c, a.job, a.n)
+    for pid, cmd in proofs:
+        part = land_text_part(cmd)
+        if part:
+            problems.append(f"the proof of {pid} reads commit or PR text (`{part}`): ork writes that text when it "
+                            "lands, after the proof ran; test the code that writes it instead")
+        if go_test_hides_skips(cmd):
+            problems.append(f"the proof of {pid}: go test without -v does not show skipped tests (and -json hides "
+                            "the summary)")
+        hits = deny_hits(cmd, ORK_BASH_DENY)
+        if hits:
+            warnings.append(f"PROOF {pid} matches the round Bash deny {', '.join(hits)}: green cannot run it in a "
+                            "round; give green a command it can run under PITFALLS")
+    if t["role"] == "implement" and job["repo"] and not spec.stored_covers(c, a.job, a.n) \
+            and c.execute("SELECT 1 FROM specs").fetchone() \
+            and c.execute("SELECT 1 FROM specs WHERE repo=?", (spec.root_of(job["repo"]),)).fetchone():
+        warnings.append(f"the task builds no promise, and {job['repo']} has specs: tie it with ork task-add --covers")
     changes = brief_changes(text)
-    run_accept = bool(not problems and t["accept"])
+    clean, setup_failed, red = not problems, [], []
+    run_accept = bool(clean and t["accept"])
     scan = bool(base and (changes or any(e.endswith(".py") and not any(ch in e for ch in "*?[")
                                          for e in scope)))
     if base and (run_accept or scan):
@@ -2348,6 +2397,7 @@ def cmd_brief_check(a):
                 return []
             err = run_setup(job, wt)
             if err:
+                setup_failed.append(err)
                 return [err]
             code, out = sh(t["accept"], cwd=wt, check=False)
             if code == 0:
@@ -2356,8 +2406,30 @@ def cmd_brief_check(a):
             print(f"BEFORE on {base[:12]}: $ {t['accept']} -> exit {code}\n{tail(out, 5)}")
             return []
         problems += in_fresh_worktree(job, base, go)
+    if base and clean and not setup_failed:
+        for pid, cmd in proofs:
+            err, code, out = proof_run(job, base, cmd)
+            if err:
+                problems.append(f"the proof of {pid} did not run: {err}")
+                break
+            word = proof.result(code, out)
+            red.append((proof.key(pid, cmd), word in ("failed", "no test")))
+            shown = f"\n$ {cmd}\n{tail(out, 5)}"
+            if word == "passed":
+                problems.append(f"the proof of {pid} passes on the base {base[:12]} before any change, so it proves "
+                                f"nothing:{shown}")
+            elif word == "skipped":
+                problems.append(f"the proof of {pid} has only skipped tests on the base {base[:12]}, so ork cannot "
+                                f"tell whether it failed:{shown}")
+            else:
+                print(f"PROOF {pid} on {base[:12]}: $ {cmd} -> exit {code}"
+                      + (", no test ran" if word == "no test" else ""))
+                if code in (126, 127):
+                    warnings.append(f"the proof of {pid} could not start (exit {code}): check the command")
     with locked():
         c = db()
+        for key, ok in red:
+            record_check(c, a.job, a.n, "proof-red", key, ok, base)
         record_check(c, a.job, a.n, "brief", brief_key(text, t["accept"]), not problems,
                      "; ".join(p.splitlines()[0] for p in problems) or "ok")
         c.commit()
