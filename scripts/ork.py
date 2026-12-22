@@ -91,6 +91,7 @@ FLOW = {
     "cleaned": set(),
 }
 OPEN_STATES = {"planned", "live", "verified", "review_block", "approved", "pr_open"}
+VERIFY_STATES = ("live", "review_block", "verified", "kept", "approved")
 OWNED_STATES = {"planned": "attempt-new", "live": "attempt-new", "verified": "verify",
                 "review_block": "review", "approved": "review", "pr_open": "land",
                 "merged": "land or reconcile", "superseded": "attempt-new", "cleaned": "clean"}
@@ -1119,12 +1120,61 @@ def unverify(c, aid, head):
         move(c, at, "live", f"verify failed at {head[:12]}")
 
 
+PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
+
+
+def proof_base_problem(c, job, at, pid, cmd):
+    """Why this proof does not count as seen failing on the attempt's base_sha, or None. Seen failing only on other
+    bases, it runs again at base_sha and that run is recorded."""
+    task, base = (at["job"], at["n"]), at["base_sha"]
+    where = f"on the attempt's base {base[:12]}"
+    end = (f"; end the attempt (ork attempt-set {at['id']} --state failed), then change --covers or start a new "
+           "attempt")
+    was_red = proof.seen(c, *task, "proof-red", pid, cmd, base)
+    if was_red is not None:
+        return None if was_red else f"the proof of {pid} was not seen failing {where}{end}"
+    if not proof.recorded(c, *task, "proof-red", pid, cmd):
+        return f"the proof of {pid} was never seen failing: run ork brief-check {at['job']} {at['n']}"
+    err, code, out = proof_run(job, base, cmd)
+    if err:
+        return f"the proof of {pid} did not run {where}: {err}"
+    word = proof.result(code, out)
+    red = word in ("failed", "no test")
+    with locked():
+        record_check(c, *task, "proof-red", proof.key(pid, cmd), red, base)
+        c.commit()
+    if red:
+        return None
+    fault = f"passes {where} before any change" if word == "passed" else f"has only skipped tests {where}"
+    return f"the proof of {pid} {fault}{end}\n$ {cmd}\n{tail(out)}"
+
+
+def proof_head_problems(job, head, proofs, results):
+    """Run every proof in its own fresh worktree at head and add each run to results; what did not pass."""
+    problems = []
+    for pid, cmd in proofs:
+        err, code, out = proof_run(job, head, cmd)
+        if err:
+            problems.append(f"the proof of {pid} did not run at the head: {err}")
+            continue
+        results.append(f"PROOF {pid} at {head[:12]}: $ {cmd} -> exit {code}\n{tail(out)}".rstrip())
+        word = proof.result(code, out)
+        if word != "passed":
+            problems.append(f"the proof of {pid} {PROOF_FAULTS[word]} at the head" + (
+                " (it runs in a fresh worktree after SETUP; git-ignored files are not there)"
+                if word == "failed" else ""))
+    return problems
+
+
 def cmd_verify(a):
+    """Check an attempt's head: the tree, the scope, ACCEPT and the suite in its worktree, then each promise proof
+    alone in a fresh worktree. The proofs count (proof-green) only when all of it passed and neither the attempt's
+    state nor what the task covers changed meanwhile."""
     c = db()
     at = get_attempt(c, a.id)
     job = get_job(c, at["job"])
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
-    if at["state"] not in ("live", "review_block", "verified", "kept", "approved"):
+    if at["state"] not in VERIFY_STATES:
         raise Refused(f"{a.id} is {at['state']}; verify needs live, review_block, verified, kept or approved")
     if at["state"] == "kept" \
             and c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief'", (at["job"], at["n"])).fetchone() \
@@ -1168,7 +1218,7 @@ def cmd_verify(a):
             problems.append("the parent checkout has new uncommitted changes since dispatch (a worker wrote "
                             "there, or you did): " + ", ".join(new) + "; check them, then rerun with "
                             "--allow-parent-change")
-    results = []
+    results, proofs = [], proof.proofs(c, at["job"], at["n"])
     if not problems:
         for name, cmd in (("ACCEPT", t["accept"]), ("SUITE", job["suite"])):
             if not cmd:
@@ -1180,18 +1230,32 @@ def cmd_verify(a):
         if git(wt, "status", "--porcelain"):
             problems.append("ACCEPT or the suite left files behind; add them to .gitignore:\n"
                             + git(wt, "status", "--porcelain"))
+    if not problems:
+        problems = [p for p in (proof_base_problem(c, job, at, *x) for x in proofs) if p]
+    if not problems:
+        problems = proof_head_problems(job, head, proofs, results)
+    print("\n".join(results))
     with locked():
         c = db()
+        c.execute("BEGIN IMMEDIATE")
+        state, refusal = get_attempt(c, a.id)["state"], None
+        if state not in VERIFY_STATES and not (problems and state == "pr_open"):
+            refusal = f"{a.id} is {state} now; this verify is not recorded"
+        elif not problems and proof.proofs(c, at["job"], at["n"]) != proofs:
+            refusal = f"what T{at['n']} covers changed while verify ran; run it again"
+        if refusal:
+            c.rollback()
+            raise Refused(refusal)
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, a.id))
         if problems:
             event(c, at["job"], a.id, "verify-failed", "; ".join(p.splitlines()[0] for p in problems))
             unverify(c, a.id, head)
             c.commit()
-            print("\n".join(results))
             raise Failed("VERIFY FAILED\n- " + "\n- ".join(problems))
+        for pid, cmd in proofs:
+            record_check(c, at["job"], at["n"], "proof-green", proof.key(pid, cmd), True, head)
         move(c, get_attempt(c, a.id), "verified", f"head {head[:12]}")
         c.commit()
-    print("\n".join(results))
     print(f"VERIFIED {a.id} head {head} | {len(changed)} files")
 
 
@@ -1321,10 +1385,11 @@ def proof_run(job, sha, cmd, held=False):
     return in_fresh_worktree(job, sha, go, held=held)
 
 
-def trial_merge(job, head):
-    """Merge head onto the newest base in a throwaway worktree and run SETUP and the suite.
-    Returns (ok, info, blame): blame is "attempt" (conflict, red suite) or "env" (SETUP).
-    The caller holds the job's repo lock."""
+def trial_merge(job, head, proofs=()):
+    """Merge head onto the newest base in a throwaway worktree and run SETUP and the suite, then each of proofs
+    ((promise, command) pairs) in its own fresh worktree at the merge commit.
+    Returns (ok, info, blame): blame is "attempt" (conflict, red suite, a proof that does not pass) or "env"
+    (SETUP). The caller holds the job's repo lock."""
     base = fresh_base(job)
 
     def go(wt):
@@ -1332,6 +1397,7 @@ def trial_merge(job, head):
                         "merge", "--no-ff", "--no-edit", head], check=False)
         if code:
             return False, "conflict with the newest base:\n" + tail(out), "attempt"
+        merged = git(wt, "rev-parse", "HEAD")
         err = run_setup(job, wt)
         if err:
             return False, err, "env"
@@ -1339,6 +1405,14 @@ def trial_merge(job, head):
             code, out = sh(job["suite"], cwd=wt, check=False)
             if code:
                 return False, f"suite fails on the newest base:\n$ {job['suite']}\n{tail(out)}", "attempt"
+        for pid, cmd in proofs:
+            err, code, out = proof_run(job, merged, cmd, held=True)
+            if err:
+                return False, err, "env"
+            word = proof.result(code, out)
+            if word != "passed":
+                return False, (f"the proof of {pid} {PROOF_FAULTS[word]} on the newest base:\n$ {cmd}\n"
+                               f"{tail(out)}"), "attempt"
         return True, base, None
 
     return in_fresh_worktree(job, base, go, held=True)
@@ -1346,14 +1420,21 @@ def trial_merge(job, head):
 
 def trial_gate(c, job, at, trial=None):
     """Run the trial merge of the verified head; a failed one is Failed("TRIAL MERGE FAILED ..."). An attempt-blamed
-    failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone."""
-    ok, info, blame = (trial or trial_merge)(job, at["head"])
+    failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone. After a passed one
+    the attempt must still have the state and head of at, else Refused: what the trial showed is not about it."""
+    if trial:
+        ok, info, blame = trial(job, at["head"])
+    else:
+        ok, info, blame = trial_merge(job, at["head"], proof.proofs(c, at["job"], at["n"]))
     if not ok:
         if blame == "attempt":
             move(c, get_attempt(c, at["id"]), "failed", info.splitlines()[0])
             c.commit()
         raise Failed("TRIAL MERGE FAILED" + (f" (not the attempt's fault; it stays {at['state']})"
                                               if blame == "env" else "") + "\n" + info)
+    after = get_attempt(c, at["id"])
+    if (after["state"], after["head"]) != (at["state"], at["head"]):
+        raise Refused(f"{at['id']} changed while the trial merge ran: {after['state']} {(after['head'] or '-')[:12]}")
 
 
 def land_body(job, at, t):
@@ -1398,7 +1479,9 @@ def cmd_land(a):
             if snap(repo) != git(repo, "rev-parse", "HEAD^{tree}"):
                 raise Refused("parent checkout has uncommitted changes")
             git(repo, "merge", "--no-ff", "-m", f"Merge {title}", at["head"])
-            move(c, at, "merged", f"local merge {git(repo, 'rev-parse', 'HEAD')[:12]}")
+            merge = git(repo, "rev-parse", "HEAD")
+            c.execute("UPDATE attempts SET head=? WHERE id=?", (at["head"], a.id))
+            move(c, at, "merged", f"local merge {merge[:12]}")
             c.commit()
             print(f"MERGED {a.id} into {job['base']}")
             return
@@ -1759,7 +1842,7 @@ def cmd_reconcile(a):
                     continue
                 try:
                     how, pending = pr_merge(c, job, at, method, before_merge=lambda: trial_gate(c, job, at))
-                except Failed as e:
+                except (Failed, Refused) as e:
                     print(e)
                     continue
                 print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pr_waiting(at, how, pending))

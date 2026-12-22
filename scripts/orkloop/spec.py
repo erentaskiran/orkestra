@@ -9,14 +9,14 @@ import os
 import re
 import subprocess
 
-from . import core
+from . import core, proof
 from .core import Refused, Usage
 from .isolation import git_safe_args
 
 SPEC_ID = r"[A-Z][A-Z0-9]*"
 SOURCE_REFERENCE = re.compile(r"\w\.(?:py|rs|ts|tsx|js|jsx|go|kt|java|c|h|cpp|cs|rb|php|swift|sh|sql|md)\b|\w\(\)")
 STATUSES = ("not approved", "asks to drop", "asks to accept", "accepted", "dropped", "no task", "queued",
-            "in work", "stalled", "needs a look", "unproven")
+            "in work", "built", "stalled", "needs a look", "unproven")
 PART = "part"
 MANUAL = "manual"
 CLOSED = ("built", "accepted", "dropped", "queued", "in work")
@@ -244,10 +244,10 @@ def parse_covers(pairs):
 
 
 def merge_of(c, job, n):
-    """The newest `merged` event of an implement attempt of the task, as a row (at, head), or None."""
-    return c.execute("SELECT e.rowid AS at, a.head FROM events e JOIN attempts a ON a.id=e.ref WHERE e.kind='merged'"
-                     " AND a.job=? AND a.n=? AND a.role='implement' ORDER BY e.rowid DESC LIMIT 1",
-                     (job, n)).fetchone()
+    """The newest `merged` event of an implement attempt of the task, as a row (at, head, base_sha), or None."""
+    return c.execute("SELECT e.rowid AS at, a.head, a.base_sha FROM events e JOIN attempts a ON a.id=e.ref"
+                     " WHERE e.kind='merged' AND a.job=? AND a.n=? AND a.role='implement'"
+                     " ORDER BY e.rowid DESC LIMIT 1", (job, n)).fetchone()
 
 
 def merged_head(c, job, n):
@@ -398,10 +398,13 @@ def status(c, p):
     if owed:
         link, state, detail = owed[-1]
         return state, f"{link['job']} T{link['n']} {detail}".rstrip()
-    link = max(full, key=lambda x: merge_of(c, x[0]["job"], x[0]["n"])["at"])[0]
+    merges = [(merge_of(c, link["job"], link["n"]), link) for link, _, _ in full]
+    merge, link = max(merges, key=lambda x: x[0]["at"])
+    task = f"{link['job']} T{link['n']}"
     if link["proof"] == MANUAL:
-        return "needs a look", f"{link['job']} T{link['n']}"
-    return "unproven", f"{link['job']} T{link['n']} merged, no proof run is recorded"
+        return "needs a look", task
+    missing = proof.evidence(c, link["job"], link["n"], p["id"], link["proof"], merge["base_sha"], merge["head"])
+    return ("unproven", f"{task} merged, {missing}") if missing else ("built", task)
 
 
 def stored_covers(c, job, n):
