@@ -2,7 +2,7 @@
 """Tests for the loop queue and lifecycle (scripts/orkloop/queue.py, runner.py): enqueue and queue priority,
 pause, resume, cancel, drain, `ork loops`, `ork loop show --json`, and the runner service (V-Q1, V-Q2, V-Q4,
 V-Q6, V-Q9 b/f, V-O1 schema part). Run: python3 -I tests/test_loop_queue.py -v"""
-import ast, calendar, glob, json, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, time, unittest
+import ast, calendar, glob, itertools, json, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +10,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, HERE)
 import ork
+from orkloop import core
 from orkloop.phase import loop_transition
 from orkloop.prompt import role_text, schema_errors
 import test_loop
@@ -657,12 +658,18 @@ class Issue121QueueAfter(Queue):
 
     def test_merged_matches_task_merged(self):
         self.after(2)
-        for role, state, head, waits in (("implement", "merged", "abc", False), ("implement", "cleaned", "abc", False),
-                                         ("implement", "merged", None, True), ("other", "merged", "abc", True),
-                                         ("implement", "open", "abc", True), ("implement", "cancelled", "abc", True)):
+        for role, state, head, event, waits in (("implement", "merged", "abc", False, False),
+                                                ("implement", "cleaned", "abc", False, True),
+                                                ("implement", "cleaned", "abc", True, False),
+                                                ("implement", "merged", None, False, True),
+                                                ("other", "merged", "abc", False, True),
+                                                ("implement", "open", "abc", False, True),
+                                                ("implement", "cancelled", "abc", False, True)):
             self.merge(1, role, state, head)
+            if event:
+                self.sql("INSERT INTO events VALUES('2026-01-01 00:00', 'j', 'j/T1.1', 'merged', '')")
             lid = self.enqueue(2)
-            self.assertEqual("waiting:deps" in self.flags(lid), waits, (role, state, head))
+            self.assertEqual("waiting:deps" in self.flags(lid), waits, (role, state, head, event))
             self.ork("loop", "cancel", f"L{lid}")
         self.sql("DELETE FROM attempts WHERE job='j' AND n=1")
         lid = self.enqueue(2)
@@ -678,6 +685,51 @@ class Issue121QueueAfter(Queue):
         self.enqueue(3)
         self.assertEqual(self.ork("loop", "drain").strip(), "draining: 2 queued stay queued, 0 running go on")
         self.assertEqual(self.ork("loop", "drain", "--off").strip(), "drain off: 2 queued start again")
+
+
+class Issue371QueueAfter(Queue):
+    """Issue #371: a cleaned attempt counts as merged only with a merged event."""
+
+    after = Issue121QueueAfter.after
+    merge = Issue121QueueAfter.merge
+    flags = Issue121QueueAfter.flags
+
+    def happened(self, kind):
+        self.sql("INSERT INTO events VALUES('2026-01-01 00:00', 'j', 'j/T1.1', ?, '')", kind)
+
+    def test_cleaned_attempt_needs_a_merged_event(self):
+        self.after(2)
+        self.merge(1, state="cleaned")
+        self.happened("discarded")
+        self.happened("cleaned")
+        lid = self.enqueue(2)
+        self.assertIn("waiting:deps", self.flags(lid))
+        self.happened("merged")
+        self.assertNotIn("waiting:deps", self.flags(lid))
+
+    def test_state_merged_is_enough(self):
+        self.after(2)
+        self.merge(1)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE ref='j/T1.1'"), [(0,)])
+        self.assertNotIn("waiting:deps", self.flags(self.enqueue(2)))
+
+    def test_task_merged_rule(self):
+        self.assertIs(ork.task_merged, core.task_merged)
+        c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
+        c.execute("CREATE TABLE attempts(id TEXT, job TEXT, n INTEGER, role TEXT, state TEXT, head TEXT)")
+        c.execute("CREATE TABLE events(job TEXT, ref TEXT, kind TEXT)")
+        states = ("merged", "cleaned", "discarded", "superseded", "verified", "open")
+        for role, state, head, ref in itertools.product(("implement", "review"), states, ("abc", None),
+                                                        ("j/T1.1", "j/T1.2", "k/T1.1", None)):
+            c.execute("DELETE FROM attempts")
+            c.execute("DELETE FROM events")
+            c.execute("INSERT INTO attempts VALUES('j/T1.1', 'j', 1, ?, ?, ?)", (role, state, head))
+            if ref:
+                c.execute("INSERT INTO events VALUES(?, ?, 'merged')", (ref.split("/")[0], ref))
+            merged = role == "implement" and head is not None and (
+                state == "merged" or (state == "cleaned" and ref == "j/T1.1"))
+            self.assertIs(core.task_merged(c, "j", 1), merged, (role, state, head, ref))
 
 
 class EntryGate:

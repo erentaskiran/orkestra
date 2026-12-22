@@ -376,9 +376,7 @@ def record_tip(c, job, at):
     return tip or at["head"]
 
 
-def task_merged(c, job, n):
-    return c.execute("SELECT 1 FROM attempts WHERE job=? AND n=? AND state IN ('merged','cleaned')"
-                     " AND role='implement' AND head IS NOT NULL", (job, n)).fetchone() is not None
+task_merged = core.task_merged
 
 
 def merge_count(c, job):
@@ -1940,7 +1938,7 @@ def cmd_close(a):
         cleaned = [clean_one(c, at, False) for at in c.execute(
             "SELECT * FROM attempts WHERE job=? AND state IN ('merged','superseded','discarded')", (a.job,)).fetchall()]
         kept = c.execute("SELECT id, state, note FROM attempts WHERE job=? AND state='kept'", (a.job,)).fetchall()
-        prs = c.execute("SELECT pr FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN ('merged','cleaned')",
+        prs = c.execute(f"SELECT a.pr FROM attempts a WHERE a.job=? AND a.pr IS NOT NULL AND {core.MERGED_ATTEMPT}",
                         (a.job,)).fetchall()
         skipped = c.execute("SELECT r.attempt, r.thread FROM reviews r JOIN attempts t ON t.id = r.attempt "
                             "WHERE t.job=? AND r.verdict='skipped' ORDER BY r.rowid", (a.job,)).fetchall()
