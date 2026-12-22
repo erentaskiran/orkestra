@@ -486,12 +486,12 @@ class Issue342ModeMoved(test_loop_proofrun.Proofs, land.SyncBase):
         c = self.db()
         loop = c.execute("SELECT * FROM loops").fetchone()
         cfg = landing.units.loop_cfg(c, loop)
-        self.sql("UPDATE loops SET merge_probe=?", landing._probe(self.head, self.start_base, None, cfg, ci=True))
+        self.sql("UPDATE loops SET merge_probe=?", landing._probe(self.head, self.start_base, cfg, ci=True))
         return c, {"loop": dict(loop), "cfg": cfg}
 
     def test_j_a_light_probe_counts_only_for_pull_requests(self):
         c, ctx = self.stored_light_probe()
-        moved = lambda how, base: landing._moved(c, ctx, {"landing": how}, self.head, None, base)
+        moved = lambda how, base: landing._moved(c, ctx, {"landing": how}, self.head, base)
         self.assertIsNone(moved("pr", self.start_base))
         self.assertIn("base moved", moved("pr", "1" * 40))
         for how in ("local", "gitea"):

@@ -1378,12 +1378,12 @@ class Gitea(Land):
         self.assertEqual(len(self.trials()), 1)
         self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
         self.advance(20)
-        self.drive(9)
+        self.drive(7)
         self.assertEqual(self.verdicts(), ["merge-pending", "merge-pending", "merged"])
         self.assertEqual(self.loop_row()[:2], ("distill", "running"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertTrue(self.gitea.prs[1]["merged"])
-        self.assertEqual(len(self.trials()), 2)
+        self.assertEqual(len(self.trials()), 1)
 
     def test_a_trial_for_each_gate_state(self):
         aid, wt, head = self.approved()
@@ -1393,12 +1393,13 @@ class Gitea(Land):
         self.drive()
         self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
         self.advance(20)
-        self.drive(9)
+        self.drive(7)
         due, passed, pending = ("land", "trial-due"), ("trial", "trial-pass"), ("land", "merge-pending")
-        self.assertEqual(Issue340TrialStep.steps(self),
-                         [due, passed, pending, pending, due, passed, ("land", "merged")])
-        self.assertEqual(Issue340TrialStep.suites(self), ["trial", "trial"])
-        self.assertEqual(json.loads(self.sql("SELECT merge_probe FROM loops")[0][0])["gates"], "green")
+        self.assertEqual(Issue340TrialStep.steps(self), [due, passed, pending, pending, ("land", "merged")])
+        self.assertEqual(Issue340TrialStep.suites(self), ["trial"])
+        probe = json.loads(self.sql("SELECT merge_probe FROM loops")[0][0])
+        self.assertIn("gates", probe)
+        self.assertIsNone(probe["gates"])
 
     def test_failed_ci_parks(self):
         aid, wt, head = self.approved()
@@ -1409,6 +1410,53 @@ class Gitea(Land):
         self.assertEqual(self.verdicts(), ["merge-pending", "land-ci-failed"])
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
         self.assertFalse(self.gitea.prs[1]["merged"])
+
+
+class Issue344GiteaOneTrial(Gitea):
+    test_no_ci_waits_then_merges = test_a_trial_for_each_gate_state = test_failed_ci_parks = None
+    push_other = SyncBase.push_other
+
+    def pending_pr(self):
+        aid, wt, head = self.approved()
+        self.scenario("distill", [{"hang": True}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state, pr FROM attempts"), [("pr_open", 1)])
+        self.assertFalse(self.gitea.prs[1]["merged"])
+        return head
+
+    def probe_base(self):
+        return json.loads(self.sql("SELECT merge_probe FROM loops")[0][0])["base"]
+
+    def test_checks_turning_green_merge_without_a_second_trial(self):
+        head = self.pending_pr()
+        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
+        self.advance(10)
+        self.drive(6)
+        due, passed, pending = ("land", "trial-due"), ("trial", "trial-pass"), ("land", "merge-pending")
+        self.assertEqual(Issue340TrialStep.steps(self), [due, passed, pending, ("land", "merged")])
+        self.assertEqual(Issue340TrialStep.suites(self), ["trial"])
+        self.assertTrue(self.gitea.prs[1]["merged"])
+
+    def test_a_base_moved_while_pending_needs_one_more_trial(self):
+        head = self.pending_pr()
+        old = self.probe_base()
+        new = self.push_other("other.txt", "other\n")
+        self.assertNotEqual(old, new)
+        self.advance(10)
+        self.drive()
+        due, passed, pending = ("land", "trial-due"), ("trial", "trial-pass"), ("land", "merge-pending")
+        self.assertEqual(Issue340TrialStep.steps(self), [due, passed, pending, pending])
+        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
+        self.advance(20)
+        self.drive(7)
+        self.assertEqual(Issue340TrialStep.steps(self)[:5], [due, passed, pending, pending, due])
+        self.assertFalse(self.gitea.prs[1]["merged"])
+        self.drive(9)
+        self.assertEqual(Issue340TrialStep.steps(self),
+                         [due, passed, pending, pending, due, passed, ("land", "merged")])
+        self.assertEqual(Issue340TrialStep.suites(self), ["trial", "trial"])
+        self.assertEqual(self.probe_base(), new)
+        self.assertTrue(self.gitea.prs[1]["merged"])
 
 
 class RunnerStart(Land):
