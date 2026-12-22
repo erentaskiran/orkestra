@@ -8,8 +8,8 @@ import subprocess
 
 from . import core, units
 
-HEAVY = ("trial", "proofs", "verify", "redcheck", "setup", "start")
-RANK = {"trial": 0, "proofs": 1, "verify": 2, "redcheck": 2, "setup": 3, "start": 4}
+HEAVY = ("trial", "verify", "redcheck", "setup", "start")
+RANK = {"trial": 0, "verify": 2, "redcheck": 2, "setup": 3, "start": 4}
 TURN_MIN_S = 30
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 

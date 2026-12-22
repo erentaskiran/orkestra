@@ -13,7 +13,7 @@ from test_loop_admit import PROVIDER, T0, Admit
 import ork
 from orkloop import places
 
-HEAVY = ("trial", "proofs", "verify", "redcheck", "setup", "start")
+HEAVY = ("trial", "verify", "redcheck", "setup", "start")
 TIMEOUT = """#!/usr/bin/env python3
 import os, sys, time
 fake, argv = os.path.join(os.environ["HOME"], ".fake"), sys.argv[1:]
@@ -207,13 +207,13 @@ class Issue341Places(Places):
         self.ork("config-set", "loop.max_heavy", "2")
         for _ in range(2):
             self.tick()
-            self.assertEqual(self.open(*HEAVY[:5]), [(loops[0], "trial"), (loops[1], "proofs")])
+            self.assertEqual(self.open(*HEAVY[:4]), [(loops[0], "trial"), (loops[1], "verify")])
         for bad in ("0", "x", "-1", "1.5", ""):
             self.ork("config-set", "loop.max_heavy", bad, code=2)
         self.ork("config-set", "loop.max_heavy", "none")
         self.tick()
         self.assertEqual(sorted(self.open()), sorted([*zip(loops, HEAVY), (light, "start")]))
-        self.assertEqual([self.since(x) for x in loops], [None] * 6)
+        self.assertEqual([self.since(x) for x in loops], [None] * 5)
 
     def test_light_work_goes_on_while_a_heavy_step_waits(self):
         self.ork("config-set", "loop.parallel", "1")
@@ -267,7 +267,7 @@ class Issue341Places(Places):
     def test_order_nearest_to_the_merge_first(self):
         self.junit()
         self.prof(admission_max_starts_per_tick=1)
-        kinds = {4: "start", 5: "setup", 6: "verify", 7: "redcheck", 8: "proofs", 9: "trial"}
+        kinds = {4: "start", 5: "setup", 6: "verify", 7: "redcheck", 9: "trial"}
         queued = {n: self.enqueue(n) for n in (1, 2, 3)}
         self.sql("UPDATE loop_queue SET prio=5 WHERE n IN (2, 3)")
         loops = {n: self.due(n, kind) for n, kind in kinds.items()}
@@ -280,7 +280,7 @@ class Issue341Places(Places):
         for path in glob.glob(os.path.join(self.heavy_dir, "*.json")):
             os.remove(path)
         order = []
-        for i in range(9):
+        for i in range(8):
             self.tick()
             [(lid, _)] = self.open(*HEAVY)
             order.append(lid)
@@ -288,7 +288,7 @@ class Issue341Places(Places):
             if i == 0:
                 self.tick()
             self.release()
-        self.assertEqual(order, [loops[n] for n in (9, 8, 6, 7, 5, 4, 2, 3, 1)])
+        self.assertEqual(order, [loops[n] for n in (9, 6, 7, 5, 4, 2, 3, 1)])
 
     def test_a_queued_loop_stays_queued(self):
         self.junit()
@@ -600,6 +600,32 @@ class Issue341Places(Places):
         self.tick()
         self.assertEqual(self.loop_row(queued)[1:3], ("parked", "loop-error"))
         self.assertEqual(self.sql("SELECT * FROM loop_queue"), [])
+
+
+class Issue344LightProofs(Places):
+    """#344: a proofs step takes no place of loop.max_heavy and waits for none."""
+
+    def tearDown(self):
+        for lid, _ in self.open("proofs"):
+            self.put(f"go-L{lid}", "{}")
+        super().tearDown()
+
+    def test_proofs_starts_beside_the_verify_that_holds_the_place(self):
+        first, second, proofs = self.due(1, "verify"), self.due(2, "verify"), self.due(3, "proofs")
+        self.tick()
+        self.assertEqual(sorted(self.open()), [(first, "verify"), (proofs, "proofs")])
+        self.assertIsNotNone(self.since(second))
+        self.assertEqual((self.since(first), self.since(proofs)), (None, None))
+
+    def test_an_open_proofs_step_holds_no_place(self):
+        proofs = self.due(1, "proofs")
+        self.tick()
+        self.assertEqual(self.open(), [(proofs, "proofs")])
+        first, second = self.due(2, "verify"), self.due(3, "verify")
+        self.tick()
+        self.assertEqual(sorted(self.open()), [(proofs, "proofs"), (first, "verify")])
+        self.assertIsNone(self.since(first))
+        self.assertIsNotNone(self.since(second))
 
 
 if __name__ == "__main__":
