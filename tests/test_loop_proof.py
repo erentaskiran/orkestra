@@ -825,7 +825,7 @@ class Issue365Built(Issue365Base):
         self.addCleanup(c.close)
         merge = spec.merge_of(c, "j", 1)
         self.assertEqual((merge["head"], merge["base_sha"]), (self.attempt()[1], base))
-        self.assertEqual(set(merge.keys()), {"at", "head", "base_sha", "detail"})
+        self.assertEqual(set(merge.keys()), {"at", "head", "base_sha", "detail", "attempt"})
 
 
 if __name__ == "__main__":

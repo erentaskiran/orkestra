@@ -1446,7 +1446,8 @@ class Issue340TrialStep(SyncBase):
         self.drive(5)
         self.assertEqual(self.steps(), [self.DUE, self.PASSED, ("land", "merged")])
         self.assertEqual(self.suites(), ["trial"])
-        self.assertEqual(self.probe(), {"head": head, "base": base, "gates": None})
+        self.assertEqual(list(self.probe().items()), [("head", head), ("base", base), ("gates", None),
+                                                      ("suite", "true"), ("setup", "")])
         self.assertEqual(self.parents(), [base, head])
         self.assertEqual(self.waiting(), (None, None, None))
 
@@ -1546,7 +1547,7 @@ class Issue340TrialStep(SyncBase):
         self.tick()
         base = run("git", "--git-dir", self.origin, "rev-parse", "main")
         self.sql("UPDATE loops SET state='running', merge_probe=? WHERE id=1",
-                 json.dumps({"head": head, "base": base, "gates": None}))
+                 json.dumps({"head": head, "base": base, "gates": None, "suite": "true", "setup": ""}))
         self.scenario("distill", [{"hang": True}])
         self.drive(5)
         self.assertEqual(self.steps(), [self.DUE, self.PASSED, ("land", "merged")])
@@ -1696,7 +1697,7 @@ class Issue340TrialLocal(Land):
         self.assertNotEqual(old, base)
         self.assertEqual(self.steps(), [("land", "trial-due"), ("trial", "trial-pass")] * 2 + [("land", "merged")])
         self.assertEqual(self.suites(), ["trial", "trial"])
-        self.assertEqual(self.probe(), {"head": head, "base": base, "gates": None})
+        self.assertEqual(self.probe(), {"head": head, "base": base, "gates": None, "suite": "true", "setup": ""})
         self.assertEqual(run("git", "-C", self.repo, "log", "-1", "--format=%P", "main").split(), [base, head])
 
 

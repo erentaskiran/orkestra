@@ -20,7 +20,7 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
 from .units import (JOB_KEYS, LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, job_stored, job_values, loop_apply, loop_cfg,
                     loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
-                    loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts)
+                    loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts, take_command)
 from . import alive, places
 
 RUNNER_UNIT = "ork-loop-runner.service"
@@ -894,7 +894,7 @@ def job_lines(c, loop, config):
         value, new = config[key]["value"], job[key]["value"]
         line += repr(value) if value else "-"
         if new != value and loop["state"] not in ("done", "cancelled"):
-            line += f"  (the job has {new!r}: ork loop resume L{loop['id']} --take-job-suite)"
+            line += f"  (the job has {new!r}: {take_command(loop)})"
         lines.append(line)
     return lines
 

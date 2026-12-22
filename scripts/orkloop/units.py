@@ -247,6 +247,7 @@ def loop_live(prof, key):
 
 JOB_KEYS = {"job.suite": "SUITE", "job.setup": "SETUP"}
 JOB_STORED = "the job's SUITE and SETUP stored: the loop had none"
+CORRUPT_CONFIG = (TypeError, ValueError, KeyError, AttributeError)
 
 
 def job_values(job, level="J"):
@@ -260,17 +261,41 @@ def job_stored(config):
     return all(key in config for key in JOB_KEYS)
 
 
+def take_command(loop):
+    """The command that gives the loop the job's SUITE and SETUP, as a hint names it (#415)."""
+    return f"ork loop resume L{loop['id']} --take-job-suite" + (
+        ", which also resumes the loop" if loop["state"] in ("paused", "parked") else "")
+
+
+def store_job(c, loop):
+    """Store the job's SUITE and SETUP in the loop's config when it has none (#368). The caller holds the state lock
+    and commits."""
+    config = json.loads(c.execute("SELECT config FROM loops WHERE id=?", (loop["id"],)).fetchone()[0])
+    if not job_stored(config):
+        config.update(job_values(core.get_job(c, loop["job"])))
+        c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), loop["id"]))
+        core.event(c, loop["job"], f"L{loop['id']}", "loop-config", JOB_STORED)
+
+
+def store_job_all(c, job):
+    """store_job for every loop of the job that is not done or cancelled, before the job's values change (#415). A
+    loop whose config loop_cfg cannot read stays as it is. The caller holds the state lock and commits."""
+    for loop in c.execute("SELECT * FROM loops WHERE job=? AND state NOT IN ('done','cancelled') ORDER BY id",
+                          (job,)).fetchall():
+        try:
+            loop_cfg(c, loop)
+        except CORRUPT_CONFIG:
+            continue
+        store_job(c, loop)
+
+
 def loop_pin(c, loop):
     """The loops row, with the job's SUITE and SETUP stored in its config now when it had none (#368)."""
     if job_stored(json.loads(loop["config"])):
         return loop
     with core.locked():
-        config = json.loads(c.execute("SELECT config FROM loops WHERE id=?", (loop["id"],)).fetchone()[0])
-        if not job_stored(config):
-            config.update(job_values(core.get_job(c, loop["job"])))
-            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), loop["id"]))
-            core.event(c, loop["job"], f"L{loop['id']}", "loop-config", JOB_STORED)
-            c.commit()
+        store_job(c, loop)
+        c.commit()
     return c.execute("SELECT * FROM loops WHERE id=?", (loop["id"],)).fetchone()
 
 

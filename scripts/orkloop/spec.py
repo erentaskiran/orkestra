@@ -255,11 +255,11 @@ def parse_covers(pairs):
 
 
 def merge_of(c, job, n):
-    """The newest `merged` event of an implement attempt of the task, as a row (at, head, base_sha, detail), or
-    None."""
-    return c.execute("SELECT e.rowid AS at, a.head, a.base_sha, e.detail FROM events e JOIN attempts a ON a.id=e.ref"
-                     " WHERE e.kind='merged' AND a.job=? AND a.n=? AND a.role='implement'"
-                     " ORDER BY e.rowid DESC LIMIT 1", (job, n)).fetchone()
+    """The newest `merged` event of an implement attempt of the task, as a row (at, head, base_sha, detail, attempt),
+    or None."""
+    return c.execute("SELECT e.rowid AS at, a.head, a.base_sha, e.detail, a.id AS attempt FROM events e"
+                     " JOIN attempts a ON a.id=e.ref WHERE e.kind='merged' AND a.job=? AND a.n=? AND"
+                     " a.role='implement' ORDER BY e.rowid DESC LIMIT 1", (job, n)).fetchone()
 
 
 def merged_head(c, job, n):
