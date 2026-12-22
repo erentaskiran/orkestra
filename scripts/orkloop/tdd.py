@@ -111,11 +111,20 @@ def markers_path(lid):
     return os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", MARKERS_FILE)
 
 
-def loop_marker_set(files, test_ids, lines=(), names=()):
+def public_texts(c, loop):
+    """The task's title, brief, ACCEPT and contract, without empty ones: what the loop shows from before red ran,
+    so a hidden line shown there is no marker (#437)."""
+    task = c.execute("SELECT title, brief_text, accept FROM tasks WHERE job=? AND n=?",
+                     (loop["job"], loop["n"])).fetchone()
+    contract = units.loop_contract_text(units.loop_contract(c, loop["id"]))
+    return [t for t in (task["title"], task["brief_text"], task["accept"], contract) if t]
+
+
+def loop_marker_set(files, test_ids, lines=(), names=(), visible=()):
     """guards.marker_set without what is not specific to the hidden tests (§6, V-T2b): a hidden file's basename
     when it is in GENERIC_NAMES or names (the basenames of the visible and base files), and the whole path of a
     hidden file with a GENERIC_NAMES basename (installed packages' RECORD files list `tests/__init__.py`)."""
-    markers = marker_set(files, test_ids, lines)
+    markers = marker_set(files, test_ids, lines, visible)
     for path in files:
         name = posixpath.basename(path)
         if name in GENERIC_NAMES or name in names:
@@ -194,7 +203,7 @@ def red_stage(c, ctx, rnd):
         if text:
             lines += text.splitlines()
     markers = loop_marker_set(files, [i for v in ids.values() for i in v], lines,
-                              {posixpath.basename(p) for p in tracked + stage})
+                              {posixpath.basename(p) for p in tracked + stage}, public_texts(c, loop))
     os.makedirs(os.path.dirname(markers_path(lid)), exist_ok=True)
     with open(markers_path(lid), "w") as f:
         json.dump(sorted(markers), f)

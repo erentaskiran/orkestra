@@ -80,13 +80,15 @@ def _found(needle, text, hay):
     return False
 
 
-def marker_set(hidden_files, test_ids, exclude_lines=()):
+def marker_set(hidden_files, test_ids, exclude_lines=(), visible=()):
     """Build the per-loop T11 marker set: source lines >= 12 chars, test ids, function names, paths (§6).
 
     exclude_lines are lines of the visible and base files; a hidden line equal to one of them (after whitespace
-    collapse) is shared boilerplate, not a marker."""
+    collapse) is shared boilerplate, not a marker. visible are texts the loop shows anyway; a hidden line that
+    find_markers finds in one of them, each looked at by itself, is no marker either. Paths, test ids and function
+    names stay markers even when a visible text names them."""
     skip = {_collapse(x) for x in exclude_lines}
-    markers = set()
+    markers, lines = set(), set()
     for path, text in hidden_files.items():
         for p in (path, posixpath.basename(path)):
             if p:
@@ -94,7 +96,10 @@ def marker_set(hidden_files, test_ids, exclude_lines=()):
         for line in text.splitlines():
             line = _collapse(line)
             if len(line) >= MIN_LINE and line not in skip:
-                markers.add(line)
+                lines.add(line)
+    for text in visible:
+        lines.difference_update(find_markers(text, lines))
+    markers |= lines
     for tid in test_ids:
         if tid:
             markers.add(tid)

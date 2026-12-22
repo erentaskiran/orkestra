@@ -12,7 +12,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 from test_loop import load_ork, read_file, result, run
 from test_loop_flow import MET, Flow, review
-from orkloop import flow, tdd, units
+from orkloop import flow, guards, tdd, units
 
 RUNNER = r'''import importlib.util, os, sys
 from xml.sax.saxutils import quoteattr
@@ -1397,6 +1397,106 @@ class LeakValidation(unittest.TestCase):
         self.assertEqual(self.check("judge", judge, markers=()), [])
         green = {"status": "done", "summary": f"x {I}", "disputes": []}
         self.assertEqual(self.check("green", green), [])
+
+
+SHOWN = "print(calc.mul(7, 6))"
+CMD = f'python3 -c "import calc; {SHOWN}"'
+HIDDEN437 = f"def test_mul_hidden():\n    import calc\n    from calc import mul\n    {SHOWN}\n    {M}\n"
+FILES437 = {"tests/test_k2.py": HIDDEN437}
+
+
+class Issue437PublicLines(Tdd):
+    """A hidden line that the title, brief, ACCEPT or contract already shows is no leak marker (#437)."""
+
+    def loop437(self, how, *quotes):
+        self.scenario("contract", [{"out": result(dict(CONTRACT, criteria=[K1, dict(K2, how=how)]))}])
+        self.begin()
+        self.scenario("red", [self.red(hidden=HIDDEN437)])
+        self.scenario("green", [green()])
+        self.scenario("review", [review("pass", coverage=[{"criterion": "K1", "manual": "m"},
+                                                         {"criterion": "K2", "manual": q}]) for q in quotes])
+        self.scenario("acceptance", [{"out": result(MET)}])
+        self.scenario("distill", [{"out": result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
+        self.drive()
+        return set(json.loads(read_file(os.path.join(self.state_dir, "loops", "L1", "markers.json"))))
+
+    def parked_invalid(self):
+        self.assertEqual(self.loop_row()[:3], ("review", "parked", "invalid-twice"))
+        errs = [e for (e,) in self.sql("SELECT error FROM loop_units WHERE role='review' AND outcome='invalid' "
+                                       "ORDER BY seq")]
+        self.assertEqual(len(errs), 2, errs)
+        for e in errs:
+            self.assertIn("$.coverage[1].manual: names hidden-test information", e)
+
+    def public(self):
+        c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+        c.row_factory = sqlite3.Row
+        try:
+            return tdd.public_texts(c, c.execute("SELECT * FROM loops WHERE id=1").fetchone())
+        finally:
+            c.close()
+
+    def test_marker_set_leaves_out_a_shown_line(self):
+        shown = guards.marker_set(FILES437, [], visible=[f"run `{CMD.replace('(7, 6)', '( 7,6 )')}` and see 42"])
+        self.assertNotIn(SHOWN, shown)
+        self.assertIn(M, shown)
+        self.assertLessEqual({SHOWN, M}, guards.marker_set(FILES437, []))
+
+    def test_a_longer_word_keeps_the_marker(self):
+        self.assertIn(SHOWN, guards.marker_set(FILES437, [], visible=[f"x{SHOWN}"]))
+
+    def test_each_text_is_looked_at_by_itself(self):
+        self.assertIn(SHOWN, guards.marker_set(FILES437, [], visible=["print(calc.mul(", "7, 6))"]))
+
+    def test_ids_names_and_paths_stay_markers(self):
+        text = f"{SHOWN} {I} test_mul_hidden tests/test_k2.py"
+        markers = guards.marker_set(FILES437, [I], visible=[text])
+        self.assertNotIn(SHOWN, markers)
+        self.assertLessEqual({I, "test_mul_hidden", "tests/test_k2.py", "test_k2.py"}, markers)
+
+    def test_loop_marker_set_passes_visible_on(self):
+        markers = tdd.loop_marker_set(FILES437, [I], visible=[CMD])
+        self.assertNotIn(SHOWN, markers)
+        self.assertIn(M, markers)
+
+    def test_a_command_the_contract_names_may_be_quoted(self):
+        markers = self.loop437(f"run {CMD}", f"ran {CMD}: 42")
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE outcome='invalid'"), [(0,)])
+        self.assertNotIn(SHOWN, markers)
+        self.assertIn(M, markers)
+
+    def test_another_hidden_line_stays_refused(self):
+        markers = self.loop437(f"run {CMD}", f"saw {M}", f"saw {M}")
+        self.parked_invalid()
+        self.assertIn(M, markers)
+        self.assertNotIn(SHOWN, markers)
+
+    def test_a_command_no_public_text_names_stays_refused(self):
+        markers = self.loop437("a test calls mul", f"ran {CMD}", f"ran {CMD}")
+        self.parked_invalid()
+        self.assertIn(SHOWN, markers)
+        texts = self.public()
+        self.assertEqual([t for t in texts if SHOWN in t], [])
+
+    def test_title_brief_and_accept_are_public(self):
+        self.start(1)
+        cases = {"title": (f"run {SHOWN}", "", ""), "brief_text": ("t", f"TASK: run {SHOWN}", ""),
+                 "accept": ("t", None, CMD)}
+        for field, values in cases.items():
+            with self.subTest(field=field):
+                self.sql("UPDATE tasks SET title=?, brief_text=?, accept=? WHERE n=1", *values)
+                texts = self.public()
+                self.assertEqual(texts, [v for v in values if v])
+                self.assertNotIn(SHOWN, tdd.loop_marker_set(FILES437, [I], visible=texts))
+
+    def test_dossier_text_is_not_public(self):
+        self.start(1)
+        self.sql("INSERT INTO dossier(loop, section, author, text, external, ts) VALUES(1,'Decisions','user',?,0,0)",
+                 f"run {CMD}")
+        texts = self.public()
+        self.assertEqual([t for t in texts if SHOWN in t], [])
+        self.assertIn(SHOWN, tdd.loop_marker_set(FILES437, [I], visible=texts))
 
 
 CASE256 = "<testcase classname=\"t\" name=\"%s\"%s"
