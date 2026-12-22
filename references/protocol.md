@@ -463,31 +463,41 @@ normal. Offer a spec, do not start one unasked.
 
 `ORK loop enqueue <job> <n>` hands a task to the loop runner, which implements, reviews
 and lands it. It needs the runner service (`<skill dir>/README.md`). Do not dispatch
-that task yourself.
+that task yourself. Before the job's first attempt it needs a passed
+`ORK preflight <job>`, or the loop parks as `start-refused`.
 
-- **Refused after a change.** A loop starts only with what the last passing brief-check
-  saw: the brief, ACCEPT, the job's SUITE and SETUP, and the settings that decide which
-  checks run. ork names what changed; run `ORK brief-check <job> <n>` again. Set such a
-  setting before the brief-check, on the task (`ORK task-set <job> <n> --loop
+- **Refused after a change.** A task enters the queue only with what the last passing
+  brief-check saw: the brief, ACCEPT, the job's SUITE and SETUP, and the settings that
+  decide which checks run. ork names what changed; run `ORK brief-check <job> <n>` again.
+  Set such a setting before the brief-check, on the task (`ORK task-set <job> <n> --loop
   <key>=<value>`) or, when ork refuses that level, on the job (`ORK plan-set <job>
-  --loop <key>=<value>`), not with `ORK loop enqueue --set`.
+  --loop <key>=<value>`), not with `ORK loop enqueue --set`. ork does not check again
+  after that: before you change the brief of a queued task, cancel its loop; then
+  brief-check and enqueue again.
 - **A loop keeps its SUITE and SETUP** when the job's change. To give it the new ones:
   `ORK plan-set`, `ORK brief-check`, then `ORK loop resume <L-id> --take-job-suite`. This
   also resumes a paused or parked loop; a queued, running or waiting one keeps its
   state.
 - **Checks that must appear on the PR.** ork merges when the posted checks pass, also when
-  another one never appeared. Name the ones it must wait for, before the loop is queued:
+  another one never appeared. Name the ones it must wait for, before the loop is queued,
+  exactly as `gh pr checks` prints them (Gitea: the context of the status):
   `ORK plan-set <job> --loop 'loop.ci.expect=<name>;<name>'`. A loop that misses one for
   `loop.ci.missing_min` minutes (60) parks as `ci-missing`. Repair CI and resume it, or
-  correct the names with `ORK loop resume <L-id> --set 'loop.ci.expect=<name>'`.
-- **Damaged `ork.db`.** The runner stops with exit 65 and stays off; other commands end
-  with `database disk image is malformed` or `file is not a database` (exit 1), or still
-  work. Start no ork command. Tell the user, and ask before you restore: everything
-  recorded after the copy is lost. Then, in `~/.local/state/orkestra`, in one shell
-  command: move `ork.db`, `ork.db-wal` and `ork.db-shm` to a new folder (do not delete
-  them) and copy the newest `backup/ork-<date>.db` to `ork.db`. The runner
-  stays off: `ORK loops` shows the loops as they were at the time of the copy. Cancel each
+  correct the names on the job and with
+  `ORK loop resume <L-id> --set 'loop.ci.expect=<name>'`; a queued loop is cancelled and
+  enqueued again.
+- **Damaged `ork.db`.** The runner stops with exit 65 when it finds the damage; other
+  commands end with `database disk image is malformed` or `file is not a database`
+  (exit 1), or still work. Start no ork command. Tell the user, and ask before you
+  restore: everything recorded after the copy is lost. Then stop the runner, which can
+  still be running: `systemctl --user stop ork-loop-runner.service`. In
+  `~/.local/state/orkestra` move `ork.db`, and `ork.db-wal` and `ork.db-shm` when they are
+  there, into a new folder and copy the newest copy, in one command:
+  `mkdir damaged-1 && mv ork.db* damaged-1/ && cp backup/ork-<date>.db ork.db`
+  `ORK loops` now lists the loops as they were at the time of the copy; `no loops` means
+  that the copy is not in place: repeat the command with a new folder name. Cancel each
   loop that was cancelled after it (`ORK loop cancel <L-id>`), only then run
   `ORK reconcile`, which can merge open PRs, and cancel each loop whose task was merged
-  after the copy. Then `systemctl --user start ork-loop-runner.service`; when it exits 65
-  again, repeat all of this with the next older copy.
+  after the copy (compare with `gh pr list --state merged`). Then
+  `systemctl --user start ork-loop-runner.service`; when it exits 65 again, repeat all of
+  this with the next older copy and a new folder name (`damaged-2`).

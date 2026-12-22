@@ -3196,13 +3196,15 @@ def main(argv=None):
     except core.Damaged as e:
         print(e, file=sys.stderr)
         print("To restore: run no ork command until the copy is in place.\n"
-              f"1. Move ork.db, ork.db-wal and ork.db-shm out of {STATE}; do not delete them.\n"
-              f"2. If a new ork.db, ork.db-wal or ork.db-shm is in {STATE} again, move it out too. Then copy the newest"
+              f"1. Stop the runner, also when it seems to be off: systemctl --user stop {runner.RUNNER_UNIT}\n"
+              f"2. Move ork.db out of {STATE} into a new folder, and ork.db-wal and ork.db-shm too when they are there;"
+              " do not delete them.\n"
+              f"3. Look again: if one of the three is in {STATE}, move it out too. Then copy the newest"
               f" {STATE}/backup/ork-<date>.db to {STATE}/ork.db.\n"
-              "3. Run ork loops: it shows the loops as they were at the time of the copy. Cancel each loop that you had"
-              " cancelled after it: ork loop cancel L<id>. Only then run ork reconcile (it can merge open PRs), and"
-              " cancel each loop whose task was merged after the copy.\n"
-              f"4. Start the runner: systemctl --user start {runner.RUNNER_UNIT}. If it stops with exit 65 again, repeat"
+              "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the"
+              " copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then"
+              " run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.\n"
+              f"5. Start the runner: systemctl --user start {runner.RUNNER_UNIT}. If it stops with exit 65 again, repeat"
               " from step 1 with the next older copy.", file=sys.stderr)
         return core.DAMAGED_EXIT
     except Failed as e:

@@ -240,13 +240,15 @@ def raiser(error):
 
 def advice(state):
     return ["To restore: run no ork command until the copy is in place.",
-            f"1. Move ork.db, ork.db-wal and ork.db-shm out of {state}; do not delete them.",
-            f"2. If a new ork.db, ork.db-wal or ork.db-shm is in {state} again, move it out too. Then copy the newest "
+            f"1. Stop the runner, also when it seems to be off: systemctl --user stop {RUNNER}",
+            f"2. Move ork.db out of {state} into a new folder, and ork.db-wal and ork.db-shm too when they are there; "
+            "do not delete them.",
+            f"3. Look again: if one of the three is in {state}, move it out too. Then copy the newest "
             f"{state}/backup/ork-<date>.db to {state}/ork.db.",
-            "3. Run ork loops: it shows the loops as they were at the time of the copy. Cancel each loop that you had "
-            "cancelled after it: ork loop cancel L<id>. Only then run ork reconcile (it can merge open PRs), and "
-            "cancel each loop whose task was merged after the copy.",
-            f"4. Start the runner: systemctl --user start {RUNNER}. If it stops with exit 65 again, repeat from step 1 "
+            "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the "
+            "copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then "
+            "run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.",
+            f"5. Start the runner: systemctl --user start {RUNNER}. If it stops with exit 65 again, repeat from step 1 "
             "with the next older copy."]
 
 
@@ -802,7 +804,7 @@ class Issue410RareDamage(test_loop.Rounds):
         self.assertNotIn("Unknown error", err)
         self.assertEqual((caught.exception.errno, caught.exception.filename), (errno.EIO, self.db()))
 
-    def test_a_damaged_page_gives_the_five_lines_of_advice(self):
+    def test_a_damaged_page_gives_the_six_lines_of_advice(self):
         damage_page(self.db())
         code, err = self.run_once()
         self.assertEqual(code, 65, err)
