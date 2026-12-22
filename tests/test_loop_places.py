@@ -118,6 +118,7 @@ class Places(Admit):
                      self.ts(T0), lid)
         if kind != "start":
             self.add_unit(lid, 1, "step", kind, None, T0 - 100, outcome="lost")
+            self.sql("UPDATE loop_units SET phase=(SELECT phase FROM loops WHERE id=?) WHERE loop=?", lid, lid)
             self.sql("UPDATE loops SET seq=1 WHERE id=?", lid)
         return lid
 

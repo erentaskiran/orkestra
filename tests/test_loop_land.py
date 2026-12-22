@@ -15,7 +15,7 @@ from test_loop_steps import SCRIPTS, Steps
 
 sys.path.insert(0, SCRIPTS)
 import ork
-from orkloop import flow, landing
+from orkloop import flow, landing, steps
 
 DISTILL = {"status": "done", "lessons": ["pin the venv"], "reviewer_patterns": ["look for retries"]}
 
@@ -668,6 +668,98 @@ class Issue375RepairRedCI(Land):
                     self.ork("loop", "resume", "L1", "--phase", phase)
                     self.assertEqual(self.state_of_attempt(), state)
                     self.assertEqual(self.moves(), [])
+
+
+class Issue375OtherPhaseStep(Land):
+    """#375: a loop retries a lost, timed-out or failed step only while it is in the phase of that step."""
+
+    set_checks = Issue375RepairRedCI.set_checks
+    state_of_attempt = Issue375RepairRedCI.state_of_attempt
+    red_ci_after_real_rounds = Issue375RepairRedCI.red_ci_after_real_rounds
+    assert_merged = Issue375RepairRedCI.assert_merged
+
+    def park_red(self):
+        """Where red_ci_after_real_rounds parks, here with no red CI: the PR waits with pending checks, then gh is
+        gone, so the land step fails twice."""
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.set_checks(PENDING)
+        gh = self.env["ORK_GH"]
+        os.rename(gh, gh + ".away")
+        self.advance(10)
+        self.drive()
+        os.rename(gh + ".away", gh)
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-twice"))
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+
+    def resume_after_failed_land(self, *phase):
+        """Park with a failed land step, resume, drive to the end; returns the id of the last failed land step and
+        the (id, kind, role, outcome, retry_of) of every unit after it."""
+        self.red_ci_after_real_rounds()
+        [(last, seq, role, outcome)] = self.sql("SELECT id, seq, role, outcome FROM loop_units ORDER BY seq DESC"
+                                                " LIMIT 1")
+        self.assertEqual((role, outcome), ("land", "failed"))
+        self.set_checks(GREEN)
+        self.ork("loop", "resume", "L1", *phase)
+        self.drive()
+        after = self.sql("SELECT id, kind, role, outcome, retry_of FROM loop_units WHERE loop=1 AND seq>?"
+                         " ORDER BY seq", seq)
+        self.assertEqual({u[3] for u in after}, {"ok"}, after)
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        self.assert_merged()
+        return last, after
+
+    def test_resume_green_runs_the_green_round_and_merges_the_same_pr(self):
+        _, after = self.resume_after_failed_land("--phase", "green")
+        self.assertEqual(after[0][1:3], ("round", "green"))
+
+    def test_resume_verify_runs_verify_and_merges_the_same_pr(self):
+        _, after = self.resume_after_failed_land("--phase", "verify")
+        self.assertEqual(after[0][1:3], ("step", "verify"))
+        self.assertIsNone(after[0][4])
+
+    def test_plain_resume_retries_the_land_step(self):
+        last, after = self.resume_after_failed_land()
+        self.assertEqual(after[0][1:3], ("step", "land"))
+        self.assertEqual(after[0][4], last)
+
+    def add_step(self, phase, role, outcome):
+        [(seq,)] = self.sql("SELECT MAX(seq) + 1 FROM loop_units WHERE loop=1")
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, outcome)"
+                 " VALUES(1, ?, 'step', ?, ?, ?, ?, ?, ?)",
+                 seq, role, phase, f"ork-L1-u{seq}", self.udir(1, seq), iso(0), outcome)
+        [(uid,)] = self.sql("SELECT id FROM loop_units WHERE loop=1 AND seq=?", seq)
+        return uid
+
+    def due_in(self, phase):
+        """steps.step_due of L1 in phase, the retry unit given as its id."""
+        self.sql("UPDATE loops SET phase=? WHERE id=1", phase)
+        c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+        c.row_factory = sqlite3.Row
+        try:
+            due = steps.step_due(c, c.execute("SELECT * FROM loops WHERE id=1").fetchone())
+            return due and (due[0], due[1] and due[1]["id"])
+        finally:
+            c.close()
+
+    def test_a_step_of_another_phase_is_not_retried(self):
+        self.started()
+        for outcome in ("failed", "lost", "timeout"):
+            for started_in, role, phase, want in (("land", "land", "verify", ("verify", None)),
+                                                  ("land", "land", "sync", ("sync", None)),
+                                                  ("land", "land", "review", None),
+                                                  ("verify", "verify", "land", ("land", None))):
+                with self.subTest(outcome=outcome, role=role, phase=phase):
+                    self.add_step(started_in, role, outcome)
+                    self.assertEqual(self.due_in(phase), want)
+
+    def test_a_step_of_the_current_phase_is_retried(self):
+        self.started()
+        for outcome in ("failed", "lost", "timeout"):
+            for phase, role in (("verify", "verify"), ("sync", "sync"), ("land", "land"), ("green", "commit")):
+                with self.subTest(outcome=outcome, role=role, phase=phase):
+                    uid = self.add_step(phase, role, outcome)
+                    self.assertEqual(self.due_in(phase), (role, uid))
 
 
 class Issue75LandAndMemoryNotify(Land):
