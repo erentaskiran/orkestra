@@ -823,13 +823,15 @@ def runner_units():
 def cmd_loop_runner(a):
     """--units prints the service files; --check runs the probes of design §7.5; --once runs one tick; otherwise
     run forever as the systemd service:
-    a tick every loop.tick_s (live), READY=1 after the first, WATCHDOG=1 after each."""
+    a tick every loop.tick_s (live), READY=1 after the first, WATCHDOG=1 after each.
+    The service and --once refuse to start on a damaged ork.db (check.refuse_damaged)."""
     if a.units:
         runner_units()
         return
     if a.check:
         check.cmd_runner_check(a)
         return
+    check.refuse_damaged()
     if a.once:
         loop_tick()
         return
