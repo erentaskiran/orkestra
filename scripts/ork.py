@@ -1955,6 +1955,7 @@ def cmd_close(a):
         print(f"Kept for you: {k['id']} | {k['note']}")
     for r in skipped:
         print(f"Review skipped: {r['attempt']} | {r['thread']}")
+    print_promises(db(), job)
 
 
 def task_line(c, t):
@@ -2015,6 +2016,18 @@ def cmd_status(a):
     for g, lines in groups.items():
         for l in lines:
             print(f"{g}: {l}")
+    print_promises(c, jobs[0] if a.job else None)
+
+
+def print_promises(c, job=None):
+    """A `Promises:` line for each repository with specs, or for the job's only. Without specs no git runs."""
+    repos = spec.repos(c)
+    if job and repos:
+        repos = [spec.repo_key(job["repo"])]
+    for repo in repos:
+        line = spec.repo_line(c, repo)
+        if line:
+            print(f"Promises: {line}")
 
 
 CONFIG_KEYS = {
@@ -2708,7 +2721,7 @@ def cmd_handoff(a):
 
 ROUND_READ_ONLY = {"plans", "plan-show", "program-show", "run-show", "attempt-show", "uses", "ready", "status",
                    "log", "config-show", "handoff", "loops", "loop show", "loop config", "loop event",
-                   "memory list", "spec show"}
+                   "memory list", "spec show", "spec gaps"}
 
 
 def round_guard(argv):
