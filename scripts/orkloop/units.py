@@ -23,7 +23,9 @@ from .prompt import build_prompt, load_schema, scope_command, validate_result
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
                    "acceptance": "acceptance", "distill": "distill"}
 LOOP_WRITE_ROLES = ("red", "green")
-ORK_BASH_DENY = ("Bash(*/ork.py*)", "Bash(ork.py*)", "Bash(* ork.py*)", "Bash(ork:*)", "Bash(* ork *)")
+ORK_BASH_DENY = ("Bash(ork:*)",
+                 *(f"Bash({run}{path}*)" for run in ("", "python3 ", "python3 -I ")
+                   for path in ("ork.py", "./ork.py", "scripts/ork.py", "./scripts/ork.py", "/*/ork.py")))
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
 COMPACTED = ".ork-compacted"

@@ -1496,6 +1496,27 @@ class Issue190DenyRule(CheckRounds):
                 self.assertFalse(self.denied(cmd))
 
 
+class Issue190ReadSource(unittest.TestCase):
+    """#190: a round may read, search and diff the ork source; only the commands that start ork are denied."""
+
+    denied = Issue190DenyRule.denied
+
+    def test_reading_the_source_is_not_denied(self):
+        for cmd in ("sed -n 1,75p scripts/ork.py", 'grep -n "def cmd_land" -A20 scripts/ork.py',
+                    "git diff HEAD~1 HEAD -- scripts/ork.py scripts/orkloop/spec.py", "git show HEAD:scripts/ork.py",
+                    "wc -l scripts/ork.py tests/test_ork.py", "python3 scripts/check_comments.py scripts/ork.py",
+                    "python3 -I tests/test_ork.py NoComments", "grep -n def ork tests/test_ork.py"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.denied(cmd))
+
+    def test_starting_ork_is_denied(self):
+        paths = ("ork.py", "./ork.py", "scripts/ork.py", "./scripts/ork.py", "/abs/path/scripts/ork.py")
+        starts = [f"{run}{path} claim list" for run in ("", "python3 ", "python3 -I ") for path in paths]
+        for cmd in ("ork loops", *starts):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.denied(cmd))
+
+
 class Issue219WitnessInjected(CheckRounds):
     """#219: the ENV_PROBE witness runs through the per-round ork-witness skill, before the model and without any
     agent Bash; a failed injection plays no agent step and still fails the round."""
