@@ -20,7 +20,8 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
 from .units import (JOB_KEYS, LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, job_stored, job_values, loop_apply, loop_cfg,
                     loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
-                    loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts, take_command)
+                    loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts, loop_waiting_job,
+                    take_command)
 from . import alive, places
 
 RUNNER_UNIT = "ork-loop-runner.service"
@@ -623,13 +624,49 @@ def gate_notice(c, mark):
     post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
 
 
+def start_jobs_tell(c, text):
+    """The start-jobs-waiting event and its notify row; True, so tick_guard can tell that both were written."""
+    core.event(c, None, "runner", "start-jobs-waiting", text)
+    post.outbox_add(c, "notify", None, {"reason": text})
+    return True
+
+
+def start_jobs_notice(c, prof):
+    """Name every open unit older than loop.launch_grace_s that has not started (no D/out.json) and whose start job
+    waits, on stderr each tick. The user is told once: STATE/loops/start-jobs-waiting stays while there are such
+    units, and the state lock is taken only to write the event and the notify row."""
+    grace = float(loop_live(prof, "loop.launch_grace_s"))
+    waiting = []
+    for u in c.execute("SELECT unit, dir, started FROM loop_units WHERE outcome IS NULL ORDER BY id").fetchall():
+        if loop_clock() - loop_epoch(u["started"]) < grace or os.path.exists(os.path.join(u["dir"], "out.json")):
+            continue
+        job = loop_waiting_job(u["unit"])
+        if job:
+            waiting.append(f"{u['unit']} (job {job})")
+    mark = os.path.join(core.STATE, "loops", "start-jobs-waiting")
+    text = (f"start-jobs-waiting: systemd has not started {', '.join(waiting)}; the loop waits. If it stays so, "
+            "try systemctl --user daemon-reexec")
+    if waiting:
+        print(f"runner: {text}", file=sys.stderr)
+    try:
+        if not waiting:
+            if os.path.exists(mark):
+                os.remove(mark)
+        elif not os.path.exists(mark) and tick_guard(c, "start-jobs", start_jobs_tell, text):
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            open(mark, "w").close()
+    except OSError as e:
+        print(f"start-jobs: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def loop_tick():
     """One runner tick of design §15: first record when the tick began, and the pause before it when the runner
     made no tick for too long (alive.tick), before the backup copy; then make the day's verified backup copy of
     ork.db when it is missing, before the runner gate is looked at (backup.daily_copy); reconcile and collect every
     open unit (rounds and steps, and the post step) and record their spend; keep the slice limits set; the waits
     (wait-long notifications, provider backoff and its park); the daily budget; start a post step when an outbox
-    row is due (Q5: exempt from admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
+    row is due (Q5: exempt from admission, max_starts_per_tick and loop.parallel), after the notice of waiting
+    start jobs (start_jobs_notice); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
     daily budget is hit or a loop waits on a provider (B1). Over-limit round loops are parked before admission
@@ -655,6 +692,7 @@ def loop_tick():
                                 " outcome IS NULL)) ORDER BY id").fetchall():
             loop_guard(c, lid, loop_wait, prof)
         stop_new = tick_guard(c, "budget", budget_check, default=True) or provider_waiting(c)
+        start_jobs_notice(c, prof)
         closed = gate_closed()
         post_guard(c, lambda c, prof: post.post_start(c, prof, closed=closed is not None), prof)
         if closed is not None:

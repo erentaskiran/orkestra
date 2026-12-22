@@ -2599,23 +2599,24 @@ class Issue116WaitingJob(Rounds):
     def list_jobs_calls(self):
         return [c for c in self.calls("systemctl") if c["command"] == ["list-jobs"]]
 
-    def test_waiting_start_job_is_named_in_the_error(self):
+    def units_of_loop(self):
+        return self.sql("SELECT seq, outcome, error FROM loop_units WHERE loop=1 ORDER BY seq")
+
+    def stays_open_until_job_is_gone(self, jobs):
         self.launched()
-        self.put("jobs.json", {"7": self.JOB})
+        self.put("jobs.json", jobs)
         self.lose("ork-L1-u1")
-        outcome, error = self.error()
-        self.assertEqual(outcome, "lost")
-        for part in ("systemd start job 7", "ork-L1-u1.scope", "waiting", "systemctl --user daemon-reexec"):
-            self.assertIn(part, error)
+        self.assertEqual(self.units_of_loop(), [(1, None, None)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='start-jobs-waiting'"), [(0,)])
+        self.put("jobs.json", {})
+        self.tick()
+        self.assertEqual(self.error(), ("lost", "no rc and the scope is gone"))
+
+    def test_waiting_start_job_is_named_in_the_error(self):
+        self.stays_open_until_job_is_gone({"7": self.JOB})
 
     def test_bare_unit_name_job_is_recognised(self):
-        self.launched()
-        self.put("jobs.json", {"9": {"unit": "ork-L1-u1", "type": "start", "state": "waiting"}})
-        self.lose("ork-L1-u1")
-        outcome, error = self.error()
-        self.assertEqual(outcome, "lost")
-        self.assertIn("systemd start job 9", error)
-        self.assertIn("daemon-reexec", error)
+        self.stays_open_until_job_is_gone({"9": {"unit": "ork-L1-u1", "type": "start", "state": "waiting"}})
 
     def test_no_waiting_job_keeps_the_plain_error(self):
         cases = {
@@ -2647,16 +2648,17 @@ class Issue116WaitingJob(Rounds):
 
     def test_park_detail_carries_the_waiting_job(self):
         self.launched()
-        self.put("jobs.json", {"7": self.JOB})
         self.lose("ork-L1-u1")
         self.active("ork-L1-u2")
         self.put("jobs.json", {"8": dict(self.JOB, unit="ork-L1-u2.scope")})
         self.lose("ork-L1-u2")
+        self.assertEqual(self.units_of_loop()[1:], [(2, None, None)])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.put("jobs.json", {})
+        self.tick()
         self.assertEqual(self.loop_row()[:3], ("green", "parked", "lost-twice"))
         [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='parked' ORDER BY rowid DESC LIMIT 1")
-        self.assertTrue(detail.startswith("lost-twice: u2 green: "), detail)
-        self.assertIn("systemd start job 8", detail)
-        self.assertIn("daemon-reexec", detail)
+        self.assertEqual(detail, "lost-twice: u2 green: no rc and the scope is gone")
 
     def test_launch_writes_systemd_run_err(self):
         self.launched()
@@ -2703,6 +2705,114 @@ class Issue116WaitingJob(Rounds):
         [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='parked' ORDER BY rowid DESC LIMIT 1")
         self.assertTrue(detail.startswith("lost-twice: u2 commit: no rc and the scope is gone"), detail)
         c.close()
+
+
+class Issue397StartJobWaits(Rounds):
+    """#397: a unit whose systemd start job still waits is not lost, and the user is told once."""
+
+    TEXT = ("start-jobs-waiting: systemd has not started ork-L1-u1 (job {}); the loop waits. If it stays so, try "
+            "systemctl --user daemon-reexec")
+
+    def stuck(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.scenario("green", [{"hang": True}] * 3)
+        self.env["ORK_SYSTEMD_RUN"] = "true"
+        self.tick()
+        self.env["ORK_SYSTEMD_RUN"] = self.bin("fake_systemd_run.py")
+        self.put("jobs.json", {"7": Issue116WaitingJob.JOB})
+
+    def later(self):
+        self.advance(16)
+        return self.tick()
+
+    def units_of_loop(self):
+        return self.sql("SELECT seq, outcome, error FROM loop_units WHERE loop=1 ORDER BY seq")
+
+    def events(self):
+        return self.sql("SELECT job, ref, detail FROM events WHERE kind='start-jobs-waiting'")
+
+    def notices(self):
+        rows = self.sql("SELECT payload FROM outbox WHERE kind='notify'")
+        return [r for r in (json.loads(p)["reason"] for p, in rows) if r.startswith("start-jobs-waiting")]
+
+    def flag(self):
+        return os.path.exists(os.path.join(self.env["ORK_STATE"], "loops", "start-jobs-waiting"))
+
+    def open_u1(self):
+        [row] = self.sql("SELECT unit, dir, started FROM loop_units WHERE loop=1 AND seq=1")
+        return dict(zip(("unit", "dir", "started"), row))
+
+    def modules(self):
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        load_ork()
+        return sys.modules["orkloop.units"], sys.modules["orkloop.places"]
+
+    def test_unit_waits_and_user_is_told_once(self):
+        self.stuck()
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        self.start(2, "green", "--set", "loop.tdd=off")
+        line = "runner: " + self.TEXT.format(7)
+        for _ in range(4):
+            self.assertIn(line, self.later().splitlines())
+        self.assertEqual(self.units_of_loop(), [(1, None, None)])
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.sql("SELECT seq FROM loop_units WHERE loop=2"), [(1,)])
+        self.assertEqual(self.events(), [(None, "runner", self.TEXT.format(7))])
+        self.assertEqual(self.notices(), [self.TEXT.format(7)])
+        self.assertTrue(self.flag())
+        self.put("jobs.json", {})
+        self.assertNotIn("start-jobs-waiting", self.tick())
+        self.assertEqual([(s, o) for s, o, _ in self.units_of_loop()], [(1, "lost"), (2, None)])
+        self.assertFalse(self.flag())
+        self.assertEqual(len(self.events()), 1)
+
+    def test_failing_list_jobs_keeps_the_unit_open(self):
+        script = os.path.join(self.d, "systemctl-without-list-jobs")
+        with open(script, "w") as f:
+            f.write('#!/bin/sh\nfor a; do [ "$a" = list-jobs ] && exit 1; done\n'
+                    f'exec "{self.bin("fake_systemctl.py")}" "$@"\n')
+        os.chmod(script, 0o755)
+        self.env["ORK_SYSTEMCTL"] = script
+        self.stuck()
+        self.later()
+        self.assertEqual(self.units_of_loop(), [(1, None, None)])
+        self.assertEqual(self.events(), [(None, "runner", self.TEXT.format("?"))])
+
+    def test_second_look_before_lost(self):
+        units, _ = self.modules()
+        d = os.path.join(self.d, "unit")
+        os.makedirs(d)
+        u = {"unit": "ork-L1-u1", "dir": d, "started": "1970-01-01T00:00:00Z"}
+
+        def gone(second, write_rc=False):
+            answers = [(False, False), (second, False)]
+
+            def scope(unit):
+                if len(answers) == 1:
+                    self.assertTrue(self.calls("systemctl"), "list-jobs before the second look at the scope")
+                    if write_rc:
+                        with open(os.path.join(d, "rc"), "w") as f:
+                            f.write("0\n")
+                return answers.pop(0)
+            with mock.patch.object(units, "loop_scope", scope):
+                return units.loop_unit_gone(u, {})
+
+        self.assertIsNone(gone(True))
+        self.assertIsNone(gone(None))
+        self.assertEqual(gone(False), ("lost", "no rc and the scope is gone"))
+        self.assertIsNone(gone(False, write_rc=True))
+
+    def test_waiting_step_keeps_its_place(self):
+        self.stuck()
+        self.advance(16)
+        _, places = self.modules()
+        prof = dict(self.sql("SELECT key, value FROM config"))
+        u = self.open_u1()
+        self.assertTrue(places.step_alive(u, prof))
+        self.put("jobs.json", {})
+        self.assertFalse(places.step_alive(u, prof))
 
 
 class RunnerRecovery(Rounds):
