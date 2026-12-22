@@ -87,8 +87,14 @@ def real_parser():
     raise AssertionError("ork.main built no parser")
 
 
+def group(parser):
+    """The subcommands action of `parser`, or None."""
+    return next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+
+
 def subcommands(parser):
-    return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+    a = group(parser)
+    return {name: a.made(name) for name in a.choices} if a else {}
 
 
 def flags_of(parser):
@@ -330,6 +336,88 @@ class DocsRestoreSteps(unittest.TestCase):
     def test_the_land_step_names_no_auto_merge(self):
         [step] = [line for line in section(read(SKILL), "Procedure").splitlines() if line.startswith("8. **Land.**")]
         self.assertNotIn("auto-merge", step)
+
+
+class Issue344LazyParser(unittest.TestCase):
+    """ork makes only the parsers of the chosen subcommand, and answers like a parser made of plain argparse."""
+    LINES = ("--help", "", "bad", "-x loops", "loops --nope", "loops --json", "loop", "loop bad", "loop --help",
+             "loop step L1 bad --unit 1", "loop show L1", "spec show --help", "task-add j", "claim approve x",
+             "plan-set --help")
+
+    @classmethod
+    def setUpClass(cls):
+        with mock.patch.object(ork, "Parser", argparse.ArgumentParser):
+            cls.plain = real_parser()
+
+    def answer(self, parser, argv):
+        """(exit code, stdout, stderr, parsed values) of `parser` for `argv`."""
+        out, err, code, values = io.StringIO(), io.StringIO(), None, None
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                values = vars(parser.parse_args(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue(), values
+
+    def made_by(self, argv):
+        """The prog of every parser that ork.main makes for `argv`; no command runs."""
+        made, init, parse = [], argparse.ArgumentParser.__init__, argparse.ArgumentParser.parse_args
+
+        def counted(self, *args, **kwargs):
+            init(self, *args, **kwargs)
+            made.append(self.prog)
+
+        def stop(self, *args, **kwargs):
+            parse(self, *args, **kwargs)
+            raise Captured(self)
+
+        with mock.patch.object(argparse.ArgumentParser, "__init__", counted), \
+                mock.patch.object(argparse.ArgumentParser, "parse_args", stop), \
+                mock.patch.object(ork, "round_guard"), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises((Captured, SystemExit)):
+            ork.main(argv)
+        return made
+
+    def paths(self, parser, before=()):
+        """The words of every subcommand of a plain parser, nested ones too."""
+        a = group(parser)
+        for name, child in a.choices.items() if a else ():
+            yield (*before, name)
+            yield from self.paths(child, (*before, name))
+
+    def same_texts(self, lazy, plain):
+        self.assertEqual(list(group(lazy).choices), list(group(plain).choices))
+        self.assertEqual(lazy.format_usage(), plain.format_usage())
+        self.assertEqual(lazy.format_help(), plain.format_help())
+
+    def test_only_the_chosen_parsers_are_made(self):
+        for line, made in (("loops", ["ork", "ork loops"]), ("loop show L1", ["ork", "ork loop", "ork loop show"]),
+                           ("bad", ["ork"])):
+            with self.subTest(line=line):
+                self.assertEqual(self.made_by(line.split()), made)
+
+    def test_answers_are_those_of_plain_argparse(self):
+        self.assertIs(type(self.plain), argparse.ArgumentParser)
+        for line in self.LINES:
+            with self.subTest(line=line):
+                self.assertEqual(self.answer(real_parser(), line.split()), self.answer(self.plain, line.split()))
+
+    def test_every_help_text_is_that_of_plain_argparse(self):
+        paths = list(self.paths(self.plain))
+        self.assertEqual({path[0] for path in paths if len(path) > 1}, set(GROUPS))
+        for path in paths:
+            with self.subTest(command=" ".join(path)):
+                got = self.answer(real_parser(), [*path, "--help"])
+                self.assertEqual(got[0], 0)
+                self.assertEqual(got, self.answer(self.plain, [*path, "--help"]))
+
+    def test_a_chosen_command_keeps_its_place(self):
+        lazy = real_parser()
+        for line in ("loops --json", "loop show L1", "loops --json"):
+            with self.subTest(line=line):
+                self.assertEqual(self.answer(lazy, line.split()), self.answer(self.plain, line.split()))
+                self.same_texts(lazy, self.plain)
+        self.same_texts(group(lazy).choices["loop"], group(self.plain).choices["loop"])
 
 
 if __name__ == "__main__":
