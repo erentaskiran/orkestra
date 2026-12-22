@@ -549,6 +549,7 @@ class ProviderWait(Admit):
         self.advance(60)
         self.tick()
         self.round(1, 2)
+        self.prof(loop_tick_s=86400)
         self.set_clock(T0 + 6 * 3600)
         self.tick()
         self.assertEqual(len(self.units(1)), 3)
@@ -559,6 +560,51 @@ class ProviderWait(Admit):
         self.tick()
         self.assertEqual(self.loop_row()[:3], ("distill", "parked", "provider-wait-max"))
         self.assertEqual(len(self.units(1)), 3)
+
+
+class Issue244ProviderAlive(Admit):
+    """#244: time without a runner tick does not count toward loop.provider_wait_max_h."""
+
+    def limited(self):
+        self.scenario("distill", [{"out": PROVIDER}] * 10)
+        self.start(1, "distill")
+        self.tick()
+        self.round(1, 1)
+        self.assertEqual(self.loop_row()[:2], ("distill", "waiting:provider"))
+
+    def hourly_retries(self, *seqs):
+        self.prof(loop_tick_s=3600)
+        for seq in seqs:
+            self.advance(3600)
+            self.tick()
+            self.assertEqual(len(self.units(1)), seq)
+            self.round(1, seq)
+            self.assertEqual(self.loop_row()[:2], ("distill", "waiting:provider"))
+
+    def parks_one_second_later(self, units):
+        self.advance(1)
+        self.tick()
+        self.assertEqual(self.loop_row()[:3], ("distill", "parked", "provider-wait-max"))
+        self.assertEqual(len(self.units(1)), units)
+
+    def test_a_pause_does_not_count(self):
+        self.limited()
+        self.hourly_retries(2, 3, 4)
+        self.sql("DELETE FROM config WHERE key='loop.tick_s'")
+        self.advance(10 * 3600)
+        self.tick()
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(len(self.units(1)), 5)
+        self.assertEqual(len(self.events("host-gap")), 1)
+        self.round(1, 5)
+        self.hourly_retries(6, 7, 8)
+        self.parks_one_second_later(8)
+
+    def test_steady_ticks_keep_the_limit(self):
+        self.limited()
+        self.hourly_retries(*range(2, 8))
+        self.parks_one_second_later(7)
+        self.assertEqual(self.events("host-gap"), [])
 
 
 NOON = 12 * 86400 + 12 * 3600
@@ -680,6 +726,7 @@ class Issue246ProviderReset(Admit):
 
     def test_cap_and_backoff_count_from_the_first_limit_after_the_reset(self):
         self.waits("3am (UTC)", says("3am (UTC)"), says("3am (UTC)"))
+        self.prof(loop_tick_s=86400)
         self.at(15)
         self.assertEqual(len(self.units(1)), 2)
         self.round(1, 2)
