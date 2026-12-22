@@ -1767,8 +1767,8 @@ class Issue241BriefContradiction(BriefCheck):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n",
                  accept="python3 -I scripts/ork.py x")
         out = self.ork("brief-check", "j", "1")
-        self.assertEqual(self.deny_lines(out), ["warning: ACCEPT matches the round Bash deny Bash(*/ork.py*)"
-                                                + self.DENY_TAIL])
+        self.assertEqual(self.deny_lines(out), ["warning: ACCEPT matches the round Bash deny "
+                                                "Bash(python3 -I scripts/ork.py*)" + self.DENY_TAIL])
         self.assertIn("BEFORE on ", out)
         self.assertIn("BRIEF OK", out)
 
@@ -1776,8 +1776,8 @@ class Issue241BriefContradiction(BriefCheck):
         self.add("ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
         self.ork("plan-set", "j", "--suite", "test -f a.txt && ork loops")
         out = self.ork("brief-check", "j", "1")
-        self.assertEqual(self.deny_lines(out), ["warning: SUITE matches the round Bash deny Bash(ork:*), "
-                                                "Bash(* ork *)" + self.DENY_TAIL])
+        self.assertEqual(self.deny_lines(out), ["warning: SUITE matches the round Bash deny Bash(ork:*)"
+                                                + self.DENY_TAIL])
         self.assertIn("BRIEF OK", out)
 
     def test_test_ork_accept_and_the_real_suite_do_not_warn(self):
