@@ -432,6 +432,8 @@ def step_after(c, lid, u, outcome, result):
             return
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
+        if ev == "land-ci-missing":
+            detail = result.get("detail")
     cfg = units.loop_cfg(c, loop)
     units.loop_apply(c, loop, loop_transition(units.loop_state(c, loop, cfg), ev, cfg), detail)
 

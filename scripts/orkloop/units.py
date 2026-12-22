@@ -324,7 +324,7 @@ def loop_apply(c, loop, new, detail=None):
     if new["state"] == "parked" and loop["state"] != "parked":
         reason = new.get("park_reason") or ""
         core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
-    flow.applied(c, loop, new)
+    flow.applied(c, loop, new, detail)
 
 
 def end_merge_wait(c, lid):

@@ -50,6 +50,10 @@ def _loop_keys():
         "loop.step_timeout_min": ("60", "PJTS", False, "minutes per step"),
         "loop.provider_wait_max_h": ("6", "PJT", False, "hours of provider limits before parking"),
         "loop.merge_wait_max_h": ("24", "PJT", False, "hours waiting on a merge before parking"),
+        "loop.ci.expect": ("unset", "PJTS", False,
+                           "names of the checks that must appear on the PR, joined with ';'"),
+        "loop.ci.missing_min": ("60", "PJTS", False,
+                                "minutes a check of loop.ci.expect may be missing before the loop parks"),
         "loop.timeout_bin": ("/usr/bin/timeout", "P", False, "absolute path of timeout(1)"),
         "loop.tdd": ("auto", "PJTS", False, "auto | on | off: red before green"),
         "loop.suite_junit_cmd": ("unset", "PJ", False, "suite command writing JUnit to {junit}"),
@@ -132,11 +136,30 @@ def _cpus_ok(value):
         re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,2})?", value) is not None and float(value) > 0)
 
 
+def _count_ok(value):
+    return re.fullmatch(r"[0-9]{1,4}", value) is not None and 1 <= int(value) <= 9999
+
+
 def _heavy_ok(value):
-    return value == "none" or (re.fullmatch(r"[0-9]{1,4}", value) is not None and 1 <= int(value) <= 9999)
+    return value == "none" or _count_ok(value)
+
+
+def expected_checks(cfg):
+    """The check names of loop.ci.expect in cfg (key -> value): split at ";", stripped, without empty names and
+    repeats; unset, empty or no key: []."""
+    value = cfg.get("loop.ci.expect", "unset")
+    if value == "unset":
+        return []
+    return list(dict.fromkeys(x for x in (name.strip() for name in value.split(";")) if x))
+
+
+def not_posted(name):
+    """The pending entry of an expected check that is not on the PR."""
+    return f"{name} (expected, not posted)"
 
 
 VALUE_CHECKS = {
+    "loop.ci.missing_min": ("a whole number from 1 to 9999", _count_ok),
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
     "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
     "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),
