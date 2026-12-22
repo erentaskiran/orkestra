@@ -18,6 +18,8 @@ SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 _RUNNER_BUILD = None
 BOUND =("STATE", "ORK_SCRIPT", "db", "locked", "event", "now", "git", "tail", "get_job", "get_attempt")
 LATE = ("attempt_new",)
+MERGED_ATTEMPT = ("(a.role='implement' AND a.head IS NOT NULL AND (a.state='merged' OR (a.state='cleaned' AND EXISTS"
+                  " (SELECT 1 FROM events e WHERE e.ref=a.id AND e.kind='merged'))))")
 
 
 class Refused(Exception):
@@ -48,6 +50,13 @@ def bind_late(**helpers):
     if set(helpers) != set(LATE):
         raise TypeError(f"bind_late() needs exactly {', '.join(LATE)}")
     globals().update(helpers)
+
+
+def task_merged(c, job, n) -> bool:
+    """True when an implement attempt of task <job> T<n> with a head was merged: it is in state merged, or in state
+    cleaned with a merged event. A cleaned attempt without that event was thrown away, not merged."""
+    return c.execute(f"SELECT 1 FROM attempts a WHERE a.job=? AND a.n=? AND {MERGED_ATTEMPT}",
+                     (job, n)).fetchone() is not None
 
 
 def _build_git(*args) -> str | None:

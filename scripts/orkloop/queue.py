@@ -100,13 +100,11 @@ def queued_loops(c):
 
 
 def deps_waiting(c, job, n):
-    """The --after tasks of task <job> T<n> that are not merged yet (ork.py task_merged: an implement attempt in
-    state merged or cleaned with a head); empty when there are none."""
+    """The --after tasks of task <job> T<n> that are not merged yet (core.task_merged); empty when there are
+    none."""
     row = c.execute("SELECT after FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     deps = [int(x) for x in (row["after"] or "").split(",") if x] if row else []
-    return [d for d in deps if not c.execute("SELECT 1 FROM attempts WHERE job=? AND n=? AND role='implement'"
-                                             " AND state IN ('merged', 'cleaned') AND head IS NOT NULL",
-                                             (job, d)).fetchone()]
+    return [d for d in deps if not core.task_merged(c, job, d)]
 
 
 def bind(**helpers):
