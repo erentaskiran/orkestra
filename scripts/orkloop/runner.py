@@ -20,7 +20,7 @@ from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, drain
 from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts)
-from . import places
+from . import alive, places
 
 RUNNER_UNIT = "ork-loop-runner.service"
 MERGE_BACKOFF_MAX = 60
@@ -184,9 +184,10 @@ def wait_long(c, loop, kind, since, prof):
 
 def merge_expired(c, loop):
     """S1: past loop.merge_wait_max_h since the loop's wait_since the loop parks merge-wait-max (which ends the
-    merge wait) and this returns True."""
+    merge wait) and this returns True. The limit counts without the time in which the runner made no tick
+    (alive.waited)."""
     cfg = loop_cfg(c, loop)
-    if loop_clock() - loop_epoch(loop["wait_since"]) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
+    if alive.waited(c, loop_epoch(loop["wait_since"])) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
         return False
     loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
     return True
@@ -250,7 +251,8 @@ def loop_wait(c, lid, prof):
 def provider_wait(c, loop, prof):
     """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
     backoff). Otherwise parked past loop.provider_wait_max_h, counted from the first provider-limit round that
-    began at or after the reset, else back to running once the backoff of 1, 2, 4 ... 60 min has passed."""
+    began at or after the reset and without the time in which the runner made no tick (alive.waited), else back to
+    running once the backoff of 1, 2, 4 ... 60 min has passed."""
     lid, now = loop["id"], loop_clock()
     rounds, reset = provider.streak(c, lid)
     if reset is not None and reset > now:
@@ -263,7 +265,7 @@ def provider_wait(c, loop, prof):
         return
     first, last = rounds[0][1], rounds[-1][1]
     cfg = loop_cfg(c, loop)
-    if now - first > float(cfg["loop.provider_wait_max_h"]) * 3600:
+    if alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
         return
     wait_long(c, loop, "provider", first, prof)
@@ -621,11 +623,12 @@ def gate_notice(c, mark):
 
 
 def loop_tick():
-    """One runner tick of design §15: make the day's verified backup copy of ork.db when it is missing, before
-    the runner gate is looked at (backup.daily_copy); reconcile and collect every open unit (rounds and steps,
-    and the post step) and record their spend; keep the slice limits set; the waits (wait-long notifications, provider
-    backoff and its park); the daily budget; start a post step when an outbox row is due (Q5: exempt from
-    admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
+    """One runner tick of design §15: first record when the tick began, and the pause before it when the runner
+    made no tick for too long (alive.tick), before the backup copy; then make the day's verified backup copy of
+    ork.db when it is missing, before the runner gate is looked at (backup.daily_copy); reconcile and collect every
+    open unit (rounds and steps, and the post step) and record their spend; keep the slice limits set; the waits
+    (wait-long notifications, provider backoff and its park); the daily budget; start a post step when an outbox
+    row is due (Q5: exempt from admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
     daily budget is hit or a loop waits on a provider (B1). Over-limit round loops are parked before admission
@@ -635,6 +638,7 @@ def loop_tick():
     c = core.db()
     try:
         prof = loop_profile(c)
+        alive.tick(c, prof)
         tick_guard(c, "backup", backup.daily_copy)
         for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
                            " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():

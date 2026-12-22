@@ -579,6 +579,7 @@ class Issue341Places(Places):
         self.assertEqual(self.sql("SELECT state, wait_since, wait_kind FROM loops WHERE id=?", lid),
                          [("running", self.ts(T0), "merge")])
         self.assertIsNotNone(self.since(lid))
+        self.prof(loop_tick_s=86400)
         self.set_clock(T0 + 24 * 3600 + 1)
         with open(os.path.join(self.env["ORK_STATE"], "runner-check.json"), "w") as f:
             json.dump({"ok": False, "failed": ["x"], "ts": "t"}, f)
