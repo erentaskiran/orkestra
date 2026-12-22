@@ -5,7 +5,7 @@ cmd_land (the Gitea one through its re-entry path); a GitHub
 `pr_open` is settled with settle_pr and, still open, goes through ork.py's pr_merge again, which merges with
 --match-head-commit only once every check on the verified head passed (D15); `merged`
 is success, so a re-run after a kill finds a merge that already happened (Q3). The land step runs no trial and no
-suite. When the PR head, the newest base sha, the gate state or the loop's SUITE and SETUP differ from
+suite. When the PR head, the newest base sha or the loop's SUITE and SETUP differ from
 loops.merge_probe, the probe of the last trial that passed, its verdict is `trial-due` and the next step is a trial
 step (step_trial): the trial merge, SETUP and suite run there in the step sandbox, its verdict `trial-pass` leads back
 to a land step, a red suite or a conflict to the sync phase. The merge wait starts at the first trial-due and runs on
@@ -160,15 +160,10 @@ def loop_trial(c, ctx, job, head, base, ci=False):
             drop()
 
 
-def _gates(at, job):
-    """The gate state a probe records: "green" for a Gitea pr_open attempt, else None."""
-    return "green" if at["state"] == "pr_open" and job["landing"] == "gitea" else None
-
-
-def _probe(head, base, gates, cfg, ci=False):
+def _probe(head, base, cfg, ci=False):
     """What loops.merge_probe holds after a passed trial of head on base with the SUITE and SETUP of cfg; ci: that
-    trial left the suite to the PR's checks."""
-    probe = {"head": head, "base": base, "gates": gates, "suite": cfg["job.suite"], "setup": cfg["job.setup"]}
+    trial left the suite to the PR's checks. The key gates is always null."""
+    probe = {"head": head, "base": base, "gates": None, "suite": cfg["job.suite"], "setup": cfg["job.setup"]}
     if ci:
         probe["ci"] = True
     return json.dumps(probe)
@@ -229,28 +224,28 @@ def _ci_unproven(ctx, job, at):
     return None
 
 
-def _moved(c, ctx, job, head, gates, base):
+def _moved(c, ctx, job, head, base):
     """None when the stored probe is that of head on base with the SUITE and SETUP the loop has now, UNTRIED when
     only these differ (#415: an older ork stored none), else "base moved since the trial: <old> -> <new>". A probe
     that left the suite to the PR's checks counts only while the job lands with pull requests (#342)."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
     stored, cfg = loop["merge_probe"], units.loop_cfg(c, loop)
-    if stored == _probe(head, base, gates, cfg):
+    if stored == _probe(head, base, cfg):
         return None
-    if job["landing"] == "pr" and stored == _probe(head, base, gates, cfg, ci=True):
+    if job["landing"] == "pr" and stored == _probe(head, base, cfg, ci=True):
         return None
     old = json.loads(stored) if stored else {}
-    if old and (old.get("head"), old.get("base"), old.get("gates")) == (head, base, gates):
+    if old and (old.get("head"), old.get("base")) == (head, base):
         return UNTRIED
     return f"base moved since the trial: {(old.get('base') or '')[:12]} -> {base[:12]}"
 
 
-def _check(c, ctx, gates, seen):
+def _check(c, ctx, seen):
     """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
     newest base and compares the probe the trial step recorded. A moved base is seen kind base-moved."""
     def check(job, head):
         base = ORK["fresh_base"](job)
-        why = _moved(c, ctx, job, head, gates, base)
+        why = _moved(c, ctx, job, head, base)
         if why is None:
             seen["probe"] = "unchanged"
             return True, base, None
@@ -259,7 +254,7 @@ def _check(c, ctx, gates, seen):
     return check
 
 
-def _cmd_land(c, ctx, at, gates, seen):
+def _cmd_land(c, ctx, at, seen):
     """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
     and opens the PR when the trial left the suite to the PR's checks (#342)."""
     no_merge = _left_to_ci(c, ctx)
@@ -268,7 +263,7 @@ def _cmd_land(c, ctx, at, gates, seen):
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
-                              trial=_check(c, ctx, gates, seen), auto=False, expect=expected_checks(ctx["cfg"]))
+                              trial=_check(c, ctx, seen), auto=False, expect=expected_checks(ctx["cfg"]))
     try:
         with contextlib.redirect_stdout(out):
             ORK["cmd_land"](args)
@@ -465,7 +460,7 @@ def _github(c, ctx, job, at, seen):
             return unproven[0]
         seen["ci"] = ci
         base = ORK["fresh_base"](job)
-        why = _moved(c, ctx, job, at["head"], None, base)
+        why = _moved(c, ctx, job, at["head"], base)
         if why:
             seen.update(kind="base-moved", info=why)
         return why
@@ -509,19 +504,18 @@ def _land(c, ctx):
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
     seen = {}
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
-    gates = _gates(at, job)
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
         ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"], expected_checks(ctx["cfg"]))[3:])
     if not gated:
         with core.locked(job["repo"]):
             base = ORK["fresh_base"](job)
-        why = _moved(c, ctx, job, at["head"], gates, base)
+        why = _moved(c, ctx, job, at["head"], base)
         if why is not None:
             return {"event": "trial-due", "detail": why if why == UNTRIED else
-                    f"no passed trial of {at['head'][:12]} on {base[:12]} (gates {gates})"}
+                    f"no passed trial of {at['head'][:12]} on {base[:12]} (gates None)"}
     if github:
         return _github(c, ctx, job, at, seen)
-    err, printed = _cmd_land(c, ctx, at, gates, seen)
+    err, printed = _cmd_land(c, ctx, at, seen)
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
     at = core.get_attempt(c, at["id"])
@@ -585,11 +579,11 @@ def _trial(c, ctx):
     if state not in ("approved", "pr_open"):
         return {"event": "trial-pass", "detail": f"attempt {at['id']} is {state}: the land step settles it"}
     at = core.get_attempt(c, at["id"])
-    head, gates, lid = at["head"], _gates(at, job), loop["id"]
+    head, lid = at["head"], loop["id"]
     with core.locked(job["repo"]):
         base = ORK["fresh_base"](job)
     unproven = at["state"] == "pr_open" and _left_to_ci(c, ctx)
-    if not unproven and _moved(c, ctx, job, head, gates, base) is None:
+    if not unproven and _moved(c, ctx, job, head, base) is None:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
     ci = _ci_can_prove(ctx, job, at, base)
     ok, info, blame, kind = loop_trial(c, ctx, job, head, base, ci)
@@ -601,9 +595,9 @@ def _trial(c, ctx):
         if took:
             result += ", not stored: the loop took another SUITE or SETUP since"
         elif ok:
-            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (_probe(head, base, gates, ctx["cfg"], ci), lid))
+            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (_probe(head, base, ctx["cfg"], ci), lid))
         core.event(c, job["id"], f"L{lid}", "merge-probe",
-                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + result)
+                   f"trial merge of {head[:12]} on {base[:12]} (gates None): " + result)
         c.commit()
     if ok or took:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} " + (
@@ -618,7 +612,7 @@ def step_trial(c, ctx):
     """Design §14: the trial step, the only step that runs the trial merge, SETUP and the suite (loop_trial). It
     settles a pr_open attempt first: one merged or closed by hand while the trial waited gets trial-pass without a
     trial, and the land step settles it. Else the newest base is read under the repo lock and a trial runs only
-    when (head, base, gates, SUITE, SETUP) differ from loops.merge_probe, which a passed trial stores unless the loop
+    when (head, base, SUITE, SETUP) differ from loops.merge_probe, which a passed trial stores unless the loop
     took another SUITE or SETUP while it ran (#368: the land step then asks for a new trial). With
     loop.trial_suite=moved the trial of an approved attempt can leave the suite to the PR's checks (_ci_can_prove);
     on a pr_open attempt with the probe of such a trial the full trial always runs (#342). Verdicts: trial-pass,
