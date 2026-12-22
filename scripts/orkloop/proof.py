@@ -1,11 +1,13 @@
 """The proofs of the promises a task covers (#364): what a proof run showed, the lines the brief must carry and
-the gate on proofs not seen failing on the base. `ork brief-check` runs each proof and records it in `checks`."""
+the gate on proofs not seen failing on the base. `ork brief-check` runs each proof on the base and records it in
+`checks` as proof-red with the base sha; an `ork verify` that passes records proof-green with the head sha (#365).
+spec imports this module too, so neither uses the other's names while it loads."""
 import hashlib
 import re
 
 from . import spec
 
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+ANSI = re.compile(r"\x1b(?:\[[0-9;]*m|\(B)")
 UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n+(OK|FAILED|NO TESTS RAN)[ \t]*(?:\((.*)\))?", re.M)
 UNITTEST_SKIPPED = re.compile(r"(?:skipped|expected failures)=(\d+)")
 PYTEST = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?: [a-z]+)?, )*\d+ [a-z]+(?: [a-z]+)?|no tests ran) in \d[\d.]*s\b", re.M)
@@ -13,6 +15,7 @@ CARGO = re.compile(r"^test result: (\w+)\. (\d+) passed; \d+ failed; (\d+) ignor
 CARGO_NO_TARGET = re.compile(r"^warning: target filter .* this is a no-op$", re.M)
 GO = re.compile(r"^(?:ok[ \t]+\S+[ \t]+(?:\d[\d.]*s|\(cached\)).*|\?[ \t]+\S+[ \t]+\[no test files\]|FAIL[ \t]+\S+.*)$",
                 re.M)
+GO_COVER_NO_FILES = re.compile(r"^[ \t]+\S+[ \t]+coverage: 0\.0% of statements$", re.M)
 GO_PASS = re.compile(r"--- PASS: [^/\s]+ \(")
 GO_SKIP = re.compile(r"--- SKIP: [^/\s]+ \(")
 PROOF_LINE = re.compile(r"^- [A-Z][A-Z0-9]*-\d+ .* PROOF: ")
@@ -53,7 +56,7 @@ def go_summaries(out):
         ran = "no tests to run" not in block
         found.append((len(GO_PASS.findall(block)) if ran else 0, len(GO_SKIP.findall(block)) if ran else 0,
                       m.group(0).startswith("FAIL")))
-    return found
+    return found + [(0, 0, False) for _ in GO_COVER_NO_FILES.finditer(out)]
 
 
 def result(rc, out):
@@ -114,3 +117,26 @@ def unseen(c, job, n):
         if not row or not row["ok"]:
             out.append(f"the proof of {pid} was not seen failing on the base: run ork brief-check {job} {n}")
     return out
+
+
+def recorded(c, job, n, kind, promise, command):
+    """True when a run of this proof is recorded as `kind` for task <job> T<n>, on any commit."""
+    return c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind=? AND key=?",
+                     (job, n, kind, key(promise, command))).fetchone() is not None
+
+
+def seen(c, job, n, kind, promise, command, sha):
+    """Whether the newest run recorded as `kind` for this proof of task <job> T<n> at `sha` is ok; None when none is
+    recorded there."""
+    row = c.execute("SELECT ok FROM checks WHERE job=? AND n=? AND kind=? AND key=? AND detail=?"
+                    " ORDER BY rowid DESC LIMIT 1", (job, n, kind, key(promise, command), sha)).fetchone()
+    return bool(row["ok"]) if row else None
+
+
+def evidence(c, job, n, promise, command, base, head):
+    """"" when this proof was seen failing at `base` and passing at `head`, else what is missing."""
+    if not base or not seen(c, job, n, "proof-red", promise, command, base):
+        return "its proof was not seen failing on the base"
+    if not head or not seen(c, job, n, "proof-green", promise, command, head):
+        return "its proof was not seen passing at the merged head"
+    return ""

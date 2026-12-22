@@ -622,7 +622,7 @@ class Issue363State(CoversBase):
     def loop_row(self, state, reason=None):
         self.q("UPDATE loops SET state=?, park_reason=?", state, reason)
 
-    def test_one_task_from_queued_to_unproven(self):
+    def test_one_task_from_queued_to_built(self):
         columns = lambda: [self.q(f"PRAGMA table_info({t})") for t in ("promises", "tasks", "task_promises")]
         before = columns()
         self.assertEqual(self.shown(), "no task")
@@ -632,14 +632,24 @@ class Issue363State(CoversBase):
         self.assertEqual(self.shown(), "in work: j T1 j/T1.1 live")
         self.ork("attempt-set", at["attempt"], "--state", "failed")
         self.assertEqual(self.shown(), "stalled: j T1 j/T1.1 failed")
+        self.assertNotIn("built", self.show())
         self.merge(1)
         for _ in range(2):
-            self.assertEqual(self.shown(), "unproven: j T1 merged, no proof run is recorded")
-            self.assertNotIn("built", self.show())
+            self.assertEqual(self.shown(), "built: j T1")
+            self.assertIn("3 promises: no task 2, built 1", self.show().splitlines())
             self.ork("clean", "--job", "j")
         self.q("UPDATE jobs SET state='done'")
-        self.assertEqual(self.shown(), "unproven: j T1 merged, no proof run is recorded")
+        self.assertEqual(self.shown(), "built: j T1")
         self.assertEqual(columns(), before)
+
+    def test_merged_without_proof_rows_is_unproven(self):
+        self.proven(1, "S-1=test -f src/t1.txt")
+        self.merge(1)
+        self.q("DELETE FROM checks WHERE kind='proof-green'")
+        self.assertEqual(self.shown(), "unproven: j T1 merged, its proof was not seen passing at the merged head")
+        self.q("DELETE FROM checks WHERE kind='proof-red'")
+        self.assertEqual(self.shown(), "unproven: j T1 merged, its proof was not seen failing on the base")
+        self.assertNotIn("built", self.show())
 
     def test_manual_and_part(self):
         self.proven(1, "S-1=manual")
@@ -776,7 +786,7 @@ class Issue363State(CoversBase):
         self.merge(1)
         self.assertEqual(self.shown(), "queued: j T2")
         self.merge(2)
-        self.assertEqual(self.shown(), "unproven: j T2 merged, no proof run is recorded")
+        self.assertEqual(self.shown(), "built: j T2")
 
     def test_count_line_and_code(self):
         self.cover(1, "S-1=true")
