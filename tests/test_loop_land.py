@@ -4,7 +4,7 @@ local landing through cmd_land, waiting:merge with backoff, parks on conflict, r
 and 5 identical refusals, a land step killed after the merge, distill and the dossier archive, trial worktrees
 under STATE/trial (V-S1, V-S1b, V-S1c, V-Q3c land part, V-Q7 c/f, V-M7 parts, V-B4).
 Run: python3 -I tests/test_loop_land.py -v"""
-import calendar, fcntl, glob, json, os, shlex, shutil, sqlite3, subprocess, sys, time, unittest
+import calendar, contextlib, fcntl, glob, io, json, os, shlex, shutil, sqlite3, subprocess, sys, time, unittest
 import unittest.mock
 sys.dont_write_bytecode = True
 
@@ -760,6 +760,204 @@ class Issue375OtherPhaseStep(Land):
                 with self.subTest(outcome=outcome, role=role, phase=phase):
                     uid = self.add_step(phase, role, outcome)
                     self.assertEqual(self.due_in(phase), (role, uid))
+
+
+class Issue375ReconcileLive(Land):
+    """#375: `ork reconcile` settles an attempt in repair whose PR a person merged."""
+
+    set_checks = Issue375RepairRedCI.set_checks
+    state_of_attempt = Issue375RepairRedCI.state_of_attempt
+    park_red = Issue375RepairRedCI.park_red
+    red_ci_after_real_rounds = Issue375RepairRedCI.red_ci_after_real_rounds
+
+    def live(self):
+        aid = self.red_ci_after_real_rounds()
+        [(wt, branch, head)] = self.sql("SELECT wt, branch, head FROM attempts")
+        self.ork("loop", "resume", "L1", "--phase", "green")
+        self.assertEqual(self.state_of_attempt(), "live")
+        return aid, wt, branch, head
+
+    def person_merges(self, head):
+        subprocess.run([self.env["ORK_GH"], "pr", "merge", "1", "--squash", "--match-head-commit", head],
+                       env=self.env, check=True)
+
+    def commit(self, wt, path="src/more.txt"):
+        with open(os.path.join(wt, *path.split("/")), "w") as f:
+            f.write("more\n")
+        subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "more"], env=self.env, check=True)
+        return run("git", "-C", wt, "rev-parse", "HEAD")
+
+    def recorded(self):
+        [row] = self.sql("SELECT state, head FROM attempts")
+        return row
+
+    def assert_kept_with_branch(self, wt, branch):
+        self.assertTrue(os.path.isdir(wt))
+        self.assertTrue(run("git", "-C", self.repo, "rev-parse", "--verify", f"refs/heads/{branch}"))
+
+    def add_review(self, aid, verdict, head):
+        self.sql("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
+                 " VALUES(?, 9, ?, 0, 0, 0, '', ?, ?)", aid, verdict, iso(0), head)
+
+    def stays(self, aid, head, state="live"):
+        return f"{aid}: PR #1: merged head {head[:12]} is not the verified head; the attempt stays {state}"
+
+    def settle(self, head, commit="c0ffee"):
+        """ork.settle_merged on the one attempt; returns the new state and what it printed."""
+        c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+        c.row_factory = sqlite3.Row
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                state = ork.settle_merged(c, c.execute("SELECT * FROM attempts").fetchone(), head, commit)
+            c.commit()
+            return state, out.getvalue()
+        finally:
+            c.close()
+
+    def reset(self, state):
+        self.sql("UPDATE attempts SET state=?, head=?, pr=1, note=NULL", state, HEAD)
+        self.sql("DELETE FROM reviews")
+
+    def note(self):
+        return self.sql("SELECT note FROM attempts")[0][0]
+
+    def test_merged_at_the_reviewed_head(self):
+        aid, wt, branch, head = self.live()
+        out = self.ork("reconcile", "j")
+        self.assertNotIn(aid, out)
+        self.assertEqual(self.state_of_attempt(), "live")
+        self.person_merges(head)
+        out = self.ork("reconcile", "j")
+        self.assertIn(f"{aid}: live -> merged", out)
+        self.assertEqual(self.recorded(), ("merged", head))
+        self.assertIn("j | 1/1 tasks merged", self.ork("status", "j"))
+        self.assertTrue(os.path.isdir(wt))
+
+    def test_a_newer_recorded_head_becomes_the_merged_head_again(self):
+        aid, wt, branch, head = self.live()
+        new = self.commit(wt)
+        self.sql("UPDATE attempts SET head=?", new)
+        self.person_merges(head)
+        self.assertIn(f"{aid}: live -> merged", self.ork("reconcile", "j"))
+        self.assertEqual(self.recorded(), ("merged", head))
+        self.ork("loop", "cancel", "L1")
+        self.assertIn("unreviewed commits", self.ork("reconcile", "j"))
+        self.assert_kept_with_branch(wt, branch)
+
+    def test_a_merged_head_no_review_passed_stays_live(self):
+        aid, wt, branch, head = self.live()
+        new = self.commit(wt)
+        run("git", "-C", wt, "push", "-q", "origin", branch)
+        self.person_merges(new)
+        out = self.ork("reconcile", "j")
+        self.assertIn(self.stays(aid, new), out.splitlines())
+        self.assertNotIn("live ->", out)
+        self.assertEqual(self.recorded(), ("live", head))
+
+    def test_a_later_block_takes_the_pass_back(self):
+        aid, wt, branch, head = self.live()
+        self.add_review(aid, "block", head)
+        self.person_merges(head)
+        self.assertIn(self.stays(aid, head), self.ork("reconcile", "j").splitlines())
+        self.assertEqual(self.state_of_attempt(), "live")
+
+    def test_settle_merged_of_an_attempt_in_repair(self):
+        aid = self.approved()[0]
+        for state in ("live", "verified", "review_block"):
+            for verdict in ("pass", "skipped"):
+                with self.subTest(state=state, verdict=verdict):
+                    self.reset(state)
+                    self.add_review(aid, "block", OTHER_HEAD)
+                    self.add_review(aid, verdict, OTHER_HEAD)
+                    self.assertEqual(self.settle(OTHER_HEAD), ("merged", ""))
+                    self.assertEqual(self.recorded(), ("merged", OTHER_HEAD))
+            with self.subTest(state=state, verdict=None):
+                self.reset(state)
+                self.add_review(aid, "pass", OTHER_HEAD)
+                self.assertEqual(self.settle(HEAD), (state, self.stays(aid, HEAD, state) + "\n"))
+                self.assertEqual(self.recorded(), (state, HEAD))
+
+    def test_settle_merged_of_a_pr_open_or_approved_attempt(self):
+        aid = self.approved()[0]
+        note = f"merged head {OTHER_HEAD[:12]} is not the verified head"
+        for state in ("pr_open", "approved"):
+            with self.subTest(state=state, head="recorded"):
+                self.reset(state)
+                self.assertEqual(self.settle(HEAD), ("merged", ""))
+                self.assertEqual(self.recorded(), ("merged", HEAD))
+            for reviewed in (False, True):
+                with self.subTest(state=state, head="other", reviewed=reviewed):
+                    self.reset(state)
+                    if reviewed:
+                        self.add_review(aid, "pass", OTHER_HEAD)
+                    self.assertEqual(self.settle(OTHER_HEAD), ("kept", ""))
+                    self.assertEqual(self.recorded(), ("kept", HEAD))
+                    self.assertEqual(self.note(), note)
+
+    def test_the_note_names_the_merge_commit(self):
+        self.approved()
+        for commit, want in (("c0ffee", "c0ffee"), ("", ork.proof.UNKNOWN), (None, ork.proof.UNKNOWN)):
+            with self.subTest(commit=commit):
+                self.reset("approved")
+                self.settle(HEAD, commit)
+                self.assertEqual(self.note(), f"pr #1 merge {want}")
+
+    def test_settle_gitea_of_a_live_attempt(self):
+        aid = self.approved()[0]
+        info = {"merged": True, "head": {"sha": OTHER_HEAD}, "merge_commit_sha": "c0ffee"}
+        for reviewed, want in ((False, ("live", HEAD)), (True, ("merged", OTHER_HEAD))):
+            with self.subTest(reviewed=reviewed):
+                self.reset("live")
+                if reviewed:
+                    self.add_review(aid, "pass", OTHER_HEAD)
+                c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
+                c.row_factory = sqlite3.Row
+                try:
+                    with unittest.mock.patch.object(ork, "Gitea") as api, contextlib.redirect_stdout(io.StringIO()):
+                        api.return_value.call.return_value = (200, info)
+                        state = ork.settle_gitea(c, {"repo": self.repo},
+                                                 c.execute("SELECT * FROM attempts").fetchone())
+                    c.commit()
+                finally:
+                    c.close()
+                self.assertEqual(state, want[0])
+                self.assertEqual(self.recorded(), want)
+
+    def test_a_closed_pr_moves_only_a_pr_open_attempt(self):
+        aid = self.approved()[0]
+        [(branch,)] = self.sql("SELECT branch FROM attempts")
+        self.gh(n=1, prs={"1": {"base": "main", "head": branch, "state": "CLOSED"}})
+        self.sql("UPDATE attempts SET pr=1")
+        for state in ("live", "verified", "review_block"):
+            with self.subTest(state=state):
+                self.sql("UPDATE attempts SET state=?", state)
+                self.assertNotIn(aid, self.ork("reconcile", "j"))
+                self.assertEqual(self.state_of_attempt(), state)
+        self.sql("UPDATE attempts SET state='pr_open'")
+        self.assertIn(f"{aid}: pr_open -> kept", self.ork("reconcile", "j"))
+        self.assertEqual(self.state_of_attempt(), "kept")
+
+    def test_a_failing_verify_of_the_repair_cannot_change_the_merged_attempt(self):
+        aid, wt, branch, head = self.live()
+        self.person_merges(head)
+        self.assertIn(f"{aid}: live -> merged", self.ork("reconcile", "j"))
+        parked_at = self.units()[-1][0]
+        self.sql("""UPDATE loops SET config=json_set(config, '$."job.suite".value', 'false')""")
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "failed-twice"))
+        errors = self.sql("SELECT error FROM loop_units WHERE loop=1 AND role='verify' AND seq>?", parked_at)
+        self.assertTrue(errors)
+        for (error,) in errors:
+            self.assertIn(f"{aid} is merged already; ork loop resume L1 --phase land ends the loop", error)
+        self.assertEqual(self.recorded(), ("merged", head))
+        repair = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.assertNotEqual(repair, head)
+        self.ork("loop", "cancel", "L1")
+        self.ork("reconcile", "j")
+        self.assert_kept_with_branch(wt, branch)
+        self.assertEqual(run("git", "-C", self.repo, "rev-parse", f"refs/heads/{branch}"), repair)
+        self.assertEqual(self.state_of_attempt(), "merged")
 
 
 class Issue75LandAndMemoryNotify(Land):
