@@ -77,7 +77,8 @@ later `night` or `full send` runs.
 - A product or design fork: take your recommendation, write it as a Decision
   (`ORK decide <job> '<text>' --by 'orkestra (full send)'`), and carry on. Every status and brief lists these
   decisions first, so the user can overturn one with a word; overturning one follows
-  protocol.md section 5.
+  protocol.md section 5. Promises are the exception: only the user approves one
+  (protocol.md section 8). Note the approval as a question and keep the rest moving.
 - A one-way door that the run does not authorize: park that task
   (`ORK note <job> question '<...>'`), ask it in the next question batch, keep everything else
   moving.
