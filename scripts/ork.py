@@ -1425,16 +1425,19 @@ def sh_limited(cmd, cwd, limit):
     The command gets its own session, so that all its processes can be killed. A signal for ork does not reach it
     there: while it runs, SIGTERM and SIGHUP that would end ork at once raise SystemExit instead, Ctrl-C still raises
     KeyboardInterrupt, and whatever ends the wait early kills the command. A signal that arrives while Popen still
-    starts the command is only recorded, and raised once the command can be killed. Its output is not read after the
-    kill: a process that left the session may keep the pipe open."""
+    starts the command is only recorded, and raised once the command can be killed. Only the first signal raises;
+    later ones are only recorded, so that none keeps the command from being killed (#430). Its output is not read
+    after the kill: a process that left the session may keep the pipe open."""
     got, ready = [], False
 
     def interrupt(number):
         return KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
 
     def stop(number, frame):
+        nonlocal ready
         got.append(number)
         if ready:
+            ready = False
             raise interrupt(number)
 
     usual = ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGHUP, signal.SIG_DFL),
@@ -1446,12 +1449,14 @@ def sh_limited(cmd, cwd, limit):
         p = subprocess.Popen(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              start_new_session=True)
         try:
-            ready = True
-            if got:
-                raise interrupt(got[0])
-            out = p.communicate(timeout=limit)[0]
+            try:
+                ready = True
+                if got:
+                    raise interrupt(got[0])
+                out = p.communicate(timeout=limit)[0]
+            finally:
+                ready = False
         except BaseException as e:
-            ready = False
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.stdout.close()
@@ -2015,7 +2020,7 @@ def cmd_clean(a):
 
 def cmd_reconcile(a):
     """Settle every job (settle_jobs), then run the proofs owed at merge commits (#418): a proof can take long and
-    must keep no job from being settled. A failed settle is raised only after the proofs."""
+    must keep no job from being settled. A failed settle is named before the proofs and raised only after them."""
     with locked():
         c = db()
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
@@ -2024,6 +2029,7 @@ def cmd_reconcile(a):
         settle_jobs(c, jobs)
     except (Failed, Refused) as e:
         c.rollback()
+        print("a job could not be settled, the proofs run first: " + str(e).partition("\n")[0], file=sys.stderr)
         error = e
     for job in jobs:
         print_proven(c, get_job(c, job["id"]))
