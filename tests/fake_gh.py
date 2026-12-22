@@ -16,6 +16,8 @@ Issues (ork's claims, design §10) live in the same state file: "issues" {n: {ti
 Every issue and label call is logged to "issue_log" as its argv.
 `run rerun <id> [--failed]` appends [id, "--failed" in args] to "reruns"; "refuse_rerun" makes it print that text to
 stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
+`run list --json databaseId` prints the "runs" of the state file, a list of {id, sha, branch, event} ([] by default),
+filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" makes it print that text to stderr and exit 1.
 `pr comment <n> --body <text>` appends the text to that PR's "comments"."""
 import json, os, subprocess, sys, tempfile, time
 
@@ -134,6 +136,14 @@ def main(a):
                 if pr["state"] == "OPEN":
                     pr["checks"] = s["after_rerun"]
         save(s)
+        return 0
+    if a[:2] == ["run", "list"]:
+        if s.get("refuse_runs"):
+            print(s["refuse_runs"], file=sys.stderr)
+            return 1
+        want = [(key, opt(a, name)) for key, name in (("sha", "--commit"), ("branch", "--branch"), ("event", "--event"))]
+        found = [r for r in s.get("runs", []) if all(v is None or r.get(key) == v for key, v in want)]
+        print(json.dumps([{"databaseId": r["id"]} for r in found[:int(opt(a, "--limit") or 20)]]))
         return 0
     if a[:2] == ["pr", "comment"]:
         s["prs"][a[2]].setdefault("comments", []).append(opt(a, "--body"))

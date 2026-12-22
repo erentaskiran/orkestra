@@ -17,6 +17,19 @@ fetch, push or gh call) is a merge-pending verdict with the detail `network: <fi
 left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
 (`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci.
 
+With loop.trial_suite=moved (#342) the trial before the push of a new head to a GitHub PR makes the trial merge and
+runs the promise proofs, but neither SETUP nor the suite, and its probe holds `"ci": true`. The land step then only
+pushes, and the checks named in loop.ci.expect are the proof of the merged tree: GitHub tests the merge of the head
+with the tip the base has when the run is created, the run is created after the push, and the base is still the one of
+the trial right before the merge. The suite still runs locally, in a trial step before the merge, when
+- the base moved after the light trial;
+- a check of the list is skipped or missing, or comes from another event, branch or head;
+- the PR changes .github/;
+- the head was on GitHub or had a run before the trial;
+- gh did not answer before the push (right before the merge the step waits until gh answers);
+- the job no longer lands with pull requests;
+- loop.ci.expect names no check.
+
 The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
 (post.render_loop)."""
 import argparse
@@ -99,13 +112,14 @@ def _trial_proofs(c, ctx, job, merged):
     return None
 
 
-def loop_trial(c, ctx, job, head, base):
+def loop_trial(c, ctx, job, head, base, ci=False):
     """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
     STATE/trial/L<id>, then the loop's SETUP and SUITE as step commands in the step sandbox, then, after the suite
     passed, each promise proof of the task on the merge commit alone in its own trial (#366). The repo lock is taken
     here around the git operations only (worktree add, the merge, worktree remove); SETUP, the suite and the proofs
-    run unlocked. Returns (ok, info, blame, kind): blame "sync" (kind conflict, suite or proof: the attempt is kept,
-    the loop syncs the base) or "env" (kind setup, also for a proof that could not run)."""
+    run unlocked. With ci the PR's checks run the suite (#342): only the merge and the proofs are done here. Returns
+    (ok, info, blame, kind): blame "sync" (kind conflict, suite or proof: the attempt is kept, the loop syncs the
+    base) or "env" (kind setup, also for a proof that could not run)."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -132,11 +146,11 @@ def loop_trial(c, ctx, job, head, base):
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
         cmd, suite = ORK["setup_cmd"]({"setup": ctx["cfg"]["job.setup"]}), ctx["cfg"]["job.suite"]
-        if cmd:
+        if cmd and not ci:
             rc = steps.step_command(ctx, 1, "setup", path, cmd)
             if rc != 0:
                 return (False, _failure(u, 1, "SETUP failed in the trial worktree", rc, cmd), "env", "setup")
-        if suite:
+        if suite and not ci:
             rc = steps.step_command(ctx, 2, "suite", path, suite)
             if rc != 0:
                 return (False, _failure(u, 2, "suite fails on the newest base", rc, suite), "sync", "suite")
@@ -151,18 +165,79 @@ def _gates(at, job):
     return "green" if at["state"] == "pr_open" and job["landing"] == "gitea" else None
 
 
-def _probe(head, base, gates, cfg):
-    """What loops.merge_probe holds after a passed trial of head on base with the SUITE and SETUP of cfg."""
-    return json.dumps({"head": head, "base": base, "gates": gates, "suite": cfg["job.suite"],
-                       "setup": cfg["job.setup"]})
+def _probe(head, base, gates, cfg, ci=False):
+    """What loops.merge_probe holds after a passed trial of head on base with the SUITE and SETUP of cfg; ci: that
+    trial left the suite to the PR's checks."""
+    probe = {"head": head, "base": base, "gates": gates, "suite": cfg["job.suite"], "setup": cfg["job.setup"]}
+    if ci:
+        probe["ci"] = True
+    return json.dumps(probe)
+
+
+def _left_to_ci(c, ctx):
+    """Whether the stored probe is that of a trial that left the suite to the PR's checks (#342)."""
+    [stored] = c.execute("SELECT merge_probe FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
+    return bool(stored) and json.loads(stored).get("ci") is True
+
+
+def _gh_list(job, *args):
+    """The JSON list of objects gh answers with, None when gh fails or its answer cannot be read."""
+    code, out = ORK["gh"](*args, repo=job["repo"], check=False)
+    return None if code else _read_checks(out)
+
+
+def _ci_can_prove(ctx, job, at, base):
+    """Whether the PR's checks can prove the merge of the attempt's head with base, so that its trial may leave the
+    suite out (#342). The caller read base before this call: a head without a run that is not on its branch yet gets
+    its runs after the push, so on base or a later tip. An answer of gh that fails or cannot be read is no proof; a
+    git call that fails raises."""
+    if ctx["cfg"].get("loop.trial_suite", "always") != "moved" or job["landing"] != "pr" \
+            or at["state"] != "approved" or not expected_checks(ctx["cfg"]):
+        return False
+    repo, head = job["repo"], at["head"]
+    if steps.step_git(repo, "diff", "--no-renames", "--name-only", f"{base}...{head}", "--", ".github").strip():
+        return False
+    if head in steps.step_git(repo, "ls-remote", "origin", f"refs/heads/{at['branch']}").split():
+        return False
+    return _gh_list(job, "run", "list", "--commit", head, "--limit", "1", "--json", "databaseId") == []
+
+
+def _ci_unproven(ctx, job, at):
+    """None when the checks of loop.ci.expect prove the merge of the attempt's PR (#342): each name has an entry on
+    the PR, and every entry of it passed in a run of this head and branch for the event pull_request. Else (reason,
+    whether GitHub could be read)."""
+    names = expected_checks(ctx["cfg"])
+    if not names:
+        return "loop.ci.expect names no check", True
+    checks = _gh_list(job, "pr", "checks", str(at["pr"]), "--json", "name,bucket,link")
+    if checks is None:
+        return f"GitHub did not answer for the checks of PR #{at['pr']}", False
+    runs = _gh_list(job, "run", "list", "--commit", at["head"], "--branch", at["branch"], "--event", "pull_request",
+                    "--limit", "100", "--json", "databaseId")
+    if runs is None:
+        return f"GitHub did not answer for the runs of {at['head'][:12]}", False
+    ids = {str(x["databaseId"]) for x in runs if "databaseId" in x}
+    for name in names:
+        entries = [x for x in checks if x.get("name") == name]
+        if not entries:
+            return f"{name} is not on the PR", True
+        for x in entries:
+            if x.get("bucket") != "pass":
+                return f"{name} did not pass ({x.get('bucket')})", True
+            if _ids(r"/actions/runs/(\d+)", x.get("link")) not in ids:
+                return f"{name} is not from a pull_request run of {at['head'][:12]} on {at['branch']}", True
+    return None
 
 
 def _moved(c, ctx, job, head, gates, base):
     """None when the stored probe is that of head on base with the SUITE and SETUP the loop has now, UNTRIED when
-    only these differ (#415: an older ork stored none), else "base moved since the trial: <old> -> <new>"."""
+    only these differ (#415: an older ork stored none), else "base moved since the trial: <old> -> <new>". A probe
+    that left the suite to the PR's checks counts only while the job lands with pull requests (#342)."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
-    stored = loop["merge_probe"]
-    if stored == _probe(head, base, gates, units.loop_cfg(c, loop)):
+    stored, cfg = loop["merge_probe"], units.loop_cfg(c, loop)
+    if stored == _probe(head, base, gates, cfg):
+        return None
+    if job["landing"] == "pr" and stored == _probe(head, base, gates, cfg, ci=True):
         return None
     old = json.loads(stored) if stored else {}
     if old and (old.get("head"), old.get("base"), old.get("gates")) == (head, base, gates):
@@ -185,12 +260,14 @@ def _check(c, ctx, gates, seen):
 
 
 def _cmd_land(c, ctx, at, gates, seen):
-    """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed)."""
+    """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
+    and opens the PR when the trial left the suite to the PR's checks (#342)."""
+    no_merge = _left_to_ci(c, ctx)
     c.commit()
     out = io.StringIO()
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
-    args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
+    args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
                               trial=_check(c, ctx, gates, seen), auto=False, expect=expected_checks(ctx["cfg"]))
     try:
         with contextlib.redirect_stdout(out):
@@ -377,8 +454,16 @@ def _ci_missing(c, ctx, at, pending, detail):
 def _github(c, ctx, job, at, seen):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
-    since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due."""
+    since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due. After a trial that
+    left the suite to the PR's checks (#342) these are read before the base: when they do not prove the merge the
+    verdict is trial-due, and merge-pending when GitHub did not answer."""
     def before_merge():
+        ci = _left_to_ci(c, ctx)
+        unproven = _ci_unproven(ctx, job, at) if ci else None
+        if unproven:
+            seen.update(kind="ci-unproven" if unproven[1] else "ci-unread", info=unproven[0])
+            return unproven[0]
+        seen["ci"] = ci
         base = ORK["fresh_base"](job)
         why = _moved(c, ctx, job, at["head"], None, base)
         if why:
@@ -396,10 +481,13 @@ def _github(c, ctx, job, at, seen):
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
     except core.Failed as e:
         return _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
-    if seen.get("kind") == "base-moved":
+    if seen.get("kind") == "ci-unproven":
+        return {"event": "trial-due", "detail": f"the PR's checks do not prove the merge: {seen['info']}"}
+    if seen.get("kind") in ("base-moved", "ci-unread"):
         return {"event": "merge-pending", "detail": seen["info"]}
     if how == "merged":
-        return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
+        return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
+            "; its checks ran the suite on the merge" if seen.get("ci") else ""))
     if how == "waiting":
         return _ci_missing(c, ctx, at, pending, ORK["pr_waiting"](at, how, pending))
     return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
@@ -500,16 +588,20 @@ def _trial(c, ctx):
     head, gates, lid = at["head"], _gates(at, job), loop["id"]
     with core.locked(job["repo"]):
         base = ORK["fresh_base"](job)
-    if _moved(c, ctx, job, head, gates, base) is None:
+    unproven = at["state"] == "pr_open" and _left_to_ci(c, ctx)
+    if not unproven and _moved(c, ctx, job, head, gates, base) is None:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
-    ok, info, blame, kind = loop_trial(c, ctx, job, head, base)
+    ci = _ci_can_prove(ctx, job, at, base)
+    ok, info, blame, kind = loop_trial(c, ctx, job, head, base, ci)
     with core.locked():
         result = kind or "passed"
+        if ok and ci:
+            result += " without the suite, which the PR's checks run"
         took = kind != "conflict" and _took_job(c, ctx)
         if took:
             result += ", not stored: the loop took another SUITE or SETUP since"
         elif ok:
-            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (_probe(head, base, gates, ctx["cfg"]), lid))
+            c.execute("UPDATE loops SET merge_probe=? WHERE id=?", (_probe(head, base, gates, ctx["cfg"], ci), lid))
         core.event(c, job["id"], f"L{lid}", "merge-probe",
                    f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + result)
         c.commit()
@@ -527,7 +619,9 @@ def step_trial(c, ctx):
     settles a pr_open attempt first: one merged or closed by hand while the trial waited gets trial-pass without a
     trial, and the land step settles it. Else the newest base is read under the repo lock and a trial runs only
     when (head, base, gates, SUITE, SETUP) differ from loops.merge_probe, which a passed trial stores unless the loop
-    took another SUITE or SETUP while it ran (#368: the land step then asks for a new trial). Verdicts: trial-pass,
+    took another SUITE or SETUP while it ran (#368: the land step then asks for a new trial). With
+    loop.trial_suite=moved the trial of an approved attempt can leave the suite to the PR's checks (_ci_can_prove);
+    on a pr_open attempt with the probe of such a trial the full trial always runs (#342). Verdicts: trial-pass,
     land-conflict and land-suite-red (these two end the merge wait). A SETUP failure fails the step. A trial that
     failed on a SUITE or SETUP the loop no longer has is trial-pass too, with nothing stored (#415). A transient
     network error is a merge-pending verdict (`network: <line>`)."""
