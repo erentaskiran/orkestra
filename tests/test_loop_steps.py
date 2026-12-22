@@ -238,7 +238,7 @@ class CommitStep(Steps):
         self.green_round({"write": {"src/x.py": "x = 1\n"}})
         self.step(1, 3)
         [(sha, unit, role)] = self.sql("SELECT sha, unit, role FROM loop_commits")
-        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%H %an %s"), f"{sha} t L1 u2 green")
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%H %an %b"), f"{sha} t L1 u2 green")
         self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD^"), base)
         self.assertEqual((unit, role), (self.sql("SELECT id FROM loop_units WHERE seq=2")[0][0], "green"))
         self.assertEqual(self.sql("SELECT attempt, role, head FROM dispatches"), [(aid, "implement", sha)])
@@ -273,7 +273,7 @@ class CommitStep(Steps):
                     f"for a; do [ \"$a\" = commit ] && [ -e {marker} ] && sleep 600; done\nexit $rc\n")
         os.chmod(os.path.join(bindir, "git"), 0o755)
         self.green_round({"write": {"src/x.py": "x = 1\n"}})
-        self.until(lambda: run("git", "-C", wt, "log", "-1", "--format=%s") == "L1 u2 green", "commit made")
+        self.until(lambda: run("git", "-C", wt, "log", "-1", "--format=%b") == "L1 u2 green", "commit made")
         self.active("ork-L1-u3")
         fakelib.kill_tree(self.state("units.json")["ork-L1-u3"]["pgid"])
         self.until(lambda: self.state("units.json").get("ork-L1-u3", {}).get("ActiveState") != "active",
@@ -351,7 +351,7 @@ class CommitStep(Steps):
         self.green_round({"write": {"src/x.py": "x = 1\n"}})
         self.step(1, 3)
         self.assertEqual(self.loop_row()[:2], ("verify", "running"))
-        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u2 green")
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%b"), "L1 u2 green")
         self.assertFalse(os.path.exists(marker))
 
     def test_rewritten_pointer_parks(self):
