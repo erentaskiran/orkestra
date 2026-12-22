@@ -252,6 +252,26 @@ class Redaction(Claims):
         self.assertEqual(self.leaks(comment), [])
 
 
+class Issue249Redaction(Claims):
+    """#249: the public text of a claim leaves out the note lines of the user and of the orchestrator."""
+
+    def test_notes_of_both_authors_are_redacted(self):
+        notes = ["ship it before the Zed Corp demo", "the orchestrator wants the old flag kept"]
+        self.start()
+        self.ork("loop", "say", "L1", notes[0], "--by", "user")
+        self.ork("loop", "say", "L1", notes[1])
+        self.scenario("claim-verify", [verdict("confirmed")])
+        self.proposed(claim(body="\n".join(["The parser fails.", *notes, "It fails on every run."])))
+        self.drive()
+        self.ork("loop", "cancel", "L1")
+        self.drive()
+        [create] = self.created()
+        body = create[create.index("--body") + 1]
+        self.assertEqual([n for n in notes if n in body], [])
+        self.assertIn("The parser fails.", body)
+        self.assertIn("It fails on every run.", body)
+
+
 class Approval(Claims):
     def pending(self, v, ref=""):
         """L1's claim verified as v (ref), public target, loop cancelled: the claim waits in confirmed-pending."""

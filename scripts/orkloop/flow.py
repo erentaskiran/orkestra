@@ -733,7 +733,8 @@ def last_verify(c, lid):
 
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
-    the user's notes (post.USER_SECTION rows by author user, with their external flag; #90, D11),
+    the user's and the orchestrator's notes (post.USER_SECTION rows by author post.USER and post.ORCHESTRATOR,
+    with their external flag; #90, D11),
     the last verify report's visible results, its hidden results per test (review) and the count failed per
     criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
@@ -742,12 +743,16 @@ def prompt_inputs(c, loop):
     lid = loop["id"]
     rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
                      (lid,)).fetchall()
+    def notes(author):
+        return [{"text": r["text"], "external": r["external"]} for r in rows
+                if r["section"] == post.USER_SECTION and r["author"] == author]
+
     out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
            "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]
-                           and not (s == "Decisions" and r["author"] == "user")]
+                           and not (s == post.USER_SECTION and r["author"] in post.NOTE_AUTHORS)]
                        for s in ("Decisions", "Ruled out", "Open questions")},
-           "user_notes": [{"text": r["text"], "external": r["external"]} for r in rows
-                          if r["section"] == "Decisions" and r["author"] == "user"]}
+           "user_notes": notes(post.USER),
+           "orchestrator_notes": notes(post.ORCHESTRATOR)}
     v = last_verify(c, lid)
     if v:
         out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]

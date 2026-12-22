@@ -341,6 +341,7 @@ def validate_result(role, result, ctx):
 
 PROMPT_SECTIONS = (
     ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance"}),
+    ("orchestrator_notes", "ORCHESTRATOR NOTES", {"contract", "red", "green", "review", "acceptance"}),
     ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill"}),
     ("brief", "BRIEF", {"contract", "red", "green", "review"}),
     ("contract", "CONTRACT", {"red", "green", "review", "acceptance", "judge", "distill"}),
@@ -448,7 +449,7 @@ def _render_changed(d, keep):
 
 def _render_section(key, inputs, trim):
     v = inputs.get(key)
-    if key == "user_notes":
+    if key in ("user_notes", "orchestrator_notes"):
         return _lines(n["text"] for n in v or () if "external" in n and not n["external"])
     if key in ("lessons", "reviewer"):
         return _lines(e["text"] for e in v or () if e.get("state") == "accepted")

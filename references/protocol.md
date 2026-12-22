@@ -28,10 +28,12 @@ that write them:
 - Title, goal, cause, change, done condition, repo, base, suite, done check:
   `ORK plan-new '<title>' --id <job>`, then `ORK plan-set <job> --goal ... --cause ...
   --change ... --done-cond ... --repo ... --suite ... --done ...`.
-- Decisions, numbered D1, D2, ...: `ORK decide <job> '<text>' [--by 'orkestra
-  (reversible)' | --by 'orkestra (full send)']`. They bind every task. A changed
-  decision keeps its number: `ORK decide <job> '<new text>' --replace <n>`; the
-  old text goes to the log. `by: user` (the default) means only the user changes it.
+- Decisions, numbered D1, D2, ...: `ORK decide <job> '<text>' [--by user | --by
+  'orkestra (reversible)' | --by 'orkestra (full send)']`. They bind every task. A
+  changed decision keeps its number: `ORK decide <job> '<new text>' --replace <n>`;
+  the old text goes to the log. Without `--by` the decision is recorded as yours
+  (`by: orkestra`) and listed under `Decided for you`. Add `--by user` only when the
+  user said or confirmed it, also with `--replace`; then only the user changes it.
 - Notes: `ORK note <job> <ruled-out | question | context | pitfall | followup>
   '<text>' --source '<path:line | command | URL | user>'`. A question stays open
   until `ORK note-close <job> N<id> --reason '<answer>'`; its answer usually becomes
@@ -269,7 +271,7 @@ sections every role may send:
 2. Running something settles it: send a `lookup` or `scout`.
 3. It is product, preference, cost or a one-way door: ask the user, with the
    worker's options and your recommendation. `ORK note <job> question` until they
-   answer, then `ORK decide` and `ORK note-close`.
+   answer, then `ORK decide ... --by user` and `ORK note-close`.
 
 **ASSUMPTIONS** (worker made a reversible local choice). Check each against
 the plan's decisions. One that contradicts a decision is a fix-now finding. One that
@@ -281,7 +283,7 @@ changes itself.
 
 ## 5. When the user changes their mind mid-run
 
-1. `ORK decide <job> '<new text>' --replace <n>`.
+1. `ORK decide <job> '<new text>' --replace <n> --by user`.
 2. `ORK uses <job> D<n>` lists every task whose brief carried it, and what to do:
    a running worker: cancel it (harnesses.md), then
    `ORK attempt-set <attempt> --state kept --note 'stale: D<n> changed'`; a merged
@@ -331,7 +333,7 @@ Answer to `status`, "where are we", "how many waves". `ORK status` prints these
 groups from the database; send them in this order, empty groups left out:
 
 ```
-Decided for you: <job> D<n> <text>           # full send / night only
+Decided for you: <job> D<n> <text>           # every decision not recorded with --by user
 Waiting on you: <job> | <question or failed attempt>
 Kept for you: <attempt> | <why>
 Running: <attempt> | <note>

@@ -434,7 +434,7 @@ def cited_files(root, evidence):
 
 def redactor(c, loop, cfg):
     """I7 for this loop's claims: text -> text with absolute paths, the memory root, STATE, HIDDEN, the token
-    values and any line of the loop's user notes, its request or its project's memory entries removed."""
+    values and any line of the loop's notes, its request or its project's memory entries removed."""
     job = core.get_job(c, loop["job"])
     mem = cfg.get("memory.root", "unset")
     mem = None if mem in ("", "unset") else os.path.expanduser(mem)
@@ -451,7 +451,8 @@ def redactor(c, loop, cfg):
         keys.append(ORK["gitea_env"]().get("GITEA_TOKEN", ""))
     except (Refused, OSError):
         pass
-    lines = [r["text"] for r in c.execute("SELECT text FROM dossier WHERE loop=? AND author='user'", (loop["id"],))]
+    lines = [r["text"] for r in c.execute("SELECT text FROM dossier WHERE loop=? AND author IN (?, ?)",
+                                          (loop["id"], *post.NOTE_AUTHORS))]
     lines += [r["title"] for r in c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"]))]
     lines += [r["text"] for r in c.execute("SELECT text FROM memory_entries WHERE project=?",
                                            (queue.project_name(c, loop["job"])[0],))]
