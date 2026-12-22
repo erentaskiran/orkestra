@@ -611,6 +611,80 @@ class Issue385Loop(test_loop_proofrun.Proofs, test_loop_land.SyncBase):
         self.assertIn(f"its proof did not pass at the merge commit {short}", self.ork("spec", "show", "S"))
 
 
+class Issue430Signals(unittest.TestCase):
+    """A second signal never leaves the command of sh_limited running, at whatever line of it the signal arrives
+    (#430)."""
+    def setUp(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
+
+    def hung_up(self, n, end):
+        """Run sh_limited, whose wait end() ends, and send SIGHUP at the n-th line of it after that: whether SIGHUP
+        was sent, whether the command was reaped, and what sh_limited raised."""
+        made, waited, lines, sent = [], [], [], []
+
+        class Ended(subprocess.Popen):
+            def __init__(popen, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                made.append(popen)
+
+            def communicate(popen, *args, **kwargs):
+                waited.append(True)
+                end()
+                return super().communicate(*args, **kwargs)
+
+        def trace(frame, event, arg):
+            if frame.f_code is not ork.sh_limited.__code__:
+                return None
+            if event == "line" and waited:
+                lines.append(frame.f_lineno)
+                if len(lines) == n and signal.getsignal(signal.SIGHUP) != signal.SIG_DFL:
+                    sent.append(n)
+                    os.kill(os.getpid(), signal.SIGHUP)
+            return trace
+
+        with mock.patch.object(ork.subprocess, "Popen", Ended), \
+                self.assertRaises((SystemExit, ork.Failed)) as caught:
+            old = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                ork.sh_limited("sleep 60", HERE, 30)
+            finally:
+                sys.settrace(old)
+        [p] = made
+        reaped = p.returncode is not None
+        if not reaped:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.stdout.close()
+            p.wait()
+        return bool(sent), reaped, caught.exception
+
+    def sweep(self, end, code):
+        """SIGHUP at every line after the wait: the command is gone and ork exits with code. What sh_limited raised
+        when no SIGHUP was sent any more."""
+        n = 1
+        while True:
+            sent, reaped, raised = self.hung_up(n, end)
+            with self.subTest(n=n):
+                self.assertTrue(reaped, "the command is still running")
+                if sent:
+                    self.assertEqual(getattr(raised, "code", raised), code)
+            if not sent:
+                self.assertGreater(n, 1, "no SIGHUP was sent")
+                return raised
+            n += 1
+
+    def test_a_second_signal_after_the_first(self):
+        raised = self.sweep(lambda: os.kill(os.getpid(), signal.SIGTERM), 143)
+        self.assertEqual(getattr(raised, "code", raised), 143)
+
+    def test_a_signal_after_the_time_limit(self):
+        def end():
+            raise subprocess.TimeoutExpired("sleep 60", 30)
+
+        self.assertIsInstance(self.sweep(end, 129), ork.Failed)
+
+
 class Issue418ReconcileHang(MergeBase):
     """Reconcile settles every job before it runs a proof, and a proof at a merge commit has a time limit (#418). The
     proof of S-1 also sources the file `hook`, once a test has written it."""
@@ -873,14 +947,38 @@ class Issue418ReconcileHang(MergeBase):
 
             with self.subTest(number.name):
                 self.handler(number, usual)
-                before = self.handlers()
+                before, began = self.handlers(), time.monotonic()
                 with mock.patch.object(ork, "sh_limited", started), self.assertRaises(raised) as caught:
                     self.main("reconcile", "j")
+                self.assertLess(time.monotonic() - began, 40)
                 self.assertEqual(getattr(caught.exception, "code", None), code)
                 self.assertEqual(self.handlers(), before)
                 self.assertNothingLeft()
                 self.assertEqual(self.checks("proof-merged"), [])
                 os.remove(child)
+
+    def test_a_signal_while_the_limit_is_cleaned_up_ends_ork(self):
+        self.owed()
+        self.child_then_sleep()
+        self.handler(signal.SIGTERM, signal.SIG_DFL)
+        before, real = self.handlers(), ork.sh_limited
+
+        class Signalled(subprocess.Popen):
+            def wait(popen, *args, **kwargs):
+                if not args and not kwargs:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return super().wait(*args, **kwargs)
+
+        def limited(*args):
+            with mock.patch.object(ork.subprocess, "Popen", Signalled):
+                return real(*args)
+
+        with mock.patch.object(ork, "sh_limited", limited), self.assertRaises(SystemExit) as caught:
+            self.main("reconcile", "j", limit=3)
+        self.assertEqual(caught.exception.code, 143)
+        self.assertEqual(self.handlers(), before)
+        self.assertNothingLeft()
+        self.assertEqual(self.checks("proof-merged"), [])
 
     def test_an_ignored_signal_stays_ignored(self):
         self.handler(signal.SIGHUP, signal.SIG_IGN)
@@ -905,6 +1003,20 @@ class Issue418ReconcileHang(MergeBase):
         out = self.ran(1, "reconcile", code=1)
         self.assertIn("locked", out)
         self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+
+    def test_a_failed_settle_is_named_before_the_proofs(self):
+        merge = self.owed()
+        self.locked_k()
+        out = io.StringIO()
+        with self.patched(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = ork.main(["reconcile"])
+        self.assertEqual(code, 1, out.getvalue())
+        before, passed, error = out.getvalue().partition(self.passed_text(merge) + "\n")
+        self.assertTrue(passed, out.getvalue())
+        self.assertIn("locked", error)
+        self.assertGreater(len(error.splitlines()), 1, error)
+        self.assertIn(f"a job could not be settled, the proofs run first: {error.splitlines()[0]}",
+                      before.splitlines())
 
     def test_a_failed_settle_is_rolled_back_before_the_proofs(self):
         probe = self.path_of("probe.py")
