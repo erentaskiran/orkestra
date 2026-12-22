@@ -26,7 +26,7 @@ def unittest_summaries(out):
     return found
 
 
-def pytest_summaries(out):
+def summaries_of_pytest(out):
     found = []
     for m in PYTEST.finditer(out):
         passed = skipped = failed = 0
@@ -60,7 +60,7 @@ def result(rc, out):
     """What a proof run with exit code `rc` and output `out` showed: passed, failed, skipped or no test. An
     output without a known test summary counts by its exit code."""
     text = ANSI.sub("", out or "").replace("\r\n", "\n")
-    found = unittest_summaries(text) + pytest_summaries(text) + cargo_summaries(text) + go_summaries(text)
+    found = unittest_summaries(text) + summaries_of_pytest(text) + cargo_summaries(text) + go_summaries(text)
     if rc != 0 or any(failed for _, _, failed in found):
         return "failed"
     if not found or any(passed for passed, _, _ in found):

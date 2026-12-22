@@ -304,6 +304,7 @@ class Issue364Gate(ProofBase):
         self.add_row(0)
         self.add_row(1)
         self.ork("loop", "enqueue", "j", "1")
+        self.assertEqual(len(self.q("SELECT * FROM loops")), 1)
 
     def test_tasks_without_covers(self):
         self.task()
