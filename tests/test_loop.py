@@ -2930,5 +2930,85 @@ class Issue114UnitTag(Rounds):
         self.assertIn("\nEnvironment=ORK_UNIT_TAG=ab12\n", self.ork("loop", "runner", "--units"))
 
 
+class Issue400TaskModel(Rounds):
+    """A loop runs green on the model of its task when no level sets loop.implementer.model."""
+
+    KEYS = ("loop.implementer.model", "loop.green.model")
+
+    def add(self, *model):
+        self.ork("task-add", "j", "1", "--title", "t", "--accept", "true", *[a for m in model for a in ("--model", m)])
+
+    def assert_models(self, value, level, cfg=None):
+        cfg = cfg or self.cfg()
+        for k in self.KEYS:
+            self.assertEqual(cfg[k], {"value": value, "level": level}, k)
+
+    def test_task_model_is_the_default(self):
+        self.add("opus (concurrency)")
+        got = self.cfg()
+        self.assert_models("opus", "T", got)
+        for r in ("reviewer", "contract", "red", "review", "claim_verify"):
+            self.assertEqual(got[f"loop.{r}.model"], {"value": "opus", "level": "default"}, r)
+
+    def test_no_other_key_changes(self):
+        base = self.cfg()
+        self.add("haiku")
+        got = self.cfg()
+        self.assert_models("haiku", "T", got)
+        self.assertEqual({k: v for k, v in got.items() if k not in self.KEYS},
+                         {k: v for k, v in base.items() if k not in self.KEYS})
+
+    def test_green_round_runs_on_task_model(self):
+        self.add("opus (concurrency)")
+        self.start(1, "green")
+        self.scenario("green", [{"hang": True}])
+        self.tick()
+        self.active("ork-L1-u1")
+        [call] = self.until(lambda: self.calls("claude"), "the green round's claude call")
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+
+    def test_set_value_wins_at_every_level(self):
+        self.add("opus (concurrency)")
+        key = "loop.implementer.model"
+        self.ork("config-set", key, "m-p")
+        self.assert_models("m-p", "P")
+        self.ork(*SETTERS["J"](key, "m-j"))
+        self.assert_models("m-j", "J")
+        self.ork(*SETTERS["T"](key, "m-t"))
+        self.assert_models("m-t", "T")
+        self.assert_models("m-s", "S", self.cfg(f"{key}=m-s"))
+
+    def test_set_value_equal_to_the_default_wins(self):
+        self.ork("config-set", "loop.implementer.model", "sonnet")
+        self.add("opus")
+        self.assert_models("sonnet", "P")
+
+    def test_green_model_of_the_profile_wins_for_green(self):
+        self.add("opus (concurrency)")
+        self.ork("config-set", "loop.green.model", "m-green")
+        got = self.cfg()
+        self.assertEqual(got["loop.green.model"], {"value": "m-green", "level": "P"})
+        self.assertEqual(got["loop.implementer.model"], {"value": "opus", "level": "T"})
+
+    def test_default_model_stays_at_level_default(self):
+        self.assert_models("sonnet", "default")
+        self.add("sonnet (cheap)")
+        self.assert_models("sonnet", "default")
+
+    def test_empty_model_or_no_task(self):
+        for model in (None, "", "   "):
+            with self.subTest(model=model):
+                self.sql("UPDATE tasks SET model=? WHERE job='j' AND n=1", model)
+                self.assert_models("sonnet", "default")
+        load_ork()
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        got = sys.modules["orkloop.config"].loop_config(c, "j", 99)
+        for k in self.KEYS:
+            self.assertEqual(got[k], ("sonnet", "default"), k)
+
+
 if __name__ == "__main__":
     unittest.main()

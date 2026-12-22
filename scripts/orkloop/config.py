@@ -27,7 +27,7 @@ def _loop_keys():
         "loop.tick_s": ("10", "P", True, "seconds between runner ticks"),
         "loop.launch_grace_s": ("15", "P", True, "seconds before a unit without rc and scope counts as lost"),
         "loop.auth_token_file": ("unset", "P", False, "agent token file under ~/.config/ (required)"),
-        "loop.implementer.model": ("sonnet", "PJTS", False, "model for green"),
+        "loop.implementer.model": ("sonnet", "PJTS", False, "model for green (default: the model of the task)"),
         "loop.implementer.effort": ("high", "PJTS", False, "effort for green"),
         "loop.reviewer.model": ("opus", "PJTS", False, "model for contract, red, review, claim_verify"),
         "loop.reviewer.effort": ("high", "PJTS", False, "effort for contract, red, review, claim_verify"),
@@ -193,11 +193,12 @@ def loop_sets(pairs, level):
 
 def loop_config(c, job, n, start=None):
     """Effective loop configuration: key -> (value, level), later level winning (P < J < T < S).
-    start holds the S values, already checked by loop_sets. A role's model or effort set at no level
-    takes its parent's (value, level), see LOOP_ROLE_PARENT."""
+    start holds the S values, already checked by loop_sets. When no level sets loop.implementer.model,
+    the first word of the model of the task is used, at level T, unless it is empty or the default. A
+    role's model or effort set at no level takes its parent's (value, level), see LOOP_ROLE_PARENT."""
     prof = {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM config")}
     j = c.execute("SELECT loop_config FROM jobs WHERE id=?", (job,)).fetchone()
-    t = c.execute("SELECT loop_config FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    t = c.execute("SELECT loop_config, model FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     layers = (("P", prof), ("J", json.loads((j and j["loop_config"]) or "{}")),
               ("T", json.loads((t and t["loop_config"]) or "{}")), ("S", start or {}))
     keys = [k for k in LOOP_KEYS if "<" not in k]
@@ -208,6 +209,10 @@ def loop_config(c, job, n, start=None):
         for level, layer in layers:
             if key in layer and (level in "PS" or level in loop_key(key)[1]):
                 out[key] = (layer[key], level)
+    value, level = out["loop.implementer.model"]
+    words = ((t and t["model"]) or "").split()
+    if level == "default" and words and words[0] != value:
+        out["loop.implementer.model"] = (words[0], "T")
     for role, parent in LOOP_ROLE_PARENT.items():
         for f in ("model", "effort"):
             if out[f"loop.{role}.{f}"][1] == "default":
