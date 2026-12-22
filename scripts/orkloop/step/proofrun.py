@@ -1,0 +1,188 @@
+"""Promise proofs in the loop, the proofs step, quote checks."""
+import os
+import re
+
+from . import commit, mutation, redphase, start, steps, verify
+from ..guards import proof as proof_mod
+from ..loop import store
+from ..round import collect, inputs
+from ..state import core
+from ..round.prompt import review_verdict
+from .failure import failure_text
+
+
+CHECKS_FILE = "checks.json"
+PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
+BWRAP_LINE = re.compile(r"^bwrap: .*", re.M)
+
+
+def run_proof(c, ctx, repo, sha, cmd):
+    """One promise proof alone (#366): SETUP, then cmd as a suite step command, in a fresh trial worktree
+    STATE/trial/L<id>p at sha. (error or None, k of the last step command, exit code, output, whether the environment
+    dirs changed). The error covers every way in which the proof could not run, so that its exit code says nothing
+    about the promise: SETUP failed, no exit code, killed (137), or the sandbox did not start. An exit 124 is a
+    result: a proof can have its own timeout. The caller holds no lock."""
+    with verify.trial(repo, ctx["loop"]["id"], sha, "p") as t:
+        err = redphase.setup_trial(c, ctx, t)
+        if err:
+            return f"{err}; see {ctx['unit']['dir']}/c{ctx['k']}", ctx["k"], None, "", False
+        before = mutation.env_hash(t)
+        k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
+        tampered = mutation.env_hash(t) != before
+    d = os.path.join(ctx["unit"]["dir"], f"c{k}")
+    errors = store.loop_read(d, "err.log") or ""
+    no_sandbox = BWRAP_LINE.search(errors) if rc else None
+    if rc is None:
+        err = f"it left no exit code; see {d}"
+    elif rc == 137:
+        err = f"it was killed (exit 137); see {d}"
+    elif no_sandbox:
+        err = f"the sandbox did not start (exit {rc}): {no_sandbox.group(0)}"
+    return err, k, rc, (store.loop_read(d, "out.json") or "") + "\n" + errors, tampered
+
+
+def proof_red(c, ctx, repo, base, pid, cmd):
+    """Whether this proof was seen failing at the attempt's base: the recorded run there, else a run now, which is
+    recorded. Failed when brief-check never recorded the proof or when it cannot run."""
+    task = (ctx["loop"]["job"], ctx["loop"]["n"])
+    was_red = proof_mod.seen(c, *task, "proof-red", pid, cmd, base)
+    if was_red is not None:
+        return was_red
+    if not proof_mod.recorded(c, *task, "proof-red", pid, cmd):
+        raise core.Failed(f"the proof of {pid} was never seen failing: run ork brief-check {task[0]} {task[1]}")
+    err, _k, rc, out, _tampered = run_proof(c, ctx, repo, base, cmd)
+    if err:
+        raise core.Failed(f"the proof of {pid} could not run on the base {base[:12]}: {err}")
+    red = proof_mod.result(rc, out) in ("failed", "no test")
+    with core.locked():
+        core.record_check(c, *task, "proof-red", proof_mod.key(pid, cmd), red, base)
+        c.commit()
+    return red
+
+
+def proofs_red(c, ctx, repo, at):
+    """The (promise, command) proofs of the loop's task, each seen failing at the attempt's base_sha; Failed when one
+    was not, as no green round can change the base."""
+    found = proof_mod.proofs(c, ctx["loop"]["job"], ctx["loop"]["n"])
+    for pid, cmd in found:
+        if not proof_red(c, ctx, repo, at["base_sha"], pid, cmd):
+            raise core.Failed(f"the proof of {pid} was not seen failing on the base {at['base_sha'][:12]}, so it proves "
+                              "nothing: cancel the loop, then change --covers or start the task again")
+    return found
+
+
+def proofs_head(c, ctx, repo, head, proofs):
+    """Run every proof at head, also after one failed: the problems. Failed when one could not run there."""
+    out = []
+    for pid, cmd in proofs:
+        err, _k, rc, text, tampered = run_proof(c, ctx, repo, head, cmd)
+        if err:
+            raise core.Failed(f"the proof of {pid} could not run at the head: {err}")
+        if tampered:
+            out.append(mutation.TAMPERED + "the environment (.venv, node_modules, target) changed during the proof of " + pid)
+        word = proof_mod.result(rc, text)
+        if word != "passed":
+            out.append(failure_text(f"the proof of {pid} {PROOF_FAULTS[word]} at the head", rc, cmd, text))
+    return out
+
+
+def record_green(c, loop, proofs, head):
+    """A proof-green row at head for each proof, in the caller's transaction."""
+    for pid, cmd in proofs:
+        core.record_check(c, loop["job"], loop["n"], "proof-green", proof_mod.key(pid, cmd), True, head)
+
+
+def _quote_check(wt, proof):
+    """None when proof's quote is on its path:line in the worktree (R3, whitespace collapsed), else why not."""
+    root = os.path.realpath(wt)
+    path = os.path.realpath(os.path.join(root, proof["path"]))
+    if not path.startswith(root + os.sep):
+        return f"{proof['path']} is outside the worktree"
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        return f"{proof['path']}: {e.strerror}"
+    if not 1 <= proof["line"] <= len(lines):
+        return f"{proof['path']} has no line {proof['line']}"
+    if " ".join(proof["quote"].split()) not in " ".join(lines[proof["line"] - 1].split()):
+        return f"the quote is not on {proof['path']}:{proof['line']}"
+    return None
+
+
+def step_collect(c, ctx):
+    """commit.step_collect (R7, S4), then for an accepted review the R3 quote checks of its blockers, recorded
+    as dismissals in the round's CHECKS_FILE."""
+    v = commit.step_collect(c, ctx)
+    rnd = start.held_round(c, ctx["unit"])
+    if v["event"] != "pass" or rnd["role"] != "review" or rnd["outcome"] != "ok":
+        return v
+    dismissed = {}
+    for f in verify._blockers(verify._structured(rnd)):
+        if "quote" in f["proof"]:
+            why = _quote_check(ctx["wt"], f["proof"])
+            if why:
+                dismissed[f["id"]] = why
+    verify._write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
+    return {"event": "pass", "detail": f"{v['detail']}; {len(dismissed)} quote proof(s) dismissed"}
+
+
+def _command_output(u, k):
+    d = os.path.join(u["dir"], f"c{k}")
+    return (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or "")
+
+
+def step_proofs(c, ctx):
+    """After an accepted review's collect: re-run each command proof of a blocker in the step sandbox with the
+    trial bound read-only (R3; a run whose output lacks `expect` dismisses it) and, when the review passed and
+    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1), with
+    {base} replaced by the attempt's base commit (#221); a `cmd`
+    criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event."""
+    loop, u, cfg = ctx["loop"], ctx["unit"], ctx["cfg"]
+    lid = loop["id"]
+    rnd = start.held_round(c, u)
+    result, dismissed = verify._structured(rnd), verify._checks(rnd)
+    blockers = verify._blockers(result)
+    reruns = [f for f in blockers if "cmd" in f["proof"] and f["id"] not in dismissed]
+    def passed():
+        return review_verdict(result, dismissed) == "pass"
+
+    rerun_ids = {f["id"] for f in reruns}
+    could_pass = review_verdict(result, set(dismissed) | rerun_ids) == "pass"
+    criteria, bare = [], []
+    base = core.get_attempt(c, loop["attempt"])["base_sha"] or "{base}"
+    if cfg["loop.acceptance"] == "on" and could_pass:
+        for k in (collect.loop_contract(c, lid) or {}).get("criteria", ()):
+            m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
+            if m:
+                criteria.append((k["id"], m.group(1).replace("{base}", base)))
+            elif k["proof"] == "cmd":
+                bare.append(k["id"])
+    outputs, n = [], 0
+    if reruns or criteria:
+        head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()
+        with verify.trial(core.get_job(c, loop["job"])["repo"], lid, head) as t:
+            for f in reruns:
+                n += 1
+                rc = steps.step_command(ctx, n, "proofs", t, f["proof"]["cmd"])
+                if f["proof"]["expect"] not in _command_output(u, n):
+                    dismissed[f["id"]] = f"the output of `{f['proof']['cmd']}` (exit {rc}) lacks the expected text"
+            if passed():
+                for kid, cmd in criteria:
+                    n += 1
+                    rc = steps.step_command(ctx, n, "proofs", t, cmd)
+                    outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+    if not passed():
+        bare = []
+    if bare:
+        with core.locked():
+            for kid in bare:
+                core.event(c, loop["job"], f"L{lid}", "cmd-not-run",
+                           f"u{u['seq']} {kid}: proof cmd but `how` has no backticked command; not run, counts as "
+                           "manual (D10)")
+            c.commit()
+    verify._write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
+    with open(os.path.join(u["dir"], inputs.OUTPUT_FILE), "w") as f:
+        f.write("\n\n".join(outputs))
+    return {"event": "pass", "detail": f"{len(reruns)} command proof(s) re-run, {len(dismissed)} proof(s) "
+                                       f"dismissed; {len(outputs)} contract command(s) run"}

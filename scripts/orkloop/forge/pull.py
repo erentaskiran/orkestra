@@ -1,0 +1,99 @@
+"""GitHub pull requests through gh: checks and merge."""
+import json
+
+from ..attempt import settle
+from ..state import core
+from ..state.config import not_posted
+from ..state.core import Failed, get_attempt, git, sh, tail
+
+
+def gh(*args, repo=None, check=True):
+    return sh([core.GH, *args], cwd=repo, check=check)
+
+
+def pr_checks(job, at, expect=()):
+    """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
+    the verified commit (a moved head is Failed). Buckets pass and skipping count as passed, fail and cancel as
+    failed, anything else waits; an unreadable answer waits, and so does none posted yet while the head has files
+    in .github/workflows (a head without them has no CI to wait for). A name of expect that no check has waits
+    too, after the others."""
+    n = at["pr"]
+    code, out = gh("pr", "view", str(n), "--json", "headRefOid", repo=job["repo"], check=False)
+    try:
+        sha = "" if code else (json.loads(out).get("headRefOid") or "")
+    except (ValueError, AttributeError):
+        sha = ""
+    if sha != at["head"]:
+        raise Failed(f"PR #{n} not merged: PR head {sha[:12] or '?'} is not the verified head {at['head'][:12]}")
+    code, out = gh("pr", "checks", str(n), "--json", "name,state,bucket", repo=job["repo"], check=False)
+    try:
+        checks = json.loads(out)
+    except ValueError:
+        checks = [] if "no checks reported" in out else None
+    if not isinstance(checks, list):
+        return ["GitHub did not answer"], []
+    pending, failed = [], []
+    for x in checks:
+        x = x if isinstance(x, dict) else {}
+        bucket, name = x.get("bucket"), x.get("name") or "?"
+        if bucket in ("fail", "cancel"):
+            failed.append(name)
+        elif bucket not in ("pass", "skipping"):
+            pending.append(name)
+    if not checks and git(job["repo"], "ls-tree", "-r", "--name-only", at["head"], ".github/workflows", check=False):
+        pending.append("none posted yet")
+    posted = {x.get("name") for x in checks if isinstance(x, dict)}
+    pending += [not_posted(name) for name in expect if name not in posted]
+    return pending, failed
+
+
+def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
+    """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
+    and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
+    names, "auto" when GitHub only queued the merge, "merged". Failed checks, a moved head or a refused merge are
+    Failed, logged as merge-refused.
+    before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
+    returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. auto=False never queues
+    --auto: a refused direct merge is Failed."""
+    try:
+        pending, failed = pr_checks(job, at, expect)
+        if failed:
+            raise core.ChecksFailed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
+    except Failed as e:
+        core.event(c, job["id"], at["id"], "merge-refused", str(e))
+        c.commit()
+        raise
+    if pending:
+        core.event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
+        c.commit()
+        return "waiting", pending
+    wait = before_merge() if before_merge else None
+    if isinstance(wait, str) and wait:
+        core.event(c, job["id"], at["id"], "merge-waiting", wait)
+        c.commit()
+        return "waiting", [wait]
+    args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
+    code, out = gh(*args, repo=job["repo"], check=False)
+    if code and not auto:
+        core.event(c, job["id"], at["id"], "merge-refused", tail(out, 3))
+        c.commit()
+        raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}")
+    if code:
+        code2, out2 = gh(*args, "--auto", repo=job["repo"], check=False)
+        if code2:
+            core.event(c, job["id"], at["id"], "merge-refused", tail(out2, 3))
+            c.commit()
+            raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}\n{tail(out2)}")
+        core.event(c, job["id"], at["id"], "auto-merge", f"pr #{at['pr']}")
+        c.commit()
+        return "auto", []
+    settle.settle_pr(c, job, get_attempt(c, at["id"]))
+    c.commit()
+    return "merged", []
+
+
+def pr_waiting(at, how, pending):
+    """The line ork land and ork reconcile print for a PR pr_merge left open."""
+    if how == "waiting":
+        return f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"
+    return f"PR #{at['pr']} set to auto-merge; ork reconcile settles it"

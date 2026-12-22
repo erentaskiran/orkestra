@@ -1,0 +1,159 @@
+"""Ork land: trial, then PR and merge, Gitea merge or local merge."""
+import re
+
+from . import mergeproof, settle, states, trial as trial_mod, verify
+from ..forge import pull
+from ..state import core, schema
+from .tree import snap
+from ..forge.gitea import Gitea, gate_problem, gitea_gates, message
+from ..state.config import expected_checks, loop_config
+from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git
+
+
+def land_body(job, at, t):
+    body = (f"Task T{at['n']} of {job['id']}.\n\nACCEPT: `{t['accept']}`\n"
+            f"Verified and reviewed by orkestra at {at['head']}.")
+    m = re.match(r"#(\d+):", t["title"] or "")
+    return body + f"\n\nFixes #{m.group(1)}" if m else body
+
+
+def hand_expect(c, at):
+    """The names of loop.ci.expect for work by hand on attempt at: from the frozen config of its hand_loop, else from
+    the settings of its task."""
+    loop, cfg = verify.hand_loop(c, at["id"])
+    if loop:
+        return expected_checks(cfg)
+    return expected_checks({k: v for k, (v, _level) in loop_config(c, at["job"], at["n"]).items()})
+
+
+def cmd_land(a):
+    """Land the attempt (try_land); once every lock is free, run the proofs its merge still owes (#385). With a trial
+    hook the caller is a loop, which looks at them itself (pullrequest._merged)."""
+    try_land(a)
+    if getattr(a, "trial", None):
+        return
+    c = schema.db()
+    at = get_attempt(c, a.id)
+    mergeproof.print_proven(c, get_job(c, at["job"]), at["n"])
+
+
+def try_land(a):
+    c0 = schema.db()
+    job0 = get_job(c0, get_attempt(c0, a.id)["job"])
+    with core.locked(job0["repo"]):
+        c = schema.db()
+        at = get_attempt(c, a.id)
+        job = get_job(c, at["job"])
+        t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
+        reenter = at["state"] == "pr_open" and job["landing"] == "gitea" and at["pr"]
+        if at["state"] != "approved" and not reenter:
+            raise Refused(f"{a.id} is {at['state']}; only an approved attempt lands")
+        if git(at["wt"], "rev-parse", "HEAD") != at["head"]:
+            raise Refused("the worktree head moved after verification; run ork verify and review again")
+        if at["collapsed"] == "0" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'",
+                                                 (a.id,)).fetchone():
+            raise Refused(f"no worker was dispatched for {a.id} (ork dispatch {a.id}); a small change you make "
+                          "yourself is a collapsed attempt (ork attempt-new <job> <n> --collapse)")
+        if job["landing"] == "gitea":
+            if a.squash:
+                raise Usage("--squash is not used with gitea landing: it merges with do=merge")
+            api = Gitea(job["repo"])
+        expect = getattr(a, "expect", None)
+        if expect is None:
+            expect = hand_expect(c, at)
+        def checked_merge():
+            trial = getattr(a, "trial", None)
+            trial_mod.trial_gate(c, job if trial else verify.attempt_job(c, job, at["id"]), at, trial)
+        if reenter:
+            gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge, expect=expect)
+            return
+        checked_merge()
+        title = f"{job['id']}: T{at['n']} {t['title']}"
+        if job["landing"] == "local":
+            repo = job["repo"]
+            if git(repo, "branch", "--show-current") != job["base"]:
+                raise Refused(f"parent checkout is not on {job['base']}")
+            if snap(repo) != git(repo, "rev-parse", "HEAD^{tree}"):
+                raise Refused("parent checkout has uncommitted changes")
+            git(repo, "merge", "--no-ff", "-m", f"Merge {title}", at["head"])
+            merge = git(repo, "rev-parse", "HEAD")
+            c.execute("UPDATE attempts SET head=? WHERE id=?", (at["head"], a.id))
+            states.move(c, at, "merged", f"local merge {merge}")
+            c.commit()
+            print(f"MERGED {a.id} into {job['base']}")
+            return
+        git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}")
+        body = a.body or land_body(job, at, t)
+        if job["landing"] == "gitea":
+            gitea_land(c, job, at, api, title, body, a.no_merge, expect=expect)
+            return
+        if not at["pr"]:
+            out = pull.gh("pr", "create", "--base", job["base"], "--head", at["branch"],
+                     "--title", title, "--body", body, repo=job["repo"])[1]
+            m = re.search(r"/pull/(\d+)", out)
+            if not m:
+                raise Failed("gh pr create gave no PR url:\n" + out)
+            c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(m.group(1)), a.id))
+            c.commit()
+            at = get_attempt(c, a.id)
+        states.move(c, at, "pr_open", f"pr #{at['pr']}")
+        c.commit()
+        if a.no_merge:
+            print(f"PR #{at['pr']} open, not merged (--no-merge)")
+            return
+        method = "--squash" if a.squash else "--merge"
+        core.event(c, job["id"], a.id, "merge-asked", method)
+        c.commit()
+        how, pending = pull.pr_merge(c, job, at, method, auto=getattr(a, "auto", True), expect=expect)
+        if how != "merged":
+            print(pull.pr_waiting(at, how, pending))
+            return
+    print(f"MERGED {a.id} as PR #{at['pr']}")
+
+
+def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect=()):
+    """Open the PR (once), then merge it only if its head is the verified commit and the
+    CI and review gates hold on that commit (gitea_gates); otherwise exit 1 naming what blocks."""
+    if not at["pr"]:
+        status, pr = api.call("POST", "/pulls", {"base": job["base"], "head": at["branch"],
+                                                 "title": title, "body": body})
+        if status != 201 or not isinstance(pr, dict) or not pr.get("number"):
+            raise Failed(f"Gitea gave no PR (HTTP {status}): {message(pr)}")
+        c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(pr["number"]), at["id"]))
+        c.commit()
+        at = get_attempt(c, at["id"])
+    states.move(c, at, "pr_open", f"pr #{at['pr']}")
+    c.commit()
+    if no_merge:
+        print(f"PR #{at['pr']} open, not merged (--no-merge)")
+        return
+    status, pr = api.call("GET", f"/pulls/{at['pr']}")
+    sha = ((pr or {}).get("head") or {}).get("sha", "") if isinstance(pr, dict) else ""
+    if status != 200 or sha != at["head"]:
+        why = f"PR head {sha[:12] or '?'} (HTTP {status}) is not the verified head {at['head'][:12]}"
+        core.event(c, job["id"], at["id"], "merge-refused", why)
+        c.commit()
+        raise Failed(f"PR #{at['pr']} not merged: {why}")
+    why = gate_problem(*gitea_gates(api, at["pr"], at["head"], expect)[3:])
+    if why:
+        core.event(c, job["id"], at["id"], "merge-waiting", why)
+        c.commit()
+        raise Failed(f"PR #{at['pr']} not merged: {why}")
+    if before_merge:
+        before_merge()
+    status, out = api.call("POST", f"/pulls/{at['pr']}/merge", {"do": "merge", "head_commit_id": at["head"]})
+    if status != 200:
+        why = f"HTTP {status} {message(out)}".strip()
+        core.event(c, job["id"], at["id"], "merge-refused", why)
+        c.commit()
+        raise Failed(f"PR #{at['pr']} not merged: {why}")
+    settle.settle_pr(c, job, get_attempt(c, at["id"]))
+    c.commit()
+    print(f"MERGED {at['id']} as PR #{at['pr']}")
+
+
+def args_land(s):
+    x = s.add_parser("land", help="trial merge on newest base, then PR + merge or local merge")
+    x.add_argument("id"); x.add_argument("--squash", action="store_true")
+    x.add_argument("--no-merge", action="store_true"); x.add_argument("--body")
+    x.set_defaults(f=cmd_land)

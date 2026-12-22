@@ -15,9 +15,7 @@ SCRIPTS = os.path.join(ROOT, "scripts")
 ORK = os.path.join(SCRIPTS, "ork.py")
 BIN = os.path.join(TESTS, "bin")
 sys.path.insert(0, TESTS)
-import test_loop
-import test_loop_flow
-import test_loop_tdd
+import harness
 
 SCENARIOS = ("S1", "S2", "S3")
 USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|all]"
@@ -71,8 +69,8 @@ RUN_PROBE = 'env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) 
 INJECT = 'shift 2; exec env -u CLAUDE_CODE_OAUTH_TOKEN python3 -I -c ' + shlex.quote(SEAL) + ' "$@"'
 PROBE_INFO = """import json, sys
 sys.path.insert(0, sys.argv[1])
-from orkloop.check import ROUND_PROBES
-from orkloop.config import LOOP_ROLES
+from orkloop.sandbox.probe import ROUND_PROBES
+from orkloop.state.config import LOOP_ROLES
 print(json.dumps([list(ROUND_PROBES), list(LOOP_ROLES)]))
 """
 TERMINAL = ("done", "parked", "cancelled")
@@ -200,7 +198,7 @@ def git(env, *a, cwd=None):
 
 
 def result_of(structured, usd=0.25):
-    return test_loop.result(structured, usd=usd)
+    return harness.result(structured, usd=usd)
 
 
 def probe_info():
@@ -527,7 +525,7 @@ def dossier_reasons(ctx, lid):
 
 def s1(ctx, deadline):
     files ={"mathx.py": MATHX_ADD, "tests/test_mathx.py": TEST_MATHX_ADD, ".gitignore": GITIGNORE,
-             "run_unittest.py": test_loop_tdd.UNITTEST_RUNNER}
+             "run_unittest.py": harness.UNITTEST_RUNNER}
     suite_cmd = f"{ctx.py} run_unittest.py --junit {{junit}}"
     brief = ("ROLE: `implement`\n"
              "TASK: add clamp(x, lo, hi) returning x limited to [lo, hi], ValueError when lo > hi\n"
@@ -546,8 +544,8 @@ def s1(ctx, deadline):
     ctx.script("red", [{"write": {"tests/test_k1.py": S1_VISIBLE, hidden: S1_HIDDEN},
                         "out": result_of({"status": "done", "tests": S1_TESTS, "run_cmd": run_cmd})}])
     ctx.script("green", [{"write": {"mathx.py": MATHX_CLAMP}, "out": result_of(GREEN_DONE)}])
-    ctx.script("review", [test_loop_flow.review("pass")])
-    ctx.script("acceptance", [{"out": result_of(test_loop_flow.MET)}])
+    ctx.script("review", [harness.review("pass")])
+    ctx.script("acceptance", [{"out": result_of(harness.MET)}])
     ctx.script("distill", [{"out": result_of(DISTILL)}])
     ctx.drive([lid], deadline)
     rows = ctx.loop_rows([lid])
@@ -576,8 +574,8 @@ def s2(ctx, deadline):
     many = 40
     ctx.script("contract", [{"out": result_of({"status": "done", "criteria": MANUAL_CRITERIA, "deps": []})}] * many)
     ctx.script("green", [{"sh": green_sh, "out": result_of(GREEN_DONE)}] * many)
-    ctx.script("review", [test_loop_flow.review("pass")] * many)
-    ctx.script("acceptance", [{"out": result_of(test_loop_flow.MET)}] * many)
+    ctx.script("review", [harness.review("pass")] * many)
+    ctx.script("acceptance", [{"out": result_of(harness.MET)}] * many)
     ctx.script("distill", [{"out": result_of(DISTILL)}] * many)
     ctx.script("judge", [{"out": result_of({"status": "done", "rulings": []})}] * many)
     cap = "3" if ctx.dry else "6"
@@ -652,8 +650,8 @@ def s3(ctx, deadline):
                                                "claims": [SHOUT_CLAIM]})}])
     ctx.script("green", [{"write": {"mathx.py": MATHX_SUB, "test_mathx.py": TEST_MATHX_SUB},
                           "out": result_of(GREEN_DONE)}])
-    ctx.script("review", [test_loop_flow.review("pass")])
-    ctx.script("acceptance", [{"out": result_of(test_loop_flow.MET)}])
+    ctx.script("review", [harness.review("pass")])
+    ctx.script("acceptance", [{"out": result_of(harness.MET)}])
     ctx.script("distill", [{"out": result_of(DISTILL)}])
     lid = ctx.start_loop(job, 1)
     if ctx.dry:

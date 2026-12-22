@@ -1,0 +1,283 @@
+"""What a finished round gave: classify, usage, contract, next unit."""
+import json
+import os
+import re
+import shutil
+
+from . import dirs, inputs, launch, prompt
+from ..loop import store, systemd
+from ..state import core
+from ..step import after, mutation, redphase
+from ..loop.admission import loop_budget_hit
+from ..loop.phase import loop_transition
+from .prompt import scope_command, validate_result
+
+
+COMPACTED = ".ork-compacted"
+LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
+LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
+LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
+LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
+                             r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
+                             r"|the sandbox cannot run on this machine yet", re.I)
+LOOP_NO_SANDBOX_BWRAP = re.compile(r"^bwrap: .*", re.M)
+LOOP_NO_SANDBOX_RESULT = re.compile(r"^[ \t]*(?:error:[ \t]*)?(?:" + LOOP_NO_SANDBOX.pattern + ")", re.I | re.M)
+
+
+def loop_json(text):
+    """The CLI's result object in out.json: the whole text, else the last line or the outermost {...} that
+    parses as a JSON object (output wrapped in noise); None when nothing does."""
+    cands = [text, *reversed(text.splitlines())]
+    i, j = text.find("{"), text.rfind("}")
+    if 0 <= i < j:
+        cands.append(text[i:j + 1])
+    for t in cands:
+        try:
+            v = json.loads(t)
+        except ValueError:
+            continue
+        if isinstance(v, dict):
+            return v
+    return None
+
+
+def classify_round(out, err, rc):
+    """Design §4's classification table, rows in order, before schema validation: (outcome, result object or
+    None, detail). rc 124/137 is the wrapper's timeout; "ok" means the structured output is validated next.
+    No-sandbox phrases count anywhere in stderr and terminal_reason, but in the result only at the start of a line."""
+    if rc in (124, 137):
+        return "timeout", None, f"timeout(1) exit {rc}"
+    r = loop_json(out or "")
+    d = r or {}
+    term = str(d.get("terminal_reason") or "")
+    if d.get("subtype") == "success" and "structured_output" in d:
+        denied = loop_denials(r)[0]
+        if denied:
+            return "failed", r, "permission_denials: " + "; ".join(denied)
+        return "ok", r, ""
+    if d.get("subtype") == "error_max_budget_usd":
+        return "budget-hit", r, "error_max_budget_usd"
+    if str(d.get("api_error_status")) in ("429", "529") or LOOP_RATE.search(term):
+        return "provider-limit", r, f"api_error_status {d.get('api_error_status')}; {term}".strip()
+    if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
+        return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
+    m = (LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
+         or LOOP_NO_SANDBOX_RESULT.search(str(d.get("result") or "")))
+    if m:
+        return "no-sandbox", r, m.group(0).strip()
+    return "failed", r, f"exit {rc}; " + ("is_error" if d.get("is_error") else "no JSON result" if r is None
+                                         else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
+
+
+def loop_denials(r):
+    """The CLI result's permission_denials as (file, other) lists of `<tool> <what>` lines (#89): <what> is the
+    tool_input values whose key ends in `path`, else its command, else the whole tool_input. D19: only a denied
+    file tool (LOOP_FILE_TOOLS) fails a round; the rest (Bash deny rules: git commit, ork.py, ...) are expected
+    guard hits that loop_collect records as permission-denied events."""
+    d = r if isinstance(r, dict) else {}
+    file, other = [], []
+    for x in d.get("permission_denials") or ():
+        if not isinstance(x, dict):
+            other.append(str(x))
+            continue
+        inp = x.get("tool_input") if isinstance(x.get("tool_input"), dict) else {}
+        paths = [str(v) for k, v in inp.items() if str(k).endswith("path") and v]
+        what = ", ".join(paths) or str(inp.get("command") or "") or json.dumps(inp, sort_keys=True)
+        tool = x.get("tool_name") or "?"
+        (file if tool in LOOP_FILE_TOOLS else other).append(f"{tool} {what}")
+    return file, other
+
+
+def loop_usage(r):
+    """(usd, tokens) the CLI reported."""
+    d = r if isinstance(r, dict) else {}
+    usd = d.get("total_cost_usd")
+    usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    tokens = sum(v for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)
+                 and not isinstance(v, bool))
+    return (float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0), tokens
+
+
+def file_scope(k):
+    """Whether criterion k is about which files the change touches (#279, #301): its proof is cmd or manual and
+    the first backticked span of its how is a git status or git diff command (git diff --no-index compares two
+    files, not the change); a cmd criterion whose how has no backticked span counts too when it names git status
+    or git diff in prose."""
+    return k.get("proof") in ("cmd", "manual") and scope_command(k.get("how"), prose=k["proof"] == "cmd")
+
+
+def scope_criteria(criteria):
+    """The criteria with each file-scope one counted as manual and marked scope (#279); the others as they are."""
+    return [dict(k, proof="manual", scope=True) if file_scope(k) else k for k in criteria]
+
+
+def loop_contract(c, lid):
+    """The structured output of the loop's last accepted contract round, or None. With TDD on (as loop_state
+    reads it) each file-scope criterion comes back as manual with scope true (#279)."""
+    u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='contract' AND outcome='ok' ORDER BY seq DESC"
+                  " LIMIT 1", (lid,)).fetchone()
+    out = u and (loop_json(store.loop_read(u["dir"], "out.json") or "") or {}).get("structured_output")
+    if not isinstance(out, dict) or not isinstance(out.get("criteria"), list):
+        return out
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop is None:
+        return out
+    base = c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None
+    return dict(out, criteria=scope_criteria(out["criteria"])) if store.loop_tdd(store.loop_cfg(c, loop), base) else out
+
+
+def loop_contract_text(contract):
+    if not contract:
+        return ""
+    lines = [f"{k['id']} [{k['proof']}{', generatable' if k['generatable'] else ''}"
+             f"{', file scope' if k.get('scope') else ''}] {k['text']} (how: {k['how']})"
+             for k in contract["criteria"]]
+    return "\n".join(lines + [f"deps: {d['file']}: {d['change']}" for d in contract.get("deps", [])])
+
+
+def loop_ctx(c, loop):
+    """validate_result's ctx for this loop; test_ids are the ids of the last verify report (T9), markers the
+    loop's T11 marker set."""
+    contract = loop_contract(c, loop["id"]) or {}
+    return {"criteria": [k["id"] for k in contract.get("criteria", [])],
+            "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"],
+            "test_ids": sorted((inputs.last_verify(c, loop["id"]) or {}).get("visible", {})),
+            "markers": redphase.loop_markers(loop["id"]), "base_branch": core.get_job(c, loop["job"])["base"] or ""}
+
+
+def loop_result_event(role, r, loop):
+    """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]."""
+    if r["status"] == "question":
+        return "question"
+    if role == "green":
+        return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
+    if role == "review":
+        if prompt.review_verdict(r) == "pass":
+            return "review-pass"
+        loop["open_blockers"] = [f for f in r["findings"] if f.get("blocks")]
+        return "review-block"
+    if role == "acceptance":
+        return "acceptance-" + {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
+    if role == "judge":
+        over = {x["finding_id"] for x in r["rulings"] if x["ruling"] == "overruled"}
+        loop["open_blockers"] = [f for f in loop["open_blockers"] if f.get("id") not in over]
+        return "judged"
+    return {"contract": "contract-done", "red": "red-done", "distill": "distilled"}[role]
+
+
+def loop_after(c, lid, u, outcome, result):
+    """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
+    park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks. A round
+    is held until every one of its round_steps passed."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop["state"] != "running" or launch.round_step(c, loop, u):
+        return
+    ref = f"L{lid}"
+    if outcome == "provider-limit":
+        c.execute("UPDATE loops SET state='waiting:provider', wait_since=?, wait_kind='provider', updated=? WHERE id=?",
+                  (core.now(), core.now(), lid))
+        core.event(c, loop["job"], ref, "provider-wait", f"u{u['seq']}")
+        return
+    cfg = store.loop_cfg(c, loop)
+    st = store.loop_state(c, loop, cfg)
+    detail = None
+    if outcome == "ok":
+        result = inputs.checked(u, result)
+        ev = loop_result_event(u["role"], result, st)
+        inputs.recorded(c, loop, u, result, ev, st)
+    elif outcome in ("policy", "no-sandbox"):
+        ev = outcome
+        core.event(c, loop["job"], ref, "policy-park" if outcome == "policy" else "no-sandbox", f"u{u['seq']}")
+    else:
+        chain, uid = [], u["id"]
+        while uid:
+            r = c.execute("SELECT outcome, retry_of FROM loop_units WHERE id=?", (uid,)).fetchone()
+            chain.append(r["outcome"])
+            uid = r["retry_of"]
+        if chain.count(outcome) < 2:
+            return
+        ev = f"{outcome}-twice"
+        detail = f"u{u['seq']} {u['role']}: {core.tail(u['error'] or '', 3)}"
+    store.loop_apply(c, loop, loop_transition(st, ev, cfg), detail)
+
+
+def loop_unit_gone(u, prof):
+    """A unit without rc (design §4): None while it may still finish (younger than loop.launch_grace_s, or its
+    scope active) or while systemctl cannot say (show failed), else (outcome, error): timeout when systemd says Result=timeout (then reset-failed), else lost."""
+    if store.loop_clock() - store.loop_epoch(u["started"]) < float(store.loop_live(prof, "loop.launch_grace_s")):
+        return None
+    active, timed_out = systemd.loop_scope(u["unit"])
+    if active is not False:
+        return None
+    if timed_out:
+        for name in (f"{u['unit']}.scope", u["unit"]):
+            systemd.loop_systemctl("reset-failed", name)
+    if timed_out:
+        return "timeout", "no rc and the scope is failed with Result=timeout"
+    return "lost", systemd.loop_lost_error(u)
+
+
+def loop_collect(c, lid, prof):
+    """Reconcile and collect loop L<id>'s open units (design §15): steps go to after.step_collect_unit; a round
+    with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone. Before the round's
+    CACHE is deleted, its compaction marker (D13) sets compacted and writes a compacted event."""
+    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NULL ORDER BY seq", (lid,)).fetchall():
+        if u["kind"] == "step":
+            after.step_collect_unit(c, lid, u, prof)
+            continue
+        D, rc, result, usd, tokens, r = u["dir"], store.loop_read(u["dir"], "rc"), None, 0.0, 0, None
+        if not (rc or "").strip():
+            gone = loop_unit_gone(u, prof)
+            if gone is None:
+                continue
+            outcome, err = gone
+        else:
+            code = int(rc) if rc.strip().lstrip("-").isdigit() else None
+            outcome, r, err = classify_round(store.loop_read(D, "out.json"), store.loop_read(D, "err.log"), code)
+            usd, tokens = loop_usage(r)
+            if outcome == "ok":
+                loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+                result = r["structured_output"]
+                errs = validate_result(u["role"], result, loop_ctx(c, store.loop_state(c, loop, store.loop_cfg(c, loop))))
+                if errs:
+                    outcome, err = "invalid", "\n".join(errs)
+                else:
+                    result = mutation.leak_filter(c, loop, u, r)
+        row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        job = row["job"]
+        file_denied, other_denied = loop_denials(r)
+        if outcome == "failed" and file_denied:
+            inputs.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} {u['role']} failed: {err}", u["id"])
+        for d in other_denied:
+            core.event(c, job, f"L{lid}", "permission-denied", f"u{u['seq']} {u['role']} {d}")
+        if u["role"] in launch.LOOP_WRITE_ROLES:
+            wt = launch.loop_cwd(c, row)
+            if os.path.isdir(wt):
+                launch.round_cli_stubs(wt)
+        cache = dirs.loop_unit_paths(lid, u["seq"])[2]
+        marker = os.path.join(dirs.loop_round_tmp(lid, u["role"], cache), COMPACTED)
+        if os.path.lexists(marker):
+            os.remove(marker)
+            if not u["compacted"]:
+                c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
+                core.event(c, job, f"L{lid}", "compacted", f"u{u['seq']} {u['role']}")
+        shutil.rmtree(cache, ignore_errors=True)
+        if u["role"] == "red":
+            shutil.rmtree(os.path.join(dirs.loop_hidden(lid), ".tmp"), ignore_errors=True)
+        peak =(store.loop_read(D, "peak") or "").strip()
+        c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
+                  (outcome, store.loop_ts(store.loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
+                   u["id"]))
+        c.execute("UPDATE loops SET usd=COALESCE(usd, 0)+?, tokens=COALESCE(tokens, 0)+?,"
+                  " total_rounds=COALESCE(total_rounds, 0)+?, updated=? WHERE id=?",
+                  (usd, tokens, 0 if outcome == "provider-limit" else 1, core.now(), lid))
+        kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
+                "budget-hit": "budget-hit"}.get(outcome, "unit-end")
+        core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
+        loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
+
+
+def loop_park_due(loop, cfg):
+    """The park reason a loop has reached before its next round (max-total-rounds, then loop-usd), else None."""
+    return ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
+            "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)
