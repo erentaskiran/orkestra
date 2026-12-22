@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -98,6 +99,7 @@ OWNED_STATES = {"planned": "attempt-new", "live": "attempt-new", "verified": "ve
                 "review_block": "review", "approved": "review", "pr_open": "land",
                 "merged": "land or reconcile", "superseded": "attempt-new", "cleaned": "clean"}
 LIMIT_DEFAULTS = {"limit.collapse_lines": 40, "limit.fix_lines": 10, "watchdog.stale_minutes": 15}
+MERGE_PROOF_LIMIT_S = 1800
 
 
 def now():
@@ -1389,14 +1391,64 @@ def run_setup(job, wt):
     return None if code == 0 else f"SETUP failed in a fresh worktree:\n$ {cmd}\n{tail(out)}"
 
 
-def proof_run(job, sha, cmd, held=False):
+def sh_limited(cmd, cwd, limit):
+    """sh(cmd, cwd=cwd, check=False) for a shell string, stopped after limit seconds (#418): Failed then.
+
+    The command gets its own session, so that all its processes can be killed. A signal for ork does not reach it
+    there: while it runs, SIGTERM and SIGHUP that would end ork at once raise SystemExit instead, Ctrl-C still raises
+    KeyboardInterrupt, and whatever ends the wait early kills the command. A signal that arrives while Popen still
+    starts the command is only recorded, and raised once the command can be killed. Its output is not read after the
+    kill: a process that left the session may keep the pipe open."""
+    got, ready = [], False
+
+    def interrupt(number):
+        return KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
+
+    def stop(number, frame):
+        got.append(number)
+        if ready:
+            raise interrupt(number)
+
+    usual = ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGHUP, signal.SIG_DFL),
+             (signal.SIGINT, signal.default_int_handler))
+    ours = [(number, handler) for number, handler in usual if signal.getsignal(number) == handler]
+    try:
+        for number, _ in ours:
+            signal.signal(number, stop)
+        p = subprocess.Popen(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             start_new_session=True)
+        try:
+            ready = True
+            if got:
+                raise interrupt(got[0])
+            out = p.communicate(timeout=limit)[0]
+        except BaseException as e:
+            ready = False
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.stdout.close()
+            p.wait()
+            if isinstance(e, subprocess.TimeoutExpired):
+                raise Failed(f"the proof ran longer than {limit / 60:g} minutes and was stopped")
+            raise
+        return p.returncode, out
+    finally:
+        ready = False
+        for number, handler in ours:
+            signal.signal(number, handler)
+        if got:
+            raise interrupt(got[0])
+
+
+def proof_run(job, sha, cmd, held=False, limit=None):
     """Run one proof after SETUP in its own fresh worktree at sha: (None, exit code, output), or
-    (error text, None, "") when SETUP fails. held is in_fresh_worktree's."""
+    (error text, None, "") when SETUP fails. held is in_fresh_worktree's. With a limit in seconds the proof command,
+    not SETUP, is stopped after it (sh_limited)."""
     def go(wt):
         err = run_setup(job, wt)
         if err:
             return err, None, ""
-        code, out = sh(cmd, cwd=wt, check=False)
+        code, out = sh(cmd, cwd=wt, check=False) if limit is None else sh_limited(cmd, wt, limit)
         return None, code, out
 
     return in_fresh_worktree(job, sha, go, held=held)
@@ -1809,7 +1861,7 @@ def prove_merges(c, job, n=None, run=True):
             continue
         else:
             try:
-                err, code, out = proof_run(job, commit, cmd)
+                err, code, out = proof_run(job, commit, cmd, limit=MERGE_PROOF_LIMIT_S)
             except (Failed, OSError, UnicodeDecodeError) as e:
                 err = spec.one_line(str(e))
             if err:
@@ -1932,9 +1984,25 @@ def cmd_clean(a):
 
 
 def cmd_reconcile(a):
+    """Settle every job (settle_jobs), then run the proofs owed at merge commits (#418): a proof can take long and
+    must keep no job from being settled. A failed settle is raised only after the proofs."""
     with locked():
         c = db()
         jobs = [get_job(c, a.job)] if a.job else c.execute("SELECT * FROM jobs WHERE state IN ('next','open')").fetchall()
+    error = None
+    try:
+        settle_jobs(c, jobs)
+    except (Failed, Refused) as e:
+        c.rollback()
+        error = e
+    for job in jobs:
+        print_proven(c, get_job(c, job["id"]))
+    if error:
+        raise error
+
+
+def settle_jobs(c, jobs):
+    """Per job: settle its PRs and crashed attempts, merge what was asked for and clean up."""
     for job in jobs:
         to_merge = []
         with locked():
@@ -1973,7 +2041,6 @@ def cmd_reconcile(a):
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
                 print(clean_one(c, at, False))
             c.commit()
-        print_proven(c, job)
 
 
 def cmd_discard(a):

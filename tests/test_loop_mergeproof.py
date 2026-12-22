@@ -2,7 +2,7 @@
 """Tests for the proof at the merge commit (#385): a promise is built only when its proof passed on the result of the
 merge, whoever made that merge. The proof of S-1 writes one line to a file per run, needs the change of T1 and fails
 once the base holds src/late1.txt. Run: python3 -I tests/test_loop_mergeproof.py"""
-import inspect, json, os, random, shlex, subprocess, sys, unittest
+import contextlib, inspect, io, json, os, random, shlex, signal, subprocess, sys, time, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -15,7 +15,24 @@ from test_ork import run
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import ork
-from orkloop import proof, spec
+from orkloop import core, proof, spec
+
+WRITE_PROBE = """import fcntl, glob, json, os, sqlite3, sys
+folder, state = sys.argv[1:]
+c = sqlite3.connect(os.path.join(state, "ork.db"), timeout=2)
+c.execute("BEGIN IMMEDIATE")
+held = []
+for path in sorted(glob.glob(os.path.join(state, "**", "*.lock"), recursive=True)):
+    with open(path) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held.append(os.path.basename(path))
+first = c.execute("SELECT state FROM attempts WHERE id='k/T1.1'").fetchone()[0]
+c.rollback()
+with open(os.path.join(folder, "seen"), "w") as f:
+    json.dump({"held": held, "first": first}, f)
+"""
 
 PROBE = """import fcntl, glob, json, os, sqlite3, sys
 folder, state = sys.argv[1:]
@@ -592,6 +609,324 @@ class Issue385Loop(test_loop_proofrun.Proofs, test_loop_land.SyncBase):
         self.assertEqual(len(read_file(self.counter).splitlines()), before + 1)
         self.assertEqual(self.rows("proof-merged"), [(self.key, 0, merge)])
         self.assertIn(f"its proof did not pass at the merge commit {short}", self.ork("spec", "show", "S"))
+
+
+class Issue418ReconcileHang(MergeBase):
+    """Reconcile settles every job before it runs a proof, and a proof at a merge commit has a time limit (#418). The
+    proof of S-1 also sources the file `hook`, once a test has written it."""
+    landing = "pr"
+    complete_pr = Issue385GitHub.complete
+    pushed_on_create = Issue385GitHub.pushed_on_create
+
+    def hooked(self, command):
+        hook = shlex.quote(os.path.join(self.d, "hook"))
+        return f"{command} && if test -f {hook}; then . {hook}; fi"
+
+    def setUp(self):
+        super().setUp()
+        self.command = self.hooked(self.proof())
+        self.state_dir = self.env["ORK_STATE"]
+
+    def path_of(self, name):
+        return os.path.join(self.d, name)
+
+    def hook(self, text):
+        with open(self.path_of("hook"), "w") as f:
+            f.write(text + "\n")
+
+    def merge(self, pr=1):
+        subprocess.run([self.env["ORK_GH"], "complete", str(pr)], env=self.env, check=True, capture_output=True)
+        return self.tip()
+
+    def queued(self):
+        """T1 of j set to auto-merge, which GitHub has not done yet."""
+        self.gh(require_checks=True)
+        self.approved(("S-1", self.command))
+        self.assertIn("set to auto-merge", self.ork("land", self.aid))
+
+    def owed(self):
+        """j's PR is merged on a moved base, so the proof of S-1 is owed at the merge commit."""
+        self.queued()
+        self.push_main("src/other.txt", "x\n")
+        return self.merge()
+
+    def second_job(self):
+        self.ork("plan-new", "Other job", "--id", "k")
+        self.ork("plan-set", "k", "--repo", self.repo, "--landing", "pr", "--suite", "test -f a.txt",
+                 "--done", "test -f a.txt", "--done-cond", "a.txt exists")
+        self.ork("plan-move", "k", "next")
+        self.ork("preflight", "k")
+
+    def landed_k(self, n=1, covers=(), args=("--no-merge",)):
+        """T<n> of job k with a PR; its attempt."""
+        brief = self.path_of(f"brief-k{n}.md")
+        with open(brief, "w") as f:
+            f.write(read_file(self.brief) + "".join(self.line(pid, command) + "\n" for pid, command in covers))
+        cover_args = [x for pid, command in covers for x in ("--covers", f"{pid}={command}")]
+        self.ork("task-add", "k", str(n), "--title", f"task {n}", "--accept", f"test -f src/k{n}.txt",
+                 "--brief", brief, *cover_args)
+        self.ork("brief-check", "k", str(n))
+        at = json.loads(self.ork("attempt-new", "k", str(n)))
+        self.ork("dispatch", at["attempt"])
+        self.work(at["wt"], f"src/k{n}.txt")
+        self.ork("verify", at["attempt"])
+        self.review(at["attempt"], "--round", "1", "--verdict", "pass")
+        self.ork("land", at["attempt"], *args)
+        return at
+
+    @contextlib.contextmanager
+    def patched(self, limit=None):
+        """ork in this process, as self.ork would run it, with this time limit."""
+        patches = [mock.patch.dict(os.environ, self.env, clear=True),
+                   mock.patch.object(ork, "STATE", self.state_dir), mock.patch.object(core, "STATE", self.state_dir),
+                   mock.patch.object(ork, "BRIEFS", self.env["ORK_BRIEFS"]),
+                   mock.patch.object(ork, "GH", self.env["ORK_GH"])]
+        if limit is not None:
+            patches.append(mock.patch.object(ork, "MERGE_PROOF_LIMIT_S", limit))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            yield
+
+    def main(self, *args, limit=None):
+        out = io.StringIO()
+        with self.patched(limit), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            started = time.monotonic()
+            code = ork.main(list(args))
+        self.assertLess(time.monotonic() - started, 40, out.getvalue())
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def stopped_line(self, commit, pid="S-1"):
+        return (f"{pid} is unproven: its proof could not run at the merge commit {commit[:12]}: the proof ran longer "
+                "than 0.05 minutes and was stopped")
+
+    def child_then_sleep(self, then="true"):
+        self.hook(f"sleep 60 & echo $! > {shlex.quote(self.path_of('child'))}; {then}; sleep 60")
+
+    def alive(self, pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    def assertNothingLeft(self):
+        pid = int(read_file(self.path_of("child")))
+        end = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid), "the child of the proof is still running")
+        trial = os.path.join(self.state_dir, "trial")
+        self.assertEqual(os.listdir(trial), [])
+        self.assertNotIn(trial, run("git", "-C", self.repo, "worktree", "list"))
+
+    def handlers(self):
+        return [signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)]
+
+    def handler(self, number, value):
+        self.addCleanup(signal.signal, number, signal.signal(number, value))
+
+    def test_every_job_is_settled_before_a_proof_runs(self):
+        self.queued()
+        self.second_job()
+        self.landed_k()
+        self.push_main("src/other.txt", "x\n")
+        self.merge(1)
+        self.merge(2)
+        code = ("import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=10); "
+                "print(c.execute(\"SELECT state FROM attempts WHERE job='k'\").fetchone()[0])")
+        self.hook(f"{shlex.quote(sys.executable)} -I -c {shlex.quote(code)} "
+                  f"{shlex.quote(os.path.join(self.state_dir, 'ork.db'))} > {shlex.quote(self.path_of('seen'))}")
+        self.ran(1, "reconcile")
+        self.assertEqual(read_file(self.path_of("seen")), "cleaned\n")
+        self.assertBuilt()
+
+    def test_the_limit(self):
+        self.assertEqual(ork.MERGE_PROOF_LIMIT_S, 1800)
+
+    def test_a_hanging_proof_is_stopped_and_records_nothing(self):
+        merge = self.owed()
+        self.child_then_sleep()
+        before = self.handlers()
+        out = self.main("reconcile", "j", limit=3)
+        self.assertIn(self.stopped_line(merge), out.splitlines())
+        self.assertEqual(self.handlers(), before)
+        self.assertNothingLeft()
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertEqual(self.attempt()[0], "cleaned")
+        self.assertNotRun(merge)
+        os.remove(self.path_of("hook"))
+        self.assertIn(self.passed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+        self.assertBuilt()
+
+    def test_the_output_of_a_stopped_proof_is_not_waited_for(self):
+        merge = self.owed()
+        detached = self.path_of("detached")
+        self.hook(f"printf '\\377'; setsid sleep 60 & echo $! > {shlex.quote(detached)}; sleep 60")
+
+        def kill():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(read_file(detached)), signal.SIGKILL)
+
+        self.addCleanup(kill)
+        self.assertIn(self.stopped_line(merge), self.main("reconcile", "j", limit=3).splitlines())
+        self.assertEqual(self.checks("proof-merged"), [])
+
+    def test_a_stopped_proof_does_not_stop_the_next(self):
+        self.queued()
+        self.second_job()
+        second = "test -f src/k1.txt"
+        at = self.landed_k(covers=[("S-2", second)], args=())
+        self.push_main("src/other.txt", "x\n")
+        first = self.merge(1)
+        merge = self.merge(2)
+        self.hook("sleep 60")
+        out = self.main("reconcile", limit=3)
+        self.assertIn(self.stopped_line(first), out.splitlines())
+        self.assertIn(f"the proof of S-2 passed at the merge commit {merge[:12]} (k T1)", out)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge, "S-2", second)])
+        self.assertEqual(self.attempt(at["attempt"])[0], "cleaned")
+
+    def test_land_stops_a_hanging_proof(self):
+        self.approved(("S-1", self.command))
+        self.pushed_on_create("src/other.txt")
+        self.hook("if test -f src/other.txt; then sleep 60; fi")
+        out = self.main("land", self.aid, limit=3)
+        merge = self.tip()
+        self.assertLess(out.index("MERGED j/T1.1 as PR #1"), out.index(self.stopped_line(merge)))
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertEqual(self.attempt()[0], "merged")
+
+    def test_a_proof_that_ends_in_time_keeps_its_exit_code_and_output(self):
+        self.command = self.hooked(self.proof("echo oops >&2; false"))
+        self.queued()
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.merge()
+        out = self.ran(1, "reconcile", "j")
+        self.assertIn(self.failed_text(merge) + "oops\n", out)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge)])
+        self.assertDidNotPass(merge)
+
+    def test_the_proof_runs_at_the_merge_commit_that_holds(self):
+        self.queued()
+        self.push_main("src/other.txt", "x\n")
+        merge = self.merge()
+        self.push_main("src/late1.txt", "x\n")
+        self.ran(1, "reconcile", "j")
+        self.assertBuilt()
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+
+    def test_the_proof_runs_at_the_merge_commit_that_does_not_hold(self):
+        self.command = self.hooked(self.proof("test -f src/fix.txt"))
+        self.queued()
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.merge()
+        self.push_main("src/fix.txt", "x\n")
+        self.ran(1, "reconcile", "j")
+        self.assertDidNotPass(merge)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge)])
+
+    def signalled(self, name, raised):
+        self.owed()
+        self.child_then_sleep(f"kill -{name} $PPID")
+        before, started = self.handlers(), time.monotonic()
+        with self.assertRaises(raised) as caught:
+            self.main("reconcile", "j")
+        self.assertLess(time.monotonic() - started, 40)
+        self.assertEqual(self.handlers(), before)
+        self.assertNothingLeft()
+        self.assertEqual(self.checks("proof-merged"), [])
+        return caught.exception
+
+    def test_sigterm_stops_the_proof(self):
+        self.handler(signal.SIGTERM, signal.SIG_DFL)
+        self.assertEqual(self.signalled("TERM", SystemExit).code, 143)
+
+    def test_sighup_stops_the_proof(self):
+        self.handler(signal.SIGHUP, signal.SIG_DFL)
+        self.assertEqual(self.signalled("HUP", SystemExit).code, 129)
+
+    def test_ctrl_c_stops_the_proof(self):
+        self.handler(signal.SIGINT, signal.default_int_handler)
+        self.signalled("INT", KeyboardInterrupt)
+
+    def test_a_signal_while_the_proof_is_started_stops_it(self):
+        self.owed()
+        self.child_then_sleep()
+        child, real = self.path_of("child"), ork.sh_limited
+        for number, usual, raised, code in ((signal.SIGTERM, signal.SIG_DFL, SystemExit, 143),
+                                            (signal.SIGHUP, signal.SIG_DFL, SystemExit, 129),
+                                            (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt, None)):
+            class Signalled(subprocess.Popen):
+                def __init__(popen, *args, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    end = time.monotonic() + 30
+                    while not (os.path.exists(child) and read_file(child).endswith("\n")) and time.monotonic() < end:
+                        time.sleep(0.05)
+                    os.kill(os.getpid(), number)
+
+            def started(*args):
+                with mock.patch.object(ork.subprocess, "Popen", Signalled):
+                    return real(*args)
+
+            with self.subTest(number.name):
+                self.handler(number, usual)
+                before = self.handlers()
+                with mock.patch.object(ork, "sh_limited", started), self.assertRaises(raised) as caught:
+                    self.main("reconcile", "j")
+                self.assertEqual(getattr(caught.exception, "code", None), code)
+                self.assertEqual(self.handlers(), before)
+                self.assertNothingLeft()
+                self.assertEqual(self.checks("proof-merged"), [])
+                os.remove(child)
+
+    def test_an_ignored_signal_stays_ignored(self):
+        self.handler(signal.SIGHUP, signal.SIG_IGN)
+        self.owed()
+        self.hook("kill -HUP $PPID")
+        before = self.handlers()
+        self.main("reconcile", "j")
+        self.assertEqual(self.handlers(), before)
+        self.assertBuilt()
+
+    def locked_k(self, tasks=1):
+        """Job k with this many merged PRs, the worktree of the last one locked."""
+        self.second_job()
+        attempts = [self.landed_k(n) for n in range(1, tasks + 1)]
+        for n in range(tasks):
+            self.merge(2 + n)
+        run("git", "-C", self.repo, "worktree", "lock", attempts[-1]["wt"])
+
+    def test_a_failed_settle_does_not_keep_the_proofs_from_running(self):
+        merge = self.owed()
+        self.locked_k()
+        out = self.ran(1, "reconcile", code=1)
+        self.assertIn("locked", out)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+
+    def test_a_failed_settle_is_rolled_back_before_the_proofs(self):
+        probe = self.path_of("probe.py")
+        with open(probe, "w") as f:
+            f.write(WRITE_PROBE)
+        merge = self.owed()
+        self.locked_k(tasks=2)
+        self.hook(" ".join(map(shlex.quote, (sys.executable, "-I", probe, self.d, self.state_dir))))
+        self.ran(1, "reconcile", code=1)
+        self.assertEqual(json.loads(read_file(self.path_of("seen"))), {"held": [], "first": "merged"})
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+        self.assertEqual(self.attempt("k/T1.1")[0], "merged")
+
+    def test_setup_and_the_other_proof_runs_have_no_limit(self):
+        merge = self.owed()
+        self.ork("plan-set", "j", "--setup", "sleep 2")
+        self.assertIn(self.passed_text(merge), self.main("reconcile", "j", limit=1))
+        self.assertBuilt()
+        with self.patched(limit=1):
+            c = ork.db()
+            self.addCleanup(c.close)
+            self.assertEqual(ork.proof_run(ork.get_job(c, "j"), merge, "sleep 2; echo done"), (None, 0, "done\n"))
 
 
 if __name__ == "__main__":
