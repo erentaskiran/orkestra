@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from . import admission, core
+from . import admission, core, proof
 from .config import loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
@@ -117,8 +117,9 @@ def bind(**helpers):
 
 def entry_problems(c, job, n, start):
     """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, over
-    half of loop.context_budget or without a passing brief-check, and nothing to verify. Empty when the task
-    enters, and when the job or task is missing (loop_create then raises Usage)."""
+    half of loop.context_budget or without a passing brief-check, covers that the brief or the promises do not
+    match, a proof not seen failing on the base, and nothing to verify. Empty when the task enters, and when the
+    job or task is missing (loop_create then raises Usage)."""
     jrow = c.execute("SELECT suite FROM jobs WHERE id=?", (job,)).fetchone()
     task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     if not jrow or not task:
@@ -140,6 +141,7 @@ def entry_problems(c, job, n, start):
         if not ORK["check_passed"](c, job, n, "brief", digest):
             problems.append(f"the brief and ACCEPT ({digest}) has no passing brief-check: run ork brief-check "
                             f"{job} {n}")
+    problems += proof.problems(c, job, n, text) + proof.unseen(c, job, n)
     if (cfg["loop.suite_junit_cmd"][0] in ("", "unset") and not (task["accept"] or "").strip()
             and not (jrow["suite"] or "").strip()):
         problems.append("nothing to verify: the task has no ACCEPT and the job no SUITE")
