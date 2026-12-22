@@ -2,7 +2,7 @@
 """Tests that keep SKILL.md and references/*.md true: every ork command, flag and setting they name in code exists,
 and they explain specs, promises and the loop commands.
 Run: python3 -I tests/test_loop_docs.py -v"""
-import argparse, glob, os, re, sys, unittest
+import argparse, contextlib, glob, io, os, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import ork
-from orkloop import config, spec
+from orkloop import config, core, runner, spec
 
 SKILL = "SKILL.md"
 PROTOCOL = "references/protocol.md"
@@ -240,6 +240,96 @@ class DocsCoverSpecsAndLoops(unittest.TestCase):
         table = section(read(PROTOCOL), "2. Models")
         for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"):
             self.has(model, table)
+
+
+class DocsRestoreSteps(unittest.TestCase):
+    def section_9(self):
+        return section(read(PROTOCOL), "9. Loops").rstrip()
+
+    def command(self):
+        [command] = [m.group(2) for m in SPAN.finditer(self.section_9()) if m.group(2).startswith("mkdir")]
+        self.assertNotIn("\n", command)
+        self.assertIn(f"`{command}`", [line.strip() for line in self.section_9().splitlines()])
+        return command
+
+    def put(self, folder, name, text):
+        with open(os.path.join(folder, name), "w") as f:
+            f.write(text)
+
+    def files(self, folder):
+        out = {}
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                with open(path) as f:
+                    out[name] = f.read()
+        return out
+
+    def restore(self, folder, command):
+        p = subprocess.run(command, shell=True, cwd=folder, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_the_steps_stand_in_order(self):
+        text = flat(self.section_9())
+        at = []
+        for part in ("ask before you restore", "systemctl --user stop ork-loop-runner.service", "mv ork.db*",
+                     "cp backup/", "ORK loop cancel", "ORK reconcile",
+                     "systemctl --user start ork-loop-runner.service"):
+            self.assertIn(part, text)
+            at.append(text.index(part))
+        self.assertEqual(at, sorted(set(at)))
+        self.assertIn("no loops", text)
+
+    def test_the_command_restores_and_can_be_repeated(self):
+        for extra in ((), ("ork.db-wal",), ("ork.db-shm",), ("ork.db-wal", "ork.db-shm")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as d:
+                backup = os.path.join(d, "backup")
+                os.mkdir(backup)
+                self.put(backup, "ork-2026-01-02.db", "newer")
+                self.put(backup, "ork-2026-01-01.db", "older")
+                first = {name: f"first {name}" for name in ("ork.db", *extra)}
+                for name, text in first.items():
+                    self.put(d, name, text)
+                self.restore(d, self.command().replace("<date>", "2026-01-02"))
+                self.assertEqual(self.files(d), {"ork.db": "newer"})
+                self.assertEqual(self.files(os.path.join(d, "damaged-1")), first)
+                second = {"ork.db": "newer", **{name: f"second {name}" for name in extra}}
+                for name in extra:
+                    self.put(d, name, second[name])
+                self.restore(d, self.command().replace("damaged-1", "damaged-2").replace("<date>", "2026-01-01"))
+                self.assertEqual(self.files(d), {"ork.db": "older"})
+                self.assertEqual(self.files(os.path.join(d, "damaged-1")), first)
+                self.assertEqual(self.files(os.path.join(d, "damaged-2")), second)
+
+    def test_exit_65_prints_six_lines(self):
+        err = io.StringIO()
+        with mock.patch.object(ork, "cmd_plans", side_effect=core.Damaged("damaged: test")), \
+                contextlib.redirect_stderr(err):
+            code = ork.main(["plans"])
+        self.assertEqual(code, 65)
+        state, unit = ork.STATE, runner.RUNNER_UNIT
+        self.assertEqual(err.getvalue().splitlines(), [
+            "damaged: test",
+            "To restore: run no ork command until the copy is in place.",
+            f"1. Stop the runner, also when it seems to be off: systemctl --user stop {unit}",
+            f"2. Move ork.db out of {state} into a new folder, and ork.db-wal and ork.db-shm too when they are there; "
+            "do not delete them.",
+            f"3. Look again: if one of the three is in {state}, move it out too. Then copy the newest "
+            f"{state}/backup/ork-<date>.db to {state}/ork.db.",
+            "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the "
+            "copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then "
+            "run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.",
+            f"5. Start the runner: systemctl --user start {unit}. If it stops with exit 65 again, repeat from step 1 "
+            "with the next older copy."])
+
+    def test_section_9_stays_short(self):
+        lines = self.section_9().splitlines()
+        self.assertLessEqual(len(lines), 44)
+        self.assertEqual([line for line in lines if len(line) > 90], [])
+
+    def test_the_land_step_names_no_auto_merge(self):
+        [step] = [line for line in section(read(SKILL), "Procedure").splitlines() if line.startswith("8. **Land.**")]
+        self.assertNotIn("auto-merge", step)
 
 
 if __name__ == "__main__":
