@@ -63,8 +63,8 @@ from orkloop.runner import cmd_loop_runner, cmd_loop_show, cmd_loop_start, loop_
 from orkloop.units import ORK_BASH_DENY, classify_round, loop_start_next
 from orkloop.queue import (cmd_loop_cancel, cmd_loop_drain, cmd_loop_enqueue, cmd_loop_pause,
                            cmd_loop_resume, cmd_loops)
-from orkloop.post import (cmd_loop_event, cmd_loop_say, cmd_memory_accept, cmd_memory_list,
-                          cmd_memory_reject, cmd_step)
+from orkloop.post import (NOTE_AUTHORS, ORCHESTRATOR, cmd_loop_event, cmd_loop_say, cmd_memory_accept,
+                          cmd_memory_list, cmd_memory_reject, cmd_step)
 
 STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
 WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
@@ -722,23 +722,29 @@ def cmd_decide(a):
             old = c.execute("SELECT * FROM decisions WHERE job=? AND n=?", (a.job, a.replace)).fetchone()
             if not old:
                 raise Usage(f"no {p}{a.replace} in {a.job}")
-            if old["text"] == a.text:
+            new_text = old["text"] != a.text
+            if not new_text and a.by in (None, old["by"]):
                 print(f"{p}{a.replace} unchanged")
                 return
             event(c, a.job, f"{p}{a.replace}", "decision-replaced", f"was: {old['text']} | by {old['by']} {old['date']}")
             c.execute("UPDATE decisions SET text=?, by=?, date=? WHERE job=? AND n=?",
-                      (a.text, a.by, now(), a.job, a.replace))
+                      (a.text, a.by or ORCHESTRATOR, now(), a.job, a.replace))
             n = a.replace
         else:
-            same = c.execute("SELECT n FROM decisions WHERE job=? AND text=?", (a.job, a.text)).fetchone()
+            same = c.execute("SELECT n, by FROM decisions WHERE job=? AND text=?", (a.job, a.text)).fetchone()
             if same:
-                print(f"{p}{same['n']} (already recorded)")
+                print(f"{p}{same['n']} (already recorded by {same['by']})")
                 return
             n = (c.execute("SELECT MAX(n) FROM decisions WHERE job=?", (a.job,)).fetchone()[0] or 0) + 1
-            c.execute("INSERT INTO decisions VALUES(?,?,?,?,?)", (a.job, n, a.text, a.by, now()))
+            c.execute("INSERT INTO decisions VALUES(?,?,?,?,?)", (a.job, n, a.text, a.by or ORCHESTRATOR, now()))
             event(c, a.job, f"{p}{n}", "decision", a.text)
         c.commit()
-    print(f"{p}{n}" + (f" (replaced; ork uses {a.job} {p}{n} lists what to cancel)" if a.replace else ""))
+    if not a.replace:
+        print(f"{p}{n}")
+    elif new_text:
+        print(f"{p}{n} (replaced; ork uses {a.job} {p}{n} lists what to cancel)")
+    else:
+        print(f"{p}{n} now by {a.by}")
 
 
 def cmd_note(a):
@@ -2776,7 +2782,8 @@ def main(argv=None):
     x.add_argument("id"); x.set_defaults(f=cmd_program_show)
 
     x = s.add_parser("decide", help="record a decision in a job (D<n>) or a program (P<n>); --replace <n> changes one")
-    x.add_argument("job"); x.add_argument("text"); x.add_argument("--by", default="user")
+    x.add_argument("job"); x.add_argument("text")
+    x.add_argument("--by", help=f"user: the user said it (default: {ORCHESTRATOR})")
     x.add_argument("--replace", help="D<n> (job) or P<n> (program), or just n"); x.set_defaults(f=cmd_decide)
 
     x = s.add_parser("note", help="ruled-out, followup, question, context or pitfall (job or program)")
@@ -2867,8 +2874,11 @@ def main(argv=None):
     y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked (until --off)")
     y.add_argument("--off", action="store_true", help="lift the drain: queued loops start again")
     y.set_defaults(f=cmd_loop_drain)
-    y = ls.add_parser("say", help="add a user note to a loop's dossier")
-    y.add_argument("loop", help="L<id>"); y.add_argument("text"); y.set_defaults(f=cmd_loop_say)
+    y = ls.add_parser("say", help="add a note to a loop's dossier")
+    y.add_argument("loop", help="L<id>"); y.add_argument("text")
+    y.add_argument("--by", choices=NOTE_AUTHORS, default=ORCHESTRATOR,
+                   help=f"user: the user said it (default: {ORCHESTRATOR})")
+    y.set_defaults(f=cmd_loop_say)
     y = ls.add_parser("event", help="a round's hook reports an event (PreCompact: compacted); needs its token")
     y.add_argument("unit", help="the round's unit name, ork-L<id>-u<seq>")
     y.add_argument("kind", choices=["compacted"])

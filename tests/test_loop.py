@@ -1601,13 +1601,15 @@ class ResultChecks(unittest.TestCase):
 
 
 SECTIONS_BY_ROLE = {
-    "contract": {"user_note", "request", "brief", "dossier", "lessons", "reviewer"},
-    "red": {"user_note", "request", "brief", "contract", "dossier", "lessons", "reviewer", "hidden_dir"},
-    "green": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "visible",
-              "hidden_crit", "resolve", "findings"},
-    "review": {"user_note", "request", "brief", "contract", "dossier", "rounds", "lessons", "reviewer", "visible",
-               "hidden_test", "diff", "checklist"},
-    "acceptance": {"user_note", "request", "contract", "visible", "hidden_crit", "changed", "output"},
+    "contract": {"user_note", "orchestrator_note", "request", "brief", "dossier", "lessons", "reviewer"},
+    "red": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "lessons", "reviewer",
+            "hidden_dir"},
+    "green": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "rounds", "lessons",
+              "visible", "hidden_crit", "resolve", "findings"},
+    "review": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "rounds", "lessons",
+               "reviewer", "visible", "hidden_test", "diff", "checklist"},
+    "acceptance": {"user_note", "orchestrator_note", "request", "contract", "visible", "hidden_crit", "changed",
+                   "output"},
     "judge": {"contract", "dispute"},
     "claim-verify": {"claim", "forge"},
     "distill": {"request", "contract", "dossier", "rounds", "lessons", "reviewer"},
@@ -1625,6 +1627,8 @@ def all_inputs(**over):
         "loop": 4, "unit": 9, "tdd": True,
         "user_notes": [{"text": mk("user_note"), "external": 0}, {"text": mk("external_note"), "external": 1},
                        {"text": mk("external_note") + "-unflagged"}],
+        "orchestrator_notes": [{"text": mk("orchestrator_note"), "external": 0},
+                               {"text": mk("external_note"), "external": 1}],
         "request": mk("request"), "brief": mk("brief"), "contract": mk("contract"),
         "dossier": {"Decisions": [mk("dossier") + "-d"], "Ruled out": [mk("dossier") + "-r"],
                     "Open questions": [mk("dossier") + "-q"], "Claims": [mk("dossier_claims")],
@@ -1651,16 +1655,17 @@ def all_inputs(**over):
 
 
 MARKERS = set().union(*SECTIONS_BY_ROLE.values()) - {"checklist"}
-HEADINGS = ["USER NOTES", "REQUEST", "BRIEF", "CONTRACT", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS",
-            "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)", "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS",
-            "HIDDEN RESULTS PER TEST", "HIDDEN RESULTS PER CRITERION", "DIFF",
+HEADINGS = ["USER NOTES", "ORCHESTRATOR NOTES", "REQUEST", "BRIEF", "CONTRACT",
+            "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS", "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)",
+            "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS", "HIDDEN RESULTS PER TEST",
+            "HIDDEN RESULTS PER CRITERION", "DIFF",
             "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE",
             "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
             "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT", "HIDDEN DIR"]
-HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"request"}, {"brief"}, {"contract"}, {"dossier"}, {"rounds"},
-                                      {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"}, {"hidden_crit"},
-                                      {"diff"}, {"changed", "output"}, {"resolve"}, {"findings"}, {"checklist"},
-                                      {"dispute"}, {"claim", "forge"}, {"hidden_dir"}]))
+HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"orchestrator_note"}, {"request"}, {"brief"}, {"contract"},
+                                      {"dossier"}, {"rounds"}, {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"},
+                                      {"hidden_crit"}, {"diff"}, {"changed", "output"}, {"resolve"}, {"findings"},
+                                      {"checklist"}, {"dispute"}, {"claim", "forge"}, {"hidden_dir"}]))
 RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
 CHECKLIST_LINE = "9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`)."
 
@@ -1696,8 +1701,10 @@ class PromptSections(unittest.TestCase):
     def test_headings_in_table_order(self):
         for role in STEMS:
             with self.subTest(role=role):
-                p = self.prompt(role, user_notes=[], rounds=[], dossier={})
-                got = [ln[3:] for ln in p.splitlines() if ln.startswith("## ") and ln[3:].isupper()]
+                p = self.prompt(role, user_notes=[], orchestrator_notes=[], rounds=[], dossier={})
+                if "orchestrator_note" in SECTIONS_BY_ROLE[role]:
+                    self.assertIn("\n## ORCHESTRATOR NOTES\n(none)", p)
+                got =[ln[3:] for ln in p.splitlines() if ln.startswith("## ") and ln[3:].isupper()]
                 self.assertEqual(got, [h for h in HEADINGS if HEADING_MARKERS[h] & SECTIONS_BY_ROLE[role]])
                 self.assertLess(p.index(self.ork.role_text(role)), p.index("## " + got[0]))
 

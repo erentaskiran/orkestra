@@ -34,6 +34,9 @@ OUTBOX_KINDS = {}
 OUTBOX_FAILED = {}
 MEMORY_FILES = ("lessons", "reviewer")
 USER_SECTION = "Decisions"
+USER = "user"
+ORCHESTRATOR = "orkestra"
+NOTE_AUTHORS = (USER, ORCHESTRATOR)
 _FOOTER = re.compile(r"> \(entry \d+(; [^)]*)?\)")
 
 
@@ -416,14 +419,15 @@ def cmd_step(a):
 
 
 def cmd_loop_say(a):
-    """O4: a user note in the loop's dossier (non-external), for the next round whose role takes user notes."""
+    """O4: a note in the loop's dossier (non-external) by a.by, the user or the orchestrator, for the next round
+    whose role takes such notes."""
     text = a.text.strip()
     if not text:
         raise Usage("ork loop say needs a non-empty note")
     with core.locked():
         c = core.db()
         loop = queue.get_loop(c, a.loop)
-        eid = dossier_add(c, loop["id"], USER_SECTION, "user", text)
+        eid = dossier_add(c, loop["id"], USER_SECTION, a.by, text)
         c.commit()
     print(f"L{loop['id']} note {eid}")
 
