@@ -1398,8 +1398,9 @@ def proof_run(job, sha, cmd, held=False):
 def trial_merge(job, head, proofs=()):
     """Merge head onto the newest base in a throwaway worktree and run SETUP and the suite, then each of proofs
     ((promise, command) pairs) in its own fresh worktree at the merge commit.
-    Returns (ok, info, blame): blame is "attempt" (conflict, red suite, a proof that does not pass) or "env"
-    (SETUP). The caller holds the job's repo lock."""
+    Returns (ok, info, blame): info is the tree id of the merge commit when it passed, else what failed; blame is
+    "attempt" (conflict, red suite, a proof that does not pass) or "env" (SETUP). The caller holds the job's repo
+    lock."""
     base = fresh_base(job)
 
     def go(wt):
@@ -1407,7 +1408,7 @@ def trial_merge(job, head, proofs=()):
                         "merge", "--no-ff", "--no-edit", head], check=False)
         if code:
             return False, "conflict with the newest base:\n" + tail(out), "attempt"
-        merged = git(wt, "rev-parse", "HEAD")
+        merged, tree = git(wt, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
         err = run_setup(job, wt)
         if err:
             return False, err, "env"
@@ -1423,7 +1424,7 @@ def trial_merge(job, head, proofs=()):
             if word != "passed":
                 return False, (f"the proof of {pid} {PROOF_FAULTS[word]} on the newest base:\n$ {cmd}\n"
                                f"{tail(out)}"), "attempt"
-        return True, base, None
+        return True, tree, None
 
     return in_fresh_worktree(job, base, go, held=True)
 
@@ -1431,11 +1432,11 @@ def trial_merge(job, head, proofs=()):
 def trial_gate(c, job, at, trial=None):
     """Run the trial merge of the verified head; a failed one is Failed("TRIAL MERGE FAILED ..."). An attempt-blamed
     failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone. After a passed one
-    the attempt must still have the state and head of at, else Refused: what the trial showed is not about it."""
-    if trial:
-        ok, info, blame = trial(job, at["head"])
-    else:
-        ok, info, blame = trial_merge(job, at["head"], proof.proofs(c, at["job"], at["n"]))
+    the attempt must still have the state and head of at, else Refused: what the trial showed is not about it. Then
+    each proof is recorded as proof-trial with the tree that was tried (#385), but not for a trial hook, which runs
+    no proof. The caller does not hold the state lock."""
+    proofs = [] if trial else proof.proofs(c, at["job"], at["n"])
+    ok, info, blame = trial(job, at["head"]) if trial else trial_merge(job, at["head"], proofs)
     if not ok:
         if blame == "attempt":
             move(c, get_attempt(c, at["id"]), "failed", info.splitlines()[0])
@@ -1445,6 +1446,11 @@ def trial_gate(c, job, at, trial=None):
     after = get_attempt(c, at["id"])
     if (after["state"], after["head"]) != (at["state"], at["head"]):
         raise Refused(f"{at['id']} changed while the trial merge ran: {after['state']} {(after['head'] or '-')[:12]}")
+    if proofs:
+        with locked():
+            for pid, cmd in proofs:
+                record_check(c, at["job"], at["n"], "proof-trial", proof.key(pid, cmd), True, info)
+            c.commit()
 
 
 def land_body(job, at, t):
@@ -1455,6 +1461,17 @@ def land_body(job, at, t):
 
 
 def cmd_land(a):
+    """Land the attempt (try_land); once every lock is free, run the proofs its merge still owes (#385). With a trial
+    hook the caller is a loop, which looks at them itself (landing._merged)."""
+    try_land(a)
+    if getattr(a, "trial", None):
+        return
+    c = db()
+    at = get_attempt(c, a.id)
+    print_proven(c, get_job(c, at["job"]), at["n"])
+
+
+def try_land(a):
     c0 = db()
     job0 = get_job(c0, get_attempt(c0, a.id)["job"])
     with locked(job0["repo"]):
@@ -1491,7 +1508,7 @@ def cmd_land(a):
             git(repo, "merge", "--no-ff", "-m", f"Merge {title}", at["head"])
             merge = git(repo, "rev-parse", "HEAD")
             c.execute("UPDATE attempts SET head=? WHERE id=?", (at["head"], a.id))
-            move(c, at, "merged", f"local merge {merge[:12]}")
+            move(c, at, "merged", f"local merge {merge}")
             c.commit()
             print(f"MERGED {a.id} into {job['base']}")
             return
@@ -1611,7 +1628,7 @@ def settle_gitea(c, job, at):
         if sha != at["head"]:
             move(c, at, "kept", f"merged head {sha[:12]} is not the verified head")
             return "kept"
-        move(c, at, "merged", f"pr #{at['pr']} merge {(info.get('merge_commit_sha') or '')[:12]}")
+        move(c, at, "merged", f"pr #{at['pr']} merge {info.get('merge_commit_sha') or proof.UNKNOWN}")
         return "merged"
     if info.get("state") == "closed" and at["state"] == "pr_open":
         move(c, at, "kept", f"pr #{at['pr']} closed without merge")
@@ -1632,8 +1649,8 @@ def settle_pr(c, job, at):
         if info["headRefOid"] != at["head"]:
             move(c, at, "kept", f"merged head {info['headRefOid'][:12]} is not the verified head")
             return "kept"
-        mc = (info.get("mergeCommit") or {}).get("oid", "")
-        move(c, at, "merged", f"pr #{at['pr']} merge {mc[:12]}")
+        mc = (info.get("mergeCommit") or {}).get("oid") or proof.UNKNOWN
+        move(c, at, "merged", f"pr #{at['pr']} merge {mc}")
         return "merged"
     if info["state"] == "CLOSED" and at["state"] == "pr_open":
         move(c, at, "kept", f"pr #{at['pr']} closed without merge")
@@ -1725,8 +1742,77 @@ def pr_waiting(at, how, pending):
     return f"PR #{at['pr']} set to auto-merge; ork reconcile settles it"
 
 
+def merged_tree(job, commit):
+    """(tree id of the merge commit, whether it is on the newest base), read under the job's repo lock. A commit that
+    is still missing after a fetch of the base may be on another branch of origin, so then every branch is fetched.
+    Failed when git cannot read it."""
+    repo, tree = job["repo"], f"{commit}^{{tree}}"
+    with locked(repo):
+        base = fresh_base(job)
+        code, out = sh(["git", "-C", repo, "rev-parse", "-q", "--verify", tree], check=False)
+        if code:
+            if job["landing"] in ("pr", "gitea"):
+                git(repo, "fetch", "-q", "origin")
+            out = git(repo, "rev-parse", "--verify", tree)
+        on_base = sh(["git", "-C", repo, "merge-base", "--is-ancestor", commit, base], check=False)[0] == 0
+    return out.strip(), on_base
+
+
+def prove_merges(c, job, n=None, run=True):
+    """The proofs of the job (of its task T<n> only) that must still pass at their merge commit (spec.owed_runs,
+    #385): one with the tree of a passed trial counts at once, any other runs there in a fresh worktree, or is only
+    named when run is False. Each result is recorded as proof-merged; a merge commit that cannot be read, is not on
+    the base or whose SETUP fails gives no record. Returns the lines to print. The caller holds no lock."""
+    lines = []
+    for task, pid, cmd, commit in spec.owed_runs(c, job["id"]):
+        if n not in (None, task):
+            continue
+        at, key, out = f"the merge commit {commit[:12]}", proof.key(pid, cmd), ""
+        try:
+            tree, on_base = merged_tree(job, commit)
+        except (Failed, OSError) as e:
+            lines.append(f"{pid} is unproven: {at} cannot be read: {spec.one_line(str(e))}")
+            continue
+        if not on_base:
+            lines.append(f"{pid} is unproven: {at} is not on {job['base']}")
+            continue
+        tried = proof.seen(c, job["id"], task, "proof-trial", pid, cmd, tree)
+        if tried:
+            word = "passed"
+        elif not run:
+            lines.append(f"{pid} is unproven: no passed trial of {at} is recorded; run ork reconcile {job['id']}")
+            continue
+        else:
+            try:
+                err, code, out = proof_run(job, commit, cmd)
+            except (Failed, OSError, UnicodeDecodeError) as e:
+                err = spec.one_line(str(e))
+            if err:
+                lines.append(f"{pid} is unproven: its proof could not run at {at}: {err}")
+                continue
+            word = proof.result(code, out)
+        with locked():
+            record_check(c, job["id"], task, "proof-merged", key, word == "passed", commit)
+            c.commit()
+        if word != "passed":
+            lines.append(f"{pid} is unproven: its proof {PROOF_FAULTS[word]} at {at} ({job['id']} T{task}):\n"
+                         f"$ {cmd}\n{tail(out)}".rstrip())
+        elif not tried:
+            lines.append(f"the proof of {pid} passed at {at} ({job['id']} T{task})")
+    return lines
+
+
+def print_proven(c, job, n=None):
+    """prove_merges and its lines, after what is printed so far: a proof can take minutes, and a command stopped
+    meanwhile must still have shown the merge."""
+    sys.stdout.flush()
+    for line in prove_merges(c, job, n):
+        print(line)
+
+
 landing.bind(cmd_land=cmd_land, settle_pr=settle_pr, Gitea=Gitea, gitea_gates=gitea_gates, fresh_base=fresh_base,
-             setup_cmd=setup_cmd, move=move, gh=gh, pr_merge=pr_merge, pr_waiting=pr_waiting, trial_gate=trial_gate)
+             setup_cmd=setup_cmd, move=move, gh=gh, pr_merge=pr_merge, pr_waiting=pr_waiting, trial_gate=trial_gate,
+             prove_merges=prove_merges, record_check=record_check)
 claimflow.bind(gh=gh, Gitea=Gitea, is_gitea=is_gitea, origin_parts=origin_parts, gitea_env=gitea_env,
                brief_file=brief_file, brief_paths=brief_paths)
 
@@ -1861,6 +1947,7 @@ def cmd_reconcile(a):
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
                 print(clean_one(c, at, False))
             c.commit()
+        print_proven(c, job)
 
 
 def cmd_discard(a):

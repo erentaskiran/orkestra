@@ -1,6 +1,8 @@
 """The proofs of the promises a task covers (#364): what a proof run showed, the lines the brief must carry and
 the gate on proofs not seen failing on the base. `ork brief-check` runs each proof on the base and records it in
 `checks` as proof-red with the base sha; an `ork verify` that passes records proof-green with the head sha (#365).
+A passed trial merge records proof-trial with its tree, and proof-merged says whether the proof passed at the merge
+commit (#385).
 spec imports this module too, so neither uses the other's names while it loads."""
 import hashlib
 import re
@@ -19,6 +21,9 @@ GO_COVER_NO_FILES = re.compile(r"^[ \t]+\S+[ \t]+coverage: 0\.0% of statements$"
 GO_PASS = re.compile(r"--- PASS: [^/\s]+ \(")
 GO_SKIP = re.compile(r"--- SKIP: [^/\s]+ \(")
 PROOF_LINE = re.compile(r"^- [A-Z][A-Z0-9]*-\d+ .* PROOF: ")
+MERGE = " merge "
+OLD_FORM = re.compile(r"(?:[0-9a-f]{12})?")
+UNKNOWN = "unknown"
 
 
 def unittest_summaries(out):
@@ -140,3 +145,34 @@ def evidence(c, job, n, promise, command, base, head):
     if not head or not seen(c, job, n, "proof-green", promise, command, head):
         return "its proof was not seen passing at the merged head"
     return ""
+
+
+def merge_commit(detail):
+    """The merge commit a merged event names: its id, or "unknown" when the forge gave none. None for the form of an
+    older ork (12 characters of the id, or nothing) and for a detail that names no merge."""
+    _, found, commit = (detail or "").rpartition(MERGE)
+    return None if not found or OLD_FORM.fullmatch(commit) else commit
+
+
+def commit_owed(c, job, n, promise, command, detail):
+    """The merge commit at which this proof of task <job> T<n> must have passed, or None when an older ork merged the
+    task. A proof-trial row shows that this version tried the merge, so then an event in the old form names the commit
+    too (D29)."""
+    commit = merge_commit(detail)
+    if commit is None and MERGE in (detail or "") and recorded(c, job, n, "proof-trial", promise, command):
+        return detail.rpartition(MERGE)[2] or UNKNOWN
+    return commit
+
+
+def merge_evidence(c, job, n, promise, command, commit):
+    """"" when this proof was seen passing at the merge commit or none is needed (None), else what is missing."""
+    if commit is None:
+        return ""
+    ok = seen(c, job, n, "proof-merged", promise, command, commit)
+    if ok:
+        return ""
+    if commit == UNKNOWN:
+        return "its merge commit is not known, so its proof cannot run there"
+    if ok is None:
+        return f"its proof was not run at the merge commit {commit[:12]}: run ork reconcile {job}"
+    return f"its proof did not pass at the merge commit {commit[:12]}"

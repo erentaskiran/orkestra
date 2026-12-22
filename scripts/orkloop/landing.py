@@ -32,7 +32,7 @@ from .config import LOOP_KEYS
 from .isolation import git_safe_args, worktree_pointer_ok
 
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge",
-         "pr_waiting", "trial_gate")
+         "pr_waiting", "trial_gate", "prove_merges", "record_check")
 ORK = {}
 REFUSALS = 5
 NETWORK = (
@@ -76,15 +76,24 @@ def _failure(u, k, what, rc, cmd):
 
 def _trial_proofs(c, ctx, job, merged):
     """Each promise proof of the loop's task at the merge commit (flow.run_proof): loop_trial's result for the first
-    one that did not pass or could not run, else None. Their step commands start at c3, after SETUP and the suite."""
+    one that did not pass or could not run, else None, and then each is recorded as proof-trial with the tree of the
+    merge commit (#385). Their step commands start at c3, after SETUP and the suite. The caller holds no lock."""
     ctx["k"] = 2
-    for pid, cmd in proof.proofs(c, ctx["loop"]["job"], ctx["loop"]["n"]):
+    task, passed = (ctx["loop"]["job"], ctx["loop"]["n"]), []
+    for pid, cmd in proof.proofs(c, *task):
         err, _k, rc, out, _tampered = flow.run_proof(c, ctx, job["repo"], merged, cmd)
         if err:
             return False, f"the proof of {pid} could not run on the newest base: {err}", "env", "setup"
         if not proof.passed(rc, out):
             return (False, flow.failure_text(f"the proof of {pid} does not pass on the newest base", rc, cmd, out),
                     "sync", "proof")
+        passed.append((pid, cmd))
+    if passed:
+        tree = steps.step_git(job["repo"], "rev-parse", f"{merged}^{{tree}}").strip()
+        with core.locked():
+            for pid, cmd in passed:
+                ORK["record_check"](c, *task, "proof-trial", proof.key(pid, cmd), True, tree)
+            c.commit()
     return None
 
 
@@ -214,6 +223,9 @@ def _refusal(c, u, text):
 
 
 def _merged(c, loop, at, how):
+    """The merged verdict, with the landed event and notification. A proof the merge still owes is only named, never
+    run (#385): the land step runs no checks. The caller holds no lock."""
+    how = "; ".join([how, *ORK["prove_merges"](c, core.get_job(c, loop["job"]), loop["n"], run=False)])
     with core.locked():
         core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
         if not c.execute("SELECT 1 FROM outbox WHERE kind='notify' AND loop=? AND json_extract(payload, '$.reason')="

@@ -255,8 +255,9 @@ def parse_covers(pairs):
 
 
 def merge_of(c, job, n):
-    """The newest `merged` event of an implement attempt of the task, as a row (at, head, base_sha), or None."""
-    return c.execute("SELECT e.rowid AS at, a.head, a.base_sha FROM events e JOIN attempts a ON a.id=e.ref"
+    """The newest `merged` event of an implement attempt of the task, as a row (at, head, base_sha, detail), or
+    None."""
+    return c.execute("SELECT e.rowid AS at, a.head, a.base_sha, e.detail FROM events e JOIN attempts a ON a.id=e.ref"
                      " WHERE e.kind='merged' AND a.job=? AND a.n=? AND a.role='implement'"
                      " ORDER BY e.rowid DESC LIMIT 1", (job, n)).fetchone()
 
@@ -409,13 +410,39 @@ def status(c, p):
     if owed:
         link, state, detail = owed[-1]
         return state, f"{link['job']} T{link['n']} {detail}".rstrip()
-    merges = [(merge_of(c, link["job"], link["n"]), link) for link, _, _ in full]
-    merge, link = max(merges, key=lambda x: x[0]["at"])
+    merge, link = newest_merge(c, [link for link, _, _ in full])
     task = f"{link['job']} T{link['n']}"
     if link["proof"] == MANUAL:
         return "needs a look", task
-    missing = proof.evidence(c, link["job"], link["n"], p["id"], link["proof"], merge["base_sha"], merge["head"])
+    this = c, link["job"], link["n"], p["id"], link["proof"]
+    missing = proof.evidence(*this, merge["base_sha"], merge["head"]) \
+        or proof.merge_evidence(*this, proof.commit_owed(*this, merge["detail"]))
     return ("unproven", f"{task} merged, {missing}") if missing else ("built", task)
+
+
+def newest_merge(c, links):
+    """(merge_of row, link) of the newest merge among these task_promises rows, or None when none is merged."""
+    merges = [(merge_of(c, link["job"], link["n"]), link) for link in links]
+    return max((x for x in merges if x[0]), key=lambda x: x[0]["at"], default=None)
+
+
+def owed_runs(c, job):
+    """[(n, promise, command, commit)] of the proofs of job id `job` that must still pass at a merge commit: the
+    promise is unproven only because of that commit, the task holds its newest merge and the commit is known."""
+    out = []
+    for n, pid, command in c.execute("SELECT n, promise, proof FROM task_promises WHERE job=? AND proof NOT IN (?,?)"
+                                     " ORDER BY n, rowid", (job, PART, MANUAL)).fetchall():
+        if status(c, promise_row(c, pid))[0] != "unproven":
+            continue
+        merge, link = newest_merge(c, c.execute("SELECT job, n FROM task_promises WHERE promise=? AND proof<>?",
+                                                (pid, PART)).fetchall())
+        if (link["job"], link["n"]) != (job, n) \
+                or proof.evidence(c, job, n, pid, command, merge["base_sha"], merge["head"]):
+            continue
+        commit = proof.commit_owed(c, job, n, pid, command, merge["detail"])
+        if commit != proof.UNKNOWN:
+            out.append((n, pid, command, commit))
+    return out
 
 
 def stored_covers(c, job, n):
