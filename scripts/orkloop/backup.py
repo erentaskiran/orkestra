@@ -6,7 +6,7 @@ import re
 import sqlite3
 import sys
 
-from . import core, post
+from . import check, core, post
 from .queue import spend_day
 from .units import loop_clock
 
@@ -18,7 +18,8 @@ TEMP = re.compile(r"\.ork-\d{4}-\d{2}-\d{2}\.db\.tmp(-journal|-wal|-shm)?")
 def daily_copy(c):
     """Make today's copy of the database of c unless it exists. It is written under a temporary name, checked with
     PRAGMA integrity_check and only then renamed; older copies are removed only after that. A failure is reported
-    and the call returns normally (the caller commits)."""
+    and the call returns normally (the caller commits), unless the database of c is damaged: that raises
+    core.Damaged and nothing is reported."""
     day = spend_day(loop_clock())
     folder = os.path.join(core.STATE, "backup")
     new = f"ork-{day}.db"
@@ -34,6 +35,7 @@ def daily_copy(c):
     except (sqlite3.Error, OSError) as e:
         with contextlib.suppress(OSError):
             remove_temps(folder)
+        check.stop_if_damaged(e)
         report(c, day, " ".join(str(e).splitlines()))
 
 

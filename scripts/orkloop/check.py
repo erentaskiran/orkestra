@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import pwd
+import re
 import secrets
 import shlex
 import shutil
@@ -28,9 +29,10 @@ import uuid
 
 from . import core, queue, units
 from .config import LOOP_KEYS, LOOP_ROLES
-from .core import Failed, Refused
+from .core import Damaged, Failed, Refused
 from .isolation import step_bwrap_argv
 
+SQLITE_IOERR = 10
 PROBE_MODEL, PROBE_EFFORT, PROBE_USD, PROBE_TIMEOUT_S = "haiku", "low", "0.5", 600
 RESULT_FIELDS = ("subtype", "is_error", "structured_output", "total_cost_usd", "usage")
 ROUND_PROBES = {
@@ -706,8 +708,10 @@ class Probe:
 
 
 def refuse_damaged():
-    """Raise Failed when the integrity check of STATE/ork.db fails or cannot run. It reads through a read-only
-    connection, so it writes nothing to the database. No database file yet is not damage; a broken link is."""
+    """Raise Failed when the integrity check of STATE/ork.db fails or cannot run, as Damaged when SQLite reports
+    damage: an answer that is not only about pages it could not read, or an error of exactly the class
+    DatabaseError. It reads through a read-only connection, so it writes nothing to the database. No database file
+    yet is not damage; a broken link stops the check."""
     path = os.path.abspath(os.path.join(core.STATE, "ork.db"))
     if not os.path.lexists(path):
         return
@@ -718,12 +722,35 @@ def refuse_damaged():
         finally:
             c.close()
     except sqlite3.Error as e:
-        raise Failed(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
-                     " the runner does not start") from None
+        kind = Damaged if type(e) is sqlite3.DatabaseError else Failed
+        raise kind(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
+                   " the runner does not start") from None
     if rows != [("ok",)]:
-        text = "; ".join(ln for row in rows for ln in str(row[0]).splitlines() if ln.strip())
-        raise Failed(f"runner-check-failed: the integrity check of {path} failed: {text[:ERR_TAIL_CHARS]};"
-                     " the runner does not start")
+        lines = [ln for row in rows for ln in str(row[0]).splitlines() if ln.strip()]
+        kind = Failed if only_read_errors(lines) else Damaged
+        text = "; ".join(lines)
+        raise kind(f"runner-check-failed: the integrity check of {path} failed: {text[:ERR_TAIL_CHARS]};"
+                   " the runner does not start")
+
+
+def only_read_errors(lines):
+    """True when every problem an integrity check names is a page it could not read (SQLITE_IOERR, extended codes
+    included): the file may be healthy."""
+    codes = [re.search(r"error code=([0-9]+)$", ln) for ln in lines if not ln.startswith("*** in database ")]
+    return bool(codes) and all(m and int(m.group(1)) & 255 == SQLITE_IOERR for m in codes)
+
+
+def stop_if_damaged(e):
+    """For an error the running runner met: when its class is exactly sqlite3.DatabaseError, repeat the integrity
+    check and raise Damaged when it confirms the damage. A check that cannot tell is printed."""
+    if type(e) is not sqlite3.DatabaseError:
+        return
+    try:
+        refuse_damaged()
+    except Damaged:
+        raise
+    except Failed as other:
+        print(other, file=sys.stderr)
 
 
 def run_check(c):

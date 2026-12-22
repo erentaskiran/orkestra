@@ -160,6 +160,13 @@ class Issue389DailyCopy(test_loop.Rounds):
         self.assertEqual(self.listing(), sorted(later[-13:] + [COPY]))
         self.assertEqual((self.read(COPY), os.stat(path).st_mtime_ns), before)
 
+    def assert_damage_stops(self, c):
+        before = self.listing()
+        with self.assertRaises(core.Damaged):
+            backup.daily_copy(c)
+        self.assertEqual(self.listing(), before)
+        self.assertEqual((self.failures(), self.notices()), ([], []))
+
     def test_a_damaged_page_gives_no_copy_and_removes_nothing(self):
         self.put_copies(*copies("2026-01", 16))
         c = sqlite3.connect(self.db_path)
@@ -174,7 +181,7 @@ class Issue389DailyCopy(test_loop.Rounds):
             f.seek((root - 1) * size)
             f.write(b"\xff" * size)
         self.direct()
-        self.assert_reported_once(self.connect(), "page")
+        self.assert_damage_stops(self.connect())
 
     def test_an_index_that_does_not_match_its_table_gives_no_copy(self):
         c = sqlite3.connect(self.db_path)
@@ -189,7 +196,18 @@ class Issue389DailyCopy(test_loop.Rounds):
         self.assertEqual([tuple(r) for r in c.execute("PRAGMA quick_check")], [("ok",)])
         os.makedirs(self.folder)
         self.direct()
-        self.assert_reported_once(c, "missing from index fi")
+        self.assert_damage_stops(c)
+        self.assertEqual(self.listing(), [])
+
+    def test_a_bad_copy_of_a_healthy_database_is_reported_once_a_day(self):
+        def bad(c, path):
+            with open(path, "w") as f:
+                f.write("half a copy")
+            raise sqlite3.DatabaseError("bad copy")
+        os.makedirs(self.folder)
+        self.direct()
+        with mock.patch.object(backup, "copy_checked", side_effect=bad):
+            self.assert_reported_once(self.connect(), "bad copy")
         self.assertEqual(self.listing(), [])
 
     def test_a_failure_is_reported_once_a_day_and_tried_again(self):
