@@ -27,8 +27,8 @@ import re
 import shutil
 import subprocess
 
-from . import core, flow, post, proof, queue, steps, units
-from .config import LOOP_KEYS
+from . import alive, core, flow, post, proof, queue, steps, units
+from .config import LOOP_KEYS, expected_checks, not_posted
 from .isolation import git_safe_args, worktree_pointer_ok
 
 BOUND = ("cmd_land", "settle_pr", "Gitea", "gitea_gates", "fresh_base", "setup_cmd", "move", "gh", "pr_merge",
@@ -180,7 +180,7 @@ def _cmd_land(c, ctx, at, gates, seen):
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=False, body=None,
-                              trial=_check(c, ctx, gates, seen), auto=False)
+                              trial=_check(c, ctx, gates, seen), auto=False, expect=expected_checks(ctx["cfg"]))
     try:
         with contextlib.redirect_stdout(out):
             ORK["cmd_land"](args)
@@ -323,6 +323,46 @@ def _ci_rerun(c, ctx, job, at, verdict):
                                                  f"reran runs {ids} once"}
 
 
+def _unread(verdict):
+    """Whether a land verdict says nothing about the checks on the PR: a trial is due, or the forge could not be
+    read."""
+    detail = str(verdict.get("detail"))
+    return verdict.get("event") == "trial-due" or detail.startswith("network: ") or "did not answer" in detail \
+        or "PR head ? is not" in detail
+
+
+def _ci_missing(c, ctx, at, pending, detail):
+    """The verdict of a land step that waits for checks. With no name of loop.ci.expect missing it is merge-pending
+    with detail alone. Else it also holds the head and the missing names, or it is land-ci-missing once a name has
+    been missing from that head over this loop's land steps for more than loop.ci.missing_min minutes without the
+    time the runner was off."""
+    verdict = {"event": "merge-pending", "detail": detail}
+    missing = [name for name in expected_checks(ctx["cfg"]) if not_posted(name) in pending]
+    if not missing:
+        return verdict
+    u = ctx["unit"]
+    rows = c.execute("SELECT dir, ended FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND"
+                     " outcome='ok' AND seq<? ORDER BY seq DESC", (u["loop"], u["seq"])).fetchall()
+    earlier = [(units.loop_json(units.loop_read(r["dir"], "out.json") or "") or {}, r["ended"]) for r in rows]
+    limit = int(ctx["cfg"].get("loop.ci.missing_min", LOOP_KEYS["loop.ci.missing_min"][0]))
+    late = []
+    for name in missing:
+        since = None
+        for old, ended in earlier:
+            if "missing" not in old and _unread(old):
+                continue
+            if old.get("event") != "merge-pending" or old.get("head") != at["head"] \
+                    or name not in old.get("missing", ()):
+                break
+            since = units.loop_epoch(ended)
+        if since is not None and alive.waited(c, since) > limit * 60:
+            late.append(name)
+    if late:
+        return {"event": "land-ci-missing",
+                "detail": f"PR #{at['pr']}: expected check not posted within {limit} min: {', '.join(late)}"}
+    return {**verdict, "head": at["head"], "missing": missing}
+
+
 def _github(c, ctx, job, at, seen):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
@@ -338,7 +378,8 @@ def _github(c, ctx, job, at, seen):
         with core.locked(job["repo"]):
             with core.locked():
                 how, pending = ORK["pr_merge"](c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
-                                               else "--merge", before_merge=before_merge, auto=False)
+                                               else "--merge", before_merge=before_merge, auto=False,
+                                               expect=expected_checks(ctx["cfg"]))
     except core.ChecksFailed as e:
         failed = {"event": "land-ci-failed", "detail": str(e)}
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
@@ -349,7 +390,7 @@ def _github(c, ctx, job, at, seen):
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged")
     if how == "waiting":
-        return {"event": "merge-pending", "detail": ORK["pr_waiting"](at, how, pending)}
+        return _ci_missing(c, ctx, at, pending, ORK["pr_waiting"](at, how, pending))
     return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
 
 
@@ -371,7 +412,7 @@ def _land(c, ctx):
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
     gates = _gates(at, job)
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
-        ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:])
+        ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"], expected_checks(ctx["cfg"]))[3:])
     if not gated:
         with core.locked(job["repo"]):
             base = ORK["fresh_base"](job)
@@ -391,11 +432,12 @@ def _land(c, ctx):
     if err is None or at["state"] != "pr_open":
         raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
     if job["landing"] == "gitea":
-        pending, failed, missing = ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"])[3:]
+        pending, failed, missing = ORK["gitea_gates"](ORK["Gitea"](job["repo"]), at["pr"], at["head"],
+                                                      expected_checks(ctx["cfg"]))[3:]
         if failed:
             return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
         if pending or missing:
-            return {"event": "merge-pending", "detail": core.tail(str(err), 1)}
+            return _ci_missing(c, ctx, at, pending, core.tail(str(err), 1))
     if isinstance(err, core.ChecksFailed):
         failed = {"event": "land-ci-failed", "detail": str(err)}
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)

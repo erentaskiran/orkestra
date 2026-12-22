@@ -52,7 +52,8 @@ import urllib.request
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orkloop import claimflow, core, flow, landing, proof, queue, runner, spec
-from orkloop.config import LOOP_KEYS, check_value, cmd_loop_config, loop_config, loop_key, loop_sets
+from orkloop.config import (LOOP_KEYS, check_value, cmd_loop_config, expected_checks, loop_config, loop_key,
+                            loop_sets, not_posted)
 from orkloop.guards import match_globs
 from orkloop.impact import brief_changes, pinned_tests
 from orkloop.core import Failed, Refused, Usage
@@ -548,10 +549,11 @@ def comma_list(env, key, default):
     return [x.strip() for x in env.get(key, default).split(",") if x.strip()]
 
 
-def gitea_gates(api, n, head):
+def gitea_gates(api, n, head, expect=()):
     """The merge gates of PR n at the verified head: every commit status not in
-    GITEA_IGNORE_CHECKS is success (none yet is pending), and each user in GITEA_REVIEWERS
-    has a review whose commit_id is head. An unreadable answer is never green.
+    GITEA_IGNORE_CHECKS is success (none yet is pending), each name of expect has a status
+    (ignored or not), and each user in GITEA_REVIEWERS has a review whose commit_id is head.
+    An unreadable answer is never green.
     Returns (statuses, reviews, ignored, pending, failed, missing)."""
     ignored = set(comma_list(api.env, "GITEA_IGNORE_CHECKS", ""))
     status, combined = api.call("GET", f"/commits/{head}/status")
@@ -559,7 +561,11 @@ def gitea_gates(api, n, head):
     status, reviews = api.call("GET", f"/pulls/{n}/reviews")
     reviews = reviews if status == 200 and isinstance(reviews, list) else None
     pending, failed = [], []
-    if not isinstance(statuses, list):
+    absent = []
+    if isinstance(statuses, list):
+        posted = {x.get("context") for x in statuses if isinstance(x, dict)}
+        absent = [not_posted(name) for name in expect if name not in posted]
+    else:
         pending.append("CI statuses (Gitea did not answer)")
         statuses = []
     checked = [x for x in statuses if isinstance(x, dict) and x.get("context") not in ignored]
@@ -571,6 +577,7 @@ def gitea_gates(api, n, head):
             pending.append(f"{x.get('context')} pending")
         elif st != "success":
             failed.append(f"{x.get('context')} {st}")
+    pending += absent
     if reviews is None:
         missing = ["reviews (Gitea did not answer)"]
         reviews = []
@@ -1460,6 +1467,16 @@ def land_body(job, at, t):
     return body + f"\n\nFixes #{m.group(1)}" if m else body
 
 
+def hand_expect(c, at):
+    """The names of loop.ci.expect for work by hand on attempt at: from the frozen config of its newest loop that
+    is not done or cancelled, else from the settings of its task."""
+    loop = c.execute("SELECT config FROM loops WHERE attempt=? AND state NOT IN ('done','cancelled')"
+                     " ORDER BY id DESC LIMIT 1", (at["id"],)).fetchone()
+    if loop:
+        return expected_checks({k: v["value"] for k, v in json.loads(loop["config"]).items()})
+    return expected_checks({k: v for k, (v, _level) in loop_config(c, at["job"], at["n"]).items()})
+
+
 def cmd_land(a):
     """Land the attempt (try_land); once every lock is free, run the proofs its merge still owes (#385). With a trial
     hook the caller is a loop, which looks at them itself (landing._merged)."""
@@ -1492,10 +1509,13 @@ def try_land(a):
             if a.squash:
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
             api = Gitea(job["repo"])
+        expect = getattr(a, "expect", None)
+        if expect is None:
+            expect = hand_expect(c, at)
         def checked_merge():
             trial_gate(c, job, at, getattr(a, "trial", None))
         if reenter:
-            gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge)
+            gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge, expect=expect)
             return
         checked_merge()
         title = f"{job['id']}: T{at['n']} {t['title']}"
@@ -1515,7 +1535,7 @@ def try_land(a):
         git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}")
         body = a.body or land_body(job, at, t)
         if job["landing"] == "gitea":
-            gitea_land(c, job, at, api, title, body, a.no_merge)
+            gitea_land(c, job, at, api, title, body, a.no_merge, expect=expect)
             return
         if not at["pr"]:
             out = gh("pr", "create", "--base", job["base"], "--head", at["branch"],
@@ -1534,14 +1554,14 @@ def try_land(a):
         method = "--squash" if a.squash else "--merge"
         event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
-        how, pending = pr_merge(c, job, at, method, auto=getattr(a, "auto", True))
+        how, pending = pr_merge(c, job, at, method, auto=getattr(a, "auto", True), expect=expect)
         if how != "merged":
             print(pr_waiting(at, how, pending))
             return
     print(f"MERGED {a.id} as PR #{at['pr']}")
 
 
-def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None):
+def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect=()):
     """Open the PR (once), then merge it only if its head is the verified commit and the
     CI and review gates hold on that commit (gitea_gates); otherwise exit 1 naming what blocks."""
     if not at["pr"]:
@@ -1564,7 +1584,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None):
         event(c, job["id"], at["id"], "merge-refused", why)
         c.commit()
         raise Failed(f"PR #{at['pr']} not merged: {why}")
-    why = gate_problem(*gitea_gates(api, at["pr"], at["head"])[3:])
+    why = gate_problem(*gitea_gates(api, at["pr"], at["head"], expect)[3:])
     if why:
         event(c, job["id"], at["id"], "merge-waiting", why)
         c.commit()
@@ -1593,10 +1613,11 @@ def cmd_pr(a):
     if not at["pr"]:
         raise Usage(f"{a.id} has no PR yet; ork land opens it")
     api = Gitea(job["repo"])
+    expect = hand_expect(c, at)
     pause = float(os.environ.get("ORK_POLL_SECONDS", "30"))
     end = time.monotonic() + a.timeout
     while True:
-        statuses, reviews, ignored, pending, failed, missing = gitea_gates(api, at["pr"], at["head"])
+        statuses, reviews, ignored, pending, failed, missing = gitea_gates(api, at["pr"], at["head"], expect)
         if not a.wait or (not pending and not missing) or time.monotonic() + pause > end:
             break
         time.sleep(pause)
@@ -1658,11 +1679,12 @@ def settle_pr(c, job, at):
     return at["state"]
 
 
-def pr_checks(job, at):
+def pr_checks(job, at, expect=()):
     """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
     the verified commit (a moved head is Failed). Buckets pass and skipping count as passed, fail and cancel as
     failed, anything else waits; an unreadable answer waits, and so does none posted yet while the head has files
-    in .github/workflows (a head without them has no CI to wait for)."""
+    in .github/workflows (a head without them has no CI to wait for). A name of expect that no check has waits
+    too, after the others."""
     n = at["pr"]
     code, out = gh("pr", "view", str(n), "--json", "headRefOid", repo=job["repo"], check=False)
     try:
@@ -1688,18 +1710,21 @@ def pr_checks(job, at):
             pending.append(name)
     if not checks and git(job["repo"], "ls-tree", "-r", "--name-only", at["head"], ".github/workflows", check=False):
         pending.append("none posted yet")
+    posted = {x.get("name") for x in checks if isinstance(x, dict)}
+    pending += [not_posted(name) for name in expect if name not in posted]
     return pending, failed
 
 
-def pr_merge(c, job, at, method, before_merge=None, auto=True):
+def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
-    (pr_checks). Returns (how, pending): "waiting" with the pending check names, "auto" when GitHub only queued the
-    merge, "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
+    and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
+    names, "auto" when GitHub only queued the merge, "merged". Failed checks, a moved head or a refused merge are
+    Failed, logged as merge-refused.
     before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
     returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. auto=False never queues
     --auto: a refused direct merge is Failed."""
     try:
-        pending, failed = pr_checks(job, at)
+        pending, failed = pr_checks(job, at, expect)
         if failed:
             raise core.ChecksFailed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
     except Failed as e:
@@ -1937,7 +1962,8 @@ def cmd_reconcile(a):
                 if at["state"] != "pr_open":
                     continue
                 try:
-                    how, pending = pr_merge(c, job, at, method, before_merge=lambda: trial_gate(c, job, at))
+                    how, pending = pr_merge(c, job, at, method, before_merge=lambda: trial_gate(c, job, at),
+                                            expect=hand_expect(c, at))
                 except (Failed, Refused) as e:
                     print(e)
                     continue
@@ -2957,7 +2983,8 @@ def main(argv=None):
     y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
                    " enough for one more round)")
     y.add_argument("--set", action="append", metavar="K=V", help="raise a time limit, loop.round_timeout_min or"
-                   " loop.step_timeout_min (repeatable); on a running or waiting loop it changes nothing else")
+                   " loop.step_timeout_min, or correct loop.ci.expect or loop.ci.missing_min (repeatable); on a"
+                   " running or waiting loop it changes nothing else")
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")

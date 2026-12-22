@@ -784,6 +784,7 @@ DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contrac
          ("acceptance", "acceptance-not-met"), ("acceptance", "acceptance-cannot-tell"), ("judge", "judged"),
          ("land", "merged"), ("land", "merge-pending"), ("land", "trial-due"), ("land", "trial-pass"),
          ("land", "land-conflict"), ("land", "land-suite-red"), ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
+         ("land", "land-ci-missing"),
          ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled")}
 ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
             "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
@@ -1147,6 +1148,7 @@ class PhaseTable(unittest.TestCase):
             ("sync", "synced", {}, {}, "verify", "running", 0, 0, None),
             ("sync", "sync-conflict", {}, {}, "green", "running", 0, 0, None),
             ("land", "land-ci-failed", {}, {}, "land", "parked", 0, 0, "failed-ci"),
+            ("land", "land-ci-missing", {}, {}, "land", "parked", 0, 0, "ci-missing"),
             ("land", "merge-wait-max", {}, {}, "land", "parked", 0, 0, "merge-wait-max"),
             ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
             ("distill", "distilled", {}, {}, "done", "done", 0, 0, None),
@@ -1202,6 +1204,7 @@ TABLE = [
     ("loop.max_total_rounds", "12", "PJTS", False),
     ("loop.round_timeout_min", "120", "PJTS", False), ("loop.step_timeout_min", "60", "PJTS", False),
     ("loop.provider_wait_max_h", "6", "PJT", False), ("loop.merge_wait_max_h", "24", "PJT", False),
+    ("loop.ci.expect", "unset", "PJTS", False), ("loop.ci.missing_min", "60", "PJTS", False),
     ("loop.timeout_bin", "/usr/bin/timeout", "P", False), ("loop.tdd", "auto", "PJTS", False),
     ("loop.suite_junit_cmd", "unset", "PJ", False), ("loop.canary_template", "pytest", "PJ", False),
     ("loop.setup_keep", ".venv/, node_modules/, target/", "PJ", False), ("loop.hidden_ratio", "0.3", "PJTS", False),
@@ -1230,7 +1233,7 @@ TABLE = [
     ("admission.cpu_weight", "20", "P", True), ("admission.cpus", "unset", "P", True),
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
-CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2"}
+CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}
@@ -1282,11 +1285,13 @@ class ConfigLevels(LoopJob):
         for k, _, _, _ in keys:
             self.ork("config-set", k, CHECKED.get(k, f"P:{k}"))
         self.assertEqual(self.cfg(), want("P"))
-        self.ork("plan-set", "j", *[a for k, _, lv, _ in keys if "J" in lv for a in ("--loop", f"{k}=J:{k}")])
+        def pairs(level):
+            return [f"{k}={CHECKED.get(k, f'{level}:{k}')}" for k, _, lv, _ in keys if level in lv]
+        self.ork("plan-set", "j", *[a for p in pairs("J") for a in ("--loop", p)])
         self.assertEqual(self.cfg(), want("J"))
-        self.ork("task-set", "j", "1", *[a for k, _, lv, _ in keys if "T" in lv for a in ("--loop", f"{k}=T:{k}")])
+        self.ork("task-set", "j", "1", *[a for p in pairs("T") for a in ("--loop", p)])
         self.assertEqual(self.cfg(), want("T"))
-        start = [f"{k}=S:{k}" for k, _, lv, _ in keys if "S" in lv]
+        start = pairs("S")
         self.assertEqual(self.cfg(*start), want("S"))
         out = self.ork("loop", "config", "j", "1", "--set", "loop.tdd=off")
         self.assertIn("loop.tdd = off  (S)\n", out)

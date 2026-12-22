@@ -6,7 +6,7 @@ import re
 import time
 
 from . import admission, core, proof
-from .config import GATE_KEYS, loop_config, loop_sets
+from .config import GATE_KEYS, LOOP_KEYS, loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
@@ -219,18 +219,21 @@ def cmd_loop_pause(a):
     print(f"L{loop['id']} paused")
 
 
-RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min")
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.ci.expect", "loop.ci.missing_min")
 TAKEN = "has the job's SUITE and SETUP"
 
 
 def resume_sets(pairs):
-    """The --set pairs of `ork loop resume`, all checked before any is used: unknown key or a value that is
-    not a number above 0, a time limit under 1 second or a key given more than once -> Usage, a known key
-    that is not a time limit -> Refused."""
+    """The --set pairs of `ork loop resume`, all checked before any is used: unknown key, a time limit that is
+    not a number above 0 or under 1 second, a bad loop.ci.missing_min or a key given more than once -> Usage, a
+    known key that is neither a time limit nor a loop.ci key -> Refused."""
     sets = loop_sets(pairs, "S")
     for key, value in sets.items():
         if key not in RESUME_SET_KEYS:
-            raise Refused(f"{key} cannot be set by resume; only {' and '.join(RESUME_SET_KEYS)}")
+            raise Refused(f"{key} cannot be set by resume; only {', '.join(RESUME_SET_KEYS[:-1])} and "
+                          f"{RESUME_SET_KEYS[-1]}")
+        if key.startswith("loop.ci."):
+            continue
         try:
             number = float(value)
         except ValueError:
@@ -247,10 +250,11 @@ def resume_sets(pairs):
 
 
 def apply_sets(config, sets):
-    """Write the checked time limits into a loop's frozen config at level resume; returns 'key old -> new'."""
+    """Write the checked time limits and loop.ci values into a loop's frozen config at level resume; returns
+    'key old -> new'. The old value of a key the loop was created without is its default."""
     changed = []
     for key, value in sets.items():
-        changed.append(f"{key} {config[key]['value']} -> {value}")
+        changed.append(f"{key} {config[key]['value'] if key in config else LOOP_KEYS[key][0]} -> {value}")
         config[key] = {"value": value, "level": "resume"}
     return changed
 
@@ -301,7 +305,7 @@ def cmd_loop_resume(a):
             if a.phase or a.add_rounds is not None:
                 raise Refused(f"{ref} is {loop['state']}; " + (
                     "--take-job-suite changes its SUITE and SETUP" if a.take_job_suite else
-                    "--set alone changes its time limits") + ", not --phase or --add-rounds")
+                    "--set alone changes its time limits and loop.ci keys") + ", not --phase or --add-rounds")
             config = json.loads(loop["config"])
             changed = apply_sets(config, sets) + (take_job(c, loop, config) if a.take_job_suite else [])
             if changed:

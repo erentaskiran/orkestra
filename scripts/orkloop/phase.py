@@ -31,6 +31,7 @@ PHASE_EDGES = {
     ("sync", "synced"): ((None, "verify"),),
     ("sync", "sync-conflict"): ((None, "green"),),
     ("land", "land-ci-failed"): ((None, "park:failed-ci"),),
+    ("land", "land-ci-missing"): ((None, "park:ci-missing"),),
     ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
     ("land", "land-refused"): ((None, "park:refused-5-times"),),
     ("distill", "distilled"): ((None, "done"),),

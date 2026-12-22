@@ -700,12 +700,15 @@ def recorded(c, loop, u, result, ev, st):
             f"\n- {r['finding_id']} {r['ruling']}: {r['reason']}" for r in result["rulings"]), u["id"])
 
 
-def applied(c, loop, new):
-    """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3); a loop
-    entering land has its attempt approved at verified_head (design §14: review pass and acceptance pass or off)."""
+def applied(c, loop, new, detail=None):
+    """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
+    ci-missing park with the detail that names the checks; a loop entering land has its attempt approved at
+    verified_head (design §14: review pass and acceptance pass or off)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
+        if new.get("park_reason") == "ci-missing" and detail:
+            text += f": {detail}"
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
             text += "; open blockers: " + ", ".join(map(str, ids))
