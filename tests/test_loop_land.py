@@ -516,6 +516,160 @@ class Issue214FlakeRerun(Land):
         self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
 
 
+class Issue375RepairRedCI(Land):
+    """#375: a loop parked after its PR was opened is repaired with `ork loop resume L1 --phase green`: the pr_open
+    attempt is live again, so the verify after the repair is recorded."""
+
+    def set_checks(self, checks):
+        s = json.loads(read_file(self.gh_state))
+        for pr in s["prs"].values():
+            pr["checks"] = checks
+        self.gh(prs=s["prs"])
+
+    def state_of_attempt(self):
+        [(state,)] = self.sql("SELECT state FROM attempts")
+        return state
+
+    def moves(self):
+        return self.sql("SELECT ref, detail FROM events WHERE kind='live' AND detail LIKE '%resumed in%'")
+
+    def rounds_run(self):
+        return self.sql("SELECT COUNT(*) FROM loop_units WHERE kind='round'")[0][0]
+
+    def park_red(self):
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.advance(10)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+
+    def red_ci_after_real_rounds(self):
+        k1 = {"id": "K1", "text": "x is set", "proof": "manual", "how": "read src/x.py", "generatable": False}
+        green = [{"write": {"src/x.py": f"x = {i}\n"},
+                  "out": result({"status": "done", "summary": f"green {i}", "disputes": []})} for i in (1, 2)]
+        review = {"out": result({"status": "done", "verdict": "pass", "findings": [], "gaming_check": [],
+                                 "coverage": [{"criterion": "K1", "manual": "m"}]})}
+        met = {"out": result({"status": "done", "per_criterion": [{"id": "K1", "result": "met", "evidence": "e"}],
+                              "request_met": "met", "evidence": "all met"})}
+        self.scenario("contract", [{"out": result({"status": "done", "criteria": [k1], "deps": []})}])
+        self.scenario("green", green)
+        self.scenario("review", [review] * 2)
+        self.scenario("acceptance", [met] * 2)
+        self.scenario("distill", [{"out": result(DISTILL)}])
+        aid = self.started()[0]
+        self.gh(checks=RED, after_rerun=RED_AGAIN)
+        self.park_red()
+        return aid
+
+    def red_ci(self):
+        self.gh(checks=RED, after_rerun=RED_AGAIN)
+        aid, wt, head = self.approved()
+        self.park_red()
+        return aid, head
+
+    def assert_merged(self):
+        self.assertEqual(list(self.prs()), ["1"])
+        self.assertEqual(json.loads(read_file(self.gh_state))["n"], 1)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.state_of_attempt(), "merged")
+
+    def test_resume_green_repairs_and_merges_the_same_pr(self):
+        aid = self.red_ci_after_real_rounds()
+        [(first,)] = self.sql("SELECT head FROM attempts")
+        parked_at = self.units()[-1][0]
+        self.ork("loop", "resume", "L1", "--phase", "green")
+        self.assertEqual(self.state_of_attempt(), "live")
+        self.assertEqual(self.loop_row()[:2], ("green", "running"))
+        self.assertEqual(self.moves(), [(aid, "L1 resumed in green")])
+        self.set_checks(GREEN)
+        self.drive()
+        after = [(role, outcome) for seq, _, role, outcome in self.units() if seq > parked_at]
+        for role in ("green", "verify", "review", "acceptance", "land"):
+            self.assertIn((role, "ok"), after)
+        self.assertEqual({outcome for _, outcome in after}, {"ok"}, after)
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        [(new,)] = self.sql("SELECT head FROM attempts")
+        self.assertNotEqual(new, first)
+        self.assertEqual(self.prs()["1"]["headRefOid"], new)
+        self.assertEqual(run("git", "--git-dir", self.origin, "rev-parse", "main^2"), new)
+        self.assert_merged()
+
+    def test_plain_resume_of_a_loop_parked_in_verify_records_the_verify(self):
+        aid, head = self.red_ci()
+        self.sql("INSERT INTO loop_commits(loop, unit, sha, role) VALUES(1, 1, ?, 'green')", head)
+        self.sql("UPDATE loops SET phase='verify', state='parked', park_reason='failed-twice' WHERE id=1")
+        self.ork("loop", "resume", "L1")
+        self.assertEqual(self.state_of_attempt(), "live")
+        self.assertEqual(self.moves(), [(aid, "L1 resumed in verify")])
+        self.tick()
+        [(seq,)] = self.sql("SELECT seq FROM loop_units WHERE loop=1 AND outcome IS NULL")
+        self.wait_rc(1, seq)
+        self.collect()
+        self.assertEqual(self.units()[-1][2:], ("verify", "ok"))
+        self.assertEqual(self.state_of_attempt(), "verified")
+        self.assertEqual(self.loop_row()[:2], ("review", "running"))
+
+    def test_plain_resume_of_the_red_ci_park_stays_in_land(self):
+        self.red_ci()
+        rounds = self.rounds_run()
+        self.ork("loop", "resume", "L1")
+        self.assertEqual(self.loop_row()[0], "land")
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+        self.drive()
+        self.assertEqual(self.loop_row()[0], "land")
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+        self.assertEqual(self.moves(), [])
+        self.assertEqual(self.rounds_run(), rounds)
+
+    def test_resume_of_a_paused_merge_wait_keeps_pr_open(self):
+        self.gh(checks=PENDING)
+        self.approved()
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.ork("loop", "pause", "L1")
+        self.assertEqual(self.loop_row()[:2], ("land", "paused"))
+        self.ork("loop", "resume", "L1")
+        self.assertEqual(self.loop_row()[:2], ("land", "running"))
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+        self.assertEqual(self.moves(), [])
+
+    def test_resume_review_keeps_pr_open_and_merges(self):
+        self.red_ci_after_real_rounds()
+        self.set_checks(GREEN)
+        self.ork("loop", "resume", "L1", "--phase", "review")
+        self.assertEqual(self.state_of_attempt(), "pr_open")
+        self.drive()
+        self.assertEqual(self.moves(), [])
+        self.assert_merged()
+
+    def park_with(self, phase, attempt_state):
+        self.sql("UPDATE loops SET phase=?, state='parked', park_reason='failed-twice' WHERE id=1", phase)
+        self.sql("UPDATE attempts SET state=?", attempt_state)
+
+    def test_resume_moves_a_pr_open_attempt_only_when_verify_is_ahead(self):
+        self.approved()
+        ahead = ("start", "contract", "red", "green", "verify", "judge")
+        for phase in ahead + ("review", "acceptance", "land", "sync", "distill"):
+            with self.subTest(phase=phase):
+                self.park_with(phase, "pr_open")
+                self.ork("loop", "resume", "L1", "--phase", phase)
+                self.assertEqual(self.state_of_attempt(), "live" if phase in ahead else "pr_open")
+
+    def test_resume_keeps_an_attempt_that_is_not_pr_open(self):
+        self.approved()
+        for state in ("live", "verified", "approved"):
+            for phase in ("green", "verify"):
+                with self.subTest(state=state, phase=phase):
+                    self.park_with(phase, state)
+                    self.ork("loop", "resume", "L1", "--phase", phase)
+                    self.assertEqual(self.state_of_attempt(), state)
+                    self.assertEqual(self.moves(), [])
+
+
 class Issue75LandAndMemoryNotify(Land):
     def payloads(self):
         return [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
