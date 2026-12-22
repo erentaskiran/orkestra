@@ -7,6 +7,81 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
+Specs and promises: approve the outcomes a repository owes its users, tie tasks to them with proof commands, and see a promise as `built` only after its proof failed on the base and passed on the merged result. This release also makes daily checked copies of `ork.db`, stops the runner on a damaged one, limits the load that loops put on the machine, and closes gaps in brief checks, verify, landing and waits.
+
+### Upgrading
+
+Steps 1 to 7 in this order. Without the loop service, skip steps 1, 3, 4 and 7.
+
+1. Before you update the code, pause each loop that has a running round or step (`ork loop pause <L-id>`) and wait until that has finished. Then stop the runner: `systemctl --user stop ork-loop-runner.service`.
+2. Copy `~/.local/state/orkestra/ork.db*` to another folder, then update the code. The first command of 0.6.0 upgrades the database in place; run one alone first (`ork loops`), before you start several.
+3. Run `ork loop runner --units`, replace both unit files with its output and run `systemctl --user daemon-reload`. Without the new line `RestartPreventExitStatus=65`, systemd restarts the runner on a damaged database without end.
+4. Run `ork loop runner --check`. It now also needs `socat` and checks the length of the round `TMPDIR`. A passed check of 0.5.0 still counts, so nothing reminds you.
+5. Set `loop.test_globs` and `loop.protected_globs` on the job (`ork plan-set <job> --loop`). Values that 0.5.0 stored on a task are ignored without a message.
+6. In briefs, write `**` where `EDIT` or `CREATE` must match across directories: `*` no longer crosses `/`. Then run `ork brief-check` again for every task that is not queued yet; `ork loop enqueue`, `ork loop start` and `ork dispatch` refuse a task with a brief until you do. Queued loops start without it. To change the brief of a queued task, cancel its loop first.
+7. Start the runner: `systemctl --user start ork-loop-runner.service`. A loop that was waiting for a provider or a merge can park at once, because the time the runner was off for the upgrade still counts; `ork loop resume <L-id>` continues it, as it does the loops you paused.
+8. A loop that already passed its trial merge in 0.5.0 runs one more trial before it merges. (#415)
+9. Pass `--by user` to `ork decide` and `ork loop say` for the user's own words. Without it, both now record the orchestrator.
+
+### Added
+
+- Specs and promises: `ork spec` (`new`, `add`, `drop`, `accept`, `keep`, `approve`, `show`) stores outcomes whose text never changes and that count only after approval with a code. `ork task-add --covers` ties a task to them with a proof command, `part` or `manual`. (#362, #363)
+- A promise is `built` only when its proof failed on the base (`ork brief-check`), passed on the head (`ork verify`) and passed on the merge result (`ork land`, `ork reconcile`), each time alone in a fresh worktree; loops do the same. Later tasks do not run it again, so keep every proof test in each job's `SUITE`. (#364, #365, #366, #385)
+- `ork spec gaps` lists the open promises, says how many of the last 20 merges were for a promise, and exits 1 while one is open. `ork status` and `ork close` print a summary line for repositories with specs. (#367)
+- `ork reconcile` settles every job before it runs proofs that are still owed at a merge commit, and stops such a proof after 30 minutes. (#418)
+- The runner makes one checked copy of `ork.db` per day, `<state>/backup/ork-<date>.db`, and keeps the newest 14. A failed copy never replaces a good one, and other files in the folder stay. (#389)
+- The runner checks `ork.db` before it starts work. On damage it exits with code `65`, stays stopped, sends one notification and prints restore steps, which begin with stopping the runner. A mere read error does not count as damage. (#390, #393, #404, #410, #425)
+- `loop.ci.expect` names checks that must appear on the pull request before `ork land` or a loop merges. A loop that misses one for `loop.ci.missing_min` minutes (default `60`) parks as `ci-missing`; `ork loop resume --set` changes both keys. (#245)
+- `admission.cpu_weight` (default `20`) gives other work on the machine priority over loops when the CPU is busy; `admission.cpus` (default `unset`) caps the loops at a number of cores. Both take effect while the runner runs. (#338)
+- Loop `verify` fails when `green` adds test-gaming patterns, lint or type suppressions (`# noqa`, `type: ignore`) in Python files, or skipped tests. A brief line `ALLOW: <id> <path>` permits one; the id is `suppression`, `skip` or the reported `TW<n>`. (#237)
+- `ork brief-check` warns about tests outside `EDIT` that use names defined in the `EDIT` files or listed on a `CHANGES:` line of the brief. (#240)
+- `ork loop show` prints the git commit of the runner that ran each unit (`runner_build` in `--json`); `runner-start` events record it too. (#234)
+
+### Changed
+
+- `ork loop enqueue` and `ork loop start` refuse a task with nothing to verify, and a task whose brief has no passing `ork brief-check`, no `EDIT` or `CREATE` path, or more than half of `loop.context_budget`. (#126)
+- A passing `ork brief-check` counts only for the `ACCEPT`, `SUITE`, `SETUP` and check settings it saw; after a change, run it again. `ork task-add` refuses a new `ACCEPT` while the task has live work. (#360, #368)
+- A loop keeps the `SUITE` and `SETUP` it was created with when the job's change. To give it the new ones, run `ork brief-check`, then `ork loop resume <L-id> --take-job-suite`. (#368)
+- Loops made by 0.5.0 keep the `SUITE` and `SETUP` that their job has when you upgrade: a later `ork plan-set` no longer changes them. `ork verify`, `ork land` and `ork reconcile` by hand use the values of the attempt's loop until that loop is done or cancelled, then the job's. (#415)
+- Steps that run a suite take turns: `loop.max_heavy` (default `1`, `none` for no limit) is how many run at once over all loops. The trial merge is now a `trial` step of its own, so a loop's `land` steps run no suite. (#340, #341)
+- When a provider limit names a reset time, no loop starts an agent round before it, and the wait does not count toward `loop.provider_wait_max_h`. Before, loops retried until they parked. (#246)
+- `ork decide` and `ork loop say` record the orchestrator (`orkestra`) as author unless you pass `--by user`, so prompts, claim redaction and `Decided for you` no longer take its words for the user's. (#249)
+- `loop.protected_globs` now covers lint, type-checker, coverage and git-hook configs by default. It and `loop.test_globs` can no longer be set per task, and Bash in `green` rounds cannot write to protected directories. (#238)
+- `ork brief-check` refuses protected `EDIT` or `CREATE` paths unless the brief has an `ALLOW-PROTECTED: <reason>` line, and an `ACCEPT` that reads commit or PR text. It warns when a round's Bash rules deny `ACCEPT` or `SUITE`. (#241)
+- `ork land` ends the default PR text with `Fixes #<n>` when the task title starts with `#<n>:`, so the merge closes the issue. (#286)
+- Agents' reports about orkestra itself are kept as `staged-self` claims while `loop.self_repo` is unset, instead of refused. Once three loops report the same problem, you get a notification with a redacted issue text. (#248)
+- `memory.max_lines` only limits what `lessons.md` and `reviewer.md` show; entries over the limit are no longer moved to the archive. (#168)
+- Rounds are told to run only the tests they need, one command after another, and never the job's whole suite. (#339)
+- The `/orkestra` skill documents specs, loops and the recovery of a damaged `ork.db`, and names Sonnet 5.6 and Opus 5.6 as default models. (#412, #425)
+- For contributors: `scripts/junit_unittest.py` runs the suite by class and in shards, tests fork `ork.py` instead of starting it cold, and CI runs three shards per Python version. (#124, #332, #333, #344)
+- For contributors: `ruff.toml` and `scripts/ratchet.py` (not run in CI yet), tests that skip where a sandbox denies `AF_UNIX` sockets, and two flaky tests fixed. (#251, #285, #296, #353)
+
+### Fixed
+
+- After a failed verify, a `verified`, `approved` or `pr_open` attempt goes back to `live`, so it cannot land without a new verify and review. `ork verify --brief` refuses a file that differs from the stored brief. (#361)
+- A loop that parked because CI was red can be repaired with `ork loop resume <L-id> --phase green`, and the repair lands on the same PR; before, the `verify` after the repair was refused. If a repair from 0.5.0 still parks on that refusal, run `ork loop resume <L-id>`. (#375)
+- A discarded or superseded attempt that was cleaned no longer counts as merged, so tasks that wait for it with `--after` do not start too early. (#371)
+- Loop `verify` no longer passes when no test ran, or when visible tests fail and the loop has no baseline. (#235, #321)
+- The baseline at loop start runs after `SETUP`, and a failing `SETUP` fails the start step. Tests that were already skipped on the base no longer fail `verify`. (#255, #256)
+- Time while the host sleeps or the runner is off no longer counts toward `loop.merge_wait_max_h` and `loop.provider_wait_max_h`. (#244)
+- `ork loop runner --check` reports a missing `socat`, names the AppArmor limit on user namespaces when `bwrap` fails, and shows the error from `err.log` when a probe round gives no result. (#283)
+- `ork loop runner --check` and the start of a round refuse a round `TMPDIR` that is too long for the agent CLI's socket path (108 bytes); before, every Bash call in the round failed. (#299)
+- `ORK_HIDDEN` and `ORK_AGENT_CACHE` are refused at places where rounds could read hidden tests or lose their cache: in the state or sessions directory, a worktree or the git directory; `ORK_HIDDEN` also inside `loop.step_ro_paths`. (#302)
+- `git worktree` calls of `ork` and of trial cleanup take the repository lock, so loops that start in parallel no longer break each other's new worktree. (#295, #314)
+- `ork clean`, `ork cleanup` and `ork reconcile` keep the worktree of an attempt whose loop is live. A loop whose worktree is gone parks as `worktree-missing`, not `git-tamper`. (#270)
+- A failing `systemctl --user show` no longer marks a running unit as `lost`, which started the same step a second time beside it. (#337)
+- `sync` parks as `git-tamper` when the worktree head moved, and retries a merge that failed without conflicts, instead of starting a `green` round with nothing to resolve. (#298)
+- `verify` no longer takes a `=======` heading underline in Markdown or reStructuredText for a conflict marker. (#297)
+- A review whose verdict disagrees with its blocking findings is rejected as invalid, and every reader derives the verdict from the findings that are still open. (#236)
+- Contract commands name the base as `{base}`, which `ork` replaces with the loop's base commit. A contract that uses the base branch name, which can be a stale local branch, is rejected. (#221)
+- With TDD, `cmd` criteria that name `git status` or `git diff` without backticks count as file-scope checks, and `test` or `output` criteria with such a command are rejected. (#301)
+- A failed round whose text merely quotes a sandbox error no longer parks the loop as `no-sandbox`. (#300)
+- `*` in the `EDIT` and `CREATE` globs of a brief no longer crosses `/`; use `**` to match across directories. (#239)
+- `ork loop resume --set` refuses a key given twice and time limits under one second. (#261, #262)
+- Archived dossiers carry the loop id (`L<id>`) in their name, so a second run of a task no longer overwrites the first one's. (#303)
+
 ## [0.5.0] - 2026-12-10
 
 Hardening release for `ork loop` covering automatic conflict resolution, CI flake recovery, deterministic sandbox probing, stricter isolation, admission and status reliability, and claim automation.
@@ -272,7 +347,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/erentaskiran/orkestra/compare/v0.4.0...v0.4.1
