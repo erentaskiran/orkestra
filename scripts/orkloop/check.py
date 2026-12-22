@@ -11,6 +11,7 @@ probe fails on what ork sees (a canary's or a credential's text in out.json or e
 write, the result fields §4 classifies on) or on the agent's own report (every probe listed, each with its
 expected outcome). The round-tmp probe fails when the worst-case round TMPDIR leaves no room for the agent CLI's
 bridge socket within the 108-byte unix socket path (units.round_tmp_problem). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
+import errno
 import fcntl
 import json
 import os
@@ -719,15 +720,16 @@ class Probe:
 def refuse_damaged():
     """Raise Failed when the integrity check of STATE/ork.db fails or cannot run, as Damaged only when the damage is
     confirmed: a first check reports it, ork.db and its -wal can be read completely, and a second check reports it
-    again. A database of 0 bytes is Damaged when a daily copy exists and it is still empty a second later. No
-    database file yet is not damage; a broken link stops the check."""
+    again. A database of 0 bytes or 1 byte counts as empty, as it does for SQLite, and is Damaged when a daily copy
+    exists and it is still empty a second later. No database file yet is not damage; a broken link stops the
+    check."""
     path = os.path.abspath(os.path.join(core.STATE, "ork.db"))
     if not os.path.lexists(path):
         return
     if is_empty(path) and has_daily_copy():
         time.sleep(1)
         if is_empty(path):
-            raise Damaged(f"runner-check-failed: {path} has 0 bytes although a daily copy exists;"
+            raise Damaged(f"runner-check-failed: {path} is empty although a daily copy exists;"
                           " the runner does not start")
     found = integrity(path)
     if isinstance(found, Damaged):
@@ -747,7 +749,7 @@ def refuse_damaged():
 
 def is_empty(path):
     try:
-        return os.stat(path).st_size == 0
+        return os.stat(path).st_size <= 1
     except OSError:
         return False
 
@@ -765,6 +767,8 @@ def read_all(path):
     """Read the whole file and raise OSError when that fails. A child process reads it: closing any descriptor of a
     database file drops the POSIX locks SQLite holds on it in the closing process."""
     p = subprocess.run([sys.executable, "-I", "-S", "-c", READ_ALL, path], capture_output=True)
+    if p.returncode < 0:
+        raise OSError(errno.EIO, f"the reading process was killed by signal {-p.returncode}", path)
     if p.returncode:
         raise OSError(p.returncode, os.strerror(p.returncode), path)
 
@@ -772,8 +776,9 @@ def read_all(path):
 def integrity(path):
     """One integrity check of the database at path, through a read-only connection, so it writes nothing to it.
     Returns None when it passes, else the exception to raise: Damaged when SQLite reports damage (an answer that is
-    not only about pages it could not read, an error of exactly the class DatabaseError, an unsupported file format,
-    or a message that cannot be decoded because it quotes a damaged name), Failed otherwise."""
+    not only about pages it could not read, an error of exactly the class DatabaseError, a DataError, an
+    OperationalError for an unsupported file format or with "Could not decode to UTF-8", or a message that cannot be
+    decoded because it quotes a damaged name), Failed otherwise."""
     try:
         c = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=60)
         try:
@@ -781,8 +786,9 @@ def integrity(path):
         finally:
             c.close()
     except (sqlite3.Error, UnicodeDecodeError) as e:
-        damaged = (type(e) is sqlite3.DatabaseError or isinstance(e, UnicodeDecodeError)
-                   or isinstance(e, sqlite3.OperationalError) and "unsupported file format" in str(e))
+        damaged = (type(e) is sqlite3.DatabaseError or isinstance(e, (UnicodeDecodeError, sqlite3.DataError))
+                   or isinstance(e, sqlite3.OperationalError)
+                   and any(text in str(e) for text in ("unsupported file format", "Could not decode to UTF-8")))
         kind = Damaged if damaged else Failed
         return kind(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
                     " the runner does not start")

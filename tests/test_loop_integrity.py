@@ -238,6 +238,18 @@ def raiser(error):
     return run
 
 
+def advice(state):
+    return ["To restore: run no ork command until the copy is in place.",
+            f"1. Move ork.db, ork.db-wal and ork.db-shm out of {state}; do not delete them.",
+            f"2. If a new ork.db, ork.db-wal or ork.db-shm is in {state} again, move it out too. Then copy the newest "
+            f"{state}/backup/ork-<date>.db to {state}/ork.db.",
+            "3. Run ork loops: it shows the loops as they were at the time of the copy. Cancel each loop that you had "
+            "cancelled after it: ork loop cancel L<id>. Only then run ork reconcile (it can merge open PRs), and "
+            "cancel each loop whose task was merged after the copy.",
+            f"4. Start the runner: systemctl --user start {RUNNER}. If it stops with exit 65 again, repeat from step 1 "
+            "with the next older copy."]
+
+
 def unquoted(value):
     return shlex.split(re.sub(r"%%|%i|\$\$", lambda m: {"%%": "%", "%i": RUNNER, "$$": "$"}[m.group()], value))
 
@@ -283,12 +295,10 @@ class Issue393DamagedStops(test_loop.Rounds):
             p = test_loop.orkfork.run(("loop", "runner", "--once"), self.env)
             self.assertEqual(p.returncode, 65, p.stdout + p.stderr)
             self.assertNotIn("Traceback", p.stderr)
-            first, second = p.stderr.splitlines()
+            first, *rest = p.stderr.splitlines()
             self.assertTrue(first.startswith("runner-check-failed: "), first)
             self.assertIn(self.db(), first)
-            self.assertEqual(second, "move ork.db, ork.db-wal and ork.db-shm away, copy the newest good copy of "
-                                     f"{self.env['ORK_STATE']}/backup to ork.db, then start the runner again: "
-                                     f"systemctl --user start {RUNNER}")
+            self.assertEqual(rest, advice(self.env["ORK_STATE"]))
 
     def test_code_and_class(self):
         self.assertEqual(core.DAMAGED_EXIT, 65)
@@ -663,6 +673,142 @@ class Issue404ReadErrors(test_loop.Rounds):
                           lambda: runner.tick_guard(conn, "x", raiser(damaged_error()))):
                 with self.assertRaises(core.Damaged):
                     guard()
+
+
+def rare_errors():
+    return (sqlite3.DataError("string or blob too big"),
+            sqlite3.OperationalError("Could not decode to UTF-8 column 'integrity_check' with text 'x'"))
+
+
+def run_read_all_code(path, opener):
+    with mock.patch.object(sys, "argv", ["-c", path]):
+        try:
+            exec(check.READ_ALL, {"open": opener})
+        except SystemExit as e:
+            return e.code
+    return 0
+
+
+class Issue410RareDamage(test_loop.Rounds):
+    db = Issue393DamagedStops.db
+    direct = Issue393DamagedStops.direct
+    answer = Issue393DamagedStops.answer
+    once = Issue404ReadErrors.once
+    run_once = Issue404ReadErrors.run_once
+    backup_folder = Issue404ReadErrors.backup_folder
+    empty_database = Issue404ReadErrors.empty_database
+
+    def database_of_size(self, size):
+        self.empty_database()
+        write_bytes(self.db(), b"S" * size)
+
+    def test_a_rare_error_found_twice_is_damage(self):
+        for error in rare_errors():
+            with self.subTest(error=type(error).__name__), connect_first(error, error):
+                code, err = self.once()
+                self.assertEqual(code, 65, err)
+                self.assertIn("runner-check-failed", err)
+                self.assertIn(type(error).__name__, err)
+
+    def test_a_rare_error_found_once_is_not_damage(self):
+        for error in rare_errors():
+            with self.subTest(error=type(error).__name__), connect_first(error):
+                code, err = self.once()
+                self.assertEqual(code, 1, err)
+                self.assertIn("not found again", err)
+
+    def test_a_locked_database_is_not_damage(self):
+        error = sqlite3.OperationalError("database is locked")
+        with connect_first(error, error):
+            code, err = self.once()
+        self.assertEqual(code, 1, err)
+        with connect_first(error):
+            found = check.integrity(self.db())
+        self.assertIsInstance(found, core.Failed)
+        self.assertNotIsInstance(found, core.Damaged)
+
+    def test_a_running_runner_does_not_look_after_a_rare_error(self):
+        with mock.patch.object(check, "refuse_damaged", side_effect=AssertionError) as looked:
+            for error in rare_errors():
+                self.assertIsNone(check.stop_if_damaged(error))
+        looked.assert_not_called()
+
+    def test_the_reading_code_reports_an_error_after_the_first_chunk(self):
+        opener = mock.MagicMock()
+        opener.return_value.__enter__.return_value.read.side_effect = [b"x", OSError(errno.EIO, "broken"), b""]
+        self.assertEqual(run_read_all_code(self.db(), opener), errno.EIO)
+
+    def test_the_reading_code_reads_the_whole_file(self):
+        path = os.path.join(self.d, "large")
+        write_bytes(path, b"x" * (3 * (1 << 20) + 5))
+        counted = []
+
+        @contextlib.contextmanager
+        def opener(*a):
+            with open(*a) as f:
+                def read(*n):
+                    data = f.read(*n)
+                    counted.append(len(data))
+                    return data
+                yield mock.Mock(read=read)
+        self.assertEqual(run_read_all_code(path, opener), 0)
+        self.assertEqual(sum(counted), os.path.getsize(path))
+
+    def test_a_database_that_is_gone_at_the_read(self):
+        def read(path):
+            if path == self.db():
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+        with self.answer(OTHER_ERROR), mock.patch.object(check, "read_all", side_effect=read):
+            code, err = self.once()
+        self.assertEqual(code, 1, err)
+        self.assertIn("could not be read", err)
+
+    def test_a_wal_that_is_gone_at_the_read(self):
+        def read(path):
+            if path == self.db() + "-wal":
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+        with connect_first("failed to get page 7", OTHER_ERROR), \
+                mock.patch.object(check, "read_all", side_effect=read):
+            code, err = self.once()
+        self.assertEqual(code, 65, err)
+        self.assertIn(OTHER_ERROR, err)
+
+    def test_a_database_of_at_most_one_byte_with_a_daily_copy(self):
+        self.backup_folder("ork-2026-01-01.db")
+        for size in (0, 1):
+            with self.subTest(size=size):
+                self.database_of_size(size)
+                code, err = self.run_once()
+                self.assertEqual(code, 65, err)
+                first = err.splitlines()[0]
+                self.assertIn("runner-check-failed", first)
+                self.assertIn(f"{self.db()} is empty", first)
+                self.assertNotIn("has 0 bytes", first)
+
+    def test_a_database_of_one_byte_without_a_daily_copy(self):
+        self.database_of_size(1)
+        code, err = self.run_once()
+        self.assertEqual(code, 0, err)
+
+    def test_a_killed_reading_process_is_named_by_its_signal(self):
+        code_that_dies = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        with mock.patch.object(check, "READ_ALL", code_that_dies):
+            with self.answer(OTHER_ERROR):
+                code, err = self.once()
+            with self.assertRaises(OSError) as caught:
+                check.read_all(self.db())
+        self.assertEqual(code, 1, err)
+        self.assertIn("the reading process was killed by signal 9", err)
+        self.assertNotIn("Unknown error", err)
+        self.assertEqual((caught.exception.errno, caught.exception.filename), (errno.EIO, self.db()))
+
+    def test_a_damaged_page_gives_the_five_lines_of_advice(self):
+        damage_page(self.db())
+        code, err = self.run_once()
+        self.assertEqual(code, 65, err)
+        first, *rest = err.splitlines()
+        self.assertTrue(first.startswith("runner-check-failed: "), first)
+        self.assertEqual(rest, advice(self.env["ORK_STATE"]))
 
 
 if __name__ == "__main__":
