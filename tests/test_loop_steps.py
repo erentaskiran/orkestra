@@ -43,6 +43,10 @@ class Steps(Rounds):
     def preflight(self):
         self.ork("preflight", "j")
 
+    def take_suite(self):
+        """L1 takes the SUITE and SETUP that the test gave the job after L1 was created (#368)."""
+        self.ork("loop", "resume", "L1", "--take-job-suite")
+
     def collect(self, lid=1):
         """The runner's collect pass for one loop alone, without the tick's start pass."""
         p = subprocess.run([sys.executable, "-I", "-c", COLLECT, SCRIPTS, str(lid)], env=self.env,

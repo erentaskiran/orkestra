@@ -332,7 +332,7 @@ def step_verify(c, ctx):
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
-    (tdd.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the job's SUITE, #88) on a fresh
+    (tdd.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
     trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
@@ -509,11 +509,11 @@ def failure_text(what, rc, cmd, out):
 
 
 def _suite_accept(c, ctx, repo, head, accept, ran):
-    """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the job's SUITE, as cmd_verify runs them, each a
+    """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the loop's SUITE, as cmd_verify runs them, each a
     suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
     problems, a failed command's with its output. Appends each command's name to ran."""
     lid, out = ctx["loop"]["id"], []
-    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", core.get_job(c, ctx["loop"]["job"])["suite"]))
+    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", ctx["cfg"]["job.suite"]))
             if (v or "").strip()]
     if not cmds:
         return ["nothing ran: the task has no ACCEPT and the job no SUITE"]

@@ -90,7 +90,7 @@ def _trial_proofs(c, ctx, job, merged):
 
 def loop_trial(c, ctx, job, head, base):
     """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
-    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox, then, after the suite
+    STATE/trial/L<id>, then the loop's SETUP and SUITE as step commands in the step sandbox, then, after the suite
     passed, each promise proof of the task on the merge commit alone in its own trial (#366). The repo lock is taken
     here around the git operations only (worktree add, the merge, worktree remove); SETUP, the suite and the proofs
     run unlocked. Returns (ok, info, blame, kind): blame "sync" (kind conflict, suite or proof: the attempt is kept,
@@ -120,15 +120,15 @@ def loop_trial(c, ctx, job, head, base):
         merged = steps.step_git(path, "rev-parse", "HEAD").strip()
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
-        cmd = ORK["setup_cmd"](job)
+        cmd, suite = ORK["setup_cmd"]({"setup": ctx["cfg"]["job.setup"]}), ctx["cfg"]["job.suite"]
         if cmd:
             rc = steps.step_command(ctx, 1, "setup", path, cmd)
             if rc != 0:
                 return (False, _failure(u, 1, "SETUP failed in the trial worktree", rc, cmd), "env", "setup")
-        if job["suite"]:
-            rc = steps.step_command(ctx, 2, "suite", path, job["suite"])
+        if suite:
+            rc = steps.step_command(ctx, 2, "suite", path, suite)
             if rc != 0:
-                return (False, _failure(u, 2, "suite fails on the newest base", rc, job["suite"]), "sync", "suite")
+                return (False, _failure(u, 2, "suite fails on the newest base", rc, suite), "sync", "suite")
         return _trial_proofs(c, ctx, job, merged) or (True, base, None, None)
     finally:
         with core.locked(repo):
@@ -416,6 +416,13 @@ def _verdict(run, c, ctx):
         return v
 
 
+def _took_job(c, ctx):
+    """Whether the loop's SUITE or SETUP is no longer the one this step runs with (`--take-job-suite`, #368)."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
+    now = units.loop_cfg(c, loop)
+    return any(now[key] != ctx["cfg"][key] for key in units.JOB_KEYS)
+
+
 def _trial(c, ctx):
     loop = ctx["loop"]
     at = core.get_attempt(c, loop["attempt"])
@@ -431,11 +438,14 @@ def _trial(c, ctx):
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
     ok, info, blame, kind = loop_trial(c, ctx, job, head, base)
     with core.locked():
-        if ok:
+        result = kind or "passed"
+        if ok and _took_job(c, ctx):
+            result += ", not stored: the loop took another SUITE or SETUP since"
+        elif ok:
             c.execute("UPDATE loops SET merge_probe=? WHERE id=?",
                       (json.dumps({"head": head, "base": base, "gates": gates}), lid))
         core.event(c, job["id"], f"L{lid}", "merge-probe",
-                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + (kind or "passed"))
+                   f"trial merge of {head[:12]} on {base[:12]} (gates {gates}): " + result)
         c.commit()
     if ok:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed"}
@@ -449,7 +459,8 @@ def step_trial(c, ctx):
     """Design §14: the trial step, the only step that runs the trial merge, SETUP and the suite (loop_trial). It
     settles a pr_open attempt first: one merged or closed by hand while the trial waited gets trial-pass without a
     trial, and the land step settles it. Else the newest base is read under the repo lock and a trial runs only
-    when (head, base, gates) differ from loops.merge_probe, which a passed trial stores. Verdicts: trial-pass,
+    when (head, base, gates) differ from loops.merge_probe, which a passed trial stores unless the loop took another
+    SUITE or SETUP while it ran (#368: the land step then asks for a new trial). Verdicts: trial-pass,
     land-conflict and land-suite-red (these two end the merge wait). A SETUP failure fails the step. A transient
     network error is a merge-pending verdict (`network: <line>`)."""
     v = _verdict(_trial, c, ctx)

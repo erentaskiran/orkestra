@@ -11,8 +11,9 @@ from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
 from .prompt import loop_brief_check
-from .units import (LOOP_PHASE_ROLE, end_merge_wait, loop_apply, loop_cfg, loop_clock, loop_epoch, loop_profile,
-                    loop_state, loop_systemctl, loop_tdd, state_is_default)
+from .units import (JOB_KEYS, JOB_STORED, LOOP_PHASE_ROLE, end_merge_wait, job_stored, job_values, loop_apply,
+                    loop_cfg, loop_clock, loop_epoch, loop_profile, loop_state, loop_systemctl, loop_tdd,
+                    state_is_default)
 
 BOUND = ("brief_paths", "brief_key", "check_passed")
 ORK = {}
@@ -60,9 +61,10 @@ def refused_flag():
 
 
 def loop_create(c, job, n, start, state):
-    """Q1: a loops row for task <job> T<n> with its configuration frozen now (C3; start holds the S values);
-    exit 3 while the task has a live loop (Q9: parked counts as live). Returns (id, config)."""
-    core.get_job(c, job)
+    """Q1: a loops row for task <job> T<n> with its configuration and the job's SUITE and SETUP (#368) frozen now
+    (C3; start holds the S values); exit 3 while the task has a live loop (Q9: parked counts as live). Returns
+    (id, config)."""
+    jrow = core.get_job(c, job)
     if not c.execute("SELECT 1 FROM tasks WHERE job=? AND n=?", (job, n)).fetchone():
         raise Usage(f"no task T{n} in {job}")
     live = c.execute("SELECT id FROM loops WHERE job=? AND n=? AND state NOT IN ('done', 'cancelled')",
@@ -70,10 +72,10 @@ def loop_create(c, job, n, start, state):
     if live:
         raise Refused(f"{job} T{n} already has a live loop L{live['id']}")
     cfg = loop_config(c, job, n, start)
+    config = dict({k: {"value": v, "level": lv} for k, (v, lv) in cfg.items()}, **job_values(jrow))
     lid = c.execute("INSERT INTO loops(job, n, phase, state, seq, blocked_rounds, total_rounds, usd, tokens, depth,"
                     " config, open_blockers, judged_at_max, created, updated) VALUES(?,?,'start',?,0,0,0,0,0,0,?,'[]',0,"
-                    "?,?)", (job, n, state, json.dumps({k: {"value": v, "level": lv} for k, (v, lv) in cfg.items()}),
-                             core.now(), core.now())).lastrowid
+                    "?,?)", (job, n, state, json.dumps(config), core.now(), core.now())).lastrowid
     return lid, cfg
 
 
@@ -218,6 +220,7 @@ def cmd_loop_pause(a):
 
 
 RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min")
+TAKEN = "has the job's SUITE and SETUP"
 
 
 def resume_sets(pairs):
@@ -252,10 +255,38 @@ def apply_sets(config, sets):
     return changed
 
 
+def take_job(c, loop, config):
+    """Put the job's current SUITE and SETUP into config, the loop's frozen config that the caller writes back
+    (#368); returns the texts for the event, none when nothing changes. For a task with a brief a change is refused
+    unless the last passing brief-check saw these values. A change drops the loop's passed trial (merge_probe). A
+    loop without stored values reads the job already, so it only stores them."""
+    job, n = loop["job"], loop["n"]
+    values = job_values(core.get_job(c, job), "resume")
+    if not job_stored(config):
+        config.update(values)
+        return [JOB_STORED]
+    changed = [key for key in JOB_KEYS if config[key]["value"] != values[key]["value"]]
+    if not changed:
+        return []
+    if c.execute("SELECT brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()["brief_text"]:
+        row = c.execute("SELECT detail FROM checks WHERE job=? AND n=? AND kind='brief-seen' ORDER BY rowid DESC"
+                        " LIMIT 1", (job, n)).fetchone()
+        seen = json.loads(row["detail"]) if row else {}
+        unseen = [name for key, name in JOB_KEYS.items() if seen.get(name) != values[key]["value"].strip()]
+        if unseen:
+            raise Refused(f"L{loop['id']} cannot take the job's SUITE and SETUP: the last passing brief-check did not "
+                          f"see this {' and '.join(unseen)}; run ork brief-check {job} {n}")
+    texts = [f"{JOB_KEYS[key]} {config[key]['value']!r} -> {values[key]['value']!r}" for key in changed]
+    config.update(values)
+    c.execute("UPDATE loops SET merge_probe=NULL WHERE id=?", (loop["id"],))
+    return texts
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
-    for one more round)."""
+    for one more round). --set and --take-job-suite (take_job, #368) also work on a running or waiting loop, and
+    --take-job-suite alone on a queued one: they change its config and leave its state."""
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
     sets = resume_sets(a.set)
@@ -263,17 +294,24 @@ def cmd_loop_resume(a):
         c = core.db()
         loop = get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
-        if sets and loop["state"] in LIVE_STATES:
+        queued = a.take_job_suite and loop["state"] == "queued"
+        if queued and (sets or a.phase or a.add_rounds is not None):
+            raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
+        if queued or (sets or a.take_job_suite) and loop["state"] in LIVE_STATES:
             if a.phase or a.add_rounds is not None:
-                raise Refused(f"{ref} is {loop['state']}; --set alone changes its time limits, not --phase or"
-                              " --add-rounds")
+                raise Refused(f"{ref} is {loop['state']}; " + (
+                    "--take-job-suite changes its SUITE and SETUP" if a.take_job_suite else
+                    "--set alone changes its time limits") + ", not --phase or --add-rounds")
             config = json.loads(loop["config"])
-            changed = apply_sets(config, sets)
-            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
-            core.event(c, loop["job"], ref, "loop-config", "; ".join(changed))
-            c.commit()
+            changed = apply_sets(config, sets) + (take_job(c, loop, config) if a.take_job_suite else [])
+            if changed:
+                c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+                core.event(c, loop["job"], ref, "loop-config", "; ".join(changed))
+                c.commit()
             for key, value in sets.items():
                 print(f"{ref} {key} = {value}")
+            if a.take_job_suite:
+                print(f"{ref} {TAKEN}")
             return
         if loop["state"] not in ("paused", "parked"):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
@@ -281,7 +319,9 @@ def cmd_loop_resume(a):
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
         config, raised = json.loads(loop["config"]), []
         raised += apply_sets(config, sets)
-        if sets:
+        if a.take_job_suite:
+            raised += take_job(c, loop, config)
+        if raised:
             c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
         if loop["state"] == "parked" or a.add_rounds is not None:
             for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
@@ -303,6 +343,8 @@ def cmd_loop_resume(a):
         c.commit()
     for key, value in sets.items():
         print(f"{ref} {key} = {value}")
+    if a.take_job_suite:
+        print(f"{ref} {TAKEN}")
     print(f"{ref} resumed")
 
 

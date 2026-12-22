@@ -2871,6 +2871,9 @@ def main(argv=None):
                    " enough for one more round)")
     y.add_argument("--set", action="append", metavar="K=V", help="raise a time limit, loop.round_timeout_min or"
                    " loop.step_timeout_min (repeatable); on a running or waiting loop it changes nothing else")
+    y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
+                   " in place of the ones it was created with; also on a queued, running or waiting loop, which"
+                   " keeps its state")
     y.set_defaults(f=cmd_loop_resume)
     y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
     y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=move)

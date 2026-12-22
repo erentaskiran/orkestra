@@ -73,6 +73,7 @@ class Issue366Verify(Proofs, test_loop_flow.Flow):
         self.started(*plan)
         self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", accept)
         self.sql("UPDATE jobs SET suite=? WHERE id='j'", suite)
+        self.take_suite()
         self.scenario("green", [test_loop_flow.green(i) for i in greens] + [{"hang": True}])
         self.scenario("review", [{"hang": True}])
         if commands:
@@ -219,6 +220,7 @@ class Issue366Verify(Proofs, test_loop_flow.Flow):
     def test_a_setup_failure_on_the_base_is_no_result(self):
         self.begin(ONE, red=OTHER)
         self.sql("UPDATE jobs SET setup='exit 7' WHERE id='j'")
+        self.take_suite()
         self.drive()
         self.assert_parked(f"the proof of S-1 could not run on the base {self.base[:12]}: SETUP failed")
         self.assertEqual(self.rows("proof-red"), [])
