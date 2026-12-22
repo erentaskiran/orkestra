@@ -27,7 +27,7 @@ import re
 import shutil
 import subprocess
 
-from . import core, flow, post, queue, steps, units
+from . import core, flow, post, proof, queue, steps, units
 from .config import LOOP_KEYS
 from .isolation import git_safe_args, worktree_pointer_ok
 
@@ -74,12 +74,27 @@ def _failure(u, k, what, rc, cmd):
     return flow.failure_text(what, rc, cmd, out)
 
 
-def loop_trial(ctx, job, head, base):
+def _trial_proofs(c, ctx, job, merged):
+    """Each promise proof of the loop's task at the merge commit (flow.run_proof): loop_trial's result for the first
+    one that did not pass or could not run, else None. Their step commands start at c3, after SETUP and the suite."""
+    ctx["k"] = 2
+    for pid, cmd in proof.proofs(c, ctx["loop"]["job"], ctx["loop"]["n"]):
+        err, _k, rc, out, _tampered = flow.run_proof(c, ctx, job["repo"], merged, cmd)
+        if err:
+            return False, f"the proof of {pid} could not run on the newest base: {err}", "env", "setup"
+        if not proof.passed(rc, out):
+            return (False, flow.failure_text(f"the proof of {pid} does not pass on the newest base", rc, cmd, out),
+                    "sync", "proof")
+    return None
+
+
+def loop_trial(c, ctx, job, head, base):
     """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
-    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox. The repo lock is taken
-    here around the git operations only (worktree add, the merge, worktree remove); SETUP and the suite run unlocked.
-    Returns (ok, info, blame, kind): blame "sync" (kind conflict or suite: the attempt is kept, the loop syncs the
-    base) or "env" (kind setup)."""
+    STATE/trial/L<id>, then SETUP and the job's suite as step commands in the step sandbox, then, after the suite
+    passed, each promise proof of the task on the merge commit alone in its own trial (#366). The repo lock is taken
+    here around the git operations only (worktree add, the merge, worktree remove); SETUP, the suite and the proofs
+    run unlocked. Returns (ok, info, blame, kind): blame "sync" (kind conflict, suite or proof: the attempt is kept,
+    the loop syncs the base) or "env" (kind setup, also for a proof that could not run)."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -102,6 +117,7 @@ def loop_trial(ctx, job, head, base):
     try:
         if p.returncode:
             return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "sync", "conflict"
+        merged = steps.step_git(path, "rev-parse", "HEAD").strip()
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
         cmd = ORK["setup_cmd"](job)
@@ -113,7 +129,7 @@ def loop_trial(ctx, job, head, base):
             rc = steps.step_command(ctx, 2, "suite", path, job["suite"])
             if rc != 0:
                 return (False, _failure(u, 2, "suite fails on the newest base", rc, job["suite"]), "sync", "suite")
-        return True, base, None, None
+        return _trial_proofs(c, ctx, job, merged) or (True, base, None, None)
     finally:
         with core.locked(repo):
             drop()
@@ -413,7 +429,7 @@ def _trial(c, ctx):
         base = ORK["fresh_base"](job)
     if _moved(c, ctx, job, head, gates, base) is None:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
-    ok, info, blame, kind = loop_trial(ctx, job, head, base)
+    ok, info, blame, kind = loop_trial(c, ctx, job, head, base)
     with core.locked():
         if ok:
             c.execute("UPDATE loops SET merge_probe=? WHERE id=?",
@@ -423,7 +439,7 @@ def _trial(c, ctx):
         c.commit()
     if ok:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed"}
-    if kind in ("conflict", "suite"):
+    if kind in ("conflict", "suite", "proof"):
         return {"event": "land-conflict" if kind == "conflict" else "land-suite-red", "detail": info}
     ORK["trial_gate"](c, job, at, lambda j, h: (ok, info, blame))
     raise core.Failed("TRIAL MERGE FAILED: " + info)
