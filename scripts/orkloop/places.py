@@ -78,7 +78,7 @@ def scope_active(unit):
 
 def step_alive(u, prof):
     """An open step lives when it has no rc and is younger than loop.launch_grace_s (and not from the future), or
-    its scope or one of its command scopes <unit>-c<k> is active."""
+    its scope or one of its command scopes <unit>-c<k> is active, or its start job is waiting (asked last)."""
     if (units.loop_read(u["dir"], "rc") or "").strip():
         return False
     age = units.loop_clock() - units.loop_epoch(u["started"])
@@ -88,7 +88,7 @@ def step_alive(u, prof):
     while os.path.isdir(os.path.join(u["dir"], f"c{k}")):
         names.append(f"{u['unit']}-c{k}")
         k += 1
-    return any(scope_active(n) for n in names)
+    return any(scope_active(n) for n in names) or units.loop_waiting_job(u["unit"]) is not None
 
 
 def number(v):

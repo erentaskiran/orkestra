@@ -388,14 +388,14 @@ def loop_spawn(srun, D):
 
 
 def loop_waiting_job(unit):
-    """The id of a start job for U.scope (or U) that systemd lists as waiting, else None (a failing or empty
-    list-jobs means no job)."""
+    """The id of a start job for U.scope (or U) that systemd lists as waiting, else None; "?" when list-jobs fails,
+    because then it cannot say."""
     try:
         rc, out = loop_systemctl("list-jobs", "--no-legend", "--no-pager")
     except (OSError, subprocess.SubprocessError):
-        return None
+        return "?"
     if rc != 0:
-        return None
+        return "?"
     for line in out.splitlines():
         f = line.split()
         if len(f) >= 4 and f[1] in (f"{unit}.scope", unit) and f[2] == "start" and f[3] == "waiting":
@@ -404,13 +404,9 @@ def loop_waiting_job(unit):
 
 
 def loop_lost_error(u):
-    """The error of a lost unit: today's text, the waiting start job when systemd lists one, and the last 3
-    lines of the unit's systemd-run.err when it has any."""
+    """The error of a lost unit: today's text and the last 3 lines of the unit's systemd-run.err when it has
+    any."""
     err = "no rc and the scope is gone"
-    job = loop_waiting_job(u["unit"])
-    if job:
-        err = (f"no rc; systemd start job {job} for {u['unit']}.scope is still waiting (the user manager is not "
-               "running jobs; try systemctl --user daemon-reexec)")
     spawn = core.tail(loop_read(u["dir"], "systemd-run.err") or "", 3)
     return f"{err}\n{spawn}" if spawn else err
 
@@ -1002,7 +998,10 @@ def loop_after(c, lid, u, outcome, result):
 
 def loop_unit_gone(u, prof):
     """A unit without rc (design §4): None while it may still finish (younger than loop.launch_grace_s, or its
-    scope active) or while systemctl cannot say (show failed), else (outcome, error): timeout when systemd says Result=timeout (then reset-failed), else lost."""
+    scope active) or while systemctl cannot say (show failed), else (outcome, error): timeout when systemd says
+    Result=timeout (then reset-failed), else lost. Before lost, a second look asks in this order for a waiting
+    start job, then the scope again, then rc again, and gives None when any of them shows the unit: a job that is
+    gone has made its scope active, or the unit has ended with rc."""
     if loop_clock() - loop_epoch(u["started"]) < float(loop_live(prof, "loop.launch_grace_s")):
         return None
     active, timed_out = loop_scope(u["unit"])
@@ -1011,8 +1010,10 @@ def loop_unit_gone(u, prof):
     if timed_out:
         for name in (f"{u['unit']}.scope", u["unit"]):
             loop_systemctl("reset-failed", name)
-    if timed_out:
         return "timeout", "no rc and the scope is failed with Result=timeout"
+    if (loop_waiting_job(u["unit"]) or loop_scope(u["unit"])[0] is not False
+            or (loop_read(u["dir"], "rc") or "").strip()):
+        return None
     return "lost", loop_lost_error(u)
 
 
