@@ -9,28 +9,28 @@ Clone the repository and verify the baseline checks before making changes:
 ```bash
 ./install.sh --check
 bash -n install.sh scripts/snap.sh scripts/overlap.sh
-python3 -I scripts/junit_unittest.py --by class - tests/test_ork.py tests/test_version.py tests/test_loop*.py
+python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py
 ```
 
-The last line runs the whole suite, one process per test class, and takes a few minutes; `--jobs N` limits how many run at once. While you work, run only the tests you need: `python3 -I tests/test_loop_land.py Land -v`. The tests fork `ork.py` from a prepared process; `ORK_TEST_SPAWN=1` starts it as a new process each time.
+The last line runs the whole suite, one process per test class, and takes a few minutes; `--jobs N` limits how many run at once. While you work, run only the tests you need: `python3 -I tests/step/test_land.py Land -v`. The tests fork `ork.py` from a prepared process; `ORK_TEST_SPAWN=1` starts it as a new process each time.
 
-Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/test_ork.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
+Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/repo/test_comments.py` runs it over the repo. Turn on the pre-commit hook that runs it on staged files with `git config core.hooksPath .githooks`.
 
-CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and `tests/test_ork.py` once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
+CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and the files that `test-spawn` in `.github/workflows/test.yml` lists (they run most `ork.py` commands) once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
 
 ## Design constraints
 
-- `scripts/ork.py` and the `scripts/orkloop/` package use only the Python standard library (no external dependencies). Core orchestration state, git, PR, and CLI wiring stay in `scripts/ork.py`; `ork loop` implementation lives in `scripts/orkloop/`. Modules in `scripts/orkloop/` never import `ork` directly—they access shared exceptions and `ork.py` helpers through `orkloop.core`, which `ork.py` binds at load time.
-- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards, loop phase and sandbox rules) goes in `ork.py` or `scripts/orkloop/` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
+- `scripts/ork.py` and the `scripts/orkloop/` package use only the Python standard library (no external dependencies). `scripts/ork.py` is only the entry; the code is in the folders of `scripts/orkloop/`, and its `__init__.py` has one line per module. No module imports `ork`. A test file imports `harness` and no other test file; `tests/<folder>/test_<module>.py` tests `scripts/orkloop/<folder>/<module>.py`. `tests/repo/` holds the rules about the tree and the docs.
+- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards, loop phase and sandbox rules) goes in `scripts/orkloop/` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
 
 ## Where changes belong
 
 | Change | Location | Notes |
 |---|---|---|
-| Enforced state, git, PR, or cleanup rules | `scripts/ork.py`, `tests/test_ork.py` | Add a test covering both pass and refusal or failure paths |
-| `ork loop` runner, phase machine, sandboxing, TDD, claims, and dossiers | `scripts/orkloop/`, `tests/test_loop*.py` | Keep CLI wiring in `scripts/ork.py`, bind shared helpers through `orkloop.core`, and keep `references/loop-roles.md` and `references/loop-schemas/` aligned |
+| Enforced state, git, PR, or cleanup rules | `scripts/orkloop/`, `tests/<folder>/test_<module>.py` | Add a test covering both pass and refusal or failure paths |
+| `ork loop` runner, phase machine, sandboxing, TDD, claims, and dossiers | `scripts/orkloop/`, `tests/<folder>/test_<module>.py` | Keep a command's `args_` function beside its `cmd_` function, and keep `references/loop-roles.md` and `references/loop-schemas/` aligned |
 | Orchestrator workflow, modes, or templates | `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `ork.py` |
-| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `scripts/ork.py` |
+| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `scripts/orkloop/` |
 | Agent harness support | `harnesses.md` | State explicitly whether the harness was tested end to end |
 | Installer or shell helpers | `install.sh`, `snap.sh`, `overlap.sh` | Check syntax with `bash -n` |
 

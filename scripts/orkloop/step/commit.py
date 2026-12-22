@@ -1,0 +1,86 @@
+"""The commit step, and the collect that step/proofrun builds on."""
+import json
+import os
+
+from . import redphase, start, steps
+from ..loop import store
+from ..round import launch
+from ..state import core
+from ..guards.guards import secret_hits
+
+
+def step_commit(c, ctx):
+    """L8, design §7.2: after red and green, commit the loop worktree as ork (hooks off) with the repo's author,
+    the task's title as subject and `L<id> u<seq> <role>` in the body (commit_text), record the sha in loop_commits
+    and, for green, a dispatches row (role implement). The staged diff is scanned first for the agent token's value
+    and secret patterns: a hit commits nothing. After red only its test and contract deps files are staged
+    (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6)."""
+    loop, u = ctx["loop"], ctx["unit"]
+    rnd = start.held_round(c, u)
+    bad = start.git_tamper(ctx, rnd)
+    if bad:
+        return bad
+    wt, lid = ctx["wt"], loop["id"]
+    tail = f"L{lid} u{rnd['seq']} {rnd['role']}"
+    msg = start.commit_text(c, loop, tail)
+    mark = os.path.join(rnd["dir"], "commit.json")
+    repo = core.get_job(c, loop["job"])["repo"]
+    red = rnd["role"] == "red"
+    with core.locked(repo):
+        head = steps.step_git(wt, "rev-parse", "HEAD").strip()
+        parent = json.loads(store.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
+        if (parent and head != parent and steps.step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
+                and steps.step_git(wt, "log", "-1", "--format=%B", "HEAD").strip().splitlines()[-1:] == [tail]):
+            sha = head
+        else:
+            if red:
+                stage = redphase.red_stage(c, ctx, rnd)
+                if stage:
+                    steps.step_git(wt, "--literal-pathspecs", "add", "-A", "--", *stage)
+            else:
+                steps.step_git(wt, "add", "-A")
+            diff = steps.step_git(wt, "diff", "--cached", "--no-color", "--text")
+            hits = secret_hits(diff, [launch.loop_auth_token(ctx["cfg"])])
+            if hits:
+                steps.step_git(wt, "reset", "-q")
+                return {"event": "secret-in-diff", "detail": "; ".join(hits)}
+            merging = steps.step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+            if not diff.strip() and not merging:
+                sha = None
+            else:
+                with open(mark, "w") as f:
+                    json.dump({"parent": head}, f)
+                steps.step_git(wt, "commit", "-q", "--no-verify", "--cleanup=whitespace", "-m", msg)
+                sha = steps.step_git(wt, "rev-parse", "HEAD").strip()
+    if red:
+        redphase.red_finish(c, ctx, rnd, sha or head)
+    if sha is None:
+        return {"event": "pass", "detail": "nothing to commit"}
+    with core.locked():
+        c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
+                  (lid, rnd["id"], sha, rnd["role"]))
+        if rnd["role"] == "green" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'"
+                                                    " AND head=?", (loop["attempt"], sha)).fetchone():
+            c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
+                      (loop["attempt"], "implement", None, sha, None, rnd["dir"], core.now()))
+        core.event(c, loop["job"], f"L{lid}", "committed", f"u{rnd['seq']} {rnd['role']} {sha}")
+        c.commit()
+    return {"event": "pass", "detail": f"committed {sha}"}
+
+
+def step_collect(c, ctx):
+    """After a read-only round: S4 git checks, then R7 (`git status --porcelain` must be empty), then, once red
+    built the marker set, the marker scan of the worktree before green can see it (T7b, T11)."""
+    rnd = start.held_round(c, ctx["unit"])
+    bad = start.git_tamper(ctx, rnd)
+    if bad:
+        return bad
+    dirty = steps.step_git(ctx["wt"], "status", "--porcelain")
+    if dirty.strip():
+        return {"event": "readonly-violation", "detail": f"u{rnd['seq']} {rnd['role']} changed the worktree:\n"
+                                                         + core.tail(dirty, 10)}
+    hits = redphase.scan_tree(ctx["wt"], redphase.loop_markers(ctx["loop"]["id"]))
+    if hits:
+        return {"event": "readonly-violation", "detail": f"u{rnd['seq']} {rnd['role']} left hidden-test markers in "
+                                                         f"{len(hits)} worktree file(s): " + ", ".join(hits[:10])}
+    return {"event": "pass", "detail": "worktree unchanged"}

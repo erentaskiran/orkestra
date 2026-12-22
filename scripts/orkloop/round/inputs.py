@@ -1,0 +1,163 @@
+"""What a round is told about the loop, and what its result writes to the dossier."""
+import json
+
+from . import collect
+from ..attempt import states
+from ..loop import post, store
+from ..state import core
+from ..step import mutation, verify
+from .prompt import render_findings, review_verdict
+
+
+VERIFY_FILE = "verify.json"
+DIFF_FILE = "diff.txt"
+OUTPUT_FILE = "contract.txt"
+
+
+def dossier_add(c, lid, section, author, text, unit):
+    """One dossier entry (M3) and, unless one is pending, a render row for the post step (D9)."""
+    post.dossier_add(c, lid, section, author, text, unit=unit, payload={"loop": lid}, once=True)
+
+
+def checked(u, result):
+    """A review result with every blocker whose proof did not check (CHECKS_FILE) turned non-blocking (R3)."""
+    if u["role"] != "review":
+        return result
+    dismissed = verify._checks(u)
+    findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
+    return dict(result, verdict=review_verdict(result, dismissed), findings=findings)
+
+
+def _review_rows(c, loop, u, result, ev):
+    """§14: a dispatches row (role review) and a reviews row; R6: each non-blocking finding becomes a follow-up
+    note with source L<id>; R3: a dismissed blocker is one, with a proof-dismissed event; R4: the blockers of a
+    blocked review go verbatim to the dossier's Rounds."""
+    lid, ref, dismissed = loop["id"], f"L{loop['id']}", verify._checks(u)
+    followups = [f for f in result["findings"] if not f.get("blocks")]
+    for f in followups:
+        why = dismissed.get(f.get("id"))
+        text = f"{f['text']} ({ref} u{u['seq']} review {f['id']}" + (f"; blocker dismissed: {why})" if why else ")")
+        cur = c.execute("INSERT INTO notes(job, kind, text, source, state, ts) VALUES(?,?,?,?,?,?)",
+                        (loop["job"], "followup", text, ref, "open", core.now()))
+        core.event(c, loop["job"], f"N{cur.lastrowid}", "followup", text)
+        if why:
+            core.event(c, loop["job"], ref, "proof-dismissed", f"u{u['seq']} {f['id']}: {why}")
+    if loop["attempt"]:
+        n = c.execute("SELECT COUNT(*) FROM reviews WHERE attempt=?", (loop["attempt"],)).fetchone()[0] + 1
+        c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
+                  (loop["attempt"], "review", n, loop["verified_head"], None, u["dir"], core.now()))
+        c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
+                  " VALUES(?,?,?,?,?,?,?,?,?)",
+                  (loop["attempt"], n, review_verdict(result), len(verify._blockers(result)), len(followups) - len(dismissed),
+                   len(dismissed), f"{ref} u{u['seq']}", core.now(), loop["verified_head"]))
+    if ev == "review-block":
+        dossier_add(c, lid, "Rounds", f"review@{u['model']}",
+                    f"u{u['seq']} review blocked:\n{render_findings(verify._blockers(result))}", u["id"])
+
+
+def recorded(c, loop, u, result, ev, st):
+    """What a collected round with a valid result writes before the loop moves on (D9): the contract (L5);
+    questions to Open questions (Q9); the reason of a blocked green (Q9), the review rows (_review_rows), an
+    acceptance that is not met or cannot tell (A2) and the judge's rulings (E3) to Rounds."""
+    lid, role, seq = loop["id"], u["role"], u["seq"]
+    author = f"{role}@{u['model']}"
+    if ev == "question":
+        for q in result.get("questions") or ():
+            dossier_add(c, lid, "Open questions", author, q, u["id"])
+    elif role == "contract":
+        dossier_add(c, lid, "Contract", author, collect.loop_contract_text(result), u["id"])
+    elif ev == "green-blocked":
+        dossier_add(c, lid, "Rounds", author, f"u{seq} green blocked: {result['summary']}", u["id"])
+    elif role == "review":
+        _review_rows(c, loop, u, result, ev)
+    elif ev in ("acceptance-not-met", "acceptance-cannot-tell"):
+        lines = [f"- {k['id']} {k['result']}: {k['evidence']}" for k in result["per_criterion"] if k["result"] != "met"]
+        dossier_add(c, lid, "Rounds", author, f"u{seq} acceptance: request {result['request_met']}: "
+                    f"{result['evidence']}" + "".join("\n" + x for x in lines), u["id"])
+    elif role == "judge":
+        dossier_add(c, lid, "Rounds", author, f"u{seq} judge:" + "".join(
+            f"\n- {r['finding_id']} {r['ruling']}: {r['reason']}" for r in result["rulings"]), u["id"])
+
+
+def applied(c, loop, new, detail=None):
+    """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
+    ci-missing park with the detail that names the checks; a loop entering land has its attempt approved at
+    verified_head (design §14: review pass and acceptance pass or off)."""
+    lid = loop["id"]
+    if new["state"] == "parked" and loop["state"] != "parked":
+        text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
+        if new.get("park_reason") == "ci-missing" and detail:
+            text += f": {detail}"
+        ids = [f.get("id") for f in new.get("open_blockers") or ()]
+        if ids:
+            text += "; open blockers: " + ", ".join(map(str, ids))
+        post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
+    if new["phase"] == "done" and loop["phase"] != "done":
+        post.render_row(c, lid, {"loop": lid}, once=True)
+    if new["phase"] == "land" and loop["phase"] != "land" and loop["attempt"] and loop["verified_head"]:
+        at = core.get_attempt(c, loop["attempt"])
+        if at["state"] == "verified":
+            c.execute("UPDATE attempts SET head=? WHERE id=?", (loop["verified_head"], at["id"]))
+            states.move(c, core.get_attempt(c, at["id"]), "approved", f"L{lid} at {loop['verified_head'][:12]}")
+
+
+def _last_step(c, lid, kind):
+    return c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' AND role=? AND outcome='ok'"
+                     " ORDER BY seq DESC LIMIT 1", (lid, kind)).fetchone()
+
+
+def last_verify(c, lid):
+    """The last verify report (VERIFY_FILE) with its step's dir under "dir", or None."""
+    u = _last_step(c, lid, "verify")
+    rep = u and collect.loop_json(store.loop_read(u["dir"], VERIFY_FILE) or "")
+    return dict(rep, dir=u["dir"]) if rep else None
+
+
+def prompt_inputs(c, loop):
+    """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
+    the user's and the orchestrator's notes (post.USER_SECTION rows by author post.USER and post.ORCHESTRATOR,
+    with their external flag; #90, D11),
+    the last verify report's visible results, its hidden results per test (review) and the count failed per
+    criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
+    command output, and for the judge the disputes of the last green round with the findings they name, or,
+    when that round named no dispute of an open blocker (e.g. after a verify failure at loop.max_rounds, or
+    a review block at max), every open blocker."""
+    lid = loop["id"]
+    rows = c.execute("SELECT section, author, text, external FROM dossier WHERE loop=? ORDER BY id",
+                     (lid,)).fetchall()
+    def notes(author):
+        return [{"text": r["text"], "external": r["external"]} for r in rows
+                if r["section"] == post.USER_SECTION and r["author"] == author]
+
+    out = {"rounds": [r["text"] for r in rows if r["section"] == "Rounds"],
+           "dossier": {s: [r["text"] for r in rows if r["section"] == s and not r["external"]
+                           and not (s == post.USER_SECTION and r["author"] in post.NOTE_AUTHORS)]
+                       for s in ("Decisions", "Ruled out", "Open questions")},
+           "user_notes": notes(post.USER),
+           "orchestrator_notes": notes(post.ORCHESTRATOR)}
+    v = last_verify(c, lid)
+    if v:
+        out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]
+        out["hidden_per_test"] = json.loads(store.loop_read(v["dir"], mutation.HIDDEN_FILE) or "[]")
+        failed = {}
+        for p in out["hidden_per_test"]:
+            if p["outcome"] != "passed":
+                failed[p["criterion"]] = failed.get(p["criterion"], 0) + 1
+        out["hidden_per_criterion"] = [{"criterion": k, "failed": n} for k, n in sorted(failed.items())]
+        if not v["problems"]:
+            proofs = _last_step(c, lid, "proofs")
+            out["diff"] = {"base": v["base"], "text": store.loop_read(v["dir"], DIFF_FILE) or "", "stat": v["stat"],
+                           "files": v["files"]}
+            out["changed_files"] = {"files": v["files"],
+                                    "output": proofs and store.loop_read(proofs["dir"], OUTPUT_FILE) or ""}
+    last = c.execute("SELECT role, dir FROM loop_units WHERE loop=? AND role IN ('green', 'review') AND outcome='ok'"
+                     " ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    blockers = {f.get("id"): f for f in loop["open_blockers"] or ()}
+    disputes = (verify._structured(last).get("disputes") or ()) if last and last["role"] == "green" else ()
+    out["dispute"] = [{"finding": render_findings([blockers[d["finding_id"]]]),
+                       "dispute": f"green disputes {d['finding_id']}", "evidence": d["evidence"]}
+                      for d in disputes if d["finding_id"] in blockers]
+    if not out["dispute"]:
+        out["dispute"] = [{"finding": render_findings([f]), "dispute": "none: blocked rounds reached loop.max_rounds",
+                           "evidence": "(none)"} for f in blockers.values()]
+    return out

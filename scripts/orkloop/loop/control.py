@@ -1,0 +1,240 @@
+"""Ork loop resume, cancel and drain."""
+import json
+import os
+
+from . import queue, store, systemd
+from ..attempt import states
+from ..state import core, schema
+from .phase import LOOP_PHASES, loop_transition
+from ..state.config import LOOP_KEYS, loop_sets
+from ..state.core import Refused, Usage
+
+
+def args_loop_resume(ls):
+    y = ls.add_parser("resume", help="continue a paused or parked loop on the next tick")
+    y.add_argument("loop", help="L<id>")
+    y.add_argument("--phase", help="parked loop: re-enter this phase (one it has reached)")
+    y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
+                   " enough for one more round)")
+    y.add_argument("--set", action="append", metavar="K=V", help="raise a time limit, loop.round_timeout_min or"
+                   " loop.step_timeout_min, or correct loop.ci.expect or loop.ci.missing_min (repeatable); on a"
+                   " running or waiting loop it changes nothing else")
+    y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
+                   " in place of the ones it was created with; also on a queued, running or waiting loop, which"
+                   " keeps its state")
+    y.set_defaults(f=cmd_loop_resume, move=states.move)
+
+
+def args_loop_cancel(ls):
+    y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
+    y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=states.move)
+
+
+def args_loop_drain(ls):
+    y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked (until --off)")
+    y.add_argument("--off", action="store_true", help="lift the drain: queued loops start again")
+    y.set_defaults(f=cmd_loop_drain)
+
+
+LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
+VERIFY_AHEAD = (*LOOP_PHASES[:LOOP_PHASES.index("verify") + 1], "judge")
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.ci.expect", "loop.ci.missing_min")
+TAKEN = "has the job's SUITE and SETUP"
+
+
+def resume_sets(pairs):
+    """The --set pairs of `ork loop resume`, all checked before any is used: unknown key, a time limit that is
+    not a number above 0 or under 1 second, a bad loop.ci.missing_min or a key given more than once -> Usage, a
+    known key that is neither a time limit nor a loop.ci key -> Refused."""
+    sets = loop_sets(pairs, "S")
+    for key, value in sets.items():
+        if key not in RESUME_SET_KEYS:
+            raise Refused(f"{key} cannot be set by resume; only {', '.join(RESUME_SET_KEYS[:-1])} and "
+                          f"{RESUME_SET_KEYS[-1]}")
+        if key.startswith("loop.ci."):
+            continue
+        try:
+            number = float(value)
+        except ValueError:
+            number = 0.0
+        if not 0 < number < float("inf"):
+            raise Usage(f"{key} needs a number above 0, got {value!r}")
+        if key.endswith("_timeout_min") and number * 60 < 1:
+            raise Usage(f"{key} needs at least 1 second (1/60 minute), got {value!r}")
+    keys = [pair.partition("=")[0] for pair in pairs or ()]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise Usage(f"{key} is given more than once; set each key once")
+    return sets
+
+
+def apply_sets(config, sets):
+    """Write the checked time limits and loop.ci values into a loop's frozen config at level resume; returns
+    'key old -> new'. The old value of a key the loop was created without is its default."""
+    changed = []
+    for key, value in sets.items():
+        changed.append(f"{key} {config[key]['value'] if key in config else LOOP_KEYS[key][0]} -> {value}")
+        config[key] = {"value": value, "level": "resume"}
+    return changed
+
+
+def take_job(c, loop, config):
+    """Put the job's current SUITE and SETUP into config, the loop's frozen config that the caller writes back
+    (#368); returns the texts for the event, none when nothing changes. For a task with a brief a change is refused
+    unless the last passing brief-check saw these values. A change drops the loop's passed trial (merge_probe). A
+    loop without stored values reads the job already, so it only stores them."""
+    job, n = loop["job"], loop["n"]
+    values = store.job_values(core.get_job(c, job), "resume")
+    if not store.job_stored(config):
+        config.update(values)
+        return [store.JOB_STORED]
+    changed = [key for key in store.JOB_KEYS if config[key]["value"] != values[key]["value"]]
+    if not changed:
+        return []
+    if c.execute("SELECT brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()["brief_text"]:
+        row = c.execute("SELECT detail FROM checks WHERE job=? AND n=? AND kind='brief-seen' ORDER BY rowid DESC"
+                        " LIMIT 1", (job, n)).fetchone()
+        seen = json.loads(row["detail"]) if row else {}
+        unseen = [name for key, name in store.JOB_KEYS.items() if seen.get(name) != values[key]["value"].strip()]
+        if unseen:
+            raise Refused(f"L{loop['id']} cannot take the job's SUITE and SETUP: the last passing brief-check did not "
+                          f"see this {' and '.join(unseen)}; run ork brief-check {job} {n}")
+    texts = [f"{store.JOB_KEYS[key]} {config[key]['value']!r} -> {values[key]['value']!r}" for key in changed]
+    config.update(values)
+    c.execute("UPDATE loops SET merge_probe=NULL WHERE id=?", (loop["id"],))
+    return texts
+
+
+def reopen_attempt(c, lid, move):
+    """A loop resumed into a phase that verify still follows takes its pr_open attempt back to live, as the sync
+    step does, so that verify can be recorded. move is ork.py's attempt move (FLOW rules)."""
+    loop = c.execute("SELECT phase, attempt FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop["phase"] not in VERIFY_AHEAD or not loop["attempt"]:
+        return
+    at = core.get_attempt(c, loop["attempt"])
+    if at["state"] == "pr_open":
+        move(c, at, "live", f"L{lid} resumed in {loop['phase']}")
+
+
+def cmd_loop_resume(a):
+    """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
+    --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
+    for one more round), and may move its attempt (reopen_attempt; a.move is ork.py's attempt move). --set and
+    --take-job-suite (take_job, #368) also work on a running or waiting loop, and --take-job-suite alone on a
+    queued one: they change its config and leave its state."""
+    if a.add_rounds is not None and a.add_rounds < 1:
+        raise Usage("--add-rounds must be 1 or more")
+    sets = resume_sets(a.set)
+    with core.locked():
+        c = schema.db()
+        loop = queue.get_loop(c, a.loop)
+        lid, ref = loop["id"], f"L{loop['id']}"
+        queued = a.take_job_suite and loop["state"] == "queued"
+        if queued and (sets or a.phase or a.add_rounds is not None):
+            raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
+        if queued or (sets or a.take_job_suite) and loop["state"] in LIVE_STATES:
+            if a.phase or a.add_rounds is not None:
+                raise Refused(f"{ref} is {loop['state']}; " + (
+                    "--take-job-suite changes its SUITE and SETUP" if a.take_job_suite else
+                    "--set alone changes its time limits and loop.ci keys") + ", not --phase or --add-rounds")
+            config = json.loads(loop["config"])
+            changed = apply_sets(config, sets) + (take_job(c, loop, config) if a.take_job_suite else [])
+            if changed:
+                c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+                core.event(c, loop["job"], ref, "loop-config", "; ".join(changed))
+                c.commit()
+            for key, value in sets.items():
+                print(f"{ref} {key} = {value}")
+            if a.take_job_suite:
+                print(f"{ref} {TAKEN}")
+            return
+        if loop["state"] not in ("paused", "parked"):
+            raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
+        if loop["state"] == "paused" and a.phase:
+            raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
+        config, raised = json.loads(loop["config"]), []
+        raised += apply_sets(config, sets)
+        if a.take_job_suite:
+            raised += take_job(c, loop, config)
+        if raised:
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+        if loop["state"] == "parked" or a.add_rounds is not None:
+            for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
+                old = int(config[key]["value"])
+                new = old + a.add_rounds if a.add_rounds is not None else max(old, (loop[used] or 0) + 1)
+                if new != old:
+                    config[key] = {"value": str(new), "level": "resume"}
+                    raised.append(f"{key} {old} -> {new}")
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        store.end_merge_wait(c, lid)
+        if loop["state"] == "paused":
+            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+        else:
+            cfg = store.loop_cfg(c, loop)
+            store.loop_apply(c, loop, loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase
+                                                else "resume", cfg))
+            reopen_attempt(c, lid, a.move)
+        core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
+        c.commit()
+    for key, value in sets.items():
+        print(f"{ref} {key} = {value}")
+    if a.take_job_suite:
+        print(f"{ref} {TAKEN}")
+    print(f"{ref} resumed")
+
+
+def cmd_loop_cancel(a):
+    """Q6: the loop is cancelled and its attempt kept (design §14) in one commit, so no tick retries the unit
+    that is stopped next; the worktree and dossier stay. a.move is ork.py's attempt move (FLOW rules)."""
+    with core.locked():
+        c = schema.db()
+        loop = queue.get_loop(c, a.loop)
+        lid, ref = loop["id"], f"L{loop['id']}"
+        if loop["state"] in ("done", "cancelled"):
+            raise Refused(f"{ref} is {loop['state']}")
+        c.execute("UPDATE loops SET state='cancelled', heavy_since=NULL, updated=? WHERE id=?", (core.now(), lid))
+        c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
+        detail = f"was {loop['phase']}/{loop['state']}"
+        if loop["attempt"]:
+            at = core.get_attempt(c, loop["attempt"])
+            try:
+                a.move(c, at, "kept", f"loop {ref} cancelled")
+                detail += f"; attempt {at['id']} kept"
+            except Refused as e:
+                detail += f"; attempt {at['id']} stays {at['state']} ({e})"
+        units = [u["unit"] for u in c.execute("SELECT unit FROM loop_units WHERE loop=? AND outcome IS NULL"
+                                              " AND unit IS NOT NULL", (lid,))]
+        core.event(c, loop["job"], ref, "cancelled", detail)
+        c.commit()
+    for unit in units:
+        systemd.loop_systemctl("stop", f"{unit}.scope", unit)
+    print(f"{ref} cancelled" + (f"; stopped {', '.join(units)}" if units else ""))
+
+
+def cmd_loop_drain(a):
+    """Q6: no queued loop starts; running loops go on to done or parked. The drain holds until
+    `ork loop drain --off` (D7): the runner never lifts it."""
+    if a.off:
+        with core.locked():
+            c = schema.db()
+            if not queue.draining():
+                print("not draining")
+                return
+            os.remove(queue.drain_flag())
+            q = len(queue.queued_loops(c))
+            core.event(c, None, "loops", "drained", f"off: {q} queued start again")
+            c.commit()
+        print(f"drain off: {q} queued start again")
+        return
+    with core.locked():
+        c = schema.db()
+        os.makedirs(os.path.dirname(queue.drain_flag()), exist_ok=True)
+        with open(queue.drain_flag(), "w") as f:
+            f.write(core.now())
+        q = len(queue.queued_loops(c))
+        marks = ",".join("?" * len(LIVE_STATES))
+        r = c.execute(f"SELECT COUNT(*) FROM loops WHERE state IN ({marks})", LIVE_STATES).fetchone()[0]
+        core.event(c, None, "loops", "drained", f"{q} queued stay queued; {r} running go on")
+        c.commit()
+    print(f"draining: {q} queued stay queued, {r} running go on")

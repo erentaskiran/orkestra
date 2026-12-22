@@ -140,24 +140,21 @@ class KeptFinder:
         self.package = os.path.join(scripts, "orkloop")
 
     def find_spec(self, name, path=None, target=None):
-        if name == "orkloop":
-            file, where = os.path.join(self.package, "__init__.py"), [self.package]
-        elif name.startswith("orkloop.") and name.count(".") == 1:
-            file, where = os.path.join(self.package, name[8:] + ".py"), None
-        else:
+        if name.split(".")[0] != "orkloop":
             return None
+        base = os.path.join(self.package, *name.split(".")[1:])
+        file, where = os.path.join(base, "__init__.py"), [base]
+        if file not in KeptLoader.kept:
+            file, where = base + ".py", None
         if file not in KeptLoader.kept:
             return None
         return spec_from_file_location(name, file, loader=KeptLoader(name, file), submodule_search_locations=where)
 
 
 def refresh(ork, seen):
-    """Compile ork.py and orkloop/*.py where they are new or changed; drop what is gone, unreadable or broken."""
+    """Compile ork.py and the files of orkloop where they are new or changed; drop what is gone, unreadable or broken."""
     package = os.path.join(os.path.dirname(ork), "orkloop")
-    try:
-        files = [ork] + [os.path.join(package, n) for n in sorted(os.listdir(package)) if n.endswith(".py")]
-    except OSError:
-        files = [ork]
+    files = [ork] + sorted(os.path.join(d, n) for d, _, names in os.walk(package) for n in names if n.endswith(".py"))
     for path in set(seen) - set(files):
         del seen[path]
         KeptLoader.kept.pop(path, None)

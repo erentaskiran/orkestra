@@ -1,0 +1,154 @@
+"""The land step.
+
+ork loop: the land step and the end of a loop (design §3, §9, §14; S1, M7, Q3, B4).
+
+The land step branches on the attempt state (design §14): `approved` and a Gitea `pr_open` go through ork.py's
+cmd_land (the Gitea one through its re-entry path); a GitHub
+`pr_open` is settled with settle_pr and, still open, goes through ork.py's pr_merge again, which merges with
+--match-head-commit only once every check on the verified head passed (D15); `merged`
+is success, so a re-run after a kill finds a merge that already happened (Q3). The land step runs no trial and no
+suite. When the PR head, the newest base sha, the gate state or the loop's SUITE and SETUP differ from
+loops.merge_probe, the probe of the last trial that passed, its verdict is `trial-due` and the next step is a trial
+step (step_trial): the trial merge, SETUP and suite run there in the step sandbox, its verdict `trial-pass` leads back
+to a land step, a red suite or a conflict to the sync phase. The merge wait starts at the first trial-due and runs on
+over trials.
+The land step never waits: its verdict `merge-pending` puts the loop in waiting:merge and the runner re-runs it after
+a backoff (waits.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
+text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
+fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
+left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
+(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci.
+
+With loop.trial_suite=moved (#342) the trial before the push of a new head to a GitHub PR makes the trial merge and
+runs the promise proofs, but neither SETUP nor the suite, and its probe holds `"ci": true`. The land step then only
+pushes, and the checks named in loop.ci.expect are the proof of the merged tree: GitHub tests the merge of the head
+with the tip the base has when the run is created, the run is created after the push, and the base is still the one of
+the trial right before the merge. The suite still runs locally, in a trial step before the merge, when
+- the base moved after the light trial;
+- a check of the list is skipped or missing, or comes from another event, branch or head;
+- the PR changes .github/;
+- the head was on GitHub or had a run before the trial;
+- gh did not answer before the push (right before the merge the step waits until gh answers);
+- the job no longer lands with pull requests;
+- loop.ci.expect names no check.
+
+The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
+(post.render_loop)."""
+import subprocess
+
+from . import pullrequest, trial
+from ..attempt import tree
+from ..forge import gitea
+from ..loop import store
+from ..state import core
+from ..state.config import LOOP_KEYS, expected_checks
+
+
+UNTRIED = "no passed trial with the loop's SUITE and SETUP is recorded"
+
+
+def _land(c, ctx):
+    loop, u = ctx["loop"], ctx["unit"]
+    at = core.get_attempt(c, loop["attempt"])
+    job = core.get_job(c, loop["job"])
+    if at["state"] in ("merged", "cleaned"):
+        return pullrequest._merged(c, loop, at, f"attempt already {at['state']}")
+    if at["state"] == "pr_open":
+        state = pullrequest._settle(c, job, at)
+        if state == "merged":
+            return pullrequest._merged(c, loop, at, f"PR #{at['pr']} merged")
+        if state != "pr_open":
+            raise core.Refused(f"PR #{at['pr']} of {at['id']} is closed without merge (attempt {state})")
+    elif at["state"] != "approved":
+        raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
+    seen = {}
+    github = at["state"] == "pr_open" and job["landing"] != "gitea"
+    gates = trial._gates(at, job)
+    gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
+        gitea.gitea_gates(gitea.Gitea(job["repo"]), at["pr"], at["head"], expected_checks(ctx["cfg"]))[3:])
+    if not gated:
+        with core.locked(job["repo"]):
+            base = tree.fresh_base(job)
+        why = trial._moved(c, ctx, job, at["head"], gates, base)
+        if why is not None:
+            return {"event": "trial-due", "detail": why if why == UNTRIED else
+                    f"no passed trial of {at['head'][:12]} on {base[:12]} (gates {gates})"}
+    if github:
+        return pullrequest._github(c, ctx, job, at, seen)
+    err, printed = pullrequest._cmd_land(c, ctx, at, gates, seen)
+    if seen.get("kind") == "base-moved":
+        return {"event": "merge-pending", "detail": seen["info"]}
+    at = core.get_attempt(c, at["id"])
+    if at["state"] == "merged":
+        return pullrequest._merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")
+    if err is None and at["state"] == "pr_open":
+        return {"event": "merge-pending", "detail": core.tail(printed, 1)}
+    if err is None or at["state"] != "pr_open":
+        raise err or core.Failed(f"{at['id']} is {at['state']} after landing:\n{printed}")
+    if job["landing"] == "gitea":
+        pending, failed, missing = gitea.gitea_gates(gitea.Gitea(job["repo"]), at["pr"], at["head"],
+                                                      expected_checks(ctx["cfg"]))[3:]
+        if failed:
+            return {"event": "land-ci-failed", "detail": f"PR #{at['pr']}: CI failed: {', '.join(failed)}"}
+        if pending or missing:
+            return pullrequest._ci_missing(c, ctx, at, pending, core.tail(str(err), 1))
+    if isinstance(err, core.ChecksFailed):
+        failed = {"event": "land-ci-failed", "detail": str(err)}
+        return failed if job["landing"] == "gitea" else pullrequest._ci_rerun(c, ctx, job, at, failed)
+    return pullrequest._network_verdict(str(err)) or pullrequest._refusal(c, u, core.tail(str(err), 1))
+
+
+def _transient(e):
+    """The network merge-pending verdict for an exception out of _land or _trial, else None: never for a failed
+    trial merge (a SETUP failure, whatever it printed) or an exception marked no_network."""
+    if getattr(e, "no_network", False):
+        return None
+    text = str(e)
+    if isinstance(e, subprocess.CalledProcessError):
+        extra = [x.decode("utf-8", "replace") if isinstance(x, bytes) else x for x in (e.output, e.stderr) if x]
+        text = "\n".join([text, *extra])
+    if text.startswith("TRIAL MERGE FAILED"):
+        return None
+    return pullrequest._network_verdict(text)
+
+
+def _verdict(run, c, ctx):
+    """run(c, ctx) for a land or trial step: a transient network error out of it is a merge-pending verdict
+    (`network: <line>`), any other core.Failed or CalledProcessError is raised."""
+    try:
+        return run(c, ctx)
+    except (core.Failed, subprocess.CalledProcessError) as e:
+        v = _transient(e)
+        if v is None:
+            raise
+        return v
+
+
+def _took_job(c, ctx):
+    """Whether the loop's SUITE or SETUP is no longer the one this step runs with (`--take-job-suite`, #368)."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
+    now = store.loop_cfg(c, loop)
+    return any(now[key] != ctx["cfg"][key] for key in store.JOB_KEYS)
+
+
+def step_land(c, ctx):
+    """Design §14: the land step (see the module doc); it runs no trial. Its verdict trial-due starts the merge
+    wait (when the loop has none) and the next step is the trial step. merge-pending leaves the wait, any other
+    verdict ends it. A transient network error out of the land is a merge-pending verdict (`network: <line>`),
+    anything else is raised."""
+    v = _verdict(_land, c, ctx)
+    if v["event"] == "merge-pending":
+        return v
+    lid = ctx["loop"]["id"]
+    if v["event"] == "trial-due":
+        with core.locked():
+            if c.execute("SELECT wait_kind FROM loops WHERE id=?", (lid,)).fetchone()[0] != "merge":
+                tick = int(float(ctx["cfg"].get("loop.tick_s", LOOP_KEYS["loop.tick_s"][0])))
+                c.execute("UPDATE loops SET wait_since=?, wait_kind='merge', backoff_s=? WHERE id=?",
+                          (store.loop_ts(store.loop_clock()), tick, lid))
+            c.commit()
+    else:
+        with core.locked():
+            store.end_merge_wait(c, lid)
+            c.commit()
+    return v

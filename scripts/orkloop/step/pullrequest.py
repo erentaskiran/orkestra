@@ -1,0 +1,272 @@
+"""A loop's GitHub pull request: checks, reruns, missing checks."""
+import argparse
+import contextlib
+import io
+import json
+import re
+
+from . import trial
+from ..attempt import landing, mergeproof, settle, tree
+from ..forge import pull
+from ..loop import alive, post, store
+from ..round import collect
+from ..state import core
+from ..state.config import LOOP_KEYS, expected_checks, not_posted
+
+
+REFUSALS = 5
+NETWORK = (
+    "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset",
+    "Connection refused", "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
+    "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
+    "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
+    "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+)
+
+
+def _check(c, ctx, gates, seen):
+    """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
+    newest base and compares the probe the trial step recorded. A moved base is seen kind base-moved."""
+    def check(job, head):
+        base = tree.fresh_base(job)
+        why = trial._moved(c, ctx, job, head, gates, base)
+        if why is None:
+            seen["probe"] = "unchanged"
+            return True, base, None
+        seen.update(kind="base-moved", info=why)
+        return False, why, "env"
+    return check
+
+
+def _cmd_land(c, ctx, at, gates, seen):
+    """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
+    and opens the PR when the trial left the suite to the PR's checks (#342)."""
+    no_merge = trial._left_to_ci(c, ctx)
+    c.commit()
+    out = io.StringIO()
+    squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
+        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
+    args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
+                              trial=_check(c, ctx, gates, seen), auto=False, expect=expected_checks(ctx["cfg"]))
+    try:
+        with contextlib.redirect_stdout(out):
+            landing.cmd_land(args)
+    except core.Failed as e:
+        return e, out.getvalue()
+    return None, out.getvalue()
+
+
+def _network(text):
+    """The first line of text that holds a transient network or forge error pattern (NETWORK), else None."""
+    patterns = [p.lower() for p in NETWORK]
+    for line in text.splitlines():
+        low = line.lower()
+        if any(p in low for p in patterns):
+            return line
+    return None
+
+
+def _network_verdict(text):
+    """The merge-pending verdict for a transient network error in the full error text, else None."""
+    line = _network(text)
+    return None if line is None else {"event": "merge-pending", "detail": f"network: {line}"}
+
+
+def _refusal(c, u, text):
+    """S1: a merge refusal ork cannot classify waits like a pending merge, until the REFUSALS-th identical one
+    in a row (counted over this loop's earlier land step verdicts, trial-due ones skipped) parks the loop."""
+    n = 1
+    for r in c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND outcome='ok'"
+                       " AND seq<? ORDER BY seq DESC", (u["loop"], u["seq"])):
+        verdict = collect.loop_json(store.loop_read(r["dir"], "out.json") or "") or {}
+        if verdict.get("event") == "trial-due":
+            continue
+        if verdict.get("refusal") != text:
+            break
+        n += 1
+    if n >= REFUSALS:
+        return {"event": "land-refused", "detail": f"{n} identical merge refusals: {text}"}
+    return {"event": "merge-pending", "detail": f"merge refused ({n}/{REFUSALS}): {text}", "refusal": text}
+
+
+def _merged(c, loop, at, how):
+    """The merged verdict, with the landed event and notification. A proof the merge still owes is only named, never
+    run (#385): the land step runs no checks. The caller holds no lock."""
+    how = "; ".join([how, *mergeproof.prove_merges(c, core.get_job(c, loop["job"]), loop["n"], run=False)])
+    with core.locked():
+        core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
+        if not c.execute("SELECT 1 FROM outbox WHERE kind='notify' AND loop=? AND json_extract(payload, '$.reason')="
+                         "'landed'", (loop["id"],)).fetchone():
+            post.outbox_add(c, "notify", loop["id"], {
+                "loop": loop["id"], "reason": "landed",
+                "text": f"L{loop['id']} {loop['job']} T{loop['n']} landed: {how}"})
+        c.commit()
+    return {"event": "merged", "detail": how}
+
+
+def _settle(c, job, at):
+    with core.locked():
+        state = settle.settle_pr(c, job, at)
+        c.commit()
+    return state
+
+
+def _read_checks(out):
+    """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
+    text), else None."""
+    lines = [x for x in out.splitlines() if x.startswith("[")]
+    for text in (lines[0] if lines else out, out):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(data, list) and all(isinstance(x, dict) for x in data):
+            return data
+    return None
+
+
+def _ids(pattern, link):
+    m = re.search(pattern, link or "")
+    return m.group(1) if m else None
+
+
+def _ci_rerun(c, ctx, job, at, verdict):
+    """One rerun of the failed jobs per head: the verdict is a land-ci-failed one, the result is that verdict, or
+    merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). No gh call runs under a
+    lock."""
+    loop, n, head = ctx["loop"], at["pr"], at["head"]
+    ref = f"L{loop['id']}"
+    code, out = pull.gh("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
+    checks = _read_checks(out)
+    if checks is None:
+        return (_network_verdict(out) if code else None) or verdict
+    failed = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
+    if not failed:
+        return {"event": "merge-pending", "detail": f"PR #{n} checks changed since pr_merge read them"}
+    run_of = {id(x): _ids(r"/actions/runs/(\d+)", x.get("link")) for x in checks}
+    if any(run_of[id(x)] is None for x in failed):
+        return verdict
+    names = [str(x.get("name")) for x in failed]
+    runs = sorted({run_of[id(x)] for x in failed}, key=int)
+    jobs = sorted({j for j in (_ids(r"/job/(\d+)", x.get("link")) for x in failed) if j}, key=int)
+    earlier = [d for (d,) in c.execute("SELECT detail FROM events WHERE ref=? AND kind='ci-rerun'", (ref,))
+               if d.startswith(head + " ")]
+    if earlier:
+        m = re.search(r": runs ([\d, ]*) jobs ([\d, ]*)$", earlier[-1])
+        old_runs = set(m.group(1).split(", ")) if m else set()
+        old_jobs = set(m.group(2).split(", ")) if m else set()
+        seen_before = all(run_of[id(x)] in old_runs and _ids(r"/job/(\d+)", x.get("link")) in old_jobs
+                          for x in failed)
+        if seen_before:
+            return {"event": "merge-pending", "detail": f"PR #{n} rerun not visible yet"}
+        return {**verdict, "detail": verdict["detail"] + " (red again after one rerun)"}
+    waiting = [x for x in checks if x.get("bucket") == "pending" and run_of[id(x)] in runs]
+    if waiting:
+        return {"event": "merge-pending", "detail": f"PR #{n} CI failed ({', '.join(names)}); waiting for run "
+                                                    f"{', '.join(runs)} to finish before one rerun"}
+    accepted = []
+    for rid in runs:
+        code, out = pull.gh("run", "rerun", rid, "--failed", repo=job["repo"], check=False)
+        if code == 0:
+            accepted.append(rid)
+            continue
+        if accepted:
+            break
+        if _network(out):
+            return _network_verdict(out)
+        last = out.strip().splitlines()[-1] if out.strip() else ""
+        return {**verdict, "detail": verdict["detail"] + f" (rerun failed: {last})"}
+    ids = ", ".join(accepted)
+    done_jobs = sorted({j for x in failed if run_of[id(x)] in accepted
+                        for j in [_ids(r"/job/(\d+)", x.get("link"))] if j}, key=int)
+    with core.locked():
+        core.event(c, loop["job"], ref, "ci-rerun",
+                   f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
+        c.commit()
+    text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
+            "If they pass, this was a flaky failure; if they fail again, the loop parks failed-ci.")
+    pull.gh("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
+    return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
+                                                 f"reran runs {ids} once"}
+
+
+def _unread(verdict):
+    """Whether a land verdict says nothing about the checks on the PR: a trial is due, or the forge could not be
+    read."""
+    detail = str(verdict.get("detail"))
+    return verdict.get("event") == "trial-due" or detail.startswith("network: ") or "did not answer" in detail \
+        or "PR head ? is not" in detail
+
+
+def _ci_missing(c, ctx, at, pending, detail):
+    """The verdict of a land step that waits for checks. With no name of loop.ci.expect missing it is merge-pending
+    with detail alone. Else it also holds the head and the missing names, or it is land-ci-missing once a name has
+    been missing from that head over this loop's land steps for more than loop.ci.missing_min minutes without the
+    time the runner was off."""
+    verdict = {"event": "merge-pending", "detail": detail}
+    missing = [name for name in expected_checks(ctx["cfg"]) if not_posted(name) in pending]
+    if not missing:
+        return verdict
+    u = ctx["unit"]
+    rows = c.execute("SELECT dir, ended FROM loop_units WHERE loop=? AND kind='step' AND role='land' AND"
+                     " outcome='ok' AND seq<? ORDER BY seq DESC", (u["loop"], u["seq"])).fetchall()
+    earlier = [(collect.loop_json(store.loop_read(r["dir"], "out.json") or "") or {}, r["ended"]) for r in rows]
+    limit = int(ctx["cfg"].get("loop.ci.missing_min", LOOP_KEYS["loop.ci.missing_min"][0]))
+    late = []
+    for name in missing:
+        since = None
+        for old, ended in earlier:
+            if "missing" not in old and _unread(old):
+                continue
+            if old.get("event") != "merge-pending" or old.get("head") != at["head"] \
+                    or name not in old.get("missing", ()):
+                break
+            since = store.loop_epoch(ended)
+        if since is not None and alive.waited(c, since) > limit * 60:
+            late.append(name)
+    if late:
+        return {"event": "land-ci-missing",
+                "detail": f"PR #{at['pr']}: expected check not posted within {limit} min: {', '.join(late)}"}
+    return {**verdict, "head": at["head"], "missing": missing}
+
+
+def _github(c, ctx, job, at, seen):
+    """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
+    verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
+    since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due. After a trial that
+    left the suite to the PR's checks (#342) these are read before the base: when they do not prove the merge the
+    verdict is trial-due, and merge-pending when GitHub did not answer."""
+    def before_merge():
+        ci = trial._left_to_ci(c, ctx)
+        unproven = trial._ci_unproven(ctx, job, at) if ci else None
+        if unproven:
+            seen.update(kind="ci-unproven" if unproven[1] else "ci-unread", info=unproven[0])
+            return unproven[0]
+        seen["ci"] = ci
+        base = tree.fresh_base(job)
+        why = trial._moved(c, ctx, job, at["head"], None, base)
+        if why:
+            seen.update(kind="base-moved", info=why)
+        return why
+
+    try:
+        with core.locked(job["repo"]):
+            with core.locked():
+                how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
+                                               else "--merge", before_merge=before_merge, auto=False,
+                                               expect=expected_checks(ctx["cfg"]))
+    except core.ChecksFailed as e:
+        failed = {"event": "land-ci-failed", "detail": str(e)}
+        return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
+    except core.Failed as e:
+        return _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
+    if seen.get("kind") == "ci-unproven":
+        return {"event": "trial-due", "detail": f"the PR's checks do not prove the merge: {seen['info']}"}
+    if seen.get("kind") in ("base-moved", "ci-unread"):
+        return {"event": "merge-pending", "detail": seen["info"]}
+    if how == "merged":
+        return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
+            "; its checks ran the suite on the merge" if seen.get("ci") else ""))
+    if how == "waiting":
+        return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, how, pending))
+    return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
