@@ -117,16 +117,23 @@ def step_launch(c, loop, cfg, kind, retry):
     unit_launch(cfg, lid, seq, kind, record)
 
 
+def step_retry(loop, last):
+    """True when last, the loop's last unit or None, is a step to run again: it was lost, timed out or failed in
+    the phase the loop is in now."""
+    return (last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed")
+            and last["phase"] == loop["phase"])
+
+
 def step_due(c, loop):
     """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
-    failed step; the next step the last round waits for (units.round_step) while nothing but passed steps came
-    after it (a step that parked the loop is not re-run by a resume); setup before the red round (tdd.setup_due);
-    start while the loop is in phase start; verify while it is in phase verify with an attempt."""
+    failed step, only in the phase that step was started in (step_retry); the next step the last round waits for
+    (units.round_step) while nothing but passed steps came after it (a step that parked the loop is not re-run by
+    a resume); setup before the red round (tdd.setup_due); start while the loop is in phase start; verify while it
+    is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return sys.modules[__package__ + ".landing"].land_due(c, loop)
     if loop["phase"] == "sync" and loop["attempt"]: return sys.modules[__package__ + ".landing"].sync_due(c, loop)
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
-    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed") \
-            and not red_refused(last):
+    if step_retry(loop, last) and not red_refused(last):
         return last["role"], last
     rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()

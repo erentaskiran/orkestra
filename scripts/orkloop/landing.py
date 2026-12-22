@@ -53,14 +53,14 @@ def bind(**helpers):
 
 
 def land_due(c, loop):
-    """steps.step_due in phase land: a retry of a lost, timed-out or failed step; a trial step when the last unit
-    is a land step with the verdict trial-due and the loop still has its merge wait (a park, a pause and a resume
-    end the wait, so then the land step settles the attempt first, also after a failed trial step); else a land
-    step."""
+    """steps.step_due in phase land: a retry of a lost, timed-out or failed step, only when that step was started
+    in phase land (steps.step_retry); a trial step when the last unit is a land step with the verdict trial-due
+    and the loop still has its merge wait (a park, a pause and a resume end the wait, so then the land step settles
+    the attempt first, also after a failed trial step); else a land step."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is None or last["kind"] != "step" or (last["role"] == "trial" and loop["wait_kind"] != "merge"):
         return "land", None
-    if last["outcome"] in ("lost", "timeout", "failed"):
+    if steps.step_retry(loop, last):
         return last["role"], last
     if last["role"] == "land" and last["outcome"] == "ok" and loop["wait_kind"] == "merge":
         verdict = units.loop_json(units.loop_read(last["dir"], "out.json") or "") or {}
@@ -563,9 +563,10 @@ def step_land(c, ctx):
 
 
 def sync_due(c, loop):
-    """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, else a sync step."""
+    """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, only when that step was started
+    in phase sync (steps.step_retry), else a sync step."""
     last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
-    if last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed"):
+    if steps.step_retry(loop, last):
         return last["role"], last
     return "sync", None
 
