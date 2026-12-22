@@ -1217,6 +1217,7 @@ TABLE = [
     ("loop.mutation.cmd", "unset", "PJT", False), ("loop.mutation.min_score", "0.6", "PJT", False),
     ("loop.mutation.score_regex", "unset", "PJT", False),
     ("loop.acceptance", "on", "PJTS", False), ("loop.merge_method", "merge", "PJ", False),
+    ("loop.trial_suite", "always", "PJ", False),
     ("loop.context_budget", "60000", "PJTS", False),
     ("loop.claim_budget", "5", "PJ", False), ("loop.claim_depth", "2", "PJ", False),
     ("loop.auto_approve", "none", "P", True), ("loop.max_auto_tasks_per_day", "5", "P", True),
@@ -1233,7 +1234,8 @@ TABLE = [
     ("admission.cpu_weight", "20", "P", True), ("admission.cpus", "unset", "P", True),
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
-CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7"}
+CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7",
+           "loop.trial_suite": "moved"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}

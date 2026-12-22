@@ -77,6 +77,10 @@ def _loop_keys():
                                       "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
         "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
+        "loop.trial_suite": ("always", "PJ", False,
+                             "always | moved: always runs the suite in every trial merge; moved leaves it out before "
+                             "the push of a new head to a GitHub PR, and there the checks named in loop.ci.expect must "
+                             "run the suite on the PR's merge commit (what actions/checkout takes by default)"),
         "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
         "loop.claim_budget": ("5", "PJ", False, "claims per loop"),
         "loop.claim_depth": ("2", "PJ", False, "max depth of loops started from claims"),
@@ -144,6 +148,10 @@ def _heavy_ok(value):
     return value == "none" or _count_ok(value)
 
 
+def _trial_suite_ok(value):
+    return value in ("always", "moved")
+
+
 def expected_checks(cfg):
     """The check names of loop.ci.expect in cfg (key -> value): split at ";", stripped, without empty names and
     repeats; unset, empty or no key: []."""
@@ -161,6 +169,7 @@ def not_posted(name):
 VALUE_CHECKS = {
     "loop.ci.missing_min": ("a whole number from 1 to 9999", _count_ok),
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
+    "loop.trial_suite": ("always or moved", _trial_suite_ok),
     "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
     "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),
 }
