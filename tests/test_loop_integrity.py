@@ -2,7 +2,7 @@
 """Tests for the integrity check of ork.db at the runner's start (#390): the service and --once refuse to start on a
 damaged database and write nothing to it. And for the runner that stops for good on a damaged database (#393).
 Run: python3 -I tests/test_loop_integrity.py -v"""
-import argparse, contextlib, io, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, unittest
+import argparse, contextlib, errno, io, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -286,8 +286,9 @@ class Issue393DamagedStops(test_loop.Rounds):
             first, second = p.stderr.splitlines()
             self.assertTrue(first.startswith("runner-check-failed: "), first)
             self.assertIn(self.db(), first)
-            self.assertEqual(second, f"restore ork.db from {self.env['ORK_STATE']}/backup, then start the runner "
-                                     f"again: systemctl --user start {RUNNER}")
+            self.assertEqual(second, "move ork.db, ork.db-wal and ork.db-shm away, copy the newest good copy of "
+                                     f"{self.env['ORK_STATE']}/backup to ork.db, then start the runner again: "
+                                     f"systemctl --user start {RUNNER}")
 
     def test_code_and_class(self):
         self.assertEqual(core.DAMAGED_EXIT, 65)
@@ -443,6 +444,225 @@ class Issue393DamagedStops(test_loop.Rounds):
         self.assertNotIn("Traceback", err)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='backup-failed'"), [(0,)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM outbox WHERE kind='notify'"), [(0,)])
+
+
+def connect_first(*firsts):
+    """A sqlite3.connect whose first calls give these (an error to raise or an answer line), then the real one."""
+    real, left = sqlite3.connect, list(firsts)
+
+    def connect(*a, **kw):
+        if not left:
+            return real(*a, **kw)
+        first = left.pop(0)
+        if isinstance(first, BaseException):
+            raise first
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = [(first,)]
+        return conn
+    return mock.patch.object(check.sqlite3, "connect", side_effect=connect)
+
+
+def undecodable():
+    return UnicodeDecodeError("utf-8", b"\xd1", 0, 1, "invalid continuation byte")
+
+
+def unreadable(suffix):
+    def read(path):
+        if path.endswith(suffix):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+    return mock.patch.object(check, "read_all", side_effect=read)
+
+
+class Issue404ReadErrors(test_loop.Rounds):
+    db = Issue393DamagedStops.db
+    direct = Issue393DamagedStops.direct
+    connection = Issue393DamagedStops.connection
+    answer = Issue393DamagedStops.answer
+
+    def once(self):
+        err = io.StringIO()
+        with self.direct(), contextlib.redirect_stderr(err):
+            code = ork.main(["loop", "runner", "--once"])
+        return code, err.getvalue()
+
+    def run_once(self):
+        p = test_loop.orkfork.run(("loop", "runner", "--once"), self.env)
+        self.assertNotIn("Traceback", p.stderr)
+        return p.returncode, p.stderr
+
+    def assert_no_damage(self):
+        with self.direct(), self.assertRaises(core.Failed) as caught:
+            check.refuse_damaged()
+        self.assertNotIsInstance(caught.exception, core.Damaged)
+
+    def backup_folder(self, *names):
+        folder = os.path.join(self.env["ORK_STATE"], "backup")
+        os.makedirs(folder, exist_ok=True)
+        for name in names:
+            write_bytes(os.path.join(folder, name), b"copy")
+        return folder
+
+    def empty_database(self):
+        for suffix in ("-wal", "-shm"):
+            if os.path.exists(self.db() + suffix):
+                os.remove(self.db() + suffix)
+        write_bytes(self.db(), b"")
+
+    def test_damage_that_is_not_found_again(self):
+        for first in ("failed to get page 7", sqlite3.DatabaseError("malformed")):
+            with self.subTest(first=first):
+                with connect_first(first):
+                    code, err = self.once()
+                self.assertEqual(code, 1, err)
+                self.assertIn("not found again", err)
+                with connect_first(first):
+                    self.assert_no_damage()
+
+    def test_a_file_that_cannot_be_read(self):
+        for suffix in ("ork.db", "ork.db-wal"):
+            with self.subTest(suffix=suffix), self.answer("failed to get page 7"), unreadable(suffix):
+                code, err = self.once()
+                self.assertEqual(code, 1, err)
+                path = os.path.join(self.env["ORK_STATE"], suffix)
+                self.assertTrue(err.startswith(f"runner-check-failed: {path} could not be read: "), err)
+                self.assertIn(os.strerror(errno.EIO), err)
+                self.assertTrue(err.endswith("; the runner does not start\n"), err)
+
+    def test_a_missing_wal_is_not_a_read_failure(self):
+        def read(path):
+            if path.endswith("-wal"):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+        with self.answer("failed to get page 7"), mock.patch.object(check, "read_all", side_effect=read):
+            code, err = self.once()
+        self.assertEqual(code, 65, err)
+
+    def test_a_second_check_that_cannot_tell(self):
+        for second in (sqlite3.OperationalError("database is locked"), READ_ERROR):
+            with self.subTest(second=second), connect_first("failed to get page 7", second):
+                self.assert_no_damage()
+
+    def test_a_damaged_page_exits_65_with_the_advice(self):
+        damage_page(self.db())
+        code, err = self.run_once()
+        self.assertEqual(code, 65, err)
+        for text in ("runner-check-failed", "ork.db-wal", "ork.db-shm",
+                     os.path.join(self.env["ORK_STATE"], "backup"), f"systemctl --user start {RUNNER}"):
+            self.assertIn(text, err)
+
+    def test_an_unsupported_file_format(self):
+        with open(self.db(), "r+b") as f:
+            f.seek(47)
+            f.write(b"\x09")
+        code, err = self.run_once()
+        self.assertEqual(code, 65, err)
+        self.assertIn("unsupported file format", err)
+
+    def test_a_name_that_cannot_be_decoded(self):
+        with connect_first(undecodable(), undecodable()):
+            code, err = self.once()
+        self.assertEqual(code, 65, err)
+        self.assertIn("runner-check-failed", err)
+        with connect_first(undecodable()):
+            code, err = self.once()
+        self.assertEqual(code, 1, err)
+
+    def test_an_empty_database_with_a_daily_copy(self):
+        folder = self.backup_folder("ork-2026-01-01.db")
+        self.empty_database()
+        code, err = self.run_once()
+        self.assertEqual(code, 65, err)
+        self.assertIn("runner-check-failed", err)
+        self.assertIn(folder, err)
+        with self.direct(), mock.patch.object(check.time, "sleep") as sleep:
+            with self.assertRaises(core.Damaged):
+                check.refuse_damaged()
+        sleep.assert_called_once_with(1)
+
+    def test_an_empty_database_without_a_daily_copy(self):
+        for names in (None, (), ("pre-runner-x.db", ".ork-2026-01-01.db.tmp", "ork-2026-01-01.db.old")):
+            with self.subTest(names=names):
+                shutil.rmtree(os.path.join(self.env["ORK_STATE"], "backup"), ignore_errors=True)
+                if names is not None:
+                    self.backup_folder(*names)
+                self.empty_database()
+                code, err = self.run_once()
+                self.assertEqual(code, 0, err)
+
+    def test_no_database_with_a_daily_copy(self):
+        self.backup_folder("ork-2026-01-01.db")
+        self.empty_database()
+        os.remove(self.db())
+        code, err = self.run_once()
+        self.assertEqual(code, 0, err)
+
+    def test_a_database_that_is_filled_at_the_second_look(self):
+        healthy = self.db() + ".healthy"
+        with contextlib.closing(sqlite3.connect(self.db())) as source, \
+                contextlib.closing(sqlite3.connect(healthy)) as dest:
+            source.backup(dest)
+        data = read_bytes(healthy)
+        self.backup_folder("ork-2026-01-01.db")
+        self.empty_database()
+        with mock.patch.object(check.time, "sleep", side_effect=lambda _s: write_bytes(self.db(), data)):
+            code, err = self.once()
+        self.assertEqual(code, 0, err)
+
+    def test_read_all_keeps_the_locks(self):
+        def locks():
+            inode = str(os.stat(self.db()).st_ino)
+            with open("/proc/locks") as f:
+                return [ln.split()[1:] for ln in f
+                        if str(os.getpid()) in ln.split() and ln.split()[-3].split(":")[-1] == inode]
+        with self.connection() as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("BEGIN")
+            c.execute("SELECT COUNT(*) FROM loops").fetchall()
+            held = locks()
+            self.assertTrue(held)
+            self.assertIsNone(check.read_all(self.db()))
+            self.assertEqual(locks(), held)
+        missing = os.path.join(self.d, "missing")
+        with self.assertRaises(FileNotFoundError) as caught:
+            check.read_all(missing)
+        self.assertEqual(caught.exception.filename, missing)
+
+    def test_integrity_returns(self):
+        self.assertIsNone(check.integrity(self.db()))
+        with mock.patch.object(check.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+            found = check.integrity(self.db())
+        self.assertIsInstance(found, core.Failed)
+        self.assertNotIsInstance(found, core.Damaged)
+        damage_page(self.db())
+        self.assertIsInstance(check.integrity(self.db()), core.Damaged)
+
+    def test_the_first_connection_is_closed_before_the_read(self):
+        read = []
+        with self.answer(OTHER_ERROR):
+            conn = check.sqlite3.connect()
+
+            def read_all(path):
+                conn.close.assert_called()
+                read.append(path)
+            with mock.patch.object(check, "read_all", side_effect=read_all), self.assertRaises(core.Damaged):
+                check.refuse_damaged()
+        self.assertIn(self.db(), read)
+
+    def test_a_running_runner_goes_on_when_the_file_cannot_be_read(self):
+        err = io.StringIO()
+        with self.answer(OTHER_ERROR), unreadable("ork.db"), contextlib.redirect_stderr(err):
+            self.assertIsNone(check.stop_if_damaged(damaged_error()))
+        self.assertIn("could not be read", err.getvalue())
+
+    def test_damage_comes_out_of_the_guards_before_the_rollback(self):
+        damage_page(self.db())
+        conn = mock.MagicMock()
+        conn.rollback.side_effect = sqlite3.OperationalError("cannot rollback")
+        with self.direct():
+            for guard in (lambda: runner.loop_guard(conn, 1, raiser(damaged_error())),
+                          lambda: runner.post_guard(conn, raiser(damaged_error()), None),
+                          lambda: runner.tick_guard(conn, "x", raiser(damaged_error()))):
+                with self.assertRaises(core.Damaged):
+                    guard()
 
 
 if __name__ == "__main__":
