@@ -2,7 +2,7 @@
 """Tests for the integrity check of ork.db at the runner's start (#390): the service and --once refuse to start on a
 damaged database and write nothing to it. And for the runner that stops for good on a damaged database (#393).
 Run: python3 -I tests/test_loop_integrity.py -v"""
-import argparse, contextlib, errno, io, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, unittest
+import argparse, contextlib, errno, fcntl, io, os, re, shlex, shutil, socket, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -485,6 +485,23 @@ def unreadable(suffix):
     return mock.patch.object(check, "read_all", side_effect=read)
 
 
+def held_locks(path):
+    """The POSIX locks this process holds on the file at path, from the fdinfo of its own descriptors: the list of
+    all locks of the system can repeat or miss a line while other processes lock and unlock."""
+    inode = str(os.stat(path).st_ino)
+    held = set()
+    for name in os.listdir("/proc/self/fdinfo"):
+        try:
+            with open(f"/proc/self/fdinfo/{name}") as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            continue
+        for words in map(str.split, lines):
+            if words[0] == "lock:" and words[2] == "POSIX" and words[-3].split(":")[-1] == inode:
+                held.add(tuple(words[2:]))
+    return held
+
+
 class Issue404ReadErrors(test_loop.Rounds):
     db = Issue393DamagedStops.db
     direct = Issue393DamagedStops.direct
@@ -620,19 +637,14 @@ class Issue404ReadErrors(test_loop.Rounds):
         self.assertEqual(code, 0, err)
 
     def test_read_all_keeps_the_locks(self):
-        def locks():
-            inode = str(os.stat(self.db()).st_ino)
-            with open("/proc/locks") as f:
-                return [ln.split()[1:] for ln in f
-                        if str(os.getpid()) in ln.split() and ln.split()[-3].split(":")[-1] == inode]
         with self.connection() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("BEGIN")
             c.execute("SELECT COUNT(*) FROM loops").fetchall()
-            held = locks()
+            held = held_locks(self.db())
             self.assertTrue(held)
             self.assertIsNone(check.read_all(self.db()))
-            self.assertEqual(locks(), held)
+            self.assertEqual(held_locks(self.db()), held)
         missing = os.path.join(self.d, "missing")
         with self.assertRaises(FileNotFoundError) as caught:
             check.read_all(missing)
@@ -811,6 +823,72 @@ class Issue410RareDamage(test_loop.Rounds):
         first, *rest = err.splitlines()
         self.assertTrue(first.startswith("runner-check-failed: "), first)
         self.assertEqual(rest, advice(self.env["ORK_STATE"]))
+
+
+LOCKER = """import fcntl, sys
+f = open(sys.argv[1], "wb")
+fcntl.lockf(f, fcntl.LOCK_EX, 1, 1000)
+print("ready", flush=True)
+while True:
+    for op in (fcntl.LOCK_EX, fcntl.LOCK_UN):
+        for i in range(40):
+            fcntl.lockf(f, op, 1, 2 * i)
+"""
+
+
+class Issue428HeldLocks(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.d = folder.name
+
+    def locked(self, name, *ranges):
+        path = os.path.join(self.d, name)
+        f = open(path, "wb")
+        self.addCleanup(f.close)
+        for start, end in ranges:
+            fcntl.lockf(f, fcntl.LOCK_EX, end - start + 1, start)
+        return path
+
+    def ranges(self, path):
+        held = held_locks(path)
+        self.assertIsInstance(held, set)
+        for lock in held:
+            self.assertEqual(lock[0], "POSIX")
+        return sorted((int(lock[-2]), int(lock[-1])) for lock in held)
+
+    def test_each_locked_range_is_one_tuple(self):
+        path = self.locked("mine", (10, 19), (100, 104))
+        self.assertEqual(len(held_locks(path)), 2)
+        self.assertEqual(self.ranges(path), [(10, 19), (100, 104)])
+
+    def test_locking_by_other_processes_does_not_change_the_answer(self):
+        path = self.locked("mine", (10, 19), (100, 104))
+        for n in range(3):
+            p = subprocess.Popen([sys.executable, "-I", "-c", LOCKER, os.path.join(self.d, f"other{n}")],
+                                 stdout=subprocess.PIPE, text=True)
+            self.addCleanup(p.communicate)
+            self.addCleanup(p.kill)
+            self.assertEqual(p.stdout.readline(), "ready\n")
+        held = held_locks(path)
+        self.assertEqual(self.ranges(path), [(10, 19), (100, 104)])
+        for _ in range(3000):
+            self.assertEqual(held_locks(path), held)
+
+    def test_locks_dropped_by_another_descriptor_are_gone(self):
+        path = self.locked("mine", (10, 19))
+        self.assertTrue(held_locks(path))
+        with open(path, "rb"):
+            pass
+        self.assertEqual(held_locks(path), set())
+
+    def test_a_lock_on_another_file_is_not_in_the_answer(self):
+        path = self.locked("mine", (10, 19))
+        other = self.locked("other", (200, 229))
+        free = self.locked("free")
+        self.assertEqual(self.ranges(path), [(10, 19)])
+        self.assertEqual(self.ranges(other), [(200, 229)])
+        self.assertEqual(held_locks(free), set())
 
 
 if __name__ == "__main__":
