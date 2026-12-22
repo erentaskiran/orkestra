@@ -621,7 +621,8 @@ def step_sync(c, ctx):
                            f"merged {parents[2][:12]} into {at['head'][:12]}: {head}")
         if _sync_git(wt, "merge-base", "--is-ancestor", base, head).returncode == 0:
             return _synced(c, ctx, at, base, None, f"{base[:12]} is already in {head[:12]}")
-        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "-m", f"L{lid} u{u['seq']} sync {base[:12]}", base)
+        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "--no-log", "-m", f"Merge {job['base']} {base[:12]}",
+                      "-m", f"L{lid} u{u['seq']} sync", base)
         if p.returncode:
             files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
             if not files:

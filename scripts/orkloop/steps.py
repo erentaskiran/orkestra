@@ -293,19 +293,27 @@ def _tdd_off(c, loop, cfg, why):
         c.commit()
 
 
+def commit_text(c, loop, tail):
+    """A loop commit message: the task's title on one line, an empty line and tail; only tail without a title."""
+    row = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
+    title = " ".join((row[0] or "").split()) if row else ""
+    return f"{title}\n\n{tail}" if title else tail
+
+
 def step_commit(c, ctx):
-    """L8, design §7.2: after red and green, commit the loop worktree as ork (hooks off) with the repo's author
-    and the message `L<id> u<seq> <role>`, record the sha in loop_commits and, for green, a dispatches row (role
-    implement). The staged diff is scanned first for the agent token's value and secret patterns: a hit commits
-    nothing. After red only its test and contract deps files are staged (tdd.red_stage) and the cleanup and
-    marker scan follow (tdd.red_finish, design §6)."""
+    """L8, design §7.2: after red and green, commit the loop worktree as ork (hooks off) with the repo's author,
+    the task's title as subject and `L<id> u<seq> <role>` in the body (commit_text), record the sha in loop_commits
+    and, for green, a dispatches row (role implement). The staged diff is scanned first for the agent token's value
+    and secret patterns: a hit commits nothing. After red only its test and contract deps files are staged
+    (tdd.red_stage) and the cleanup and marker scan follow (tdd.red_finish, design §6)."""
     loop, u = ctx["loop"], ctx["unit"]
     rnd = held_round(c, u)
     bad = git_tamper(ctx, rnd)
     if bad:
         return bad
     wt, lid = ctx["wt"], loop["id"]
-    msg = f"L{lid} u{rnd['seq']} {rnd['role']}"
+    tail = f"L{lid} u{rnd['seq']} {rnd['role']}"
+    msg = commit_text(c, loop, tail)
     mark = os.path.join(rnd["dir"], "commit.json")
     repo = core.get_job(c, loop["job"])["repo"]
     red = rnd["role"] == "red"
@@ -313,7 +321,7 @@ def step_commit(c, ctx):
         head = step_git(wt, "rev-parse", "HEAD").strip()
         parent = json.loads(units.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
         if (parent and head != parent and step_git(wt, "rev-parse", "HEAD^", check=False).strip() == parent
-                and step_git(wt, "log", "-1", "--format=%s", "HEAD").strip() == msg):
+                and step_git(wt, "log", "-1", "--format=%B", "HEAD").strip().splitlines()[-1:] == [tail]):
             sha = head
         else:
             if red:
@@ -333,7 +341,7 @@ def step_commit(c, ctx):
             else:
                 with open(mark, "w") as f:
                     json.dump({"parent": head}, f)
-                step_git(wt, "commit", "-q", "--no-verify", "-m", msg)
+                step_git(wt, "commit", "-q", "--no-verify", "--cleanup=whitespace", "-m", msg)
                 sha = step_git(wt, "rev-parse", "HEAD").strip()
     if red:
         tdd.red_finish(c, ctx, rnd, sha or head)

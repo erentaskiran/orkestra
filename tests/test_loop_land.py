@@ -1133,7 +1133,7 @@ class Issue164Resolve(SyncBase):
                                             (7, "step", "verify", "ok"), (8, "round", "review", None)])
         new = run("git", "-C", wt, "rev-parse", "HEAD")
         self.assertEqual(run("git", "-C", wt, "rev-list", "--parents", "-n1", "HEAD").split(), [new, head, base])
-        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%s"), "L1 u5 green")
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%b"), "L1 u5 green")
         self.assertEqual(self.sql("SELECT role FROM loop_commits WHERE sha=?", new), [("green",)])
         self.assertFalse(os.path.exists(os.path.join(self.gitdir(wt), "MERGE_HEAD")))
         self.assertEqual(run("git", "-C", wt, "status", "--porcelain"), "")
@@ -1224,6 +1224,89 @@ class Issue164Resolve(SyncBase):
                 f.write(data)
         self.assertEqual(flow.conflict_marker_files(d, ["b.txt", "gone.txt", "a.txt", "ok.txt", "bin.dat", ""]),
                          ["b.txt"])
+
+
+class Issue420CommitSubject(SyncBase):
+    TITLE = "#420: A loop commit has the title of its task as subject"
+    set_checks = Issue375RepairRedCI.set_checks
+    state_of_attempt = Issue375RepairRedCI.state_of_attempt
+    park_red = Issue375RepairRedCI.park_red
+    red_ci_after_real_rounds = Issue375RepairRedCI.red_ci_after_real_rounds
+    assert_merged = Issue375RepairRedCI.assert_merged
+
+    def setUp(self):
+        super().setUp()
+        self.ork("task-add", "j", "1", "--title", self.TITLE, "--accept", "true")
+        run("git", "-C", self.repo, "config", "commit.cleanup", "strip")
+
+    def parked_after_green(self):
+        aid = self.red_ci_after_real_rounds()
+        [(wt, base)] = self.sql("SELECT wt, base_sha FROM attempts WHERE id=?", aid)
+        return wt, base
+
+    def commits(self, fmt, base, head):
+        shas = run("git", "-C", self.repo, "rev-list", "--reverse", f"{base}..{head}").split()
+        return [run("git", "-C", self.repo, "log", "-1", f"--format={fmt}", sha) for sha in shas]
+
+    def rerun_commit(self):
+        self.sql("DELETE FROM loop_commits")
+        out = json.loads(self.ork("loop", "step", "L1", "commit", "--unit", "5"))
+        self.assertEqual(out["event"], "pass")
+
+    def test_first_green_commit_has_the_title_as_subject(self):
+        wt, base = self.parked_after_green()
+        self.assertEqual(self.commits("%B", base, run("git", "-C", wt, "rev-parse", "HEAD")),
+                         [f"{self.TITLE}\n\nL1 u4 green"])
+
+    def test_both_green_commits_keep_the_title_and_the_pr_closes_the_issue(self):
+        wt, base = self.parked_after_green()
+        self.ork("loop", "resume", "L1", "--phase", "green")
+        self.set_checks(GREEN)
+        self.drive()
+        self.assert_merged()
+        [(head,)] = self.sql("SELECT head FROM attempts")
+        greens = [seq for seq, _, role, _ in self.units() if role == "green"]
+        self.assertEqual(self.commits("%s", base, head), [self.TITLE] * 2)
+        self.assertEqual(self.commits("%b", base, head), [f"L1 u{seq} green" for seq in greens])
+        self.assertNotIn("Fixes #420", "\n".join(self.commits("%B", base, head)))
+        self.assertTrue(self.prs()["1"]["body"].strip().endswith("Fixes #420"))
+
+    def test_sync_commit_names_the_base(self):
+        aid, wt, head = self.approved("src/land.txt")
+        self.record(head)
+        base = self.push_other("other.txt", "o\n")
+        self.sql("UPDATE loops SET phase='sync', state='running' WHERE id=1")
+        self.scenario("review", [{"hang": True}])
+        self.drive(4)
+        self.assertEqual(self.sync_verdict(2), "synced")
+        self.assertEqual(run("git", "-C", wt, "log", "-1", "--format=%B"), f"Merge main {base[:12]}\n\nL1 u2 sync")
+
+    def test_rerun_finds_the_commit_after_the_title_changed(self):
+        wt = self.parked_after_green()[0]
+        sha = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.ork("task-add", "j", "1", "--title", "#420: another title", "--accept", "true")
+        self.rerun_commit()
+        self.assertEqual(self.sql("SELECT sha FROM loop_commits"), [(sha,)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), sha)
+
+    def test_rerun_finds_a_commit_of_an_older_ork(self):
+        wt = self.parked_after_green()[0]
+        subprocess.run(["git", "-C", wt, "commit", "-q", "--amend", "-m", "L1 u4 green"], env=self.env, check=True)
+        sha = run("git", "-C", wt, "rev-parse", "HEAD")
+        self.rerun_commit()
+        self.assertEqual(self.sql("SELECT sha FROM loop_commits"), [(sha,)])
+        self.assertEqual(run("git", "-C", wt, "rev-parse", "HEAD"), sha)
+
+    def test_commit_text_puts_the_title_on_one_line(self):
+        c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
+        c.execute("CREATE TABLE tasks(job TEXT, n INTEGER, title TEXT)")
+        c.executemany("INSERT INTO tasks VALUES('j', ?, ?)",
+                      [(1, " a\ttitle\r\n of\n\nlines "), (2, ""), (3, " \n\t"), (4, None)])
+        text = lambda n: steps.commit_text(c, {"job": "j", "n": n}, "L1 u4 green")
+        self.assertEqual(text(1), "a title of lines\n\nL1 u4 green")
+        for n in (2, 3, 4, 5):
+            self.assertEqual(text(n), "L1 u4 green")
 
 
 class Issue297HeadingUnderline(SyncBase):
