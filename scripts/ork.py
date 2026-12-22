@@ -2388,6 +2388,7 @@ def cmd_brief_check(a):
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
     if not t:
         raise Usage(f"no task T{a.n} in {a.job}")
+    cfg = loop_config(c, a.job, a.n)
     text, problems, warnings = t["brief_text"] or "", [], []
     if not text:
         problems.append("no brief stored: ork task-add ... --brief <file>")
@@ -2402,8 +2403,7 @@ def cmd_brief_check(a):
         tree = set(git(job["repo"], "ls-tree", "-r", "--name-only", base).splitlines())
         dirs = {os.path.dirname(p) for p in tree}
         scope = brief_paths(text)
-        protected = [g.strip() for g in loop_config(c, a.job, a.n)["loop.protected_globs"][0].split(",")
-                     if g.strip()]
+        protected = [g.strip() for g in cfg["loop.protected_globs"][0].split(",") if g.strip()]
         allow = ALLOW_PROTECTED.search(text)
         for line in text.splitlines():
             m = re.match(r"^(EDIT|CREATE):\s*(.*)$", line)
@@ -2526,6 +2526,8 @@ def cmd_brief_check(a):
             record_check(c, a.job, a.n, "proof-red", key, ok, base)
         record_check(c, a.job, a.n, "brief", brief_key(text, t["accept"]), not problems,
                      "; ".join(p.splitlines()[0] for p in problems) or "ok")
+        if not problems:
+            queue.record_seen(c, a.job, a.n, brief_key(text, t["accept"]), queue.gate_values(job, cfg))
         c.commit()
     report(problems, warnings, f"BRIEF OK {a.job} T{a.n} | hash {brief_hash(text)} | ork dispatch can use it",
            f"BRIEF CHECK FAILED {a.job} T{a.n}")
