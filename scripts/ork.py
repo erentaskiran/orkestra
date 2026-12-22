@@ -3014,8 +3014,15 @@ def main(argv=None):
         a.f(a)
     except core.Damaged as e:
         print(e, file=sys.stderr)
-        print(f"move ork.db, ork.db-wal and ork.db-shm away, copy the newest good copy of {STATE}/backup to ork.db,"
-              f" then start the runner again: systemctl --user start {runner.RUNNER_UNIT}", file=sys.stderr)
+        print("To restore: run no ork command until the copy is in place.\n"
+              f"1. Move ork.db, ork.db-wal and ork.db-shm out of {STATE}; do not delete them.\n"
+              f"2. If a new ork.db, ork.db-wal or ork.db-shm is in {STATE} again, move it out too. Then copy the newest"
+              f" {STATE}/backup/ork-<date>.db to {STATE}/ork.db.\n"
+              "3. Run ork loops: it shows the loops as they were at the time of the copy. Cancel each loop that you had"
+              " cancelled after it: ork loop cancel L<id>. Only then run ork reconcile (it can merge open PRs), and"
+              " cancel each loop whose task was merged after the copy.\n"
+              f"4. Start the runner: systemctl --user start {runner.RUNNER_UNIT}. If it stops with exit 65 again, repeat"
+              " from step 1 with the next older copy.", file=sys.stderr)
         return core.DAMAGED_EXIT
     except Failed as e:
         print(e, file=sys.stderr); return 1
