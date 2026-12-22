@@ -81,9 +81,9 @@ GITEA_ENV = os.path.expanduser(os.environ.get("ORK_GITEA_ENV", "~/.config/orkest
 
 FLOW = {
     "planned": {"live", "failed"},
-    "live": {"verified", "failed", "superseded", "discarded", "kept"},
-    "verified": {"approved", "review_block", "kept", "failed", "superseded", "discarded", "verified", "live"},
-    "review_block": {"verified", "failed", "superseded", "discarded", "kept"},
+    "live": {"verified", "failed", "superseded", "discarded", "kept", "merged"},
+    "verified": {"approved", "review_block", "kept", "failed", "superseded", "discarded", "verified", "live", "merged"},
+    "review_block": {"verified", "failed", "superseded", "discarded", "kept", "merged"},
     "approved": {"pr_open", "merged", "failed", "kept", "discarded", "verified", "superseded", "live"},
     "pr_open": {"merged", "failed", "kept", "discarded", "pr_open", "superseded", "live"},
     "merged": {"cleaned"},
@@ -1722,6 +1722,26 @@ def cmd_pr(a):
         raise Failed(f"timed out after {a.timeout:g} s: {gate_problem(pending, [], missing)}")
 
 
+def settle_merged(c, at, head, commit):
+    """Move an attempt whose PR a person merged at head; returns the new state. A pr_open or approved attempt is
+    merged at its recorded head and kept at any other. An attempt in repair is merged when the newest review at head
+    approved it, and head becomes its recorded head; else it stays as it is (#375)."""
+    if at["state"] in ("pr_open", "approved"):
+        if head != at["head"]:
+            move(c, at, "kept", f"merged head {head[:12]} is not the verified head")
+            return "kept"
+    else:
+        review = c.execute("SELECT verdict FROM reviews WHERE attempt=? AND head=? ORDER BY rowid DESC",
+                           (at["id"], head)).fetchone()
+        if not review or review["verdict"] not in ("pass", "skipped"):
+            print(f"{at['id']}: PR #{at['pr']}: merged head {head[:12]} is not the verified head; "
+                  f"the attempt stays {at['state']}")
+            return at["state"]
+        c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
+    move(c, at, "merged", f"pr #{at['pr']} merge {commit or proof.UNKNOWN}")
+    return "merged"
+
+
 def settle_gitea(c, job, at):
     try:
         status, info = Gitea(job["repo"]).call("GET", f"/pulls/{at['pr']}")
@@ -1730,12 +1750,7 @@ def settle_gitea(c, job, at):
     if status != 200 or not isinstance(info, dict):
         return at["state"]
     if info.get("merged"):
-        sha = (info.get("head") or {}).get("sha", "")
-        if sha != at["head"]:
-            move(c, at, "kept", f"merged head {sha[:12]} is not the verified head")
-            return "kept"
-        move(c, at, "merged", f"pr #{at['pr']} merge {info.get('merge_commit_sha') or proof.UNKNOWN}")
-        return "merged"
+        return settle_merged(c, at, (info.get("head") or {}).get("sha", ""), info.get("merge_commit_sha"))
     if info.get("state") == "closed" and at["state"] == "pr_open":
         move(c, at, "kept", f"pr #{at['pr']} closed without merge")
         return "kept"
@@ -1752,12 +1767,7 @@ def settle_pr(c, job, at):
         return at["state"]
     info = json.loads(out)
     if info["state"] == "MERGED":
-        if info["headRefOid"] != at["head"]:
-            move(c, at, "kept", f"merged head {info['headRefOid'][:12]} is not the verified head")
-            return "kept"
-        mc = (info.get("mergeCommit") or {}).get("oid") or proof.UNKNOWN
-        move(c, at, "merged", f"pr #{at['pr']} merge {mc}")
-        return "merged"
+        return settle_merged(c, at, info["headRefOid"], (info.get("mergeCommit") or {}).get("oid"))
     if info["state"] == "CLOSED" and at["state"] == "pr_open":
         move(c, at, "kept", f"pr #{at['pr']} closed without merge")
         return "kept"
@@ -2045,9 +2055,10 @@ def settle_jobs(c, jobs):
             if job["landing"] == "gitea" and job["repo"]:
                 install_credential_helper(job["repo"])
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
-                                "('pr_open','approved')", (job["id"],)).fetchall():
+                                "('pr_open','approved','live','verified','review_block')", (job["id"],)).fetchall():
                 state = settle_pr(c, job, at)
-                print(f"{at['id']}: {at['state']} -> {state}")
+                if state != at["state"] or at["state"] in ("pr_open", "approved"):
+                    print(f"{at['id']}: {at['state']} -> {state}")
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
                 if state == "pr_open" and job["landing"] != "gitea" and asked:

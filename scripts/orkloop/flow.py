@@ -426,6 +426,8 @@ def step_verify(c, ctx):
                  "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
                  "stat": steps.step_git(wt, "diff", "--stat", rng)})
     with core.locked():
+        if core.get_attempt(c, at["id"])["state"] == "merged":
+            raise core.Refused(f"{at['id']} is merged already; ork loop resume L{lid} --phase land ends the loop")
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
         tampered = [p for p in problems if p.startswith((tdd.TAMPERED, tdd.TAMPERED_T12))]
         if tampered:
