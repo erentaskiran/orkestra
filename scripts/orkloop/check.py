@@ -18,10 +18,12 @@ import pwd
 import secrets
 import shlex
 import shutil
+import sqlite3
 import string
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 
 from . import core, queue, units
@@ -701,6 +703,27 @@ class Probe:
             bad.append("getent hosts pypi.org " + ("failed in SETUP mode" if kind == "setup" else
                                                    "works without network"))
         self.line("FAIL" if bad else "ok", f"step {kind}", "; ".join(bad))
+
+
+def refuse_damaged():
+    """Raise Failed when the integrity check of STATE/ork.db fails or cannot run. It reads through a read-only
+    connection, so it writes nothing to the database. No database file yet is not damage; a broken link is."""
+    path = os.path.abspath(os.path.join(core.STATE, "ork.db"))
+    if not os.path.lexists(path):
+        return
+    try:
+        c = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=60)
+        try:
+            rows = c.execute("PRAGMA integrity_check(1)").fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        raise Failed(f"runner-check-failed: the integrity check of {path} could not run: {type(e).__name__}: {e};"
+                     " the runner does not start") from None
+    if rows != [("ok",)]:
+        text = "; ".join(ln for row in rows for ln in str(row[0]).splitlines() if ln.strip())
+        raise Failed(f"runner-check-failed: the integrity check of {path} failed: {text[:ERR_TAIL_CHARS]};"
+                     " the runner does not start")
 
 
 def run_check(c):
