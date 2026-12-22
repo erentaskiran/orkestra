@@ -369,6 +369,7 @@ class Unit:
         self.stem = os.path.splitext(os.path.basename(path))[0]
         self.cases = []
         self.ran = 0
+        self.skipped = 0
         self.seconds = 0.0
         self.tail = ""
 
@@ -399,8 +400,9 @@ def judge_class(runner, unit, data, tail):
     unit.cases = [[c[0], c[1], c[2], c[3], first_line(c[3])] for c in cases if c[2] in REPORTED]
     unit.tail = tail
     if data["fixture_skip"]:
-        unit.ran = len(unit.tests)
+        unit.ran = unit.skipped = len(unit.tests)
         return
+    unit.skipped = sum(c[2] == "skipped" for c in cases)
     unit.ran = sum(test in seen for test in unit.tests)
     missing = [test for test in unit.tests if test not in seen]
     if missing and not fixture_error:
@@ -476,12 +478,16 @@ def summary_lines(units, wall):
     ran, failures, errors = tally(units)
     lines.append(f"Ran {ran} test{'' if ran == 1 else 's'} in {wall:.1f}s")
     lines.append("")
+    skipped = sum(u.skipped for u in units)
     if failures or errors:
-        lines.append(f"FAILED (failures={failures}, errors={errors})")
+        counts = f"failures={failures}, errors={errors}"
+        if skipped:
+            counts += f", skipped={skipped}"
+        lines.append(f"FAILED ({counts})")
     elif ran == 0:
         lines.append("FAILED (nothing ran)")
     else:
-        lines.append("OK")
+        lines.append(f"OK (skipped={skipped})" if skipped else "OK")
     return lines
 
 

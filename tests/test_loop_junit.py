@@ -8,7 +8,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "scripts"))
-from orkloop import guards
+from orkloop import guards, proof
 
 SCRIPT = os.path.join(REPO, "scripts", "junit_unittest.py")
 
@@ -513,6 +513,55 @@ def make():
 Made = make()
 '''
 
+FX344_PASS = r'''import unittest
+
+
+class Passes(unittest.TestCase):
+    def test_ok(self):
+        self.assertTrue(True)
+'''
+
+FX344_SOME_SKIPPED = r'''import unittest
+
+
+class SomeSkipped(unittest.TestCase):
+    def test_ok(self):
+        self.assertTrue(True)
+
+    @unittest.skip("by decorator")
+    def test_one(self):
+        self.fail("never runs")
+
+    def test_two(self):
+        self.skipTest("by call")
+'''
+
+FX344_CLASS_SKIPPED = r'''import unittest
+
+
+class ClassSkipped(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("not here")
+
+    def test_one(self):
+        self.fail("never runs")
+
+    def test_two(self):
+        self.fail("never runs")
+'''
+
+FX344_FAIL_AND_SKIP = r'''import unittest
+
+
+class FailAndSkip(unittest.TestCase):
+    def test_bad(self):
+        self.assertTrue(False)
+
+    def test_skipped(self):
+        self.skipTest("by call")
+'''
+
 DNF = ".__file_did_not_finish__"
 
 
@@ -598,7 +647,7 @@ class Issue333ClassMode(unittest.TestCase):
         r = self.by_class(["test_fx_green.py", "test_fx_skip_only.py"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.outcomes(), {})
-        self.assertTrue(r.stdout.rstrip().endswith("\n\nOK"), r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("\n\nOK (skipped=4)"), r.stdout)
         self.assertRegex(r.stdout, r"(?m)^Ran 5 tests in ")
 
     def test_imported_class_runs_once(self):
@@ -699,7 +748,7 @@ class Issue333ClassMode(unittest.TestCase):
         self.write_standard()
         r = self.by_class(["test_fx_basic.py"], report="-")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertRegex(r.stdout, r"FAILED \(failures=5, errors=3\)\s*$")
+        self.assertRegex(r.stdout, r"FAILED \(failures=5, errors=3, skipped=3\)\s*$")
 
     def test_shard_order(self):
         runner = self.load_runner()
@@ -707,6 +756,25 @@ class Issue333ClassMode(unittest.TestCase):
                 ("a.py", "X", ["t"] * 3)]
         parts = [[u.name for u in runner.shard_units([runner.Unit(*r) for r in rows], (k, 2))] for k in (1, 2)]
         self.assertEqual(parts, [["a.X", "b.X"], ["a.Y", "a.Z", "b.Z"]])
+
+
+class Issue344Skipped(unittest.TestCase):
+    """#344: the last line says how many tests were skipped, in the form proof.py reads."""
+    setUp, tearDown = Issue124JunitRunner.setUp, Issue124JunitRunner.tearDown
+    write, run_script = Issue124JunitRunner.write, Issue124JunitRunner.run_script
+
+    def test_last_line_counts_skips(self):
+        for name, text, code, last, verdict in (
+                ("test_fx_pass.py", FX344_PASS, 0, "OK", "passed"),
+                ("test_fx_some.py", FX344_SOME_SKIPPED, 0, "OK (skipped=2)", "passed"),
+                ("test_fx_class.py", FX344_CLASS_SKIPPED, 0, "OK (skipped=2)", "skipped"),
+                ("test_fx_fail.py", FX344_FAIL_AND_SKIP, 1, "FAILED (failures=1, errors=0, skipped=1)", "failed")):
+            with self.subTest(name=name):
+                self.write(name, text)
+                r = self.run_script([name], opts=("--by", "class"))
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.splitlines()[-1], last)
+                self.assertEqual(proof.result(r.returncode, r.stdout), verdict)
 
 
 if __name__ == "__main__":
