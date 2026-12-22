@@ -17,7 +17,8 @@ from .phase import loop_transition
 from .queue import (LIVE_STATES, budget_today, deps_waiting, dossier_path, draining, frozen, get_loop, loop_begin,
                     entry_gate, loop_create,
                     loop_promote, loop_summary, queued_loops, refused_flag, spend_day)
-from .units import (LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, loop_apply, loop_cfg, loop_clock, loop_collect,
+from .units import (JOB_KEYS, LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, job_stored, job_values, loop_apply, loop_cfg,
+                    loop_clock, loop_collect,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts)
 from . import alive, places
@@ -881,6 +882,23 @@ def run_ticks(once):
         time.sleep(tick_s)
 
 
+def job_lines(c, loop, config):
+    """The suite and setup lines of `ork loop show` (#368): the values the loop has and, while it is not done or
+    cancelled, the job's where they differ."""
+    job, lines = job_values(core.get_job(c, loop["job"])), []
+    for key, name in JOB_KEYS.items():
+        line = f"  {name.lower()} "
+        if not job_stored(config):
+            lines.append(line + "not stored, read from the job")
+            continue
+        value, new = config[key]["value"], job[key]["value"]
+        line += repr(value) if value else "-"
+        if new != value and loop["state"] not in ("done", "cancelled"):
+            line += f"  (the job has {new!r}: ork loop resume L{loop['id']} --take-job-suite)"
+        lines.append(line)
+    return lines
+
+
 def cmd_loop_show(a):
     c = core.db()
     loop = get_loop(c, a.loop)
@@ -913,6 +931,8 @@ def cmd_loop_show(a):
     print(f"L{lid} {out['job']} T{out['n']}  {out['phase']}/{out['state']}{park}  rounds {out['total_rounds']} "
           f"(blocked {out['blocked_rounds']})  ${out['usd']:.2f}  {out['tokens']} tokens  started {out['started']}  "
           f"updated {loop['updated']}{flags}\n  dossier {out['dossier_path']}")
+    for line in job_lines(c, loop, out["config"]):
+        print(line)
     def local(ts):
         return time.strftime(SHOW_TIME, time.localtime(loop_epoch(ts))) if ts else "-"
     if loop["heavy_since"]:

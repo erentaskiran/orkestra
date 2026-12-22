@@ -1116,6 +1116,7 @@ class Issue172LandLock(Land):
         os.mkfifo(fifo)
         self.approved()
         self.ork("plan-set", "j", "--suite", f": > {shlex.quote(marker)}; read x < {shlex.quote(fifo)}")
+        self.take_suite()
         self.scenario("distill", [{"hang": True}])
         self.drive(3)
         self.until(lambda: os.path.exists(marker), "the trial suite started")
@@ -1436,6 +1437,7 @@ class Issue340TrialStep(SyncBase):
         git = f"git -C {shlex.quote(other)} -c user.name=o -c user.email=o@x"
         self.ork("plan-set", "j", "--suite",
                  f"{git} commit -q --allow-empty -m moved && {git} push -q origin HEAD:main")
+        self.take_suite()
 
     def test_the_suite_runs_in_a_trial_step(self):
         aid, wt, head = self.approved()
@@ -1520,6 +1522,7 @@ class Issue340TrialStep(SyncBase):
     def test_a_lost_trial_runs_again_on_the_same_clock(self):
         self.approved()
         self.ork("plan-set", "j", "--suite", f"test -e {shlex.quote(self.d)}/go || sleep 600")
+        self.take_suite()
         self.drive(3)
         since = self.waiting()
         self.assertEqual(since, (self.ended(2), "merge", 10))
@@ -1588,6 +1591,7 @@ class Issue340TrialStep(SyncBase):
         go = os.path.join(self.d, "go")
         self.approved()
         self.ork("plan-set", "j", "--suite", f"while test ! -e {shlex.quote(go)}; do sleep 0.05; done")
+        self.take_suite()
         self.drive(3)
         return go
 

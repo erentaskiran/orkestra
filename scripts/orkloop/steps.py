@@ -226,7 +226,7 @@ def step_start(c, ctx):
     """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
-    attempt's base, after the job's SETUP when it has one (a SETUP failure fails the step). The baseline's failing
+    attempt's base, after the loop's SETUP when it has one (a SETUP failure fails the step). The baseline's failing
     list holds every test that did not pass on the base, skipped included. No baseline with
     loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
     loop, u = ctx["loop"], ctx["unit"]
@@ -374,7 +374,7 @@ def cmd_loop_step(a):
     u = c.execute("SELECT * FROM loop_units WHERE loop=? AND seq=? AND kind='step'", (lid, a.unit)).fetchone()
     if u is None or u["role"] != a.kind:
         raise Usage(f"L{lid} has no {a.kind} step u{a.unit}")
-    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    loop = units.loop_pin(c, c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone())
     ctx = {"loop": loop, "unit": u, "cfg": units.loop_cfg(c, loop), "common": loop_common(c, loop),
            "pkg": os.path.join(os.path.abspath(core.STATE), "pkgcache",
                                os.path.basename(core.get_job(c, loop["job"])["repo"]))}

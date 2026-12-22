@@ -245,10 +245,43 @@ def loop_live(prof, key):
     return prof.get(key, LOOP_KEYS[key][0])
 
 
+JOB_KEYS = {"job.suite": "SUITE", "job.setup": "SETUP"}
+JOB_STORED = "the job's SUITE and SETUP stored: the loop had none"
+
+
+def job_values(job, level="J"):
+    """The job's SUITE and SETUP as entries of a loop's frozen config (#368); an unset one is ""."""
+    return {"job.suite": {"value": job["suite"] or "", "level": level},
+            "job.setup": {"value": job["setup"] or "", "level": level}}
+
+
+def job_stored(config):
+    """Whether a loop's frozen config holds the SUITE and SETUP (a loop of an older ork has none)."""
+    return all(key in config for key in JOB_KEYS)
+
+
+def loop_pin(c, loop):
+    """The loops row, with the job's SUITE and SETUP stored in its config now when it had none (#368)."""
+    if job_stored(json.loads(loop["config"])):
+        return loop
+    with core.locked():
+        config = json.loads(c.execute("SELECT config FROM loops WHERE id=?", (loop["id"],)).fetchone()[0])
+        if not job_stored(config):
+            config.update(job_values(core.get_job(c, loop["job"])))
+            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), loop["id"]))
+            core.event(c, loop["job"], f"L{loop['id']}", "loop-config", JOB_STORED)
+            c.commit()
+    return c.execute("SELECT * FROM loops WHERE id=?", (loop["id"],)).fetchone()
+
+
 def loop_cfg(c, loop):
     """The loop's configuration frozen at start (C3), with the live keys of design §13 read now: key -> value.
-    A corrupt config column raises (Q8 parks that loop)."""
-    cfg = {k: v["value"] for k, v in json.loads(loop["config"]).items()}
+    A loop without a stored SUITE and SETUP gets the job's (#368). A corrupt config column raises (Q8 parks that
+    loop)."""
+    config = json.loads(loop["config"])
+    if not job_stored(config):
+        config.update(job_values(core.get_job(c, loop["job"])))
+    cfg = {k: v["value"] for k, v in config.items()}
     prof = loop_profile(c)
     cfg.update({k: prof.get(k, row[0]) for k, row in LOOP_KEYS.items() if row[2]})
     return cfg
