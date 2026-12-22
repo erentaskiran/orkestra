@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Tests for the proof at the merge commit (#385): a promise is built only when its proof passed on the result of the
+merge, whoever made that merge. The proof of S-1 writes one line to a file per run, needs the change of T1 and fails
+once the base holds src/late1.txt. Run: python3 -I tests/test_loop_mergeproof.py"""
+import inspect, json, os, random, shlex, subprocess, sys, unittest
+from unittest import mock
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import test_loop_land, test_loop_proof, test_loop_proofrun, test_ork
+from test_loop import read_file
+from test_loop_proof import NO_TEST, NOT_GREEN, SKIPPED
+from test_ork import run
+
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+import ork
+from orkloop import proof, spec
+
+PROBE = """import fcntl, glob, json, os, sqlite3, sys
+folder, state = sys.argv[1:]
+if not os.path.exists(os.path.join(folder, "armed")):
+    sys.exit(0)
+c = sqlite3.connect(os.path.join(state, "ork.db"), timeout=10)
+held = []
+for path in sorted(glob.glob(os.path.join(state, "**", "*.lock"), recursive=True)):
+    with open(path) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held.append(os.path.basename(path))
+seen = {"state": c.execute("SELECT state FROM attempts").fetchone()[0], "held": held,
+        "locks": len(glob.glob(os.path.join(state, "*.lock"))),
+        "rows": c.execute("SELECT COUNT(*) FROM checks WHERE kind='proof-merged'").fetchone()[0]}
+with open(os.path.join(folder, "seen"), "a") as f:
+    f.write(json.dumps(seen) + "\\n")
+"""
+
+
+class MergeBase(test_loop_proof.Issue365Base):
+    PENDING = {"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}
+    PASS = {"name": "CI", "state": "SUCCESS", "bucket": "pass"}
+    gh = test_ork.Issue86ReconcileTrial.gh
+    push_main = test_ork.Issue86ReconcileTrial.push_main
+
+    def setUp(self):
+        super().setUp()
+        self.command = self.proof()
+
+    def proof(self, then="false", n=1):
+        """The proof of T<n>: does `then` once the base holds src/late<n>.txt."""
+        return (f"echo run >> {shlex.quote(os.path.join(self.d, f'runs{n}'))} && test -f src/t{n}.txt && "
+                f"if test -f src/late{n}.txt; then echo late{n}; {then}; fi")
+
+    def runs(self, n=1):
+        return len(read_file(os.path.join(self.d, f"runs{n}")).splitlines())
+
+    def ran(self, times, *args, code=0):
+        """What this ork command printed; the proof of T1 ran so many times in it."""
+        before = self.runs()
+        out = self.ork(*args, code=code)
+        self.assertEqual(self.runs() - before, times, out)
+        return out
+
+    def shown(self, pid="S-1"):
+        return self.block(pid)[-1]
+
+    def checks(self, kind):
+        return self.q("SELECT key, ok, detail FROM checks WHERE kind=? ORDER BY rowid", kind)
+
+    def row_of(self, ok, commit, pid="S-1", command=None):
+        return self.key(pid, command or self.command), ok, commit
+
+    def detail(self, aid=None):
+        [(detail,)] = self.q("SELECT detail FROM events WHERE kind='merged' AND ref=?", aid or self.aid)
+        return detail
+
+    def set_detail(self, detail):
+        self.q("UPDATE events SET detail=? WHERE kind='merged'", detail)
+
+    def tip(self, ref="main"):
+        return run("git", "--git-dir", self.origin, "rev-parse", ref)
+
+    def failed_text(self, commit):
+        return (f"S-1 is unproven: its proof failed at the merge commit {commit[:12]} (j T1):\n$ {self.command}\n"
+                "late1\n")
+
+    def passed_text(self, commit):
+        return f"the proof of S-1 passed at the merge commit {commit[:12]} (j T1)"
+
+    def assertBuilt(self, task="j T1"):
+        self.assertEqual(self.shown(), f"built: {task}")
+
+    def assertNotRun(self, commit, pid="S-1"):
+        self.assertEqual(self.shown(pid), "unproven: j T1 merged, its proof was not run at the merge commit "
+                                          f"{commit[:12]}: run ork reconcile j")
+
+    def assertDidNotPass(self, commit, pid="S-1"):
+        self.assertEqual(self.shown(pid),
+                         f"unproven: j T1 merged, its proof did not pass at the merge commit {commit[:12]}")
+
+    def assertNoProofLine(self, out):
+        self.assertNotIn("proof", out)
+        self.assertNotIn("unproven", out)
+
+
+class Issue385GitHub(MergeBase):
+    landing = "pr"
+
+    def complete(self):
+        """GitHub, or a person on it, merges PR 1; the merge commit."""
+        subprocess.run([self.env["ORK_GH"], "complete", "1"], env=self.env, check=True, capture_output=True)
+        return self.tip()
+
+    def queued(self, *args, covers=None):
+        """T1 landed with auto-merge, which GitHub has not done yet."""
+        self.gh(require_checks=True)
+        self.approved(*(covers or [("S-1", self.command)]))
+        self.assertIn("set to auto-merge", self.ork("land", self.aid, *args))
+
+    def pushed_on_create(self, name):
+        """The base gets this file between the trial and the merge of ork land."""
+        other = shlex.quote(os.path.join(self.d, "on-create"))
+        self.env["FAKE_GH_ON_CREATE"] = (
+            f"git clone -q {shlex.quote(self.origin)} {other} && cd {other} && echo x > {name} && git add {name} && "
+            "git commit -qm late && git push -q origin main")
+
+    def test_auto_merge_after_the_base_broke_the_proof(self):
+        self.queued()
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.complete()
+        out = self.ran(1, "reconcile", "j")
+        self.assertIn("j/T1.1: pr_open -> merged", out)
+        self.assertIn(self.failed_text(merge), out)
+        self.assertLess(out.index("pr_open -> merged"), out.index("S-1 is unproven"))
+        self.assertDidNotPass(merge)
+        gaps = self.ork("spec", "gaps", code=1)
+        self.assertRegex(gaps, r"- S-1 one\n +unproven: j T1 merged, its proof did not pass")
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge)])
+        self.assertEqual(self.attempt()[0], "cleaned")
+        self.assertEqual(self.detail(), f"pr #1 merge {merge}")
+        self.assertIn(self.failed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertDidNotPass(merge)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge)] * 2)
+
+    def harmless(self, method):
+        self.queued(*method)
+        self.push_main("src/other.txt", "x\n")
+        merge = self.complete()
+        self.assertEqual(self.tip("main^@").count("\n"), 0 if method else 1)
+        self.assertIn(self.passed_text(merge), self.ran(1, "reconcile", "j").splitlines())
+        self.assertBuilt()
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+        self.assertNoProofLine(self.ran(0, "reconcile", "j"))
+        self.assertBuilt()
+
+    def test_a_merge_on_another_base_runs_the_proof_once(self):
+        self.harmless(())
+
+    def test_a_squash_on_another_base_runs_the_proof_once(self):
+        self.harmless(("--squash",))
+
+    def tried_tree(self, method):
+        self.queued(*method)
+        merge = self.complete()
+        self.assertNoProofLine(self.ran(0, "reconcile", "j"))
+        self.assertBuilt()
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+
+    def test_a_merge_of_the_tried_tree_runs_nothing(self):
+        self.tried_tree(())
+
+    def test_a_squash_of_the_tried_tree_runs_nothing(self):
+        self.tried_tree(("--squash",))
+
+    def test_a_person_merges_after_no_merge(self):
+        self.approved(("S-1", self.command))
+        self.ran(1, "land", self.aid, "--no-merge")
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.complete()
+        self.assertIn(self.failed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertEqual(self.attempt()[0], "cleaned")
+        self.assertDidNotPass(merge)
+
+    def test_the_base_moves_between_trial_and_merge_of_land(self):
+        self.approved(("S-1", self.command))
+        self.pushed_on_create("src/late1.txt")
+        out, merge = self.ran(2, "land", self.aid), self.tip()
+        self.assertIn(self.failed_text(merge), out)
+        self.assertLess(out.index("MERGED j/T1.1 as PR #1"), out.index("S-1 is unproven"))
+        self.assertDidNotPass(merge)
+        self.assertEqual(self.attempt()[0], "merged")
+
+    def test_land_on_an_unmoved_base_runs_the_proof_in_the_trial_only(self):
+        self.approved(("S-1", self.command))
+        self.assertNoProofLine(self.ran(1, "land", self.aid))
+        self.assertBuilt()
+        self.assertEqual(self.checks("proof-trial"), [self.row_of(1, self.tip("main^{tree}"))])
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, self.tip())])
+        self.assertEqual(self.detail(), f"pr #1 merge {self.tip()}")
+
+    def test_reconcile_merges_once_the_checks_are_green(self):
+        self.gh(checks=[self.PENDING])
+        self.approved(("S-1", self.command))
+        self.assertIn("waiting for checks: CI", self.ork("land", self.aid))
+        self.gh(1, checks=[self.PASS])
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ran(1, "reconcile", "j"))
+        self.assertBuilt()
+
+    def test_a_merge_commit_that_cannot_be_read(self):
+        self.queued()
+        self.push_main("src/other.txt", "x\n")
+        merge, gone = self.complete(), "1" * 40
+        self.gh(1, mergeCommit=gone)
+        out = self.ran(0, "reconcile", "j")
+        self.assertRegex(out, rf"(?m)^S-1 is unproven: the merge commit {gone[:12]} cannot be read: .+$")
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertNotRun(gone)
+        self.set_detail(f"pr #1 merge {merge}")
+        self.assertIn(self.passed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertBuilt()
+
+    def test_a_merge_commit_the_forge_does_not_name(self):
+        self.queued()
+        self.push_main("src/other.txt", "x\n")
+        merge = self.complete()
+        self.gh(1, mergeCommit="")
+        self.ran(0, "reconcile", "j")
+        self.assertEqual(self.detail(), "pr #1 merge unknown")
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertEqual(self.shown(), "unproven: j T1 merged, its merge commit is not known, so its proof cannot run "
+                                       "there")
+        self.set_detail(f"pr #1 merge {merge}")
+        self.ran(1, "reconcile", "j")
+        self.assertBuilt()
+
+    def test_a_merge_into_another_branch(self):
+        self.queued()
+        run("git", "--git-dir", self.origin, "branch", "elsewhere", "main")
+        self.gh(1, base="elsewhere")
+        self.complete()
+        merge = self.tip("elsewhere")
+        out = self.ran(0, "reconcile", "j")
+        self.assertIn(f"S-1 is unproven: the merge commit {merge[:12]} is not on main", out.splitlines())
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertNotRun(merge)
+
+    def test_a_setup_that_fails_at_the_merge_commit(self):
+        self.queued()
+        self.push_main("src/other.txt", "x\n")
+        merge = self.complete()
+        self.ork("plan-set", "j", "--setup", "echo broken-setup && false")
+        out = self.ran(0, "reconcile", "j")
+        self.assertIn(f"S-1 is unproven: its proof could not run at the merge commit {merge[:12]}: SETUP failed", out)
+        self.assertIn("broken-setup", out)
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.assertNotRun(merge)
+        self.ork("plan-set", "j", "--setup", "none")
+        self.assertIn(self.passed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertBuilt()
+
+    def test_an_error_of_one_proof_does_not_stop_the_next(self):
+        second = f"{self.command} && true"
+        self.queued(covers=[("S-1", self.command), ("S-2", second)])
+        self.push_main("src/other.txt", "x\n")
+        merge = self.complete()
+        setups = shlex.quote(os.path.join(self.d, "setups"))
+        self.ork("plan-set", "j", "--setup", f"echo x >> {setups} && test $(wc -l < {setups}) -gt 1")
+        out = self.ran(1, "reconcile", "j")
+        self.assertIn("S-1 is unproven: its proof could not run", out)
+        self.assertIn(f"the proof of S-2 passed at the merge commit {merge[:12]} (j T1)", out)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge, "S-2", second)])
+        self.assertNotRun(merge)
+        self.assertEqual(self.shown("S-2"), "built: j T1")
+
+    def test_skipped_tests_and_no_test_do_not_count(self):
+        covers = [("S-1", self.proof(SKIPPED)), ("S-2", self.proof(NO_TEST))]
+        self.queued(covers=covers)
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.complete()
+        out = self.ran(2, "reconcile", "j")
+        for (pid, command), words in zip(covers, ("has only skipped tests", "ran no test")):
+            self.assertIn(f"{pid} is unproven: its proof {words} at the merge commit {merge[:12]} (j T1):\n"
+                          f"$ {command}\nlate1\n", out)
+            self.assertDidNotPass(merge, pid)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge, *cover) for cover in covers])
+
+    def test_the_proof_runs_after_the_merge_and_outside_every_lock(self):
+        probe = os.path.join(self.d, "probe.py")
+        with open(probe, "w") as f:
+            f.write(PROBE)
+        command = " ".join([self.command, "&&", shlex.quote(sys.executable), "-I", *map(shlex.quote, (
+            probe, self.d, self.env["ORK_STATE"]))])
+        self.approved(("S-1", command))
+        self.pushed_on_create("src/other.txt")
+        with open(os.path.join(self.d, "armed"), "w"):
+            pass
+        self.ran(2, "land", self.aid)
+        trial, after = [json.loads(x) for x in read_file(os.path.join(self.d, "seen")).splitlines()]
+        self.assertEqual((trial["state"], len(trial["held"]), trial["rows"]), ("approved", 1, 0))
+        self.assertEqual((after["state"], after["held"], after["rows"]), ("merged", [], 0))
+        self.assertGreaterEqual(after["locks"], 2)
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, self.tip(), "S-1", command)])
+        self.assertBuilt()
+
+    def test_merges_of_an_older_ork_keep_their_state(self):
+        self.approved(("S-1", self.command))
+        self.ork("land", self.aid)
+        merge = self.tip()
+        self.q("DELETE FROM checks WHERE kind IN ('proof-trial','proof-merged')")
+        for old in (f"pr #1 merge {merge[:12]}", "pr #1 merge "):
+            self.set_detail(old)
+            self.assertBuilt()
+            self.assertNoProofLine(self.ran(0, "reconcile", "j"))
+            self.assertBuilt()
+        self.assertEqual(self.checks("proof-merged"), [])
+        self.set_detail(f"pr #1 merge {merge}")
+        self.assertNotRun(merge)
+        self.set_detail(f"pr #1 merge {merge[:12]}")
+        self.q("DELETE FROM checks WHERE kind='proof-green'")
+        self.assertEqual(self.shown(), f"unproven: j T1 merged, {NOT_GREEN}")
+        self.ran(0, "reconcile", "j")
+
+    def test_an_older_ork_settles_a_merge_this_one_tried(self):
+        self.queued()
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.complete()
+        self.ork("reconcile", "j")
+        self.q("DELETE FROM checks WHERE kind='proof-merged'")
+        self.set_detail(f"pr #1 merge {merge[:12]}")
+        self.assertNotRun(merge)
+        self.assertIn(self.failed_text(merge), self.ran(1, "reconcile", "j"))
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(0, merge[:12])])
+        self.assertDidNotPass(merge)
+        self.set_detail("pr #1 merge ")
+        self.assertIn("its merge commit is not known", self.shown())
+
+    def test_only_the_newest_merge_of_a_promise_counts(self):
+        self.queued()
+        self.push_main("src/late1.txt", "x\n")
+        merge = self.complete()
+        self.ork("reconcile", "j")
+        self.assertDidNotPass(merge)
+        self.gh(require_checks=False)
+        aid = self.approved(("S-1", self.proof(n=2)), n=2)["attempt"]
+        self.ran(0, "land", aid)
+        self.assertBuilt("j T2")
+        self.assertNoProofLine(self.ran(0, "reconcile", "j"))
+        self.assertBuilt("j T2")
+
+
+class Issue385Gitea(MergeBase, test_ork.GiteaBase):
+    landing = "gitea"
+
+    def merged_by_a_person(self, moved=None):
+        self.approved(("S-1", self.command))
+        self.ork("land", self.aid, "--no-merge")
+        if moved:
+            self.push_main(moved, "x\n")
+        self.gitea.merge(1)
+        return self.tip()
+
+    def test_a_person_merges_after_the_base_broke_the_proof(self):
+        merge = self.merged_by_a_person("src/late1.txt")
+        out = self.ran(1, "reconcile", "j")
+        self.assertIn("j/T1.1: pr_open -> merged", out)
+        self.assertIn(self.failed_text(merge), out)
+        self.assertDidNotPass(merge)
+        self.assertEqual(self.detail(), f"pr #1 merge {merge}")
+
+    def test_a_person_merges_the_tried_tree(self):
+        merge = self.merged_by_a_person()
+        self.assertNoProofLine(self.ran(0, "reconcile", "j"))
+        self.assertBuilt()
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
+
+    def test_the_base_moves_right_before_the_merge_of_land(self):
+        def late(method, path):
+            if method == "POST" and path.endswith("/merge"):
+                self.push_main("src/late1.txt", "x\n")
+
+        self.approved(("S-1", self.command))
+        self.gitea.hook = late
+        out, merge = self.ran(2, "land", self.aid), self.tip()
+        self.assertIn("MERGED j/T1.1 as PR #1", out)
+        self.assertIn(self.failed_text(merge), out)
+        self.assertDidNotPass(merge)
+
+    def test_a_merge_commit_gitea_does_not_name(self):
+        self.merged_by_a_person()
+        self.gitea.prs[1]["merge_commit_sha"] = None
+        self.ran(0, "reconcile", "j")
+        self.assertEqual(self.detail(), "pr #1 merge unknown")
+        self.assertIn("its merge commit is not known", self.shown())
+
+
+class Issue385Local(MergeBase):
+    landing = "local"
+
+    def landed(self):
+        self.approved(("S-1", self.command))
+        return self.ran(1, "land", self.aid)
+
+    def status(self, pid="S-1"):
+        c = self.connect()
+        try:
+            return spec.status(c, spec.promise_row(c, pid))
+        finally:
+            c.close()
+
+    def without_the_repository(self):
+        """The status is the same while the folder of the repository is not there."""
+        before = self.status()
+        os.rename(self.repo, self.repo + "-away")
+        try:
+            self.assertEqual(self.status(), before)
+        finally:
+            os.rename(self.repo + "-away", self.repo)
+        return before
+
+    def test_right_after_the_trial(self):
+        self.assertNoProofLine(self.landed())
+        self.assertBuilt()
+        self.assertEqual(self.detail(), f"local merge {self.base()}")
+        self.assertEqual(self.checks("proof-merged"), [self.row_of(1, self.base())])
+        self.assertEqual(self.without_the_repository(), ("built", "j T1"))
+
+    def test_a_commit_on_the_base_while_the_trial_runs(self):
+        self.approved(("S-1", self.command))
+        self.suite(f"cd {shlex.quote(self.repo)} && echo x > src/late1.txt && git add src/late1.txt && "
+                   "git commit -qm late")
+        out = self.ran(2, "land", self.aid)
+        self.assertIn("MERGED j/T1.1 into main", out)
+        self.assertIn(self.failed_text(self.base()), out)
+        self.assertEqual(self.attempt()[0], "merged")
+        self.assertDidNotPass(self.base())
+        self.assertEqual(self.without_the_repository()[0], "unproven")
+
+    def test_a_trial_that_does_not_pass_records_nothing(self):
+        self.approved(("S-1", self.command), ("S-2", f"{self.red_proof} && true"))
+        self.commit_main("src/late1.txt")
+        self.ork("land", self.aid, code=1)
+        self.assertEqual(self.checks("proof-trial"), [])
+
+    def test_a_trial_hook_records_nothing(self):
+        self.approved(("S-1", self.command))
+        c = self.connect()
+        self.addCleanup(c.close)
+        ork.trial_gate(c, ork.get_job(c, "j"), ork.get_attempt(c, self.aid), lambda *a: (True, self.base(), None))
+        self.assertEqual(self.checks("proof-trial"), [])
+
+    def test_naming_an_owed_proof_runs_nothing(self):
+        self.assertEqual([(p.name, p.default) for p in inspect.signature(ork.prove_merges).parameters.values()],
+                         [("c", inspect.Parameter.empty), ("job", inspect.Parameter.empty), ("n", None), ("run", True)])
+        self.landed()
+        self.q("DELETE FROM checks WHERE kind IN ('proof-trial','proof-merged')")
+        c, runs = self.connect(), self.runs()
+        self.addCleanup(c.close)
+        job = ork.get_job(c, "j")
+        with mock.patch.object(ork, "STATE", self.env["ORK_STATE"]):
+            self.assertEqual(ork.prove_merges(c, job, 2, run=False), [])
+            self.assertEqual(ork.prove_merges(c, job, run=False),
+                             [f"S-1 is unproven: no passed trial of the merge commit {self.base()[:12]} is recorded; "
+                              "run ork reconcile j"])
+        self.assertEqual((self.runs(), self.checks("proof-merged")), (runs, []))
+
+    def test_owed_runs(self):
+        self.add("S", "five")
+        self.approve()
+        base, head, full = "b" * 40, "c" * 40, "d" * 40
+
+        def merged(job, n, pid, detail, kinds=("proof-red", "proof-green")):
+            command, aid = f"make {pid} {job}{n}", f"{job}/T{n}.1"
+            self.q("INSERT INTO tasks(job, n, title, state) VALUES(?,?,'t','running')", job, n)
+            self.q("INSERT INTO attempts(id, job, n, a, role, base_sha, head, state) VALUES(?,?,?,1,'implement',?,?,"
+                   "'merged')", aid, job, n, base, head)
+            self.q("INSERT INTO task_promises VALUES(?,?,?,?)", job, n, pid, command)
+            self.q("INSERT INTO events VALUES('',?,?,'merged',?)", job, aid, detail)
+            for kind in kinds:
+                sha = {"proof-red": base, "proof-green": head, "proof-merged": full}[kind]
+                self.q("INSERT INTO checks VALUES(?,?,?,?,1,?,'')", job, n, kind, proof.key(pid, command), sha)
+
+        merged("j", 1, "S-1", f"pr #1 merge {full}", ("proof-red", "proof-green", "proof-merged"))
+        merged("j", 2, "S-2", f"pr #2 merge {full}", ("proof-red",))
+        merged("j", 3, "S-3", f"pr #3 merge {full}")
+        merged("j", 4, "S-4", "pr #4 merge unknown")
+        merged("j", 5, "S-5", f"pr #5 merge {full}")
+        merged("k", 1, "S-5", f"pr #6 merge {full}")
+        c = self.connect()
+        self.addCleanup(c.close)
+        self.assertEqual([self.status(f"S-{n}")[0] for n in range(1, 6)], ["built"] + ["unproven"] * 4)
+        self.assertEqual(spec.owed_runs(c, "j"), [(3, "S-3", "make S-3 j3", full)])
+        self.assertEqual(spec.owed_runs(c, "k"), [(1, "S-5", "make S-5 k1", full)])
+        self.ork("spec", "drop", "S-3", "--why", "r")
+        self.assertEqual(spec.owed_runs(c, "j"), [])
+
+    def test_merge_commit(self):
+        pick = random.Random(385)
+        for _ in range(200):
+            full = "".join(pick.choices("0123456789abcdef", k=40))
+            for start in ("local", f"pr #{pick.randrange(1, 999)}"):
+                self.assertEqual(proof.merge_commit(f"{start} merge {full}"), full)
+                self.assertEqual(proof.merge_commit(f"{start} merge unknown"), "unknown")
+                self.assertIsNone(proof.merge_commit(f"{start} merge {full[:12]}"))
+                self.assertIsNone(proof.merge_commit(f"{start} merge "))
+                self.assertIsNone(proof.merge_commit(f"{start} {full}"))
+        for detail in ("", None, "merge", "unknown"):
+            self.assertIsNone(proof.merge_commit(detail))
+
+    def test_the_newest_row_at_the_commit_decides(self):
+        pick, commits = random.Random(385), ("a" * 40, "b" * 40)
+        c = self.connect()
+        self.addCleanup(c.close)
+        this = c, "j", 1, "S-1", "make a"
+        self.assertEqual(proof.merge_evidence(*this, None), "")
+        newest = {}
+        for _ in range(60):
+            for commit in commits:
+                self.assertEqual(proof.merge_evidence(*this, commit) == "", newest.get(commit, 0) == 1)
+            commit, ok = pick.choice(commits), pick.randrange(2)
+            newest[commit] = ok
+            self.q("INSERT INTO checks VALUES('j',1,'proof-merged',?,?,?,'')", self.key("S-1", "make a"), ok, commit)
+        self.assertNotEqual(proof.merge_evidence(*this, "unknown"), "")
+        self.assertEqual(proof.merge_evidence(*this, None), "")
+
+
+class Issue385Loop(test_loop_proofrun.Proofs, test_loop_land.SyncBase):
+    def begin(self, **knobs):
+        """L1 in its land phase, T1 covers S-1 and its head is proof-green."""
+        self.counter = os.path.join(self.d, "runs")
+        self.command = (f"{{ echo run >> {shlex.quote(self.counter)}; }} 2>/dev/null; test -f src/land.txt && "
+                        "test ! -e src/late1.txt")
+        self.gh(**knobs)
+        head = self.approved()[2]
+        self.cover(self.command)
+        self.key = proof.key("S-1", self.command)
+        self.sql("INSERT INTO checks VALUES('j', 1, 'proof-green', ?, 1, ?, '2026-01-01 00:00')", self.key, head)
+        self.scenario("distill", [{"hang": True}])
+
+    def merged_by_a_person(self, moved=None):
+        """The loop waits for the merge of PR 1, a person merges it and the loop goes on; the merge commit."""
+        self.begin(require_checks=True)
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.assertEqual(self.proof_runs(), [self.command])
+        if moved:
+            self.push_other(moved, "x\n")
+        subprocess.run([self.env["ORK_GH"], "complete", "1"], env=self.env, check=True, capture_output=True)
+        self.advance(10)
+        self.drive(6)
+        return self.tip()
+
+    def tip(self, ref="main"):
+        return run("git", "--git-dir", self.origin, "rev-parse", ref)
+
+    def assertLanded(self, how):
+        """The loop distills after one proof run, and event, notification and verdict say how it landed."""
+        self.assertEqual(self.loop_row()[:2], ("distill", "running"))
+        self.assertEqual(self.proof_runs(), [self.command])
+        self.assertEqual(self.events("landed"), [f"attempt j/T1.1: {how}"])
+        texts = [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
+        self.assertEqual(texts, [f"L1 j T1 landed: {how}"])
+        [(seq,)] = self.sql("SELECT max(seq) FROM loop_units WHERE role='land'")
+        self.assertEqual(json.loads(read_file(os.path.join(self.udir(1, seq), "out.json"))),
+                         {"event": "merged", "detail": how})
+
+    def test_the_loop_merges_itself(self):
+        self.begin()
+        self.drive(5)
+        self.assertLanded("PR #1 merged")
+        self.assertIn("    built: j T1\n", self.ork("spec", "show", "S"))
+        self.assertEqual(self.rows("proof-trial"), [(self.key, 1, self.tip("main^{tree}"))])
+        self.assertEqual(self.rows("proof-merged"), [(self.key, 1, self.tip())])
+
+    def test_a_person_merges_the_tried_tree(self):
+        merge = self.merged_by_a_person()
+        self.assertLanded("PR #1 merged")
+        self.assertIn("    built: j T1\n", self.ork("spec", "show", "S"))
+        self.assertEqual(self.rows("proof-merged"), [(self.key, 1, merge)])
+
+    def test_a_person_merges_after_the_base_broke_the_proof(self):
+        merge = self.merged_by_a_person("src/late1.txt")
+        short = merge[:12]
+        self.assertLanded(f"PR #1 merged; S-1 is unproven: no passed trial of the merge commit {short} is recorded; "
+                          "run ork reconcile j")
+        self.assertIn(f"its proof was not run at the merge commit {short}: run ork reconcile j",
+                      self.ork("spec", "show", "S"))
+        self.assertEqual(self.rows("proof-merged"), [])
+        before = len(read_file(self.counter).splitlines())
+        self.assertIn(f"S-1 is unproven: its proof failed at the merge commit {short} (j T1):",
+                      self.ork("reconcile", "j"))
+        self.assertEqual(len(read_file(self.counter).splitlines()), before + 1)
+        self.assertEqual(self.rows("proof-merged"), [(self.key, 0, merge)])
+        self.assertIn(f"its proof did not pass at the merge commit {short}", self.ork("spec", "show", "S"))
+
+
+if __name__ == "__main__":
+    unittest.main()
