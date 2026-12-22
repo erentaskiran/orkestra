@@ -20,6 +20,7 @@ STATUSES = ("not approved", "asks to drop", "asks to accept", "accepted", "dropp
 PART = "part"
 MANUAL = "manual"
 CLOSED = ("built", "accepted", "dropped", "queued", "in work")
+RECENT_MERGES = 20
 BOUND = ("OPEN_STATES", "live_work", "draining")
 ORK = {}
 
@@ -55,6 +56,16 @@ def root_of(path):
     if not root.isprintable():
         raise Usage(f"the repository path holds a character that is not printable: {one_line(root)}")
     return root
+
+
+def repo_key(path):
+    """What specs.repo would hold for `path`, its realpath when it is no usable repository, None when empty."""
+    if not path:
+        return None
+    try:
+        return root_of(path)
+    except Usage:
+        return os.path.realpath(os.path.expanduser(path))
 
 
 def spec_row(c, sid):
@@ -492,22 +503,115 @@ def cmd_show(a):
     out = [f"{spec['id']}: {spec['title']}", f"repo: {spec['repo']}"]
     if spec["doc"]:
         out.append(f"doc: {spec['doc']}")
-    counts = dict.fromkeys(STATUSES, 0)
     for p, (word, detail) in zip(promises, statuses):
         out.append(f"- {p['id']} {p['text']}")
         if p["why"]:
             out.append(f"    why: {p['why']}")
         if p["replaces"]:
             out.append(f"    replaces {p['replaces']}")
-        counts[word] += 1
         out.append(f"    {word}: {detail}" if detail else f"    {word}")
         if p["ask"] == "drop" and p["state"] == "accepted":
             out.append(f"    now accepted: {p['state_why']}")
-    summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v)
-    out.append(f"{len(promises)} promises: {summary}")
+    out.append(f"{len(promises)} promises: {counts([word for word, _ in statuses])}")
     if any(p["ask"] for p in promises):
         out.append(f"to approve exactly this text: ork spec approve {spec['id']} {digest(spec, promises)}")
     print("\n".join(out))
+
+
+def counts(words):
+    """How often each word occurs, in the order of STATUSES."""
+    return ", ".join(f"{k} {words.count(k)}" for k in STATUSES if k in words)
+
+
+def repos(c):
+    """The repositories that have a spec, sorted."""
+    return sorted(r["repo"] for r in c.execute("SELECT DISTINCT repo FROM specs").fetchall())
+
+
+def promises_in(c, repo):
+    """[(spec row, [(promise row, word, detail)])] of the repository, specs by created, then id."""
+    specs = c.execute("SELECT * FROM specs WHERE repo=? ORDER BY created, id", (repo,)).fetchall()
+    return [(s, [(p, *status(c, p)) for p in promises_of(c, s["id"])]) for s in specs]
+
+
+def summary_line(repo, found):
+    """The line of one repository from what promises_in gave for it."""
+    words = [word for _, promises in found for _, word, _ in promises]
+    owed = sum(word not in CLOSED for word in words)
+    line = f"{repo} | {owed} of {len(words)} promises open"
+    return f"{line} | {counts(words)}" if words else line
+
+
+def repo_line(c, repo):
+    """The summary line of the repository, or None when it has no spec."""
+    found = promises_in(c, repo)
+    return summary_line(repo, found) if found else None
+
+
+def merges(c, repo):
+    """[(job, n, covered)] of the newest RECENT_MERGES tasks of the repository merged since its oldest spec."""
+    since = c.execute("SELECT MIN(created) FROM specs WHERE repo=?", (repo,)).fetchone()[0]
+    if since is None:
+        return []
+    rows = c.execute("SELECT a.job, a.n, j.repo FROM events e JOIN attempts a ON a.id=e.ref"
+                     " LEFT JOIN jobs j ON j.id=a.job WHERE e.kind='merged' AND a.role='implement' AND e.ts>=?"
+                     " ORDER BY e.rowid DESC", (since,)).fetchall()
+    found, seen, keys = [], set(), {}
+    for r in rows:
+        task = r["job"], r["n"]
+        if task in seen:
+            continue
+        seen.add(task)
+        of = {x["repo"] for x in c.execute("SELECT s.repo FROM task_promises t JOIN promises p ON p.id=t.promise"
+                                           " JOIN specs s ON s.id=p.spec WHERE t.job=? AND t.n=?", task).fetchall()}
+        covered = bool(of)
+        if not covered:
+            if r["repo"] not in keys:
+                keys[r["repo"]] = repo_key(r["repo"])
+            of = {keys[r["repo"]]}
+        if repo in of:
+            found.append((*task, covered))
+            if len(found) == RECENT_MERGES:
+                break
+    return found
+
+
+def cmd_gaps(a):
+    c = core.db()
+    c.execute("BEGIN")
+    try:
+        known = repos(c)
+        wanted = known
+        if known and a.repo is not None:
+            repo = a.repo if a.repo in known else root_of(a.repo)
+            if repo not in known:
+                raise Usage(f"no spec for {repo}; known: {', '.join(known)}")
+            wanted = [repo]
+        read = [(repo, promises_in(c, repo), merges(c, repo)) for repo in wanted]
+    finally:
+        c.rollback()
+    if not read:
+        print("no specs")
+        return
+    out, total = [], 0
+    for repo, found, recent in read:
+        out.append(summary_line(repo, found))
+        for spec, promises in found:
+            owed = [x for x in promises if x[1] not in CLOSED]
+            total += len(owed)
+            out.append(f"  {spec['id']}: {spec['title']} | {len(owed)} of {len(promises)} open")
+            for p, word, detail in owed:
+                out.append(f"    - {p['id']} {p['text']}")
+                out.append(f"        {word}: {detail}" if detail else f"        {word}")
+        if recent:
+            none = [f"{job} T{n}" for job, n, covered in recent if not covered]
+            line = (f"  last {len(recent)} merges since the first spec: {len(recent) - len(none)} for a promise, "
+                    f"{len(none)} for none")
+            out.append(f"{line}: {', '.join(none)}" if none else line)
+    print("\n".join(out), flush=True)
+    if total:
+        raise core.Failed(f"{total} open promise(s)")
+    print("nothing is open")
 
 
 def add_parser(s):
@@ -530,3 +634,5 @@ def add_parser(s):
     y.add_argument("spec"); y.add_argument("code"); y.set_defaults(f=cmd_approve)
     y = ss.add_parser("show", help="every promise with its status, and the code to approve")
     y.add_argument("spec"); y.set_defaults(f=cmd_show)
+    y = ss.add_parser("gaps", help="every promise that is still owed; exit 1 when there is one")
+    y.add_argument("repo", nargs="?"); y.set_defaults(f=cmd_gaps)
