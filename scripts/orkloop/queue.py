@@ -6,7 +6,7 @@ import re
 import time
 
 from . import admission, core, proof
-from .config import loop_config, loop_sets
+from .config import GATE_KEYS, loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
 from .phase import loop_transition
@@ -113,12 +113,48 @@ def bind(**helpers):
     ORK.update(helpers)
 
 
+def gate_values(jrow, cfg):
+    """What a brief-check saw beside the brief and ACCEPT: the job's SUITE and SETUP and the effective value of
+    every GATE_KEYS setting of cfg (loop_config)."""
+    values = {"SUITE": (jrow["suite"] or "").strip(), "SETUP": (jrow["setup"] or "").strip()}
+    values.update((key, cfg[key][0]) for key in GATE_KEYS)
+    return values
+
+
+def record_seen(c, job, n, digest, values):
+    """The brief-seen row of a passed brief-check: key the brief_key, detail the gate_values. No event."""
+    c.execute("INSERT INTO checks VALUES(?,?,'brief-seen',?,1,?,?)",
+              (job, n, digest, json.dumps(values), core.now()))
+
+
+def seen_problems(c, job, n, digest, values, start):
+    """What differs from the newest brief-seen row of task <job> T<n>: at most one problem line. start holds the
+    --set values, which brief-check does not see."""
+    row = c.execute("SELECT key, detail FROM checks WHERE job=? AND n=? AND kind='brief-seen'"
+                    " ORDER BY rowid DESC LIMIT 1", (job, n)).fetchone()
+    if not row:
+        return [f"the last passing brief-check did not record SUITE, SETUP and the gate settings: run ork "
+                f"brief-check {job} {n}"]
+    seen = json.loads(row["detail"])
+    changed = [name for name, value in values.items() if seen.get(name) != value]
+    names = (["the brief or ACCEPT"] if row["key"] != digest else []) + changed
+    if not names:
+        return []
+    line = f"changed since the last passing brief-check: {', '.join(names)}; run ork brief-check {job} {n}"
+    given = ", ".join(name for name in changed if name in start)
+    if given:
+        line += (f" (brief-check does not see --set: leave out {given} or set it with ork task-set {job} {n} "
+                 "--loop first)")
+    return [line]
+
+
 def entry_problems(c, job, n, start):
     """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, over
-    half of loop.context_budget or without a passing brief-check, covers that the brief or the promises do not
-    match, a proof not seen failing on the base, and nothing to verify. Empty when the task enters, and when the
-    job or task is missing (loop_create then raises Usage)."""
-    jrow = c.execute("SELECT suite FROM jobs WHERE id=?", (job,)).fetchone()
+    half of loop.context_budget or without a passing brief-check, a brief, ACCEPT, SUITE, SETUP or gate setting
+    that is not what the last passing brief-check saw, covers that the brief or the promises do not match, a proof
+    not seen failing on the base, and nothing to verify. Empty when the task enters, and when the job or task is
+    missing (loop_create then raises Usage)."""
+    jrow = c.execute("SELECT suite, setup FROM jobs WHERE id=?", (job,)).fetchone()
     task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     if not jrow or not task:
         return []
@@ -139,6 +175,8 @@ def entry_problems(c, job, n, start):
         if not ORK["check_passed"](c, job, n, "brief", digest):
             problems.append(f"the brief and ACCEPT ({digest}) has no passing brief-check: run ork brief-check "
                             f"{job} {n}")
+        else:
+            problems += seen_problems(c, job, n, digest, gate_values(jrow, cfg), start or {})
     problems += proof.problems(c, job, n, text) + proof.unseen(c, job, n)
     if (cfg["loop.suite_junit_cmd"][0] in ("", "unset") and not (task["accept"] or "").strip()
             and not (jrow["suite"] or "").strip()):

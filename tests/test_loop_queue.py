@@ -939,6 +939,175 @@ class Issue360AcceptChecked(EntryGate, Queue):
         self.refused(5, *self.NEEDLES)
 
 
+class Issue368GateSettings(EntryGate, Queue):
+    """Issue #368: enqueue and start refuse a task whose brief, ACCEPT, SUITE, SETUP or a gate setting is not what
+    its last passing brief-check saw."""
+
+    KEYS = ("loop.tdd", "loop.hidden_ratio", "loop.property_tests", "loop.property_lib", "loop.acceptance",
+            "loop.mutation.cmd", "loop.mutation.min_score", "loop.mutation.score_regex", "loop.suite_junit_cmd",
+            "loop.canary_template", "loop.test_globs", "loop.protected_globs", "loop.review.cmd",
+            "loop.acceptance.cmd", "loop.judge.cmd")
+    UNCHECKED = "has no passing brief-check: run ork brief-check j 5"
+
+    def setUp(self):
+        super().setUp()
+        self.plan("--suite", "true")
+        self.plan("--setup", "true")
+
+    def plan(self, *args):
+        self.ork("plan-set", "j", *args)
+
+    def line(self, names, given=""):
+        hint = (f" (brief-check does not see --set: leave out {given} or set it with ork task-set j 5 --loop first)"
+                if given else "")
+        return f"- changed since the last passing brief-check: {names}; run ork brief-check j 5{hint}\n"
+
+    def check(self):
+        self.ork("brief-check", "j", "5")
+
+    def enters(self, *args, n=5, cmd="enqueue"):
+        lid = int(self.ork("loop", cmd, "j", str(n), *args).strip()[1:])
+        self.assertEqual(len(self.rows(n)[0]), 1)
+        self.ork("loop", "cancel", f"L{lid}")
+        self.sql("DELETE FROM loops WHERE id=?", lid)
+
+    def seen(self):
+        return self.sql("SELECT key, ok, detail FROM checks WHERE job='j' AND n=5 AND kind='brief-seen'"
+                        " ORDER BY rowid")
+
+    def test_a_suite_and_setup(self):
+        self.brief(5)
+        for names, changes in (("SUITE", (("--suite", "test -d ."),)), ("SETUP", (("--setup", "touch .pwned"),)),
+                               ("SUITE, SETUP", (("--suite", "test -d ."), ("--setup", "touch .pwned")))):
+            with self.subTest(names=names):
+                for change in changes:
+                    self.plan(*change)
+                self.refused(5, self.line(names))
+                self.plan("--suite", "true")
+                self.plan("--setup", "true")
+                self.enters()
+        self.plan("--suite", "test -d .")
+        self.plan("--setup", "touch .pwned")
+        self.check()
+        self.enters()
+        self.enters(cmd="start")
+
+    def test_b_every_gate_setting(self):
+        self.brief(5)
+        for key in self.KEYS:
+            with self.subTest(key=key):
+                self.plan("--loop", f"{key}=changed")
+                self.refused(5, self.line(key))
+                self.check()
+                self.enters()
+
+    def test_b_the_effective_value_counts(self):
+        self.brief(5)
+        self.ork("config-set", "loop.tdd", "on")
+        self.refused(5, self.line("loop.tdd"))
+        self.ork("task-set", "j", "5", "--loop", "loop.tdd=auto")
+        self.enters()
+        self.ork("config-set", "loop.tdd", "auto")
+        self.ork("task-set", "j", "5", "--loop", "loop.tdd=off")
+        self.refused(5, self.line("loop.tdd"))
+
+    def test_c_set_of_a_gate_setting(self):
+        self.brief(5)
+        for key, value in (("loop.tdd", "off"), ("loop.hidden_ratio", "0.9"), ("loop.property_tests", "off"),
+                           ("loop.property_lib", "other"), ("loop.acceptance", "off")):
+            with self.subTest(key=key):
+                self.refused(5, self.line(key, key), sets=[f"{key}={value}"])
+        for cmd in ("enqueue", "start"):
+            self.enters("--set", "loop.tdd=auto", "--set", "loop.max_rounds=2", cmd=cmd)
+        self.plan("--suite", "test -d .")
+        self.refused(5, self.line("SUITE, loop.tdd, loop.acceptance", "loop.tdd, loop.acceptance"),
+                     sets=["loop.acceptance=off", "loop.tdd=off"])
+
+    def test_d_what_is_not_compared(self):
+        self.brief(5)
+        self.plan("--loop", "loop.max_rounds=7")
+        self.enters()
+        self.plan("--suite", "test -d .")
+        self.enters("--set", "loop.tdd=off", n=1)
+
+    def test_e_the_last_passing_check_counts(self):
+        self.brief(5)
+        self.brief(5, task="change a again")
+        self.brief(5, check=None)
+        self.refused(5, self.line("the brief or ACCEPT"))
+
+    def test_e_a_failed_check_is_not_seen(self):
+        self.brief(5)
+        self.plan("--suite", "test -d .")
+        before = self.seen()
+        self.brief(5, accept="true", check=1)
+        self.assertEqual(self.seen(), before)
+        self.brief(5, check=None)
+        self.refused(5, self.line("SUITE"))
+
+    def test_e_a_changed_brief_or_accept_is_unchecked(self):
+        self.brief(5)
+        self.brief(5, task="change a again", check=None)
+        self.refused(5, self.UNCHECKED)
+        self.brief(5, add_accept="test -f nope", check=None)
+        self.refused(5, self.UNCHECKED)
+
+    def test_f_a_check_without_a_seen_row(self):
+        self.brief(5)
+        self.sql("DELETE FROM checks WHERE kind='brief-seen'")
+        self.refused(5, "- the last passing brief-check did not record SUITE, SETUP and the gate settings: run ork "
+                        "brief-check j 5\n")
+        self.check()
+        self.enters()
+
+    def test_g_the_check_records_the_values_from_its_start(self):
+        script = os.path.join(self.d, "swap.py")
+        with open(script, "w") as f:
+            f.write("import sqlite3, sys\n"
+                    "c = sqlite3.connect(sys.argv[1])\n"
+                    "c.execute(\"UPDATE jobs SET suite='false' WHERE id='j'\")\n"
+                    "c.execute(\"UPDATE tasks SET loop_config=? WHERE job='j' AND n=5\", ('{\"loop.tdd\": \"on\"}',))\n"
+                    "c.commit()\n"
+                    "sys.exit(1)\n")
+        db = os.path.join(self.env["ORK_STATE"], "ork.db")
+        self.brief(5, add_accept=shlex.join([sys.executable, script, db]))
+        self.assertEqual(self.sql("SELECT suite FROM jobs WHERE id='j'"), [("false",)])
+        self.refused(5, self.line("SUITE, loop.tdd"))
+
+    def test_the_seen_row(self):
+        self.plan("--suite", "  true  ")
+        self.brief(5, check=None)
+        events = self.sql("SELECT kind, detail FROM events ORDER BY rowid")
+        self.check()
+        self.assertEqual(self.sql("SELECT kind, detail FROM events ORDER BY rowid")[len(events):],
+                         [("brief-passed", "ok")])
+        text = self.sql("SELECT brief_text FROM tasks WHERE job='j' AND n=5")[0][0]
+        digest = ork.brief_key(text, "false")
+        self.assertEqual(self.sql("SELECT key, ok, detail FROM checks WHERE kind='brief'"), [(digest, 1, "ok")])
+        [(key, ok, detail)] = self.seen()
+        self.assertEqual((key, ok), (digest, 1))
+        cfg = json.loads(self.ork("loop", "config", "j", "5", "--json"))
+        self.assertEqual(json.loads(detail),
+                         dict({k: cfg[k]["value"] for k in self.KEYS}, SUITE="true", SETUP="true"))
+
+    def test_gate_keys(self):
+        from orkloop.config import GATE_KEYS, LOOP_KEYS
+        self.assertEqual(GATE_KEYS, self.KEYS)
+        self.assertEqual([k for k in GATE_KEYS if k not in LOOP_KEYS], [])
+
+    def test_gate_values(self):
+        from orkloop import queue
+        texts = (None, "", "  ", "make test", " \tmake test\n", "a  b ")
+        for suite, setup in itertools.product(texts, repeat=2):
+            cfg = {k: (f"value {i}", "P") for i, k in enumerate(self.KEYS + ("loop.max_rounds",))}
+            values = queue.gate_values({"suite": suite, "setup": setup}, cfg)
+            self.assertEqual(list(values), ["SUITE", "SETUP", *self.KEYS])
+            self.assertEqual((values["SUITE"], values["SETUP"]), ((suite or "").strip(), (setup or "").strip()))
+            self.assertEqual([values[k] for k in self.KEYS], [cfg[k][0] for k in self.KEYS])
+            other = {k: (v, "S") for k, (v, _) in cfg.items()}
+            self.assertEqual(queue.gate_values({"suite": suite, "setup": setup}, other), values)
+
+
 class Issue360OpenAttempt(Base):
     """Issue #360: a task's ACCEPT cannot change under an open attempt, and a kept attempt needs a passed check."""
 
@@ -1003,6 +1172,20 @@ class Issue360OpenAttempt(Base):
         self.assertEqual(self.sql("SELECT hash FROM dispatches"), [(digest,)])
         [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='dispatch'")
         self.assertIn(digest, detail)
+
+    def test_work_by_hand_reads_no_gate_setting(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        at = json.loads(self.ork("attempt-new", "j", "1"))
+        self.ork("plan-set", "j", "--suite", "test -d src")
+        self.ork("plan-set", "j", "--setup", "true")
+        self.ork("plan-set", "j", "--loop", "loop.tdd=off")
+        self.ork("dispatch", at["attempt"])
+        self.work(at["wt"], "src/t1.txt")
+        self.set_state(at["attempt"], "kept")
+        out = self.ork("verify", at["attempt"])
+        self.assertIn("$ test -d src", out)
+        self.assertIn("VERIFIED", out)
 
     def test_i_dispatch_needs_a_check_of_the_current_accept(self):
         self.task(1)

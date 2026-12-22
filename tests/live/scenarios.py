@@ -439,14 +439,14 @@ class Ctx:
         self.ork("plan-set", job, "--repo", repo, "--suite", suite, "--done", "true", "--done-cond", "done",
                  "--landing", "pr")
         self.ork("plan-move", job, "next")
+        for kv in loop_sets:
+            self.ork("plan-set", job, "--loop", kv)
         for n, title, brief, accept in tasks:
             path = os.path.join(base, f"brief-{n}.md")
             write_text(path, brief)
             self.ork("task-add", job, str(n), "--title", title, "--accept", accept, "--brief", path)
             self.ork("brief-check", job, str(n))
         self.ork("preflight", job, timeout=900)
-        for kv in loop_sets:
-            self.ork("plan-set", job, "--loop", kv)
         return job, repo, origin
 
     def origin_file(self, origin, path):

@@ -108,6 +108,10 @@ def _loop_keys():
 
 
 LOOP_KEYS = _loop_keys()
+GATE_KEYS = ("loop.tdd", "loop.hidden_ratio", "loop.property_tests", "loop.property_lib", "loop.acceptance",
+             "loop.mutation.cmd", "loop.mutation.min_score", "loop.mutation.score_regex", "loop.suite_junit_cmd",
+             "loop.canary_template", "loop.test_globs", "loop.protected_globs", "loop.review.cmd",
+             "loop.acceptance.cmd", "loop.judge.cmd")
 
 
 def loop_key(key):
