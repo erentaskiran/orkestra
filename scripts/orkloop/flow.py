@@ -9,13 +9,13 @@ import shlex
 import subprocess
 from collections import Counter
 
-from . import core, post, steps, tdd, units
+from . import core, post, proof, steps, tdd, units
 from .guards import (ADVISORY_TRIPWIRES, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, changed_protected,
                      match_globs, parse_junit, skip_hits, suppression_hits, tripwires)
 from .isolation import git_safe_args, worktree_pointer_ok
 from .prompt import render_findings, review_verdict
 
-BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope", "unverify")
+BOUND = ("tree_problems", "scope_problems", "move", "brief_paths", "in_scope", "unverify", "record_check")
 ORK = {}
 VERIFY_FILE = "verify.json"
 DIFF_FILE = "diff.txt"
@@ -247,13 +247,96 @@ def gaming_problems(wt, since, head, globs, text, ignore, advisory):
     return out + [f"skip added: {p}:{n} {k}" for p, n, k in skips if p not in ignore and not _allowed(p, k, allows)]
 
 
+PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
+BWRAP_LINE = re.compile(r"^bwrap: .*", re.M)
+
+
+def run_proof(c, ctx, repo, sha, cmd):
+    """One promise proof alone (#366): SETUP, then cmd as a suite step command, in a fresh trial worktree
+    STATE/trial/L<id>p at sha. (error or None, k of the last step command, exit code, output, whether the environment
+    dirs changed). The error covers every way in which the proof could not run, so that its exit code says nothing
+    about the promise: SETUP failed, no exit code, killed (137), or the sandbox did not start. An exit 124 is a
+    result: a proof can have its own timeout. The caller holds no lock."""
+    with trial(repo, ctx["loop"]["id"], sha, "p") as t:
+        err = tdd.setup_trial(c, ctx, t)
+        if err:
+            return f"{err}; see {ctx['unit']['dir']}/c{ctx['k']}", ctx["k"], None, "", False
+        before = tdd.env_hash(t)
+        k, rc = tdd.step_cmd(ctx, "suite", t, cmd)
+        tampered = tdd.env_hash(t) != before
+    d = os.path.join(ctx["unit"]["dir"], f"c{k}")
+    errors = units.loop_read(d, "err.log") or ""
+    no_sandbox = BWRAP_LINE.search(errors) if rc else None
+    if rc is None:
+        err = f"it left no exit code; see {d}"
+    elif rc == 137:
+        err = f"it was killed (exit 137); see {d}"
+    elif no_sandbox:
+        err = f"the sandbox did not start (exit {rc}): {no_sandbox.group(0)}"
+    return err, k, rc, (units.loop_read(d, "out.json") or "") + "\n" + errors, tampered
+
+
+def proof_red(c, ctx, repo, base, pid, cmd):
+    """Whether this proof was seen failing at the attempt's base: the recorded run there, else a run now, which is
+    recorded. Failed when brief-check never recorded the proof or when it cannot run."""
+    task = (ctx["loop"]["job"], ctx["loop"]["n"])
+    was_red = proof.seen(c, *task, "proof-red", pid, cmd, base)
+    if was_red is not None:
+        return was_red
+    if not proof.recorded(c, *task, "proof-red", pid, cmd):
+        raise core.Failed(f"the proof of {pid} was never seen failing: run ork brief-check {task[0]} {task[1]}")
+    err, _k, rc, out, _tampered = run_proof(c, ctx, repo, base, cmd)
+    if err:
+        raise core.Failed(f"the proof of {pid} could not run on the base {base[:12]}: {err}")
+    red = proof.result(rc, out) in ("failed", "no test")
+    with core.locked():
+        ORK["record_check"](c, *task, "proof-red", proof.key(pid, cmd), red, base)
+        c.commit()
+    return red
+
+
+def proofs_red(c, ctx, repo, at):
+    """The (promise, command) proofs of the loop's task, each seen failing at the attempt's base_sha; Failed when one
+    was not, as no green round can change the base."""
+    found = proof.proofs(c, ctx["loop"]["job"], ctx["loop"]["n"])
+    for pid, cmd in found:
+        if not proof_red(c, ctx, repo, at["base_sha"], pid, cmd):
+            raise core.Failed(f"the proof of {pid} was not seen failing on the base {at['base_sha'][:12]}, so it proves "
+                              "nothing: cancel the loop, then change --covers or start the task again")
+    return found
+
+
+def proofs_head(c, ctx, repo, head, proofs):
+    """Run every proof at head, also after one failed: the problems. Failed when one could not run there."""
+    out = []
+    for pid, cmd in proofs:
+        err, _k, rc, text, tampered = run_proof(c, ctx, repo, head, cmd)
+        if err:
+            raise core.Failed(f"the proof of {pid} could not run at the head: {err}")
+        if tampered:
+            out.append(tdd.TAMPERED + "the environment (.venv, node_modules, target) changed during the proof of " + pid)
+        word = proof.result(rc, text)
+        if word != "passed":
+            out.append(failure_text(f"the proof of {pid} {PROOF_FAULTS[word]} at the head", rc, cmd, text))
+    return out
+
+
+def record_green(c, loop, proofs, head):
+    """A proof-green row at head for each proof, in the caller's transaction."""
+    for pid, cmd in proofs:
+        ORK["record_check"](c, loop["job"], loop["n"], "proof-green", proof.key(pid, cmd), True, head)
+
+
 def step_verify(c, ctx):
-    """Design §14: cmd_verify's clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
+    """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
+    attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
+    clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (tdd.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the job's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
-    trial; the mutation run last (T8). Pass: loops.verified_head and the attempt verified at head. Fail: the
+    trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
+    (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
     reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
     wrong canary, a changed environment or a T12 hit is also a tampered event."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
@@ -262,6 +345,7 @@ def step_verify(c, ctx):
         return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
     at = core.get_attempt(c, loop["attempt"])
     repo = core.get_job(c, loop["job"])["repo"]
+    proofs = proofs_red(c, ctx, repo, at)
     head = steps.step_git(wt, "rev-parse", "HEAD").strip()
     problems = ORK["tree_problems"](_git_run(wt), at, head)
     recorded = {r["sha"] for r in c.execute("SELECT sha FROM loop_commits WHERE loop=?", (lid,))}
@@ -332,7 +416,7 @@ def step_verify(c, ctx):
     if not problems and red:
         problems += tdd.hidden_run(c, ctx, repo, head, red)
     if not problems:
-        problems += tdd.mutation_run(c, ctx, repo, head)
+        problems += tdd.mutation_run(c, ctx, repo, head) or proofs_head(c, ctx, repo, head, proofs)
     rng = f"{at['base_sha']}..{head}"
     with open(os.path.join(u["dir"], DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
@@ -352,14 +436,16 @@ def step_verify(c, ctx):
             ORK["unverify"](c, at["id"], head)
         else:
             c.execute("UPDATE loops SET verified_head=?, updated=? WHERE id=?", (head, core.now(), lid))
+            record_green(c, loop, proofs, head)
             ORK["move"](c, core.get_attempt(c, at["id"]), "verified", f"head {head[:12]} (L{lid} u{u['seq']})")
         c.commit()
     if problems:
         return {"event": "verify-fail", "detail": "; ".join(p.splitlines()[0] for p in problems)}
+    proved = f"; {len(proofs)} proof(s) passed" if proofs else ""
     if cmd in ("", "unset"):
         return {"event": "verify-pass", "detail": f"head {head}; "
-                + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run")}
-    return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed"}
+                + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run") + proved}
+    return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed{proved}"}
 
 
 UNITTEST_HEAD = re.compile(r"(?:FAIL|ERROR): (\S+ \(.+\))\s*$")

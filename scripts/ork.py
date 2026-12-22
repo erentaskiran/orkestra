@@ -1282,8 +1282,13 @@ def scope_problems(changed, text):
     return ["files outside EDIT/CREATE: " + ", ".join(out)] if out else []
 
 
+def record_check(c, job, n, kind, key, ok, detail):
+    c.execute("INSERT INTO checks VALUES(?,?,?,?,?,?,?)", (job, n, kind, key, 1 if ok else 0, detail, now()))
+    event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
+
+
 flow.bind(tree_problems=tree_problems, scope_problems=scope_problems, move=move, brief_paths=brief_paths,
-          in_scope=in_scope, unverify=unverify)
+          in_scope=in_scope, unverify=unverify, record_check=record_check)
 
 
 def review_round(c, at):
@@ -2153,11 +2158,6 @@ def check_passed(c, job, n, kind, key=None):
         + (" AND key=?" if key is not None else "") + " ORDER BY rowid DESC LIMIT 1"
     r = c.execute(q, tuple(x for x in (job, kind, n, key) if x is not None)).fetchone()
     return bool(r and r["ok"])
-
-
-def record_check(c, job, n, kind, key, ok, detail):
-    c.execute("INSERT INTO checks VALUES(?,?,?,?,?,?,?)", (job, n, kind, key, 1 if ok else 0, detail, now()))
-    event(c, job, f"T{n}" if n else job, f"{kind}-{'passed' if ok else 'failed'}", detail[:300])
 
 
 queue.bind(brief_paths=brief_paths, brief_key=brief_key, check_passed=check_passed)

@@ -734,13 +734,14 @@ def loop_tick():
 
 
 def trial_leftovers(c):
-    """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id> while loop L<id>
-    has an open unit (units outlive the runner) nor p<pid>-* while process pid lives. A removed worktree's git
-    registration is pruned by the next trial in that repo. Returns the names removed."""
+    """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id>, alone or with one
+    lower case letter after it (the named trials of a step), while loop L<id> has an open unit (units outlive the
+    runner) nor p<pid>-* while process pid lives. A removed worktree's git registration is pruned by the next trial
+    in that repo. Returns the names removed."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     gone = []
     for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
-        m = re.fullmatch(r"L([0-9]+)", name)
+        m = re.fullmatch(r"L([0-9]+)[a-z]?", name)
         if m and c.execute("SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (int(m.group(1)),)).fetchone():
             continue
         m = re.match(r"p([0-9]+)-", name)
