@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import admission, check, claimflow, core, post, provider, steps
+from . import admission, backup, check, claimflow, core, post, provider, steps
 from .config import loop_sets
 from .core import Refused
 from .phase import loop_transition
@@ -614,8 +614,9 @@ def gate_notice(c, mark):
 
 
 def loop_tick():
-    """One runner tick of design §15: reconcile and collect every open unit (rounds and steps, and the post
-    step) and record their spend; keep the slice limits set; the waits (wait-long notifications, provider
+    """One runner tick of design §15: make the day's verified backup copy of ork.db when it is missing, before
+    the runner gate is looked at (backup.daily_copy); reconcile and collect every open unit (rounds and steps,
+    and the post step) and record their spend; keep the slice limits set; the waits (wait-long notifications, provider
     backoff and its park); the daily budget; start a post step when an outbox row is due (Q5: exempt from
     admission, max_starts_per_tick and loop.parallel); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
@@ -627,6 +628,7 @@ def loop_tick():
     c = core.db()
     try:
         prof = loop_profile(c)
+        tick_guard(c, "backup", backup.daily_copy)
         for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
                            " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():
             loop_guard(c, r[0], charging(post.collect_recording(
