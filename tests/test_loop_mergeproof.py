@@ -722,7 +722,7 @@ class Issue418ReconcileHang(MergeBase):
         self.assertNotIn(trial, run("git", "-C", self.repo, "worktree", "list"))
 
     def handlers(self):
-        return [signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP)]
+        return [signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)]
 
     def handler(self, number, value):
         self.addCleanup(signal.signal, number, signal.signal(number, value))
@@ -851,6 +851,36 @@ class Issue418ReconcileHang(MergeBase):
     def test_ctrl_c_stops_the_proof(self):
         self.handler(signal.SIGINT, signal.default_int_handler)
         self.signalled("INT", KeyboardInterrupt)
+
+    def test_a_signal_while_the_proof_is_started_stops_it(self):
+        self.owed()
+        self.child_then_sleep()
+        child, real = self.path_of("child"), ork.sh_limited
+        for number, usual, raised, code in ((signal.SIGTERM, signal.SIG_DFL, SystemExit, 143),
+                                            (signal.SIGHUP, signal.SIG_DFL, SystemExit, 129),
+                                            (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt, None)):
+            class Signalled(subprocess.Popen):
+                def __init__(popen, *args, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    end = time.monotonic() + 30
+                    while not (os.path.exists(child) and read_file(child).endswith("\n")) and time.monotonic() < end:
+                        time.sleep(0.05)
+                    os.kill(os.getpid(), number)
+
+            def started(*args):
+                with mock.patch.object(ork.subprocess, "Popen", Signalled):
+                    return real(*args)
+
+            with self.subTest(number.name):
+                self.handler(number, usual)
+                before = self.handlers()
+                with mock.patch.object(ork, "sh_limited", started), self.assertRaises(raised) as caught:
+                    self.main("reconcile", "j")
+                self.assertEqual(getattr(caught.exception, "code", None), code)
+                self.assertEqual(self.handlers(), before)
+                self.assertNothingLeft()
+                self.assertEqual(self.checks("proof-merged"), [])
+                os.remove(child)
 
     def test_an_ignored_signal_stays_ignored(self):
         self.handler(signal.SIGHUP, signal.SIG_IGN)

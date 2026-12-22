@@ -1388,21 +1388,35 @@ def sh_limited(cmd, cwd, limit):
     """sh(cmd, cwd=cwd, check=False) for a shell string, stopped after limit seconds (#418): Failed then.
 
     The command gets its own session, so that all its processes can be killed. A signal for ork does not reach it
-    there: while it runs, SIGTERM and SIGHUP that would end ork at once raise SystemExit instead, and whatever ends
-    the wait early kills the command. Its output is not read after the kill: a process that left the session may
-    keep the pipe open."""
-    def stop(number, frame):
-        raise SystemExit(128 + number)
+    there: while it runs, SIGTERM and SIGHUP that would end ork at once raise SystemExit instead, Ctrl-C still raises
+    KeyboardInterrupt, and whatever ends the wait early kills the command. A signal that arrives while Popen still
+    starts the command is only recorded, and raised once the command can be killed. Its output is not read after the
+    kill: a process that left the session may keep the pipe open."""
+    got, ready = [], False
 
-    ours = [n for n in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(n) == signal.SIG_DFL]
+    def interrupt(number):
+        return KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
+
+    def stop(number, frame):
+        got.append(number)
+        if ready:
+            raise interrupt(number)
+
+    usual = ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGHUP, signal.SIG_DFL),
+             (signal.SIGINT, signal.default_int_handler))
+    ours = [(number, handler) for number, handler in usual if signal.getsignal(number) == handler]
     try:
-        for number in ours:
+        for number, _ in ours:
             signal.signal(number, stop)
         p = subprocess.Popen(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              start_new_session=True)
         try:
+            ready = True
+            if got:
+                raise interrupt(got[0])
             out = p.communicate(timeout=limit)[0]
         except BaseException as e:
+            ready = False
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.stdout.close()
@@ -1412,8 +1426,11 @@ def sh_limited(cmd, cwd, limit):
             raise
         return p.returncode, out
     finally:
-        for number in ours:
-            signal.signal(number, signal.SIG_DFL)
+        ready = False
+        for number, handler in ours:
+            signal.signal(number, handler)
+        if got:
+            raise interrupt(got[0])
 
 
 def proof_run(job, sha, cmd, held=False, limit=None):
