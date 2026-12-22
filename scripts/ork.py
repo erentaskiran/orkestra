@@ -26,7 +26,8 @@ Environment (for tests and other machines):
   ORK_POLL_SECONDS  sleep between polls of `ork pr --wait` (default 30)
 
 Exit codes: 0 ok, 1 check failed (the output says why), 2 bad usage or state,
-3 refused by a rule (round limit, unsafe delete, ...).
+3 refused by a rule (round limit, unsafe delete, ...), 65 ork.db is damaged
+(`ork loop runner`; its unit is not restarted).
 """
 import argparse
 import contextlib
@@ -2996,6 +2997,11 @@ def main(argv=None):
     a = p.parse_args(argv)
     try:
         a.f(a)
+    except core.Damaged as e:
+        print(e, file=sys.stderr)
+        print(f"restore ork.db from {STATE}/backup, then start the runner again: systemctl --user start"
+              f" {runner.RUNNER_UNIT}", file=sys.stderr)
+        return core.DAMAGED_EXIT
     except Failed as e:
         print(e, file=sys.stderr); return 1
     except Usage as e:

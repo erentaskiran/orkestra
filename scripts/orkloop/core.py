@@ -15,6 +15,7 @@ import subprocess
 from .isolation import git_safe_args
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DAMAGED_EXIT = 65
 _RUNNER_BUILD = None
 BOUND =("STATE", "ORK_SCRIPT", "db", "locked", "event", "now", "git", "tail", "get_job", "get_attempt")
 LATE = ("attempt_new",)
@@ -28,6 +29,10 @@ class Refused(Exception):
 
 class Failed(Exception):
     """A check failed. Exit 1."""
+
+
+class Damaged(Failed):
+    """ork.db is damaged. Exit DAMAGED_EXIT."""
 
 
 class ChecksFailed(Failed):

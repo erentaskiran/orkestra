@@ -403,6 +403,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
     """Cold starts of ork.py cost most of the suite's CPU. Use self.ork. A test that needs a cold start changes DIRECT
     and gives the reason in its commit."""
     DIRECT = {
+        "test_loop_integrity.py": 1,
         "test_loop_land.py": 1,
         "test_loop_live.py": 1,
         "test_loop_queue.py": 3,

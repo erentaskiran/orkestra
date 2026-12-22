@@ -31,7 +31,8 @@ def loop_guard(c, lid, fn, *args):
     """Run fn(c, lid, *args) for one loop under locked() and commit (Q8). A transient error (database locked or
     busy, a systemctl call timing out) skips the loop this tick, and parks it with loop-error only after
     LOOP_TRANSIENT_TICKS ticks in a row (counted in a file, since the database may be the thing that is locked);
-    any other error parks it at once. Either way the runner and the other loops go on."""
+    any other error parks it at once. Either way the runner and the other loops go on. Only confirmed damage of
+    ork.db raises core.Damaged (check.stop_if_damaged)."""
     mark = os.path.join(core.STATE, "loops", f"L{lid}", "transient")
     try:
         with core.locked():
@@ -52,6 +53,7 @@ def loop_guard(c, lid, fn, *args):
                 print(f"L{lid}: {e} (transient {n}/{LOOP_TRANSIENT_TICKS}, retried next tick)", file=sys.stderr)
                 return
     except Exception as e:
+        check.stop_if_damaged(e)
         c.rollback()
         err = e
     try:
@@ -59,6 +61,7 @@ def loop_guard(c, lid, fn, *args):
             loop_park(c, lid, "loop-error", f"{type(err).__name__}: {err}")
             c.commit()
     except Exception as e:
+        check.stop_if_damaged(e)
         c.rollback()
         print(f"L{lid}: {type(err).__name__}: {err}; parking it failed too ({type(e).__name__}: {e}), "
               f"retried next tick", file=sys.stderr)
@@ -80,25 +83,29 @@ def loop_collect_paused(c, lid, prof):
 
 def post_guard(c, fn, prof):
     """Run a post-step pass (post.post_collect, post.post_start) under locked(); an error is reported and the
-    tick goes on (Q8: never the runner)."""
+    tick goes on (Q8: never the runner, except for a damaged ork.db)."""
     try:
         with core.locked():
             fn(c, prof)
             c.commit()
     except Exception as e:
+        check.stop_if_damaged(e)
         c.rollback()
         print(f"post: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def tick_guard(c, what, fn, *args, default=None):
     """Run a runner-wide pass fn(c, *args) under locked() and commit, returning its value; an error is reported,
-    the pass gives default and the tick goes on (Q8: never the runner)."""
+    the pass gives default and the tick goes on (Q8: never the runner, except for a damaged ork.db)."""
     try:
         with core.locked():
             v = fn(c, *args)
             c.commit()
             return v
+    except core.Damaged:
+        raise
     except Exception as e:
+        check.stop_if_damaged(e)
         c.rollback()
         print(f"{what}: {type(e).__name__}: {e}", file=sys.stderr)
         return default
@@ -814,6 +821,7 @@ def runner_units():
     print(f"# ~/.config/systemd/user/{RUNNER_UNIT}\n[Unit]\nDescription=ork loop runner\n"
           f"OnFailure=ork-notify@%n.service\n\n[Service]\nType=notify\nNotifyAccess=main\n"
           f"ExecStart={cmdline(me)} loop runner\nWatchdogSec=300\nRestart=on-failure\nRestartSec=30\n"
+          f"RestartPreventExitStatus={core.DAMAGED_EXIT}\n"
           f"Environment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n{env}\n"
           f"[Install]\nWantedBy=default.target\n\n"
           f"# ~/.config/systemd/user/{NOTIFY_UNIT}\n[Unit]\nDescription=ork notify: %i failed\n\n"
@@ -826,7 +834,8 @@ def cmd_loop_runner(a):
     """--units prints the service files; --check runs the probes of design §7.5; --once runs one tick; otherwise
     run forever as the systemd service:
     a tick every loop.tick_s (live), READY=1 after the first, WATCHDOG=1 after each.
-    The service and --once refuse to start on a damaged ork.db (check.refuse_damaged)."""
+    The service and --once refuse to start on a damaged ork.db (check.refuse_damaged) and stop when they find the
+    damage while they run (check.stop_if_damaged); both end with core.DAMAGED_EXIT."""
     if a.units:
         runner_units()
         return
@@ -834,7 +843,16 @@ def cmd_loop_runner(a):
         check.cmd_runner_check(a)
         return
     check.refuse_damaged()
-    if a.once:
+    try:
+        run_ticks(a.once)
+    except sqlite3.DatabaseError as e:
+        check.stop_if_damaged(e)
+        raise
+
+
+def run_ticks(once):
+    """One tick with once, else the service's start and then its ticks."""
+    if once:
         loop_tick()
         return
     with core.locked():
