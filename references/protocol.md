@@ -65,13 +65,13 @@ Pick by role, then by the triggers below. Give the chosen model to
 | Role | Used for | Model | T3 `delegate_task` settings (other harnesses: harnesses.md) |
 |---|---|---|---|
 | `lookup` | find a file, symbol, config, installed tool, log line, doc passage; list what exists on the machine. Answers "where" and "what is there", never "why". | Haiku 5.5 | `role: "research"`, `target: {providerInstanceId: "claudeAgent", model: "claude-haiku-5-5", options: {effort: "medium"}}` |
-| `scout` | bug mechanism, blast radius, design-shaping research, web or docs research that must be weighed | Sonnet 5.5 | `role: "research"`, `model: "claude-sonnet-5-5"`, `effort: "high"` |
-| `implement` | a normal or easy change inside an agreed design | Sonnet 5.5 | `role: "implementation"`, `model: "claude-sonnet-5-5"`, `effort: "high"` |
-| `implement` (hard) | any hard trigger below | Opus 5.5 | `role: "implementation"`, `model: "claude-opus-5-5"`, `effort: "high"` |
-| `design` | UI or UX design work: layout, visual system, component design, interaction states. Same contract as `implement`, with `SKILL:` your design checklist skill, if you have one | Opus 5.5 | `role: "design"`, `model: "claude-opus-5-5"`, `effort: "high"` |
-| `write` | prose: docs, READMEs, changelogs, release notes, PR descriptions, user-facing messages. A task whose EDIT and CREATE are only prose files is a `write` task, and its review uses the `write` model too (a separate worker) | Sonnet 5.5 | `role: "design"`, `model: "claude-sonnet-5-5"`, `effort: "high"` |
-| `plan` | turn a draft into a plan: prove the cause, name the change, write proof commands | Opus 5.5 | `role: "research"`, `model: "claude-opus-5-5"`, `effort: "high"` |
-| `review` | review of a diff or of a plan | Opus 5.5 | `role: "review"`, `model: "claude-opus-5-5"`, `effort: "high"` |
+| `scout` | bug mechanism, blast radius, design-shaping research, web or docs research that must be weighed | Sonnet 5.6 | `role: "research"`, `model: "claude-sonnet-5-6"`, `effort: "high"` |
+| `implement` | a normal or easy change inside an agreed design | Sonnet 5.6 | `role: "implementation"`, `model: "claude-sonnet-5-6"`, `effort: "high"` |
+| `implement` (hard) | any hard trigger below | Opus 5.6 | `role: "implementation"`, `model: "claude-opus-5-6"`, `effort: "high"` |
+| `design` | UI or UX design work: layout, visual system, component design, interaction states. Same contract as `implement`, with `SKILL:` your design checklist skill, if you have one | Opus 5.6 | `role: "design"`, `model: "claude-opus-5-6"`, `effort: "high"` |
+| `write` | prose: docs, READMEs, changelogs, release notes, PR descriptions, user-facing messages. A task whose EDIT and CREATE are only prose files is a `write` task, and its review uses the `write` model too (a separate worker) | Sonnet 5.6 | `role: "design"`, `model: "claude-sonnet-5-6"`, `effort: "high"` |
+| `plan` | turn a draft into a plan: prove the cause, name the change, write proof commands | Opus 5.6 | `role: "research"`, `model: "claude-opus-5-6"`, `effort: "high"` |
+| `review` | review of a diff or of a plan | Opus 5.6 | `role: "review"`, `model: "claude-opus-5-6"`, `effort: "high"` |
 
 All targets use `providerInstanceId: "claudeAgent"`; `effort` goes in `options`.
 Every dispatch is `mode: "async"`.
@@ -192,6 +192,8 @@ The brief file:
 ROLE: <implement | design>
 TASK: <one sentence, an observable outcome>
 SKILL: <path to SKILL.md | none>
+PROMISES (only for a task with --covers; each line is checked word for word):
+- <ID> <promise text> PROOF: <proof>
 DECISIONS (binding):
 - D<n> <...>
 RULED OUT (do not try):
@@ -341,6 +343,7 @@ Review: <attempt> | verified or blocked, waiting for its review round
 Landing: <attempt> | approved or PR open
 Next: <job> T<n> <title>
 Done: <job> | <merged>/<total> tasks merged
+Promises: <repo> | <n> of <n> promises open | <counts>  # only for a repository with a spec
 ```
 
 ### 6.4 Brief
@@ -382,6 +385,7 @@ PRs merged: #<n>, #<n>
 Cleaned: <n> attempts
 Kept for you: <attempt> | <why> | answer "discard <job>" or "continue"
 Review skipped: <attempt> | <the reason the user gave>
+Promises: <repo> | <n> of <n> promises open | <counts>
 Follow-ups: <n>, offered as draft <job id> | none
 ```
 
@@ -411,3 +415,79 @@ means:
   `continue` settles PRs that merged or closed, attempts a crash left `planned`,
   and pending cleanup. ork cannot be woken by GitHub, so also run it on every
   wake while a PR is waiting on checks.
+
+## 8. Specs and promises
+
+A promise is one outcome that the user would miss if it stopped holding. A spec is
+the list of promises of one repository. ork stores it and works out from the tasks
+and their proofs which promises are built.
+
+Worth it when several tasks or jobs build one outcome, when something must still hold
+after later changes, or when the user will ask what is still owed. Not worth it for a
+single fix or a small feature: its ACCEPT is enough, and a task without a promise is
+normal. Offer a spec, do not start one unasked.
+
+1. **Write.** Ask the user what must hold. `ORK spec new <SPEC> --repo <repo> --title
+   '<title>'` (capital letters and digits, like `LOGIN`), then `ORK spec add <SPEC>
+   '<promise>' --why '<reason>'`. One outcome per promise, in the user's words, without
+   file or function names. A stored text never changes: `ORK spec add <SPEC>
+   '<new text>' --replaces <ID>` corrects it, `ORK spec drop <ID> --why '<reason>'`
+   ends it, `ORK spec keep <ID>` takes a request to drop or accept back.
+2. **Approve.** Added, dropped and accepted promises count only after approval, and
+   only the user approves, in every mode. Send them the output of `ORK spec show
+   <SPEC>`. After their yes to exactly that text, run the command in its last line,
+   `ORK spec approve <SPEC> <code>`. When ork refuses the code, the spec has changed:
+   show it again.
+3. **Cover.** `ORK task-add ... --covers '<ID>=<proof>'`, once per promise, and the
+   PROMISES line in the brief (section 3). The proof is a command that shows the
+   outcome the way a user meets it; or `part`, when the task only prepares the promise;
+   or `manual`, when only a person can judge it. One open task builds a promise; others
+   take `part`.
+4. **Prove.** ork runs each proof command alone, in a fresh worktree after SETUP. It must
+   fail on the base (`ORK brief-check`) and pass on the head (`ORK verify`) and on the
+   trial merge (`ORK land`). A run with only skipped tests, or with none, is no pass. A
+   proof that passes on the base proves nothing: write a better one.
+5. **Read** `ORK spec show <SPEC>`. `built`: the task merged, and its proof failed on the
+   base and passed on the head and on the merge commit. `unproven`: merged, but one of
+   these runs is missing or failed; run `ORK reconcile <job>`, and when it stays
+   unproven, plan a new task that covers the promise, or, when the outcome holds on the
+   base by now, ask the user to accept it. `stalled`: nothing moves its task now; the
+   line names the cause. `needs a look`: a `manual` promise merged; ask the
+   user to look, then `ORK spec accept <ID> --why '<what they said>'` and approve as in 2.
+   A promise that holds already goes the same way, once it is approved.
+6. **Before new work**, `ORK spec gaps <repo>` lists every promise that is neither done
+   nor queued nor in work, and exits 1 when there is one. Tell the user, and plan the
+   approved ones without a task first unless they say otherwise.
+
+## 9. Loops
+
+`ORK loop enqueue <job> <n>` hands a task to the loop runner, which implements, reviews
+and lands it. It needs the runner service (`<skill dir>/README.md`). Do not dispatch
+that task yourself.
+
+- **Refused after a change.** A loop starts only with what the last passing brief-check
+  saw: the brief, ACCEPT, the job's SUITE and SETUP, and the settings that decide which
+  checks run. ork names what changed; run `ORK brief-check <job> <n>` again. Set such a
+  setting before the brief-check, on the task (`ORK task-set <job> <n> --loop
+  <key>=<value>`) or, when ork refuses that level, on the job (`ORK plan-set <job>
+  --loop <key>=<value>`), not with `ORK loop enqueue --set`.
+- **A loop keeps its SUITE and SETUP** when the job's change. To give it the new ones:
+  `ORK plan-set`, `ORK brief-check`, then `ORK loop resume <L-id> --take-job-suite`. This
+  also resumes a paused or parked loop; a queued, running or waiting one keeps its
+  state.
+- **Checks that must appear on the PR.** ork merges when the posted checks pass, also when
+  another one never appeared. Name the ones it must wait for, before the loop is queued:
+  `ORK plan-set <job> --loop 'loop.ci.expect=<name>;<name>'`. A loop that misses one for
+  `loop.ci.missing_min` minutes (60) parks as `ci-missing`. Repair CI and resume it, or
+  correct the names with `ORK loop resume <L-id> --set 'loop.ci.expect=<name>'`.
+- **Damaged `ork.db`.** The runner stops with exit 65 and stays off; other commands end
+  with `database disk image is malformed` or `file is not a database` (exit 1), or still
+  work. Start no ork command. Tell the user, and ask before you restore: everything
+  recorded after the copy is lost. Then, in `~/.local/state/orkestra`, in one shell
+  command: move `ork.db`, `ork.db-wal` and `ork.db-shm` to a new folder (do not delete
+  them) and copy the newest `backup/ork-<date>.db` to `ork.db`. The runner
+  stays off: `ORK loops` shows the loops as they were at the time of the copy. Cancel each
+  loop that was cancelled after it (`ORK loop cancel <L-id>`), only then run
+  `ORK reconcile`, which can merge open PRs, and cancel each loop whose task was merged
+  after the copy. Then `systemctl --user start ork-loop-runner.service`; when it exits 65
+  again, repeat all of this with the next older copy.

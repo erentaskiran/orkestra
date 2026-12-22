@@ -82,7 +82,7 @@ Write each model value exactly as the harness needs it, so orkestra can pass it
 on unchanged:
 
 - T3 Code: the `delegate_task` target as JSON, for example
-  `{"providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": {"effort": "high"}}`
+  `{"providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-6", "options": {"effort": "high"}}`
   or `{"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}`.
 - Claude Code: `haiku`, `sonnet` or `opus`.
 - Other: the exact command or tool arguments.
