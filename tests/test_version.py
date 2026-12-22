@@ -189,11 +189,11 @@ class WorkflowFiles(unittest.TestCase):
         self.assertEqual(self.conditions("test.yml"), ["failure() || cancelled()"] * 2)
         self.assert_limits(jobs["test"], 15)
         self.assert_limits(jobs["spawn"], 25)
-        self.assertIn("    name: test (${{ matrix.python }}) ${{ matrix.shard }}/3\n", jobs["test"])
-        self.assertIn("        shard: [1, 2, 3]\n", jobs["test"])
+        self.assertIn("    name: test (${{ matrix.python }}) ${{ matrix.shard }}/6\n", jobs["test"])
+        self.assertIn("        shard: [1, 2, 3, 4, 5, 6]\n", jobs["test"])
         self.assertIn("""fromJSON(github.event_name == 'pull_request' && '["3.10", "3.14"]' || """
                       """'["3.10", "3.11", "3.12", "3.13", "3.14"]')""", jobs["test"])
-        self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.shard }}}}/3 --jobs 4 --timeout 480 .test-logs/junit.xml "
+        self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.shard }}}}/6 --jobs 4 --timeout 480 .test-logs/junit.xml "
                       f"{self.FILES}\n", jobs["test"])
         self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.run.shard }}}} --jobs 4 --timeout 900 .test-logs/junit.xml "
                       "${{ matrix.run.files }}\n", jobs["spawn"])
