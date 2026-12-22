@@ -9,7 +9,7 @@ from . import admission, core, proof
 from .config import GATE_KEYS, LOOP_KEYS, loop_config, loop_sets
 from .core import Refused, Usage
 from .dossier import memory_paths
-from .phase import loop_transition
+from .phase import LOOP_PHASES, loop_transition
 from .prompt import loop_brief_check
 from .units import (JOB_KEYS, JOB_STORED, LOOP_PHASE_ROLE, end_merge_wait, job_stored, job_values, loop_apply,
                     loop_cfg, loop_clock, loop_epoch, loop_profile, loop_state, loop_systemctl, loop_tdd,
@@ -19,6 +19,7 @@ BOUND = ("brief_paths", "brief_key", "check_passed")
 ORK = {}
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 MEMORY_DEFAULT_ROOT = "~/.local/share/orkestra/memory"
+VERIFY_AHEAD = (*LOOP_PHASES[:LOOP_PHASES.index("verify") + 1], "judge")
 
 
 def loop_id(text):
@@ -286,11 +287,23 @@ def take_job(c, loop, config):
     return texts
 
 
+def reopen_attempt(c, lid, move):
+    """A loop resumed into a phase that verify still follows takes its pr_open attempt back to live, as the sync
+    step does, so that verify can be recorded. move is ork.py's attempt move (FLOW rules)."""
+    loop = c.execute("SELECT phase, attempt FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop["phase"] not in VERIFY_AHEAD or not loop["attempt"]:
+        return
+    at = core.get_attempt(c, loop["attempt"])
+    if at["state"] == "pr_open":
+        move(c, at, "live", f"L{lid} resumed in {loop['phase']}")
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
-    for one more round). --set and --take-job-suite (take_job, #368) also work on a running or waiting loop, and
-    --take-job-suite alone on a queued one: they change its config and leave its state."""
+    for one more round), and may move its attempt (reopen_attempt; a.move is ork.py's attempt move). --set and
+    --take-job-suite (take_job, #368) also work on a running or waiting loop, and --take-job-suite alone on a
+    queued one: they change its config and leave its state."""
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
     sets = resume_sets(a.set)
@@ -343,6 +356,7 @@ def cmd_loop_resume(a):
             cfg = loop_cfg(c, loop)
             loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase
                                                 else "resume", cfg))
+            reopen_attempt(c, lid, a.move)
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
         c.commit()
     for key, value in sets.items():

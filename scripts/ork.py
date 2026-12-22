@@ -2988,7 +2988,7 @@ def main(argv=None):
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")
-    y.set_defaults(f=cmd_loop_resume)
+    y.set_defaults(f=cmd_loop_resume, move=move)
     y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
     y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=move)
     y = ls.add_parser("drain", help="start no queued loop; running loops go on to done or parked (until --off)")
