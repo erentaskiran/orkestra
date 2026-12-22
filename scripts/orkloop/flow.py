@@ -516,7 +516,7 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
     cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", ctx["cfg"]["job.suite"]))
             if (v or "").strip()]
     if not cmds:
-        return ["nothing ran: the task has no ACCEPT and the job no SUITE"]
+        return ["nothing ran: the task has no ACCEPT and the loop no SUITE"]
     with trial(repo, lid, head) as t:
         err = tdd.setup_trial(c, ctx, t)
         if err:

@@ -655,7 +655,7 @@ class Issue235NothingRan(Flow):
     def test_no_accept_and_no_suite_fails(self):
         detail = self.run_verify("", "")
         self.assertNotIn("no ACCEPT or SUITE to run", detail)
-        self.assert_fails(detail, "the task has no ACCEPT and the job no SUITE")
+        self.assert_fails(detail, "the task has no ACCEPT and the loop no SUITE")
 
     def test_ran_zero_tests_in_suite_fails(self):
         detail = self.run_verify("", "printf 'Ran 0 tests in 0.000s\\n\\nOK\\n' >&2")

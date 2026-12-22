@@ -298,7 +298,7 @@ def step_setup(c, ctx):
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
     cmd = loop_setup(ctx["cfg"])
     if not cmd:
-        return {"event": "pass", "detail": "the job has no SETUP"}
+        return {"event": "pass", "detail": "the loop has no SETUP"}
     if steps.held_round(c, u)["role"] == "red":
         base = core.get_attempt(c, loop["attempt"])["base_sha"]
         deps = {d["file"] for d in (units.loop_contract(c, loop["id"]) or {}).get("deps", ())}

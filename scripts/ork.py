@@ -52,7 +52,7 @@ import urllib.request
 
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from orkloop import claimflow, core, flow, landing, proof, queue, runner, spec
+from orkloop import claimflow, core, flow, landing, proof, queue, runner, spec, units
 from orkloop.config import (LOOP_KEYS, check_value, cmd_loop_config, expected_checks, loop_config, loop_key,
                             loop_sets, not_posted)
 from orkloop.guards import match_globs
@@ -668,6 +668,8 @@ def cmd_plan_set(a):
         if (a.repo or a.landing) and where and (fields.get("landing") or job["landing"]) == "gitea":
             install_credential_helper(where)
         changed = {k: v for k, v in fields.items() if v is not None}
+        if any(k in changed and changed[k] != (job[k] or "") for k in ("suite", "setup")):
+            units.store_job_all(c, a.job)
         for k, v in changed.items():
             c.execute(f"UPDATE jobs SET {k}=? WHERE id=?", (v, a.job))
         event(c, a.job, a.job, "set", ", ".join(sorted(changed)))
@@ -1180,16 +1182,42 @@ def proof_head_problems(job, head, proofs, results):
     return problems
 
 
+def hand_loop(c, aid):
+    """(row, units.loop_cfg) of the newest loop of attempt aid that is not done or cancelled, whose settings work by
+    hand on the attempt uses (#415), or (None, None). Refused when its config cannot be read. Takes no lock."""
+    loop = c.execute("SELECT * FROM loops WHERE attempt=? AND state NOT IN ('done','cancelled')"
+                     " ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
+    if not loop:
+        return None, None
+    try:
+        return loop, units.loop_cfg(c, loop)
+    except units.CORRUPT_CONFIG:
+        raise Refused(f"the config of L{loop['id']}, the loop of {aid}, cannot be read; cancel the loop to work on "
+                      f"its attempt by hand: ork loop cancel L{loop['id']}")
+
+
+def attempt_job(c, job, aid):
+    """The job row for work by hand on attempt aid: with the SUITE and SETUP of its hand_loop, named in a printed
+    line when the job has others, or as it is without such a loop (#415)."""
+    loop, cfg = hand_loop(c, aid)
+    if not loop:
+        return job
+    if any(cfg[key] != entry["value"] for key, entry in units.job_values(job).items()):
+        print(f"{aid}: SUITE and SETUP of L{loop['id']}, the job has others ({units.take_command(loop)})")
+    return dict(job, suite=cfg["job.suite"], setup=cfg["job.setup"])
+
+
 def cmd_verify(a):
     """Check an attempt's head: the tree, the scope, ACCEPT and the suite in its worktree, then each promise proof
-    alone in a fresh worktree. The proofs count (proof-green) only when all of it passed and neither the attempt's
-    state nor what the task covers changed meanwhile."""
+    alone in a fresh worktree, with the SUITE and SETUP of attempt_job. The proofs count (proof-green) only when all
+    of it passed and neither the attempt's state nor what the task covers changed meanwhile."""
     c = db()
     at = get_attempt(c, a.id)
     job = get_job(c, at["job"])
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
     if at["state"] not in VERIFY_STATES:
         raise Refused(f"{a.id} is {at['state']}; verify needs live, review_block, verified, kept or approved")
+    job = attempt_job(c, job, a.id)
     if at["state"] == "kept" \
             and c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief'", (at["job"], at["n"])).fetchone() \
             and not check_passed(c, at["job"], at["n"], "brief", brief_key(t["brief_text"], t["accept"])):
@@ -1520,12 +1548,11 @@ def land_body(job, at, t):
 
 
 def hand_expect(c, at):
-    """The names of loop.ci.expect for work by hand on attempt at: from the frozen config of its newest loop that
-    is not done or cancelled, else from the settings of its task."""
-    loop = c.execute("SELECT config FROM loops WHERE attempt=? AND state NOT IN ('done','cancelled')"
-                     " ORDER BY id DESC LIMIT 1", (at["id"],)).fetchone()
+    """The names of loop.ci.expect for work by hand on attempt at: from the frozen config of its hand_loop, else from
+    the settings of its task."""
+    loop, cfg = hand_loop(c, at["id"])
     if loop:
-        return expected_checks({k: v["value"] for k, v in json.loads(loop["config"]).items()})
+        return expected_checks(cfg)
     return expected_checks({k: v for k, (v, _level) in loop_config(c, at["job"], at["n"]).items()})
 
 
@@ -1565,7 +1592,8 @@ def try_land(a):
         if expect is None:
             expect = hand_expect(c, at)
         def checked_merge():
-            trial_gate(c, job, at, getattr(a, "trial", None))
+            trial = getattr(a, "trial", None)
+            trial_gate(c, job if trial else attempt_job(c, job, at["id"]), at, trial)
         if reenter:
             gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge, expect=expect)
             return
@@ -1837,9 +1865,10 @@ def merged_tree(job, commit):
 
 def prove_merges(c, job, n=None, run=True):
     """The proofs of the job (of its task T<n> only) that must still pass at their merge commit (spec.owed_runs,
-    #385): one with the tree of a passed trial counts at once, any other runs there in a fresh worktree, or is only
-    named when run is False. Each result is recorded as proof-merged; a merge commit that cannot be read, is not on
-    the base or whose SETUP fails gives no record. Returns the lines to print. The caller holds no lock."""
+    #385): one with the tree of a passed trial counts at once, any other runs there in a fresh worktree after the
+    SETUP of attempt_job, or is only named when run is False. Each result is recorded as proof-merged; a merge commit
+    that cannot be read, is not on the base or whose SETUP fails gives no record. Returns the lines to print. The
+    caller holds no lock."""
     lines = []
     for task, pid, cmd, commit in spec.owed_runs(c, job["id"]):
         if n not in (None, task):
@@ -1861,8 +1890,9 @@ def prove_merges(c, job, n=None, run=True):
             continue
         else:
             try:
-                err, code, out = proof_run(job, commit, cmd, limit=MERGE_PROOF_LIMIT_S)
-            except (Failed, OSError, UnicodeDecodeError) as e:
+                merged = spec.merge_of(c, job["id"], task)["attempt"]
+                err, code, out = proof_run(attempt_job(c, job, merged), commit, cmd, limit=MERGE_PROOF_LIMIT_S)
+            except (Failed, Refused, OSError, UnicodeDecodeError) as e:
                 err = spec.one_line(str(e))
             if err:
                 lines.append(f"{pid} is unproven: its proof could not run at {at}: {err}")
@@ -2030,8 +2060,8 @@ def settle_jobs(c, jobs):
                 if at["state"] != "pr_open":
                     continue
                 try:
-                    how, pending = pr_merge(c, job, at, method, before_merge=lambda: trial_gate(c, job, at),
-                                            expect=hand_expect(c, at))
+                    how, pending = pr_merge(c, job, at, method, expect=hand_expect(c, at),
+                                            before_merge=lambda: trial_gate(c, attempt_job(c, job, aid), at))
                 except (Failed, Refused) as e:
                     print(e)
                     continue
