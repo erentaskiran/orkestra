@@ -33,7 +33,7 @@ def pr_same(job, at):
     """Failed unless PR at['pr'] still has the verified head and goes into the base of job: every trial ran on that one
     (#507). An unreadable answer is Failed with what gh said."""
     n = at["pr"]
-    code, out = gh("pr", "view", str(n), "--json", "headRefOid,baseRefName", repo=job["repo"], check=False)
+    code, out = gh("pr", "view", str(n), "--json", "headRefOid,baseRefName,state", repo=job["repo"], check=False)
     try:
         info = {} if code else json.loads(out)
         sha, base = info.get("headRefOid") or "", info.get("baseRefName")
@@ -43,7 +43,7 @@ def pr_same(job, at):
         shown = sha[:12] or f"? ({first_line(out)})"
         raise Failed(f"PR #{n} not merged: PR head {shown} is not the verified head {at['head'][:12]}")
     if base != job["base"]:
-        raise Failed(f"PR #{n} not merged: {other_base(job, at, base)}")
+        raise Failed(f"PR #{n} not merged: {other_base(job, at, base, info.get('state') == 'MERGED')}")
 
 
 def base_ways(job, at, base):
@@ -51,8 +51,20 @@ def base_ways(job, at, base):
     return f"change the base of PR #{at['pr']} to {job['base']}" + (f" or run ork plan-set {job['id']} --base {base}" if base else "")
 
 
-def other_base(job, at, base):
-    """Why a PR into base, None when the forge did not name it, is not merged for job, and the ways on."""
+def merged_elsewhere(job, base):
+    """Why a PR that was merged into base is not merged for job, and the ways on. After a squash or a rebase of base its
+    merge commit is not in the job's base, so nothing shows that the work is there."""
+    return (f"it was merged into {base or '?'}, and the base of job {job['id']} is {job['base']}: merge {base or 'that branch'} "
+            f"into {job['base']} with a merge commit (no squash, no rebase), "
+            + (f"or run ork plan-set {job['id']} --base {base} if the job belongs there, " if base else "")
+            + "or cancel the loop and run the task again")
+
+
+def other_base(job, at, base, merged=False):
+    """Why a PR into base, None when the forge did not name it, is not merged for job, and the ways on; merged when a
+    person has merged it there."""
+    if merged:
+        return merged_elsewhere(job, base)
     return f"it goes into {base or '?'}, and the base of job {job['id']} is {job['base']}; {base_ways(job, at, base)}"
 
 

@@ -136,7 +136,7 @@ def gitea_same(c, job, at, api):
     if sha != at["head"]:
         why = f"PR head {sha[:12] or '?'} (HTTP {status}) is not the verified head {at['head'][:12]}"
     elif base != job["base"]:
-        why = pull.other_base(job, at, base)
+        why = pull.other_base(job, at, base, bool(pr.get("merged")))
     else:
         return
     core.event(c, job["id"], at["id"], "merge-refused", why)
@@ -174,9 +174,10 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge, expect=list
         core.event(c, job["id"], at["id"], "merge-refused", why)
         c.commit()
         raise Failed(f"PR #{at['pr']} not merged: {why}")
-    settle.settle_pr(c, job, get_attempt(c, at["id"]))
+    state = settle.settle_pr(c, job, get_attempt(c, at["id"]))
     c.commit()
-    print(f"MERGED {at['id']} as PR #{at['pr']}")
+    print(f"MERGED {at['id']} as PR #{at['pr']}" if state == "merged" else
+          f"Gitea took the merge of PR #{at['pr']}, but {at['id']} is {state}; ork reconcile {job['id']} asks again")
 
 
 def args_land(s):
