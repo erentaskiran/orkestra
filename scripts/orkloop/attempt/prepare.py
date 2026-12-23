@@ -1,6 +1,9 @@
-"""Fresh worktrees, the job's SETUP, and commands with a time limit."""
+"""Fresh worktrees, the job's SETUP, commands with a time limit, and programs that a loop would not find."""
 import contextlib
 import os
+import re
+import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -10,6 +13,12 @@ from ..state import core
 from ..state.core import Failed, git, sh, tail
 
 LOOK_S = 1
+NOT_JUDGED = re.compile(r"[;|`$(){}<>\n\\#*?]|(?<!&)&(?!&)")
+HARMLESS = {"cd", "echo", "false", "printf", "pwd", "set", "test", "true", "ulimit", "umask", "[", ":"}
+SHELL_WORDS = set("""alias bg bind break builtin caller case command compgen complete compopt continue coproc declare dirs disown
+    do done elif else enable esac eval exec exit export fc fg fi for function getopts hash help history if in jobs kill let
+    local logout mapfile popd pushd read readarray readonly return select shift shopt source suspend then time times trap type
+    typeset unalias unset until wait while .""".split())
 
 
 def setup_cmd(job):
@@ -35,6 +44,41 @@ def in_fresh_worktree(job, base, fn, held=False):
             with contextlib.nullcontext() if held else core.locked(job["repo"]):
                 git(job["repo"], "worktree", "remove", "--force", wt, check=False)
                 git(job["repo"], "worktree", "prune", check=False)
+
+
+def not_on_path(cmd, step_path):
+    """The first program of cmd when a loop certainly does not find it on step_path, its loop.step_path, else None. Only
+    a chain of simple commands joined by && is judged, and only up to its first program, because that one can make the
+    next, for example in ~/.local/bin. Nothing is said when a word before it can change what is found, such as `.` or
+    PATH=, for a program with a /, and when a folder of step_path is relative: it is then one of the worktree."""
+    folders = [os.path.expanduser(p) for p in step_path.split(":")]
+    if NOT_JUDGED.search(cmd or "") or not all(map(os.path.isabs, folders)):
+        return None
+    for part in (cmd or "").split("&&"):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return None
+        while words and re.match(r"(?!PATH=)\w+=", words[0]):
+            words.pop(0)
+        if words and words[0] not in HARMLESS:
+            known = words[0] in SHELL_WORDS or not re.fullmatch(r"[\w.+-]*\w[\w.+-]*", words[0])
+            return None if known or shutil.which(words[0], path=os.pathsep.join(folders)) else words[0]
+    return None
+
+
+def path_problems(cmds, step_path):
+    """One line for each of cmds, {name: command}, that starts with a program that no loop would find."""
+    out = []
+    for name, cmd in cmds.items():
+        program = not_on_path(cmd, step_path)
+        if program:
+            here = shutil.which(program)
+            out.append(f"a loop does not find {program}, a program of {name}: its PATH is loop.step_path, {step_path}"
+                       + (f", and not that of your shell, which has {here}" if here else "")
+                       + ". Let ork plan-set --setup install it in the worktree and call it by its path there, such as "
+                         f".venv/bin/{program}, or install it in a folder of that PATH")
+    return out
 
 
 def run_setup(job, wt):

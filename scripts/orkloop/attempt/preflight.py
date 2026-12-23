@@ -1,9 +1,10 @@
 """Ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt."""
 from ..forge import gitea, pull
 from ..state import core, schema
-from .prepare import in_fresh_worktree, run_setup
+from .prepare import in_fresh_worktree, path_problems, run_setup
 from .tree import base_ref
 from ..state.briefs import brief_paths
+from ..state.config import loop_config
 from ..state.core import Failed, Refused, Usage, get_job, git, record_check, sh, tail
 
 
@@ -84,6 +85,7 @@ def cmd_preflight(a):
                             "every verify fails):\n" + git(wt, "status", "--porcelain")]
             return []
         problems += in_fresh_worktree(job, base, go)
+    warnings += path_problems({"SUITE": job["suite"]}, loop_config(c, a.job, None)["loop.step_path"][0])
     for line in info:
         print(line)
     with core.locked():
