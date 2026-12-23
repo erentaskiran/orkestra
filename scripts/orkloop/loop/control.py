@@ -4,8 +4,9 @@ import os
 
 from . import queue, store, systemd
 from ..attempt import states
+from ..attempt.prepare import path_problems
 from ..state import core, schema
-from ..step import pullrequest
+from ..step import proofrun, pullrequest
 from .phase import LOOP_PHASES, loop_transition
 from ..state.config import LOOP_KEYS, loop_sets
 from ..state.core import Refused, Usage
@@ -72,8 +73,9 @@ def apply_sets(config, sets):
 def take_job(c, loop, config):
     """Put the job's current SUITE and SETUP into config, the loop's frozen config that the caller writes back
     (#368); returns the texts for the event, none when nothing changes. For a task with a brief a change is refused
-    unless the last passing brief-check saw these values. A change drops the loop's passed trial (merge_probe). A
-    loop without stored values reads the job already, so it only stores them."""
+    unless the last passing brief-check saw these values. A changed SUITE that the loop runs here (not
+    proofrun.suite_waits) is refused when config's loop.step_path lacks its program. A change drops the loop's passed
+    trial (merge_probe). A loop without stored values reads the job already, so it only stores them."""
     job, n = loop["job"], loop["n"]
     values = store.job_values(core.get_job(c, job), "resume")
     if not store.job_stored(config):
@@ -92,6 +94,13 @@ def take_job(c, loop, config):
                           f"see this {' and '.join(unseen)}; run ork brief-check {job} {n}")
     texts = [f"{store.JOB_KEYS[key]} {config[key]['value']!r} -> {values[key]['value']!r}" for key in changed]
     config.update(values)
+    cfg = {key: v["value"] for key, v in config.items()}
+    if "job.suite" in changed and cfg.get("loop.suite_junit_cmd", "unset") in ("", "unset") \
+            and not proofrun.suite_waits(c, loop, cfg):
+        problems = path_problems({"SUITE": cfg["job.suite"]},
+                                 cfg.get("loop.step_path", LOOP_KEYS["loop.step_path"][0]))
+        if problems:
+            raise Refused(f"L{loop['id']} cannot take the job's SUITE and SETUP:\n- " + "\n- ".join(problems))
     c.execute("UPDATE loops SET merge_probe=NULL WHERE id=?", (loop["id"],))
     return texts
 
@@ -105,6 +114,14 @@ def reopen_attempt(c, lid, move):
     at = core.get_attempt(c, loop["attempt"])
     if at["state"] == "pr_open":
         move(c, at, "live", f"L{lid} resumed in {loop['phase']}")
+
+
+def refuse_unverified(c, loop, phase):
+    """Refused when a resume of loop enters phase, which verify does not follow, while its attempt is review_block."""
+    if phase in ("review", "acceptance", "land") and loop["attempt"]:
+        at = core.get_attempt(c, loop["attempt"])
+        if at["state"] == "review_block":
+            raise Refused(f"L{loop['id']} cannot resume in {phase} while {at['id']} is review_block; {states.way_on(at)}")
 
 
 def past_block(c, loop, new):
@@ -225,10 +242,12 @@ def cmd_loop_resume(a):
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         store.end_merge_wait(c, lid)
         if loop["state"] == "paused":
+            refuse_unverified(c, loop, loop["phase"])
             c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
         else:
             cfg = store.loop_cfg(c, loop)
             new = loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase else "resume", cfg)
+            refuse_unverified(c, loop, new["phase"])
             past = past_block(c, loop, new)
             store.loop_apply(c, loop, new)
             reopen_attempt(c, lid, a.move)

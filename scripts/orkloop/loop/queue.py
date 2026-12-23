@@ -15,6 +15,7 @@ from ..state import briefs, core, schema
 from ..round.prompt import loop_brief_check
 from ..state.config import GATE_KEYS, loop_config, loop_sets
 from ..state.core import Refused, Usage
+from ..step import proofrun
 
 
 def args_loop_enqueue(ls):
@@ -195,10 +196,10 @@ def entry_problems(c, job, n, start):
     file that is not the stored text, over half of loop.context_budget or without a passing brief-check, a brief,
     ACCEPT, SUITE, SETUP or gate setting that is not what the last passing brief-check saw, covers that the brief or
     the promises do not match, a proof not seen failing on the base, nothing to verify, and a program that verify
-    would not find on its PATH: verify runs neither ACCEPT nor SUITE with loop.suite_junit_cmd, and can leave the
-    SUITE to the PR's checks with loop.trial_suite=ci. Empty when the task enters, and when the job or task is missing
-    (loop_create then raises Usage)."""
-    jrow = c.execute("SELECT suite, setup FROM jobs WHERE id=?", (job,)).fetchone()
+    would not find on its PATH: verify runs neither ACCEPT nor SUITE with loop.suite_junit_cmd, and leaves the
+    SUITE to the PR's checks when they run it (proofrun.checks_run_suite). Empty when the task enters, and when the job
+    or task is missing (loop_create then raises Usage)."""
+    jrow = c.execute("SELECT suite, setup, landing FROM jobs WHERE id=?", (job,)).fetchone()
     task = c.execute("SELECT accept, brief, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     if not jrow or not task:
         return []
@@ -226,7 +227,8 @@ def entry_problems(c, job, n, start):
     if cfg["loop.suite_junit_cmd"][0] in ("", "unset"):
         if not (task["accept"] or "").strip() and not (jrow["suite"] or "").strip():
             problems.append("nothing to verify: the task has no ACCEPT and the job no SUITE")
-        suite = None if cfg["loop.trial_suite"][0] == "ci" else jrow["suite"]
+        values = {key: value for key, (value, _) in cfg.items()}
+        suite = None if proofrun.checks_run_suite(values, jrow["landing"], task["accept"]) else jrow["suite"]
         problems += path_problems({"ACCEPT": task["accept"], "SUITE": suite}, cfg["loop.step_path"][0])
     return problems
 

@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/attempt/prepare.py: programs that a loop does not find on its PATH.
 Run: python3 -I tests/attempt/test_prepare_path.py -v"""
 import contextlib
+import itertools
 import os
 import sqlite3
 import subprocess
@@ -72,13 +73,74 @@ class ShellPath(harness.Queue):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loops"), [(0,)])
         with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))) as c:
             c.row_factory = sqlite3.Row
-            for given, named in (({}, ["ACCEPT", "SUITE"]), ({"loop.trial_suite": "moved"}, ["ACCEPT", "SUITE"]), ({"loop.trial_suite": "ci"}, ["ACCEPT"]),
+            for given, named in (({}, ["ACCEPT", "SUITE"]), ({"loop.trial_suite": "moved"}, ["ACCEPT", "SUITE"]), ({"loop.trial_suite": "ci"}, ["ACCEPT", "SUITE"]),
                                  ({"loop.suite_junit_cmd": "x {junit}"}, [])):
                 with self.subTest(given=given):
                     found = [p.split(":")[0] for p in queue.entry_problems(c, "j", 5, given)]
                     self.assertEqual([p for p in found if "does not find" in p], [f"a loop does not find runtests, a program of {n}" for n in named])
+            c.execute("UPDATE jobs SET landing='pr'")
+            found = queue.entry_problems(c, "j", 5, {"loop.trial_suite": "ci", "loop.ci.expect": "tests"})
+            self.assertEqual([p.split(":")[0] for p in found if "does not find" in p], ["a loop does not find runtests, a program of ACCEPT"])
+            c.rollback()
         self.ork("config-set", "loop.step_path", f"{folder}:/usr/bin:/bin")
         self.assertEqual(self.ork("loop", "start", "j", "2").strip(), "L1")
+
+
+class Issue615SuiteHere(harness.Queue):
+    """#615: a loop whose SUITE runs here does not start, or take a SUITE, without the SUITE's program."""
+
+    WHY = "a loop does not find nosuchrun, a program of SUITE: its PATH is loop.step_path, "
+
+    def setUp(self):
+        super().setUp()
+        self.ork("plan-set", "j", "--suite", "true", "--done-cond", "done", "--landing", "local")
+        self.ork("plan-move", "j", "next")
+        self.ork("task-add", "j", "1", "--title", "t", "--accept", "true")
+
+    @contextlib.contextmanager
+    def db(self):
+        with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            yield c
+
+    def test_which_entries_look_for_the_suite(self):
+        with self.db() as c:
+            c.execute("UPDATE jobs SET suite='nosuchrun'")
+            for landing, expect, accept in itertools.product(("local", "gitea", "pr"), ("unset", "tests"), ("true", "")):
+                with self.subTest(landing=landing, expect=expect, accept=accept):
+                    c.execute("UPDATE jobs SET landing=?", (landing,))
+                    c.execute("UPDATE tasks SET accept=?", (accept,))
+                    found = queue.entry_problems(c, "j", 1, {"loop.trial_suite": "ci", "loop.ci.expect": expect})
+                    self.assertEqual(any(p.startswith(self.WHY) for p in found),
+                                     (landing, expect, accept) != ("pr", "tests", "true"))
+
+    def test_take_job_suite(self):
+        self.ork("plan-set", "j", "--landing", "pr")
+        for kv in ("loop.trial_suite=ci", "loop.ci.expect=tests"):
+            self.ork("plan-set", "j", "--loop", kv)
+        self.ork("loop", "enqueue", "j", "1")
+        self.ork("plan-set", "j", "--suite", "nosuchrun")
+        take = ("loop", "resume", "L1", "--take-job-suite")
+        row = "SELECT phase, state, config, merge_probe FROM loops"
+        self.sql("UPDATE loops SET merge_probe='p'")
+        self.assertIn("L1 has the job's SUITE and SETUP", self.ork(*take))
+        self.ork("plan-set", "j", "--suite", "true")
+        self.ork(*take)
+        self.ork("plan-set", "j", "--suite", "nosuchrun")
+        self.sql("UPDATE loops SET merge_probe='p'")
+        for state in ("running", "waiting:merge", "paused", "parked"):
+            with self.subTest(state):
+                self.sql("UPDATE loops SET state=?", state)
+                before = self.sql(row)
+                self.assertIn(self.WHY, self.ork(*take, "--set", "loop.ci.expect=unset", code=3))
+                self.assertEqual(self.sql(row), before)
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role) VALUES(1, 9, 'step', 'sync')")
+        for state in ("queued", "parked"):
+            with self.subTest("synced", state=state):
+                self.sql("UPDATE loops SET state=?", state)
+                before = self.sql(row)
+                self.assertIn(self.WHY, self.ork(*take, code=3))
+                self.assertEqual(self.sql(row), before)
 
 
 if __name__ == "__main__":

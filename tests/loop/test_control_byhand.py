@@ -167,5 +167,54 @@ class Issue576BlockByHand(harness.RepairRedCI):
                     self.assertEqual("by hand" in control.past_block(c, loop, dict(new, phase="land")), past)
 
 
+class Issue615NotVerified(harness.RepairRedCI):
+    """#615: a resume into a phase that verify does not follow names `ork verify` while the attempt is review_block."""
+
+    ROW = "SELECT phase, state, park_reason, config FROM loops"
+
+    def kept_as_it_is(self):
+        return [self.sql(q) for q in (self.ROW, "SELECT * FROM attempts", "SELECT * FROM reviews")]
+
+    def test_each_phase_that_verify_does_not_follow(self):
+        aid = self.approved()[0]
+        way = f"ork verify {aid}"
+        for seq, phase in enumerate(("green", "review", "acceptance", "land"), 20):
+            self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, outcome) VALUES(1, ?, 'step', 'x', ?, 'ok')", seq, phase)
+        self.sql("UPDATE attempts SET state='review_block'")
+        for phase in ("review", "acceptance", "land"):
+            for state, at, args in (("parked", "green", ("--phase", phase)), ("parked", phase, ()),
+                                    ("parked", phase, ("--add-rounds", "2")), ("paused", phase, ()),
+                                    ("paused", phase, ("--set", "loop.step_timeout_min=7"))):
+                with self.subTest(phase=phase, state=state, args=args):
+                    self.sql("UPDATE loops SET phase=?, state=?", at, state)
+                    before = self.kept_as_it_is()
+                    self.assertIn(way, self.ork("loop", "resume", "L1", *args, code=3))
+                    self.assertEqual(self.kept_as_it_is(), before)
+        self.assertIn(way, self.ork("land", aid, code=3))
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            loop = c.execute("SELECT * FROM loops").fetchone()
+            with self.assertRaisesRegex(core.Refused, way):
+                land._land(c, {"loop": loop, "unit": None})
+        self.sql("UPDATE loops SET phase='land', state='parked'")
+        self.assertEqual(self.ork("loop", "resume", "L1", "--phase", "green"), "L1 resumed\n")
+
+    def test_after_ork_verify_land_merges_with_its_override(self):
+        aid, _, head = self.approved()
+        self.scenario("distill", [{"out": harness.result(harness.LAND_DISTILL)}])
+        self.gh(checks=harness.GREEN)
+        self.sql("UPDATE attempts SET state='verified'")
+        self.sql("INSERT INTO dispatches(attempt, role, round, head) VALUES(?, 'review', 1, ?)", aid, head)
+        self.ork("review", aid, "--verdict", "block", "--blockers", "2")
+        self.sql("UPDATE loops SET state='parked', park_reason='failed-twice'")
+        self.assertIn(f"ork verify {aid}", self.ork("loop", "resume", "L1", "--phase", "land", code=3))
+        self.ork("verify", aid)
+        self.assertIn("ork loop resume L1 --phase land overrides", self.ork("loop", "resume", "L1", "--phase", "land"))
+        self.drive()
+        self.assert_merged()
+        self.assertEqual(len(self.sql("SELECT 1 FROM reviews WHERE verdict='skipped'")), 1)
+        self.assertEqual(len(self.sql("SELECT 1 FROM events WHERE kind='review-skipped'")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

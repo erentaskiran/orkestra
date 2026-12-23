@@ -110,16 +110,19 @@ def record_green(c, loop, proofs, head):
         core.record_check(c, loop["job"], loop["n"], "proof-green", proof_mod.key(pid, cmd), True, head)
 
 
+def checks_run_suite(cfg, landing, accept):
+    """Whether the PR's checks run the SUITE: loop.trial_suite is ci, the job lands with pull requests, loop.ci.expect
+    names a check, loop.suite_junit_cmd is unset and the task has an ACCEPT. A config without loop.trial_suite counts as
+    always."""
+    return cfg.get("loop.trial_suite", "always") == "ci" and bool(expected_checks(cfg)) \
+        and cfg.get("loop.suite_junit_cmd", "unset") in ("", "unset") and landing == "pr" and bool((accept or "").strip())
+
+
 def suite_waits(c, loop, cfg):
-    """Whether the loop's verify leaves the SUITE to the PR's checks (#344): loop.trial_suite is ci, the job lands with
-    pull requests, loop.ci.expect names a check, loop.suite_junit_cmd is unset, the task has an ACCEPT and the loop
-    has no sync step. A config without loop.trial_suite counts as always."""
-    if cfg.get("loop.trial_suite", "always") != "ci" or not expected_checks(cfg) \
-            or cfg.get("loop.suite_junit_cmd", "unset") not in ("", "unset") \
-            or core.get_job(c, loop["job"])["landing"] != "pr":
-        return False
+    """Whether the loop's verify leaves the SUITE to the PR's checks (#344): they run it (checks_run_suite) and the loop
+    has no sync step."""
     [accept] = c.execute("SELECT accept FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
-    return bool((accept or "").strip()) and not c.execute(
+    return checks_run_suite(cfg, core.get_job(c, loop["job"])["landing"], accept) and not c.execute(
         "SELECT 1 FROM loop_units WHERE loop=? AND kind='step' AND role='sync'", (loop["id"],)).fetchone()
 
 
