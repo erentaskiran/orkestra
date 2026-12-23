@@ -58,7 +58,7 @@ def cmd_task_add(a):
     for line in let_go:
         print(line)
     print(f"{a.job} T{a.n} queued" + (f" | brief {path}" if text is not None else "")
-          + " | next: ork brief-check " + f"{a.job} {a.n}")
+          + f" | next: ork {'brief-check' if stored[1] else 'loop start'} {a.job} {a.n}")
 
 
 def live_work(c, job, n):

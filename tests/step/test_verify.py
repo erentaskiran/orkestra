@@ -380,14 +380,14 @@ class Verify(harness.Flow):
 
     def test_protected_and_test_files_fail(self):
         self.started()
+        self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
         self.scenario("green", [{"write": {"src/x.py": "x\n", "tests/test_x.py": "t\n", "pyproject.toml": "p\n",
                                            "src/x.pth": "p\n", "AGENTS.md": "a\n"},
                                  "out": harness.result({"status": "done", "summary": "s", "disputes": []})},
                                 {"hang": True}])
         self.drive(7)
         [r] = self.rounds()
-        for name in ("tests/test_x.py", "pyproject.toml", "src/x.pth", "AGENTS.md"):
-            self.assertIn(name, r)
+        self.assertIn("(T5): AGENTS.md, pyproject.toml, src/x.pth, tests/test_x.py\n", r)
         self.assertNotIn("src/x.py,", r)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
