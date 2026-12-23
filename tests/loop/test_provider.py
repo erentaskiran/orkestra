@@ -7,10 +7,13 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.loop import provider
+from orkloop.loop import alive, provider, waits
+from orkloop.round import collect
+from orkloop.state import core, schema
 
 
 NOON = 12 * 86400 + 12 * 3600
@@ -258,6 +261,100 @@ class RefusedAgentToken(harness.Admit):
         [text] = self.notified()
         self.assertIn("L1 provider wait over 2 h", text)
         self.assertTrue(text.endswith("): api_error_status 429; api_error"), text)
+
+
+class Issue535TwoCauses(harness.Admit):
+    """#535: a refused token and an outage in one wait: each has its own start, its own notification and its own limit."""
+    REFUSED = dict(harness.PROVIDER, api_error_status=401, terminal_reason="api_error", result="401 OAuth token has expired")
+    DOWN = dict(harness.PROVIDER, api_error_status=503, terminal_reason="api_error", result="down")
+    TOLD = {"token": "loop.auth_token_file needs a new token", "outage": "api_error_status 503", "park": "provider-wait-max"}
+
+    def told(self, since=0):
+        """The cause that each notification after outbox row since names."""
+        rows = self.sql("SELECT payload FROM outbox WHERE kind='notify' AND id>? ORDER BY id", since)
+        return [next(k for k, text in self.TOLD.items() if text in json.loads(p)["text"]) for (p,) in rows]
+
+    def test_a_long_outage_then_a_refused_token_with_a_queue(self):
+        self.set_clock(NOON)
+        self.scenario("distill", [{"out": self.DOWN}] * 2 + [{"out": self.REFUSED}] * 2 + [{"hang": True}])
+        self.start(1, "distill")
+        self.tick()
+        self.round(1, 1)
+        self.enqueue(2)
+        for seq, hours, told in ((2, 3, ["outage"]), (3, 4, ["outage"]), (4, 6.5, ["outage", "token"])):
+            self.set_clock(NOON + int(hours * 3600))
+            self.tick()
+            self.round(1, seq)
+            self.assertEqual((self.loop_row(1)[1], self.loop_row(2)[1]), ("waiting:provider", "queued"), hours)
+            self.assertEqual(self.told(), told, hours)
+
+    def play(self, c, end, *causes, mark=None):
+        """Loop 1 for end hours with a tick each half hour, in this process; causes are (hour, the answer to each round
+        from then on: a CLI result, None for a good round); at each such hour after the first a person starts a round.
+        mark is a wait-long event that an older version left. Returns [(hour, cause)] of what the user is told."""
+        c.execute("DELETE FROM loop_units")
+        c.execute("DELETE FROM events")
+        if mark:
+            core.event(c, "j", "L1", "wait-long", mark)
+        c.execute("UPDATE loops SET state='running', park_reason=NULL WHERE id=1")
+        [[row]] = self.sql("SELECT COALESCE(MAX(id), 0) FROM outbox")
+        out, seen, seq = [], 0, 0
+        for half in range(end * 2 + 1):
+            now, (since, answer) = NOON + half * 1800, [x for x in causes if x[0] <= half / 2][-1]
+            self.set_clock(now)
+            alive.tick(c, {"loop.tick_s": "1800"})
+            waits.loop_wait(c, 1, {})
+            if since == half / 2 and causes.index((since, answer)):
+                c.execute("UPDATE loops SET state='running' WHERE id=1 AND state='waiting:provider'")
+            if c.execute("SELECT state FROM loops WHERE id=1").fetchone()[0] == "running":
+                seq += 1
+                d = os.path.join(self.d, f"round{seq}")
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, "out.json"), "w") as f:
+                    json.dump(answer, f)
+                outcome, _, error = collect.classify_round(json.dumps(answer), "", 1) if answer else ("ok", None, "")
+                c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, dir, started, ended, outcome, error)"
+                          " VALUES(1, ?, 'round', 'distill', 'distill', ?, ?, ?, ?, ?)",
+                          (seq, d, self.ts(now), self.ts(now), outcome, error))
+                if answer:
+                    c.execute("UPDATE loops SET state='waiting:provider' WHERE id=1")
+            c.commit()
+            told = self.told(row)
+            out += [(half / 2, cause) for cause in told[seen:]]
+            seen = len(told)
+        return out
+
+    def test_the_orders(self):
+        self.start(1, "distill")
+        token, down = self.REFUSED, self.DOWN
+        limit = dict(harness.PROVIDER, result=f"resets {self.ts(NOON + 15 * 3600)}")
+        turns = [(h, (token, down)[h % 2]) for h in range(12)]
+        orders = {
+            "outage, token": ((60, (0, down), (4, token)), [(2.5, "outage"), (6.5, "token")]),
+            "token, outage": ((14, (0, token), (9, down)), [(2.5, "token"), (11.5, "outage")]),
+            "token, outage without end": ((20, (0, token), (9, down)), [(2.5, "token"), (11.5, "outage"), (15.5, "park")]),
+            "outage, token, outage": ((14, (0, down), (1, token), (9, down)), [(3.5, "token"), (11.5, "outage")]),
+            "token, short outage, token": ((60, (0, token), (4, down), (5, token)), [(2.5, "token")]),
+            "one after the other": ((30, *turns, (12, token)), [(2.5, "token")]),
+            "a good round between": ((12, (0, token), (4, None), (5, token)), [(2.5, "token"), (7.5, "token")]),
+            "a limit, resumed by a person, token": ((14, (0, limit), (1, token)), [(3.5, "token")]),
+            "a limit, resumed by a person, outage": ((14, (0, limit), (1, down)), []),
+            "a limit that ended, token": ((24, (0, limit), (15, token)), [(17.5, "token")]),
+        }
+        env = {k: self.env[k] for k in ("ORK_CLOCK", "HOME")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
+            c = schema.db()
+            self.addCleanup(c.close)
+            for name, (args, want) in orders.items():
+                with self.subTest(order=name):
+                    self.assertEqual(self.play(c, *args), want)
+            old = f"provider wait since {self.ts(NOON)}"
+            for name, mark, args, want in (
+                    ("cd877a6 told of the outage", old, (9, (0, token), (1, down), (6, token)),
+                     [(3.5, "outage"), (6.5, "token")]),
+                    ("0.7.0 told of the outage", old, (9, (0, down)), [(6.5, "park")])):
+                with self.subTest(state=name):
+                    self.assertEqual(self.play(c, *args, mark=mark), want)
 
 
 if __name__ == "__main__":
