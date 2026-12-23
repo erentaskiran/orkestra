@@ -107,6 +107,20 @@ class LoginRule(unittest.TestCase):
                 self.assertEqual(pullrequest._network_verdict(said), want)
                 self.assertEqual(self.checks(self.VIEW, (1, text)), ([f"GitHub did not answer: {first}"], []))
 
+    def test_too_many_requests_waits_without_the_words_rate_limit(self):
+        """#577: from gh, from git and from a forge or proxy that ork asks itself."""
+        for line in ("HTTP 429: Too Many Requests (https://git.example.test/api/graphql)", "gh: slow down (HTTP 429)",
+                     "fatal: unable to access 'https://git.example.test/x/y.git/': The requested URL returned error: 429",
+                     "PR #4 not merged: HTTP 429", "Gitea gave no PR (HTTP 429): slow down"):
+            with self.subTest(waits=line):
+                self.assertEqual(pullrequest._network_verdict(f"command failed (1)\n{line}"),
+                                 {"event": "merge-pending", "detail": f"network: {line}"})
+        for line in ("HTTP 422: Validation Failed (https://git.example.test/api)", "PR #429 not merged: HTTP 405 not allowed",
+                     "The requested URL returned error: 403"):
+            with self.subTest(refused=line):
+                self.assertIsNone(pullrequest._network_verdict(line))
+        self.assertIsNotNone(pullrequest._network_verdict("HTTP 403: Forbidden\nHTTP 429: Too Many Requests"))
+
     def test_no_checks_reported_is_an_empty_list(self):
         with mock.patch.object(pull, "git", return_value=""):
             self.assertEqual(self.checks(self.VIEW, (1, "no checks reported on the 'x' branch")), ([], []))
