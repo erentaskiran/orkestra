@@ -241,7 +241,7 @@ class Sim(unittest.TestCase):
         fakelib.write_text(os.path.join(self.fake, name),
                            data if isinstance(data, str) else json.dumps(data))
 
-    def _open_rounds(self):
+    def _open_launches(self):
         state = self.env.get("ORK_STATE")
         db = state and os.path.join(state, "ork.db")
         if not db or not os.path.exists(db):
@@ -249,8 +249,8 @@ class Sim(unittest.TestCase):
         try:
             c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
             try:
-                return c.execute("SELECT unit, dir FROM loop_units WHERE kind='round' AND ended IS NULL"
-                                 " AND unit IS NOT NULL").fetchall()
+                return c.execute("SELECT unit, dir FROM loop_units WHERE (kind='round' OR loop IS NOT NULL)"
+                                 " AND ended IS NULL AND unit IS NOT NULL").fetchall()
             finally:
                 c.close()
         except sqlite3.Error:
@@ -264,7 +264,7 @@ class Sim(unittest.TestCase):
     def _await_launches(self, before):
         if self.env.get("ORK_SYSTEMD_RUN") != self.bin("fake_systemd_run.py"):
             return
-        for unit, d in self._open_rounds():
+        for unit, d in self._open_launches():
             if unit not in before:
                 self.until(lambda: self._registered(unit, d), f"{unit} registered by the fake systemd-run")
 
@@ -698,10 +698,28 @@ finally:
             f.write(text)
         self._seeded_check = text
 
-    def tick(self):
+    TICK_WITHOUT_POST = """import sys
+sys.path.insert(0, sys.argv.pop(1))
+import ork
+from orkloop import cli
+from orkloop.loop import post
+post.post_start = lambda *args, **kwargs: None
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+    def tick(self, post=True):
+        """One runner tick, until every round and step of a loop that it launched is known to the fake systemd: a stop
+        or a later clock finds it. post=False: this tick starts no post step. How far post steps get beside a loop
+        depends on the load, so drive() starts none, and posts() runs what is due."""
         self.seed_check()
-        before = {unit for unit, _ in self._open_rounds()}
-        out = self.ork("loop", "runner", "--once")
+        before = {unit for unit, _ in self._open_launches()}
+        argv = "loop", "runner", "--once"
+        if post:
+            out = self.ork(*argv)
+        else:
+            p = orkfork.run([os.path.dirname(ORK), *argv], self.env, code=self.TICK_WITHOUT_POST)
+            out = p.stdout + p.stderr
+            self.assertEqual(p.returncode, 0, out)
         self._await_launches(before)
         return out
 
@@ -715,10 +733,10 @@ finally:
         rc = os.path.join(self.udir(lid, seq), "rc")
         self.until(lambda: read_file(rc).endswith("\n"), f"L{lid} u{seq} rc")
 
-    def round(self, lid, seq):
+    def round(self, lid, seq, post=True):
         """Wait for the unit's rc, then tick: collect it (and start what comes next)."""
         self.wait_rc(lid, seq)
-        return self.tick()
+        return self.tick(post)
 
     def active(self, unit):
         return self.until(lambda: self.state("units.json").get(unit, {}).get("ActiveState") == "active",
@@ -843,11 +861,12 @@ class Claims(Rounds):
         return json.loads(read_file(self.gh_state) or "{}")
 
     def proposed(self, *claims_, lid=1):
-        """L<lid> in contract; its contract round returns claims_, then the loop is paused (no further round)."""
+        """L<lid> in contract; its contract round returns claims_, then the loop is paused (no further round)
+        and no post step has looked at the claims."""
         self.scenario("contract", [{"out": result(dict(CONTRACT, claims=list(claims_)))}])
-        self.tick()
+        self.tick(post=False)
         self.ork("loop", "pause", f"L{lid}")
-        self.round(lid, 1)
+        self.round(lid, 1, post=False)
 
     def drive(self, limit=30):
         """Tick, wait for every open unit's rc, until none is open."""
@@ -957,7 +976,7 @@ class Flow(Steps):
         """Tick, then wait for each open unit's rc and tick again, until a tick leaves no unit open or the open
         unit is u<stop_at> or later (a round left hanging; returns once its claude call is logged, as the round
         is launched detached)."""
-        self.tick()
+        self.tick(post=False)
         for _ in range(limit):
             open_ = self.sql("SELECT seq, kind, session FROM loop_units WHERE loop=? AND outcome IS NULL", lid)
             if not open_ or (stop_at and open_[0][0] >= stop_at):
@@ -966,7 +985,7 @@ class Flow(Steps):
                                f"L{lid} u{open_[0][0]} claude call")
                 return
             self.wait_rc(lid, open_[0][0])
-            self.tick()
+            self.tick(post=False)
         self.fail("the loop did not settle")
 
     def roles(self):
@@ -1029,13 +1048,13 @@ class Land(Steps):
 
     def drive(self, stop_at=None, limit=40):
         """Tick, then wait for each open unit's rc and tick again, until no unit is open or u<stop_at> is."""
-        self.tick()
+        self.tick(post=False)
         for _ in range(limit):
             open_ = self.sql("SELECT seq FROM loop_units WHERE loop=1 AND outcome IS NULL")
             if not open_ or (stop_at and open_[0][0] >= stop_at):
                 return
             self.wait_rc(1, open_[0][0])
-            self.tick()
+            self.tick(post=False)
         self.fail("the loop did not settle")
 
     def roles(self):

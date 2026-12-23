@@ -705,5 +705,42 @@ class Issue175StartRace(harness.Rounds):
         self.assertEqual(self.calls("claude"), [])
 
 
+POST_STEPS = "SELECT outcome FROM loop_units WHERE loop IS NULL"
+
+
+class TicksWithoutRaces(harness.Flow, harness.Land):
+    """What a tick launches runs beside the test. drive() starts no post step, and a tick ends when its step is known to
+    the fake systemd (#381), so that neither depends on the load."""
+
+    def test_only_posts_runs_the_due_post_steps(self):
+        self.scenario("contract", [{"hang": True}])
+        self.start(1)
+        self.ork("loop", "say", "L1", "a note")
+        for drive in (harness.Flow.drive, harness.Land.drive):
+            with self.subTest(drive=drive.__qualname__):
+                drive(self, 1)
+                self.assertEqual(self.sql(POST_STEPS), [], "drive() started a post step: its ticks need post=False")
+                self.assertEqual(self.sql("SELECT state, attempts FROM outbox"), [("pending", 0)])
+        self.assertEqual(self.sql("SELECT seq, outcome FROM loop_units"), [(1, None)])
+        self.posts()
+        self.assertEqual(self.sql(POST_STEPS), [("ok",)])
+        self.assertEqual(self.sql("SELECT state, attempts FROM outbox"), [("done", 1)])
+
+    def test_a_tick_waits_until_its_step_is_launched(self):
+        self.start(1, "start")
+        with mock.patch.object(self, "_registered", side_effect=self._registered) as registered:
+            self.tick()
+        self.assertEqual({call.args[0] for call in registered.call_args_list}, {"ork-L1-u1"},
+                         "tick() did not wait for the launch of the start step")
+
+
+class ClaimsWithoutRaces(harness.Claims):
+    def test_proposed_starts_no_post_step(self):
+        self.start(1)
+        self.proposed(harness.claim())
+        self.assertEqual(self.sql(POST_STEPS), [], "proposed() started a post step: its ticks need post=False")
+        self.assertEqual(self.states(), ["proposed"])
+
+
 if __name__ == "__main__":
     unittest.main()
