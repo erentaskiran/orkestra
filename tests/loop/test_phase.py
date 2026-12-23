@@ -21,7 +21,7 @@ DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contrac
          ("acceptance", "acceptance-look-again"), ("acceptance", "acceptance-cannot-tell"), ("judge", "judged"),
          ("land", "merged"), ("land", "merge-pending"), ("land", "trial-due"), ("land", "trial-pass"),
          ("land", "land-conflict"), ("land", "land-suite-red"), ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
-         ("land", "land-ci-missing"), ("land", "land-ci-red"), ("verify", "verify-unchanged"),
+         ("land", "land-ci-missing"), ("land", "land-ci-red"), ("land", "land-ci-went-away"), ("verify", "verify-unchanged"),
          ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled")}
 ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
             "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
@@ -116,6 +116,8 @@ class PhaseTable(unittest.TestCase):
             ("review", "review-pass", {"open_blockers": B}, {"loop.acceptance": "on"}, "acceptance", "running",
              0, 0, None),
             ("review", "review-pass", {}, {"loop.acceptance": "off"}, "land", "running", 0, 0, None),
+            ("review", "review-pass", {"from_land": True}, {"loop.acceptance": "on"}, "land", "running", 0, 0, None),
+            ("land", "land-ci-went-away", {"from_land": True}, {}, "review", "running", 0, 0, None),
             ("acceptance", "acceptance-met", {}, {}, "land", "running", 0, 0, None),
             ("acceptance", "acceptance-not-met", {}, {}, "green", "running", 1, 0, None),
             ("acceptance", "acceptance-not-met", {"blocked_rounds": 2}, {}, "acceptance", "parked", 3, 0,

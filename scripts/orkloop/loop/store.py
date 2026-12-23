@@ -133,7 +133,7 @@ def loop_tdd(cfg, baseline=None):
 
 
 def loop_state(c, loop, cfg):
-    """The loops row as the dict loop_transition takes."""
+    """The loops row as the dict loop_transition takes. from_land: its review leads back to land (inputs.from_land)."""
     d = dict(loop)
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
     d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
@@ -141,6 +141,7 @@ def loop_state(c, loop, cfg):
     d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
                            "outcome='ok'", (loop["id"],)).fetchone()[0]
     d["looks"] = len(inputs.looks(c, loop["id"]))
+    d["from_land"] = inputs.from_land(c, loop)
     d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
     return d
 

@@ -42,17 +42,19 @@ def checked(u, result):
 
 
 def went_away(c, lid, seq):
-    """[(seq, role, output)] of the red runs of the suite, in a trial or a verify, that review u<seq> is asked about
-    (#482): those after the last ok review and before the verify that passed, when each verify report since is at its
-    head. A report at another head means that a green round got a failure and changed the code. A run is asked about
-    once."""
+    """[(seq, role, output)] of the red runs that review u<seq> is asked about, each once: the checks of the PR that
+    passed only after a rerun, as the land step reported them (#484), and the red runs of the suite in a trial or a
+    verify (#482): those after the last ok review and before the verify that passed, when each verify report since is
+    at its head. A report at another head means that a green round got a failure and changed the code."""
     out, head = [], None
     for u in c.execute("SELECT seq, role, dir FROM loop_units WHERE loop=? AND seq<? AND outcome='ok' AND role IN"
-                       " ('trial', 'verify') AND seq>(SELECT COALESCE(MAX(seq), 0) FROM loop_units WHERE loop=? AND"
-                       " seq<? AND role='review' AND outcome='ok') ORDER BY seq DESC", (lid, seq, lid, seq)):
-        if u["role"] == "trial":
+                       " ('trial', 'verify', 'land') AND seq>(SELECT COALESCE(MAX(seq), 0) FROM loop_units WHERE loop=?"
+                       " AND seq<? AND role='review' AND outcome='ok') ORDER BY seq DESC", (lid, seq, lid, seq)):
+        if u["role"] != "verify":
             verdict = collect.loop_json(store.loop_read(u["dir"], "out.json") or "") or {}
-            red = [verdict["detail"]] if head and verdict.get("event") == "land-suite-red" else []
+            gone = verdict.get("event") == "land-ci-went-away" and verdict["head"] == (head or verdict["head"])
+            red = [verdict["output"]] if gone else \
+                [verdict["detail"]] if head and verdict.get("event") == "land-suite-red" else []
         else:
             rep = collect.loop_json(store.loop_read(u["dir"], VERIFY_FILE) or "")
             if not rep:
@@ -79,6 +81,19 @@ def went_away_text(runs):
     parts = [", ".join(units) + ":\n" + "\n".join("| " + line for line in shown.split("\n"))
              for units, shown in seen.values()]
     return "\n\n".join([WENT_AWAY, *parts]) if parts else ""
+
+
+def from_land(c, loop):
+    """Whether a land step sent the loop to the review it is in (#484) and nothing but reviews ran since, at the verified
+    head and with the approval still there: its pass leads back to land. After any other phase, such as a contract or a
+    review a person resumed the loop in, an acceptance judges the head again."""
+    last = c.execute("SELECT dir, role, outcome FROM loop_units WHERE loop=? AND role NOT IN ('review', 'collect',"
+                     " 'proofs') ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    if not last or (last["role"], last["outcome"]) != ("land", "ok"):
+        return False
+    verdict = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}
+    return verdict.get("event") == "land-ci-went-away" and verdict.get("head") == loop["verified_head"] \
+        and core.get_attempt(c, loop["attempt"])["state"] in ("approved", "pr_open")
 
 
 def looks(c, lid):
