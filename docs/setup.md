@@ -8,7 +8,7 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 
 **Sandbox.**
 
-- `bwrap` (bubblewrap), with user namespaces enabled.
+- `bwrap` (bubblewrap), with user namespaces enabled. Ubuntu 23.10 and newer restrict them for programs without an AppArmor profile that allows them; `ork loop runner --check` says so when that is the cause.
 - `socat` on `loop.step_path`. The Bash sandbox of `claude` does not start without it.
 - GNU `timeout` at `/usr/bin/timeout`.
 
@@ -26,16 +26,18 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 
 ## Install, update, uninstall
 
-`install.sh` checks the requirements of the `ork` CLI (`./install.sh --check` does only that) and makes two links: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
+`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
 
 Instead of the alias you can put a small wrapper into `~/.local/bin/ork`.
 
 To update while the runner is a service:
 
-1. Stop the runner.
-2. Update the code.
+1. Stop the runner: `systemctl --user stop ork-loop-runner.service`.
+2. Update the code: `git -C ~/.local/share/orkestra-src pull`.
 3. When the output of `ork loop runner --units` has changed, [install the units](#run-it-as-a-service) again.
-4. Start the runner.
+4. Start the runner: `systemctl --user start ork-loop-runner.service`.
+
+In a terminal, end the runner with Ctrl-C and start `ork loop runner` again after the update.
 
 Some versions need more steps. See **Upgrading** under each newer version in the [changelog](../CHANGELOG.md).
 
@@ -44,7 +46,7 @@ Flags of the installer:
 - `./install.sh` links into `~/.claude/skills`.
 - `./install.sh --all` also links into `~/.agents/skills` and `~/.codex/skills`, when they exist.
 - `./install.sh --dir <path>` links into `<path>` and not into `~/.claude/skills`. You can repeat it.
-- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install.
+- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service, the token, the database and all work, and prints each of them with the command that removes it. Stop the service first, because it starts ork through the removed link.
 
 ## The token
 
@@ -103,6 +105,16 @@ ork loop enqueue rate-limit 1 --prio 10 --set budget.loop_usd=10
 ```
 
 ork tests in fresh worktrees, so folders that git does not track, such as `.venv` or `node_modules`, are missing there. The job's setup command makes them (`ork plan-set <job> --setup '<command>'`). It runs before the suite, and in a loop it has network while the suite has none. In a loop, both see only the folders of `loop.step_path` as `PATH`, and your home directory is hidden except for the paths in `loop.step_ro_paths`. The suite of a loop cannot write into the worktree; it can write to `$TMPDIR` and `.pytest_cache`.
+
+### A Python virtual environment
+
+A loop does not see the environment that is active in your shell. Let the setup command make one, and call its programs by their path:
+
+```bash
+ork plan-set rate-limit --setup "python3 -m venv .venv && .venv/bin/pip install -q pytest" --suite ".venv/bin/pytest -q"
+```
+
+Write `.venv/bin/pytest` in `--accept` too, and `.venv/` into `.gitignore`. `ork preflight` and `ork brief-check` warn when a loop would not find the program that a command starts with. A loop whose checks would need such a program does not start; with `loop.trial_suite=ci` that looks at `--accept` only.
 
 A longer task gets a text file, the **brief**: `ork task-add <job> <n> --brief <file>`. Run `ork brief-check <job> <n>` before you start its loop. [Specs and promises](specs.md#example) shows one.
 

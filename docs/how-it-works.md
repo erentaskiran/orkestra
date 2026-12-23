@@ -63,7 +63,7 @@ flowchart TD
 
 **`red`** (round, only with TDD). Writes failing tests before any code exists, some visible and some hidden, and property tests where they fit. It also adds the packages from the contract.
 
-**`green`** (round). Writes the change. It never sees hidden tests, and cannot edit test files or protected files.
+**`green`** (round). Writes the change. It never sees hidden tests and cannot edit protected files. With TDD it cannot edit test files either. Without TDD it writes the tests itself: in the test files that the brief names, or in any when the task has no brief. The `review` is then told to look for tests that were weakened.
 
 **`verify`** (step). Checks, in the worktree and in fresh copies:
 
@@ -79,7 +79,7 @@ With `loop.trial_suite=ci` the job's suite is left to the checks of the pull req
 
 **`review`** (read-only round). Checks the diff against the criteria and looks for tests that were gamed. It must also judge a suite failure that went away on the next run, and failed GitHub checks that passed after the rerun.
 
-**`judge`** (read-only round). Decides when `green` disputes a finding, or when the number of blocked rounds reaches `loop.max_rounds`.
+**`judge`** (read-only round). Decides when `green` disputes a finding, or when the number of blocked rounds reaches `loop.max_rounds` while a finding of a review is still open. When only `verify` blocked, the loop parks without a judge.
 
 **`acceptance`** (read-only round, on by default). Checks from the outside whether your request is met. A criterion that it cannot judge gets one more round, with the brief. When every criterion is met but the request is not, the loop parks as `request-gap`.
 

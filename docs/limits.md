@@ -16,11 +16,13 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 - **A GitHub check that fails and then passes** gets a review before the merge only when GitHub still has the log of the failed job. Without a log the loop merges.
 - **Scope is checked only with a brief.** Without `EDIT` and `CREATE` lines ork does not know which files belong to a task. Protected files are checked in any case.
 - **Only known formats of secrets are found** in a diff, see [the sandbox](how-it-works.md#the-sandbox).
+- **A git hook that refuses a local merge.** When a `commit-msg` or `pre-merge-commit` hook of your repository refuses a local merge, ork leaves the started merge in your checkout, and the loop says that you have uncommitted changes. `git merge --continue` finishes it once the hook passes; `git merge --abort` takes it back, but the loop tries again ([#614](https://github.com/erentaskiran/orkestra/issues/614)).
 
 ## Going on without you
 
 A loop does not go on by itself, even after the cause is gone, when
 
+- **a criterion names a command that does not exist on your machine**, such as `python -m pytest` where only `pytest` is installed. The work is finished and reviewed then, but the last check cannot judge it and the loop parks with `cannot-tell`. Seen in 1 of 9 live runs of the quick start ([#623](https://github.com/erentaskiran/orkestra/issues/623)). Name the right command with `ork loop say <L-id> "<note>"`, then `ork loop resume <L-id> --phase contract` has the criteria written again;
 - the sandbox check that the runner repeats after an update of `claude` keeps failing;
 - it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`;
 - the git server is reached over SSH, accepts the connection and does not answer for an hour. Over HTTP the wait ends after 5 minutes;
