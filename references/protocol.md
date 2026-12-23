@@ -446,7 +446,10 @@ normal. Offer a spec, do not start one unasked.
 4. **Prove.** ork runs each proof command alone, in a fresh worktree after SETUP. It must
    fail on the base (`ORK brief-check`) and pass on the head (`ORK verify`) and on the
    trial merge (`ORK land`). A run with only skipped tests, or with none, is no pass. A
-   proof that passes on the base proves nothing: write a better one.
+   proof that passes on the base proves nothing: write a better one. A proof that runs
+   longer than 10 minutes in `ORK brief-check` is stopped and counts as failing there.
+   `ORK brief-check` warns when EDIT matches a file that the proof of a built promise
+   names: keep those tests under the same names, or the promise becomes `broken`.
 5. **Read** `ORK spec show <SPEC>`. `built`: the task merged, and its proof failed on the
    base and passed on the head and on the merge commit. `unproven`: merged, but one of
    these runs is missing or failed; run `ORK reconcile <job>`, and when it stays

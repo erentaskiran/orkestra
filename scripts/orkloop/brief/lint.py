@@ -4,13 +4,12 @@ import os
 import re
 import shlex
 
-from ..attempt import tree as tree_mod
+from ..attempt import proofs as proofs_mod, tree as tree_mod
 from ..guards import gaming, proof
 from ..loop import queue
-from ..plan import spec
+from ..plan import recheck, spec
 from ..state import core, schema
 from ..attempt.preflight import report
-from ..attempt.proofs import proof_run
 from ..attempt.prepare import in_fresh_worktree, run_setup
 from ..attempt.tree import base_ref
 from .impact import brief_changes, pinned_tests
@@ -25,6 +24,7 @@ BRIEF_FIELDS = {"implement": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT"),
                 "design": ("ROLE", "TASK", "EDIT", "CREATE", "ACCEPT")}
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)|_test\.|\.test\.|_spec\.|\.spec\.")
 ALLOW_PROTECTED = re.compile(r"^ALLOW-PROTECTED:[ \t]*(\S.*?)[ \t]*$", re.M)
+EDIT_WARNINGS = 5
 LAND_TEXT_GIT = ("log", "show", "shortlog", "rev-list")
 LAND_TEXT_OPTS = ("--format", "--pretty", "--oneline", "--grep")
 
@@ -142,6 +142,22 @@ def accept_repeats(accept, suite):
     return found
 
 
+def edit_warnings(c, job, n, repo, tree, edited):
+    """One warning per file of tree with edited(file) that the proof of a built promise of the repository names, for the
+    promises that task <job> T<n> does not cover itself."""
+    own, named = spec.stored_covers(c, job, n), {}
+    for _, promises in spec.promises_in(c, repo):
+        for p, word, _ in promises:
+            if word != "built" or p["id"] in own:
+                continue
+            command = recheck.holding(c, p)[1]["proof"]
+            for path in filter(edited, proof.named_files(command, tree)):
+                named.setdefault(path, []).append(f"the proof of {p['id']} (built) runs {command}")
+    out = [f"EDIT {path}: {'; '.join(named[path])}; keep those tests under the same names" for path in sorted(named)]
+    more = len(out) - EDIT_WARNINGS
+    return out[:EDIT_WARNINGS] + ([f"{more} more EDIT files are named by proofs of built promises"] if more > 0 else [])
+
+
 def cmd_brief_check(a):
     """Lint one task's brief before dispatch: the fields the protocol needs, EDIT paths that
     exist on the base and CREATE paths that do not, every --uses decision present in the plan
@@ -154,7 +170,8 @@ def cmd_brief_check(a):
     Bash deny is a warning, and an ACCEPT that reads commit or PR text is a problem. The brief
     carries the PROOF line of every promise the task
     covers and no other PROOF line of a promise, and each proof command runs alone on the base and
-    must not pass or only skip there (recorded as proof-red)."""
+    must not pass or only skip there (recorded as proof-red); one that reaches PROOF_LIMIT_S counts as failing. An EDIT
+    path that the proof of another built promise names is a warning (#432)."""
     c = schema.db()
     job = get_job(c, a.job)
     t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (a.job, a.n)).fetchone()
@@ -203,6 +220,8 @@ def cmd_brief_check(a):
                                         "or it belongs under CREATE)")
                 elif not globby and e in tree:
                     warnings.append(f"CREATE {e} already exists on the base")
+        edited = [e for line in text.splitlines() if line.startswith("EDIT:") for e in brief_paths(line) if e]
+        warnings += edit_warnings(c, a.job, a.n, spec.repo_key(job["repo"]), tree, lambda p: in_scope(p, edited))
         for e in scope:
             if any(ch in e for ch in "*?[") or e not in tree:
                 continue
@@ -276,7 +295,12 @@ def cmd_brief_check(a):
         problems += in_fresh_worktree(job, base, go)
     if base and clean and not setup_failed:
         for pid, cmd in proofs:
-            err, code, out = proof_run(job, base, cmd)
+            try:
+                err, code, out = proofs_mod.proof_run(job, base, cmd, limit=proofs_mod.PROOF_LIMIT_S)
+            except core.Stopped as e:
+                red.append((proof.key(pid, cmd), True))
+                print(f"PROOF {pid} on {base[:12]}: $ {cmd} -> {e}")
+                continue
             if err:
                 problems.append(f"the proof of {pid} did not run: {err}")
                 break

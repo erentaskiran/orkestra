@@ -137,6 +137,17 @@ def coloured(text):
     return "\n".join(f"\x1b[32m{line}\x1b[0m" if line else line for line in text.split("\n"))
 
 
+class Issue432NamedFiles(unittest.TestCase):
+    def test_the_files_a_command_names(self):
+        tree = {"tests/test_x.py", "tests/test_y.py", "a b.sh"}
+        for command, want in (("python3 -I ./tests/test_x.py K", ["tests/test_x.py"]), ("pytest tests/test_x.py::K::t", ["tests/test_x.py"]),
+                              ("python -m unittest tests.test_x.K.t", ["tests/test_x.py"]), ("true", []), ("tests.test_z.K", []),
+                              ("sh 'a b.sh' && ./tests/test_y.py tests/test_y.py", ["a b.sh", "tests/test_y.py"]),
+                              ("tests/test_x.py 'open", ["tests/test_x.py"])):
+            with self.subTest(command=command):
+                self.assertEqual(proof.named_files(command, tree), want)
+
+
 class Issue364Passed(unittest.TestCase):
     def test_quoted_outputs(self):
         forms = (str, coloured, lambda x: x.replace("\n", "\r\n"), lambda x: "built 3 files\n" + x)
