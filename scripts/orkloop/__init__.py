@@ -27,7 +27,7 @@ attempt/gate: the last look before a merge: every fact that decides it, read aga
 attempt/landing: ork land: trial, then PR and merge, Gitea merge or local merge
 attempt/mergeproof: the promise proofs owed at a merge commit
 attempt/preflight: ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt
-attempt/prepare: fresh worktrees, the job's SETUP, and commands with a time limit
+attempt/prepare: fresh worktrees, the job's SETUP, commands with a time limit, and programs that a loop would not find
 attempt/proofs: the proofs of an attempt run by hand: at the base and at the head
 attempt/review: ork review: the rounds of a hand review and their limit
 attempt/settle: reads the PR of an attempt and moves the attempt (ork reconcile)

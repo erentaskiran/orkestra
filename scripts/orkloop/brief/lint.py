@@ -10,7 +10,7 @@ from ..loop import queue
 from ..plan import recheck, spec
 from ..state import core, schema
 from ..attempt.preflight import report
-from ..attempt.prepare import in_fresh_worktree, run_setup
+from ..attempt.prepare import in_fresh_worktree, path_problems, run_setup
 from ..attempt.tree import base_ref
 from .impact import brief_changes, pinned_tests
 from ..guards.guards import match_globs
@@ -167,7 +167,8 @@ def cmd_brief_check(a):
     allows nothing is a problem. EDIT/CREATE paths that match loop.protected_globs are a problem
     unless the brief has an ALLOW-PROTECTED: <reason> line, a brief file that is not the stored
     brief is a problem (#414), an ACCEPT or SUITE that matches the round
-    Bash deny is a warning, and an ACCEPT that reads commit or PR text is a problem. The brief
+    Bash deny is a warning, as is one with a program that no loop would find on its PATH, and an ACCEPT that
+    reads commit or PR text is a problem. The brief
     carries the PROOF line of every promise the task
     covers and no other PROOF line of a promise, and each proof command runs alone on the base and
     must not pass or only skip there (recorded as proof-red); one that reaches PROOF_LIMIT_S counts as failing. An EDIT
@@ -248,6 +249,7 @@ def cmd_brief_check(a):
             warnings.append(f"{label} matches the round Bash deny {', '.join(hits)}: green cannot run it in a "
                             "round (ork's verify step runs it outside the round); give green a command it can "
                             "run under PITFALLS")
+    warnings += path_problems({"ACCEPT": t["accept"], "SUITE": job["suite"]}, cfg["loop.step_path"][0])
     part = land_text_part(t["accept"])
     if part:
         problems.append(f"ACCEPT reads commit or PR text (`{part}`): ork writes that text when it lands, after "
