@@ -202,6 +202,27 @@ class Sim(unittest.TestCase):
         self.assertEqual(p.returncode, code, f"ork {' '.join(a)}\n{p.stdout}\n{p.stderr}")
         return p.stdout + p.stderr
 
+    BATCH = """import json, sys
+sys.path.insert(0, sys.argv[1])
+import ork
+for argv in json.loads(sys.argv[2]):
+    code = 1
+    try:
+        code = ork.main(argv)
+    except SystemExit as e:
+        code = e.code
+    finally:
+        if code:
+            print(f"ork {' '.join(argv)} exited {code}", file=sys.stderr)
+    if code:
+        sys.exit(code)
+"""
+
+    def orks(self, *calls):
+        """Set-up calls of ork, each a list of words, one after another in one child; all must succeed."""
+        p = orkfork.run([os.path.dirname(ORK), json.dumps(calls)], self.env, code=self.BATCH)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def sh(self, *a, cwd=None, stdin=""):
         return subprocess.run(a, env=self.env, cwd=cwd or self.d, input=stdin,
                               capture_output=True, text=True, timeout=WAIT * 3)
@@ -1244,8 +1265,7 @@ SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
 class LoopJob(Sim):
     def setUp(self):
         super().setUp()
-        self.ork("plan-new", "Loop job", "--id", "j")
-        self.ork("task-add", "j", "1", "--title", "t", "--accept", "true")
+        self.orks(["plan-new", "Loop job", "--id", "j"], ["task-add", "j", "1", "--title", "t", "--accept", "true"])
 
     def cfg(self, *sets):
         args = [a for kv in sets for a in ("--set", kv)]
@@ -1978,14 +1998,13 @@ class Rounds(LoopJob):
         os.makedirs(os.path.dirname(self.token))
         with open(self.token, "w") as f:
             f.write("tok-123\n")
-        self.ork("plan-set", "j", "--repo", self.repo)
         for k, v in (("loop.max_heavy", "none"), ("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"),
                      ("admission.reserve_gb", "0")):
             self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
-        self.ork("config-set", "loop.auth_token_file", self.token)
-        self.ork("config-set", "loop.timeout_bin", self.bin("fake_timeout.py"))
-        for role in ("contract", "red", "green", "review", "acceptance", "judge", "distill"):
-            self.ork("config-set", f"loop.{role}.cmd", self.bin("claude"))
+        roles = ("contract", "red", "green", "review", "acceptance", "judge", "distill")
+        self.orks(["plan-set", "j", "--repo", self.repo], ["config-set", "loop.auth_token_file", self.token],
+                  ["config-set", "loop.timeout_bin", self.bin("fake_timeout.py")],
+                  *(["config-set", f"loop.{role}.cmd", self.bin("claude")] for role in roles))
 
     def start(self, n=1, phase=None, *sets):
         """`ork loop start`, then the loop put in phase (default contract: past its start step, which needs a
@@ -1994,23 +2013,31 @@ class Rounds(LoopJob):
         self.sql("UPDATE loops SET phase=? WHERE id=?", phase or "contract", lid)
         return lid
 
-    CLI_IDENTITY = """import sys, json
+    PROFILE_CFG = """import sys, json
 sys.path.insert(0, sys.argv[1])
 import ork
 from orkloop import check
 c = ork.db()
 try:
-    print(json.dumps(check.cli_identity(check.profile_cfg(c))))
+    print(json.dumps(check.profile_cfg(c)))
 finally:
     c.close()
 """
+    _profile = None, None
 
     def cli_identity(self):
-        """The agent CLI identity gate() compares against, as of now (it follows loop.<role>.cmd and step_path)."""
-        p = subprocess.run([sys.executable, "-I", "-c", self.CLI_IDENTITY, os.path.dirname(ORK)], env=self.env,
-                           capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        return json.loads(p.stdout)
+        """The agent CLI identity gate() compares against, as of now (it follows loop.<role>.cmd and step_path). ork
+        is asked for the profile only when a config row changed; the CLI files are looked at each time."""
+        rows, scripts = self.sql("SELECT key, value FROM config ORDER BY key"), os.path.dirname(ORK)
+        if self._profile[0] != rows:
+            p = orkfork.run([scripts], self.env, code=self.PROFILE_CFG)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self._profile = rows, json.loads(p.stdout)
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from orkloop import check
+        with mock.patch.dict(os.environ, HOME=self.env["HOME"]):
+            return check.cli_identity(self._profile[1])
 
     def seed_check(self):
         """A passing STATE/runner-check.json for the CLI identity of this moment: the runner gate is closed

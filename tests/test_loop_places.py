@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, HERE)
 sys.path.insert(0, SCRIPTS)
-from test_loop import fakelib
+from test_loop import fakelib, orkfork
 from test_loop_admit import PROVIDER, T0, Admit
 import ork
 from orkloop import places
@@ -162,7 +162,7 @@ class Places(Admit):
 
     def ask(self):
         """(holders of a place, what keeps a loop waiting), after places.prune."""
-        p = subprocess.run([sys.executable, "-I", "-c", ASK, SCRIPTS], env=self.env, capture_output=True, text=True)
+        p = orkfork.run([SCRIPTS], self.env, code=ASK)
         return json.loads(p.stdout) if p.returncode == 0 else p.stderr.strip().splitlines()[-1]
 
     def entry(self, name="pytest", state="running", pid=None, t=T0, order=1, **over):
@@ -325,8 +325,7 @@ class Issue341Places(Places):
         self.seed_check()
         ran = []
         for k in range(1, 60):
-            p = subprocess.run([sys.executable, "-I", "-c", MEANWHILE, SCRIPTS, str(k), code], env=self.env,
-                               capture_output=True, text=True)
+            p = orkfork.run([SCRIPTS, str(k), code], self.env, code=MEANWHILE)
             self.assertEqual(p.returncode, 0, p.stderr)
             before = int(p.stdout.splitlines()[-1])
             if before < 0:
@@ -365,8 +364,7 @@ class Issue341Places(Places):
         started, queued = self.due(2, "verify"), self.enqueue(3)
         for code in (A_LOCKED_READ, A_FAILED_PASS, DRAIN_ENDS):
             with self.subTest(code=code):
-                p = subprocess.run([sys.executable, "-I", "-c", MISSED, SCRIPTS, code], env=self.env,
-                                   capture_output=True, text=True)
+                p = orkfork.run([SCRIPTS, code], self.env, code=MISSED)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(self.open(), [(1, "verify")])
                 self.assertEqual((self.state_of(started), self.state_of(queued)), ("running", "queued"))

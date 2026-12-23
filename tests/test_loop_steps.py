@@ -7,7 +7,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import LEAK, Rounds, fakelib, read_file, result, run
+from test_loop import LEAK, Rounds, fakelib, orkfork, read_file, result, run
 
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, SCRIPTS)
@@ -36,8 +36,8 @@ print(units.loop_cwd(c, c.execute("SELECT * FROM loops WHERE id=?", (int(sys.arg
 class Steps(Rounds):
     def setUp(self):
         super().setUp()
-        self.ork("plan-set", "j", "--suite", "true", "--done", "true", "--done-cond", "done", "--landing", "local")
-        self.ork("plan-move", "j", "next")
+        self.orks(["plan-set", "j", "--suite", "true", "--done", "true", "--done-cond", "done", "--landing", "local"],
+                  ["plan-move", "j", "next"])
         self.state_dir = self.env["ORK_STATE"]
 
     def preflight(self):
@@ -49,8 +49,7 @@ class Steps(Rounds):
 
     def collect(self, lid=1):
         """The runner's collect pass for one loop alone, without the tick's start pass."""
-        p = subprocess.run([sys.executable, "-I", "-c", COLLECT, SCRIPTS, str(lid)], env=self.env,
-                           capture_output=True, text=True)
+        p = orkfork.run([SCRIPTS, str(lid)], self.env, code=COLLECT)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def step(self, lid, seq):
@@ -562,8 +561,7 @@ class Issue72ParentCheckout(Steps):
     def test_loop_cwd_still_falls_back_to_the_repo(self):
         self.env.pop("ORK_TEST_PARENT_CWD")
         self.start(1)
-        p = subprocess.run([sys.executable, "-I", "-c", LOOP_CWD, SCRIPTS, "1"], env=self.env,
-                           capture_output=True, text=True)
+        p = orkfork.run([SCRIPTS, "1"], self.env, code=LOOP_CWD)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout.strip(), self.repo)
 

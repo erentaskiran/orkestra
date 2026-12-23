@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_loop import Rounds, read_file, result, run
+from test_loop import Rounds, orkfork, read_file, result, run
 
 CONTRACT = {"status": "done", "criteria": [], "deps": []}
 TITLE = "Parser drops the last line"
@@ -1141,9 +1141,7 @@ class Issue248StagedSelf(Claims):
 
 
 def run_py(code, env):
-    import subprocess
-    return subprocess.run([sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(HERE), "scripts")],
-                          env=env, capture_output=True, text=True)
+    return orkfork.run([os.path.join(os.path.dirname(HERE), "scripts")], env, code=code)
 
 
 if __name__ == "__main__":
