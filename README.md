@@ -28,7 +28,7 @@ Coding agents make you choose: watch every step, or take their word for it. orke
 
 ## Quick start
 
-Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the `claude` CLI with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
+Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
 
 ```bash
 git clone https://github.com/erentaskiran/orkestra ~/.local/share/orkestra-src
@@ -54,14 +54,16 @@ ork plan-new "Login rate limit" --id rate-limit --repo ~/code/myapp --suite "pyt
 ork plan-set rate-limit --done-cond "Login returns 429 after 5 failed attempts"
 ork plan-move rate-limit next
 ork preflight rate-limit                # runs your suite once on the newest base
-ork task-add rate-limit 1 --title "Return 429 after 5 failed logins, with a test" \
+ork task-add rate-limit 1 --title "After 5 wrong passwords in a row, login returns 429 for that user until the app restarts; add tests" \
   --accept "pytest -q tests/test_rate_limit.py"   # the agent writes this file
 ork loop start rate-limit 1             # the runner picks it up
 # The next command ends with a real merge into your base branch.
 ork loop runner                         # does the work; Ctrl-C stops it, the next start goes on
 ```
 
-Tests run in fresh copies of the repository, without untracked folders such as `node_modules` or `.venv`. If yours need them, set a setup command before `ork preflight`: `ork plan-set rate-limit --setup "npm ci"`.
+Tests run in fresh copies of the repository, without untracked folders such as `node_modules` or `.venv`. If yours need them, set a setup command before `ork preflight`: `ork plan-set rate-limit --setup "npm ci"`. The loop does not see an activated virtual environment either: for Python, let the setup command make `.venv`, and call `.venv/bin/pytest` in `--suite` and `--accept` ([example](docs/setup.md#a-python-virtual-environment)).
+
+Without a pull request, `ork` merges into your own checkout. Commit or remove your own changes there and stay on the base branch; otherwise the loop waits with the merge and tells you.
 
 Run `ork loops` in a second terminal to see what the loop is doing. To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 

@@ -7,6 +7,49 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-23
+
+The quick start of the README now ends in a merge, and a live test runs its commands before each release. ork finds more setup faults before a loop costs money, says why a loop stopped, and waits instead of stopping when GitHub or your own checkout is not ready.
+
+### Upgrading
+
+From 0.7.3: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database stays as it is, and so do the systemd units, unless you use an `ORK_STATE` of your own.
+
+What you will notice:
+
+- **`ork land`:** it now exits 1 when it did not merge because a new trial or another base is needed. Before, it exited 0 on GitHub. Waiting for checks still exits 0. (#578)
+- **Local landing:** a loop that finds your checkout on another branch or with uncommitted files waits and tells you, instead of parking. (#591)
+- **Programs only in your shell:** a loop whose suite or `ACCEPT` starts with a program that is not on `loop.step_path`, such as `pytest` from an activated virtual environment, does not start. Before, it failed after the first paid rounds. (#587)
+- **An `ORK_STATE` of your own:** the names of the runner and notify services now have a tag. Install the units again with the command that `ork loop runner --units` prints last; it also removes the old service. (#224)
+
+### Added
+
+- `ork heavy -- <command>` runs your own suite or that of an agent session in the queue of the loops, with their memory limit. (#343)
+- Live scenario S4 runs the quick start commands of the README with the real `claude` CLI, and fails when no merge comes out. (#592)
+
+### Changed
+
+- `ork loop show` prints why a loop is parked or waits for its merge, `ork loops` the short reason, and the runner one line when a loop parks. (#588)
+- `ork preflight` and `ork brief-check` warn when a command starts with a program that a loop does not find. (#587)
+- `install.sh` looks for what `ork loop` needs and names the next step. `--uninstall` exits 0 and names what it leaves, with the command that removes it. (#585)
+- `ork loop resume --phase acceptance` is also refused after a block that a person recorded with `ork review`; `--phase land` says and records what it overrides. A running or paused loop does not land past such a block. (#576)
+- A loop that has merged ends as `done` without its lessons when it reaches a limit or its last round fails. Before, it parked. (#593)
+- `ork loop cancel` names the pull request that it leaves open, and a full disk names `ork clean`. (#593)
+- Ctrl-C ends a working runner with one line and exit code 130 instead of a traceback. (#597)
+
+### Fixed
+
+- A task without a brief can merge: `green` may write its tests, and the review is told to judge them. Before, every such loop with a test parked. (#589)
+- A forge that answers with 429 (too many requests), a lost answer after a pull request was opened, and an HTML page instead of an answer make a loop wait or go on. Before, it parked. (#577, #594)
+- A pull request that somebody merged into another branch does not count as merged until that merge is in the base of the job. (#598)
+- A local merge no longer overwrites an ignored file of your checkout, such as `.env`; it waits and names the file. (#584)
+- `ork loop runner --check` no longer fails on a machine whose home directory has a long path, and shows what the agent CLI said when a round gave no result. (#595)
+- `ork verify` by hand checks both names of a renamed file. (#596)
+- File names with spaces or letters such as `ü` are read as they are. (#599, #608)
+- `ork loop cancel` waits up to two seconds for work that is just being started, and says `stopped` only when systemd stopped it. (#483)
+- `ork plan-new` with a wrong `--repo` makes no job. (#586)
+- With a GitHub merge queue, `ork reconcile` records a skipped review once. (#578)
+
 ## [0.7.3] - 2026-12-23
 
 Every way of merging now ends in one check that reads the facts again directly before the merge, and a test tries each way with each fact out of date. `ork loop resume` no longer goes past a missing review in silence.
@@ -532,7 +575,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...v0.7.1

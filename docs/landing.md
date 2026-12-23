@@ -62,6 +62,8 @@ All of these must hold for the exact commit:
 
 After the trial, `ork` merges with `git merge --no-ff` into the local base branch. It does not push.
 
+The checkout of your repository must be on the base branch, without uncommitted or untracked files. An ignored file is no problem unless the merge would overwrite it. When the checkout is not ready, a loop waits with the merge (`waiting:merge`), says what to do in one notification, and goes on by itself once it is ready. Like every wait for a merge, it parks after `loop.merge_wait_max_h`. `ork land` refuses instead (exit `3`).
+
 ## What may land
 
 `ork land` lands only an approved attempt, or on Gitea also one whose pull request is already open. Anything else is refused (exit `3`). `ork reconcile` merges an open pull request only while its attempt is approved.
