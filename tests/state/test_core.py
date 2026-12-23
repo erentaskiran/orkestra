@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -189,10 +190,16 @@ class Issue376InheritedGit(harness.SpecBase):
 
 
 class NewWorktreeKept(harness.Base):
-    """A folder under .git/worktrees without its files is a worktree that `git worktree add` is still making."""
+    """A folder under .git/worktrees without its files is a worktree that `git worktree add` is still making. A git whose
+    maintenance has no task worktree-prune does not remove it, and has no reflog-expire that would show a run (#534)."""
 
     def setUp(self):
         super().setUp()
+        p = subprocess.run(["git", "-C", self.repo, "maintenance", "run", "--task=worktree-prune"], capture_output=True,
+                           text=True, env=dict(os.environ, LC_ALL="C"))
+        if "is not a valid task" in p.stderr:
+            self.skipTest("the maintenance of this git has no task worktree-prune")
+        self.assertEqual(p.returncode, 0, p.stderr)
         config = os.path.join(self.d, "gitconfig")
         with open(config, "w") as f:
             f.write("[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n"
@@ -231,6 +238,32 @@ class NewWorktreeKept(harness.Base):
             probe.git("-C", repo, "commit", "-q", "--allow-empty", "-m", "probe")
         self.assertTrue(self.maintained())
         self.assertTrue(os.path.isdir(half), "the maintenance of git removed a worktree that is being made")
+
+
+class Issue534OldGit(unittest.TestCase):
+    """The tests of NewWorktreeKept under a git without the task reflog-expire that answers a run of worktree-prune as told."""
+
+    def kept(self, answer):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "git"), "w") as f:
+                f.write(f"#!/bin/sh\ncase \"$*\" in *--task=worktree-prune*) {answer};; esac\n"
+                        f"exec {shutil.which('git')} -c maintenance.reflog-expire.enabled=false \"$@\"\n")
+            os.chmod(f.name, 0o755)
+            with mock.patch.dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]):
+                result = unittest.TestResult()
+                unittest.defaultTestLoader.loadTestsFromTestCase(NewWorktreeKept).run(result)
+        return result
+
+    def test_they_skip_with_the_reason_without_the_task(self):
+        result = self.kept("echo \"error: 'worktree-prune' is not a valid task\" >&2; exit 129")
+        self.assertEqual((result.testsRun, result.failures, result.errors), (2, [], []))
+        self.assertEqual([why for _, why in result.skipped], ["the maintenance of this git has no task worktree-prune"] * 2)
+
+    def test_they_fail_when_the_task_fails_or_no_maintenance_runs(self):
+        for answer, message in (("echo 'fatal: broken' >&2; exit 128", "fatal: broken"), (":", "False is not true")):
+            result = self.kept(answer)
+            self.assertEqual((result.skipped, len(result.failures), result.errors), ([], 2, []), answer)
+            self.assertIn(message, result.failures[0][1])
 
 
 if __name__ == "__main__":
