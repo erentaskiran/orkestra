@@ -16,7 +16,7 @@ FLOW = {
     "verified": {"approved", "review_block", "kept", "failed", "superseded", "discarded", "verified", "live", "merged"},
     "review_block": {"verified", "failed", "superseded", "discarded", "kept", "merged"},
     "approved": {"pr_open", "merged", "failed", "kept", "discarded", "verified", "superseded", "live"},
-    "pr_open": {"merged", "failed", "kept", "discarded", "pr_open", "superseded", "live"},
+    "pr_open": {"verified", "merged", "failed", "kept", "discarded", "pr_open", "superseded", "live"},
     "merged": {"cleaned"},
     "failed": {"superseded", "discarded", "kept", "cleaned"},
     "kept": {"superseded", "discarded", "verified", "cleaned"},
