@@ -116,8 +116,8 @@ class Issue413Hold(harness.Queue):
         with contextlib.closing(schema.db()) as c:
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
             with mock.patch.object(resume, "wait_s", return_value=0):
-                c.execute("INSERT INTO loop_units(loop, seq, started, ended, outcome) VALUES(?, 1, ?, ?, 'lost')",
-                          (lid, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
+                c.execute("INSERT INTO loop_units(loop, seq, dir, started, ended, outcome) VALUES(?, 1, ?, ?, ?, 'lost')",
+                          (lid, self.env["ORK_STATE"], "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
                 c.execute("INSERT INTO loop_units(loop, seq, started, ended, outcome) VALUES(NULL, 1, ?, ?, 'ok')",
                           ("2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z"))
                 self.assertIsNone(resume.ready(c, loop))
