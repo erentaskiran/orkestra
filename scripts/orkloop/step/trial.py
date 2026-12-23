@@ -69,7 +69,8 @@ def loop_trial(c, ctx, job, head, base, ci=False):
     here around the git operations only (worktree add, the merge, worktree remove); SETUP, the suite and the proofs
     run unlocked. With ci the PR's checks run the suite (#342): only the merge and the proofs are done here. Returns
     (ok, info, blame, kind): blame "sync" (kind conflict, suite or proof: the attempt is kept, the loop syncs the
-    base) or "env" (kind setup, also for a proof that could not run)."""
+    base) or "env" (kind setup, also for a proof that could not run; kind refused for a merge that git refused without
+    a conflict). The merge is not signed."""
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
@@ -84,14 +85,18 @@ def loop_trial(c, ctx, job, head, base, ci=False):
         steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
         try:
             p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
-                                "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", head],
+                                "user.email=ork@localhost", "merge", "--no-ff", "--no-edit", "--no-gpg-sign", head],
                                capture_output=True, encoding="utf-8", errors="replace")
+            conflict = p.returncode and steps.step_git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
         except BaseException:
             drop()
             raise
     try:
         if p.returncode:
-            return False, "conflict with the newest base:\n" + core.tail(p.stdout + p.stderr), "sync", "conflict"
+            out = core.tail(p.stdout + p.stderr)
+            if not conflict:
+                return False, "git refused the trial merge:\n" + out, "env", "refused"
+            return False, "conflict with the newest base:\n" + out, "sync", "conflict"
         merged = steps.step_git(path, "rev-parse", "HEAD").strip()
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
@@ -249,7 +254,8 @@ def step_trial(c, ctx):
     took another SUITE or SETUP while it ran (#368: the land step then asks for a new trial). With
     loop.trial_suite=moved or ci the trial of an approved attempt can leave the suite to the PR's checks (_ci_can_prove);
     on a pr_open attempt with the probe of such a trial the full trial always runs (#342). Verdicts: trial-pass,
-    land-conflict and land-suite-red (these two end the merge wait). A SETUP failure fails the step. A trial that
+    land-conflict and land-suite-red (these two end the merge wait). A SETUP failure, a proof that could not run or a
+    merge that git refused without a conflict fails the step. A trial that
     failed on a SUITE or SETUP the loop no longer has is trial-pass too, with nothing stored (#415). A transient
     network error is a merge-pending verdict (`network: <line>`)."""
     v = land._verdict(_trial, c, ctx)
