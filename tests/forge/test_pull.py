@@ -5,9 +5,11 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.forge import pull
 
 
 class LandChecks(harness.Base):
@@ -105,6 +107,45 @@ class LandChecks(harness.Base):
         self.gh(1, checks=[self.PASS])
         self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
         self.assertIn("squash", harness.run("git", "--git-dir", self.origin, "log", "-1", "--format=%s", "main"))
+
+
+class Issue507OtherBase(harness.Base):
+    PENDING, PASS, gh, state = LandChecks.PENDING, LandChecks.PASS, LandChecks.gh, LandChecks.state
+
+    def test_a_pull_request_into_another_base_is_not_merged(self):
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", "main:refs/heads/dev")
+        self.gh(checks=[self.PENDING])
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.ork("land", aid)
+        for pr_base, job_base in (("dev", "main"), ("main", "dev")):
+            with self.subTest(pr=pr_base, job=job_base):
+                self.gh(1, checks=[self.PASS], base=pr_base)
+                self.ork("plan-set", "j", "--base", job_base)
+                self.assertIn(f"PR #1 not merged: it goes into {pr_base}, and the base of job j is {job_base}",
+                              self.ork("reconcile", "j"))
+                self.assertEqual((self.gh()["prs"]["1"]["state"], self.state(aid)), ("OPEN", "pr_open"))
+        self.ork("plan-set", "j", "--base", "main")
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+
+    def test_a_base_that_moves_during_the_trial_is_refused(self):
+        job, at = {"repo": "/r", "id": "j", "base": "main"}, {"id": "j/T1.1", "pr": 4, "head": "a" * 40}
+        base, calls = ["main"], []
+
+        def gh(*args, **kwargs):
+            calls.append(args[1])
+            return 0, json.dumps({"headRefOid": at["head"], "baseRefName": base[0]} if args[1] == "view" else
+                                 [dict(self.PASS)])
+        with mock.patch.object(pull, "gh", side_effect=gh), mock.patch.object(pull.core, "event"), \
+                self.assertRaisesRegex(pull.Failed, "it goes into dev, and the base of job j is main"):
+            pull.pr_merge(mock.Mock(), job, at, "--merge", before_merge=lambda: base.__setitem__(0, "dev"))
+        self.assertEqual(calls, ["view", "checks", "view"])
+
+    def test_an_answer_without_the_base_is_refused(self):
+        job, at = {"repo": "/r", "id": "j", "base": "main"}, {"pr": 4, "head": "a" * 40}
+        with mock.patch.object(pull, "gh", return_value=(0, json.dumps({"headRefOid": at["head"]}))), \
+                self.assertRaisesRegex(pull.Failed, "it goes into None, and the base of job j is main"):
+            pull.pr_checks(job, at)
 
 
 if __name__ == "__main__":

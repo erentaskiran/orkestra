@@ -25,21 +25,32 @@ def first_line(out):
     return (out.strip().splitlines() or ["no output"])[0][:200]
 
 
-def pr_checks(job, at, expect=()):
-    """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
-    the verified commit (a moved or unreadable head is Failed, the latter with what gh said). Buckets pass and
-    skipping count as passed, fail and cancel as failed, anything else waits; an unreadable answer waits, and so does
-    none posted yet while the head has files in .github/workflows (a head without them has no CI to wait for). A name
-    of expect that no check has waits too, after the others."""
+def pr_same(job, at):
+    """Failed unless PR at['pr'] still has the verified head and goes into the base of job: every trial ran on that one
+    (#507). An unreadable answer is Failed with what gh said."""
     n = at["pr"]
-    code, out = gh("pr", "view", str(n), "--json", "headRefOid", repo=job["repo"], check=False)
+    code, out = gh("pr", "view", str(n), "--json", "headRefOid,baseRefName", repo=job["repo"], check=False)
     try:
-        sha = "" if code else (json.loads(out).get("headRefOid") or "")
+        info = {} if code else json.loads(out)
+        sha, base = info.get("headRefOid") or "", info.get("baseRefName")
     except (ValueError, AttributeError):
-        sha = ""
+        sha = base = ""
     if sha != at["head"]:
         shown = sha[:12] or f"? ({first_line(out)})"
         raise Failed(f"PR #{n} not merged: PR head {shown} is not the verified head {at['head'][:12]}")
+    if base != job["base"]:
+        raise Failed(f"PR #{n} not merged: it goes into {base}, and the base of job {job['id']} is {job['base']}")
+
+
+def pr_checks(job, at, expect=()):
+    """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
+    the verified commit (a moved or unreadable head is Failed, the latter with what gh said; so is
+    a PR into another base than the job's, where no trial ran, #507). Buckets pass and skipping count as passed, fail
+    and cancel as failed, anything else waits; an unreadable answer waits, and so does
+    none posted yet while the head has files in .github/workflows (a head without them has no CI to wait for). A name
+    of expect that no check has waits too, after the others."""
+    n = at["pr"]
+    pr_same(job, at)
     code, out = gh("pr", "checks", str(n), "--json", "name,state,bucket", repo=job["repo"], check=False)
     try:
         checks = json.loads(out)
@@ -68,7 +79,8 @@ def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
     names, "auto" when GitHub only queued the merge, "merged". Failed checks, a moved head or a refused merge are
     Failed, logged as merge-refused.
     before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
-    returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. auto=False never queues
+    returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. It may run a trial for minutes,
+    so pr_same is asked again after it. auto=False never queues
     --auto: a refused direct merge is Failed."""
     try:
         pending, failed = pr_checks(job, at, expect)
@@ -87,6 +99,13 @@ def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
         core.event(c, job["id"], at["id"], "merge-waiting", wait)
         c.commit()
         return "waiting", [wait]
+    if before_merge:
+        try:
+            pr_same(job, at)
+        except Failed as e:
+            core.event(c, job["id"], at["id"], "merge-refused", str(e))
+            c.commit()
+            raise
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
     if code and not auto:

@@ -79,11 +79,11 @@ class LoginEnded(harness.Land):
 
 class LoginRule(unittest.TestCase):
     AT = {"pr": 4, "head": "a" * 40}
-    VIEW = (0, json.dumps({"headRefOid": "a" * 40}))
+    VIEW = (0, json.dumps({"headRefOid": "a" * 40, "baseRefName": "main"}))
 
     def checks(self, *answers):
         with mock.patch.object(pull, "gh", side_effect=answers):
-            return pull.pr_checks({"repo": "/r"}, self.AT)
+            return pull.pr_checks({"repo": "/r", "base": "main"}, self.AT)
 
     def test_only_an_outage_a_limit_or_an_ended_login_waits(self):
         for text, waits_ in ((LOGIN, True),
