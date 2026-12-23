@@ -145,6 +145,13 @@ class Issue361FailedVerify(harness.Base):
             self.ork("verify", aid, "--brief", self.brief_with(text))
             self.assertEqual(self.show(aid)["state"], "verified")
 
+    def test_a_brief_that_is_not_a_file_is_a_usage_error(self):
+        aid = self.verified()[0]
+        for path in (os.path.join(self.d, "missing.md"), self.d):
+            self.assertIn(f"--brief takes a brief file; {path!r} is not a file",
+                          self.ork("verify", aid, "--brief", path, code=2))
+        self.assertEqual((self.show(aid)["state"], self.failures(aid)), ("verified", 0))
+
     def test_a_task_without_a_stored_brief_takes_the_file(self):
         self.ork("task-add", "j", "1", "--title", "task 1", "--accept", "test -f src/t1.txt")
         at = self.start(1, dispatch=False)

@@ -919,6 +919,27 @@ class Issue375RepairRedCI(harness.RepairRedCI):
                     self.assertEqual(self.moves(), [])
 
 
+class Issue375BlockedReview(harness.RepairRedCI):
+    def test_a_review_that_blocks_a_pr_open_attempt_is_repaired_on_the_same_pr(self):
+        """A person resumes the red CI park in review, the review blocks: the verify after the repair is recorded."""
+        self.red_ci_after_real_rounds()
+        [(first,)] = self.sql("SELECT head FROM attempts")
+        parked_at = self.units()[-1][0]
+        seen = [{"criterion": "K1", "manual": "m"}]
+        ok = harness.review("pass", coverage=seen)
+        self.scenario("review", [ok, harness.review("block", harness.finding("F1"), coverage=seen), ok])
+        self.set_checks(harness.GREEN)
+        self.ork("loop", "resume", "L1", "--phase", "review")
+        self.drive()
+        self.assertEqual(self.sql("SELECT role, error FROM loop_units WHERE outcome<>'ok' AND seq>?", parked_at), [])
+        after = [role for seq, _, role, _ in self.units() if seq > parked_at]
+        self.assertEqual([role for role in after if role in ("review", "green", "verify", "acceptance")],
+                         ["review", "green", "verify", "review", "acceptance"])
+        self.assertEqual(self.loop_row()[:2], ("done", "done"))
+        self.assertNotEqual(self.sql("SELECT head FROM attempts"), [(first,)])
+        self.assert_merged()
+
+
 class Issue375OtherPhaseStep(harness.Land):
     """#375: a loop retries a lost, timed-out or failed step only while it is in the phase of that step."""
 

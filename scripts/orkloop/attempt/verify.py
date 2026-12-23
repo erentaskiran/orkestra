@@ -8,7 +8,7 @@ from ..loop import store
 from ..state import core, schema
 from .tree import changed_lines, parent_dirty
 from ..state.briefs import brief_key, brief_paths, in_scope
-from ..state.core import Failed, Refused, check_passed, get_attempt, get_job, git, limit, record_check, sh, tail
+from ..state.core import Failed, Refused, Usage, check_passed, get_attempt, get_job, git, limit, record_check, sh, tail
 
 
 VERIFY_STATES = ("live", "review_block", "verified", "kept", "approved")
@@ -57,6 +57,8 @@ def cmd_verify(a):
                       f"ork brief-check {at['job']} {at['n']}")
     given = None
     if a.brief:
+        if not os.path.isfile(a.brief):
+            raise Usage(f"--brief takes a brief file; {a.brief!r} is not a file")
         with open(a.brief) as f:
             given = f.read()
         if t["brief_text"] and given.rstrip("\n") != t["brief_text"].rstrip("\n"):
