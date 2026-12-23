@@ -106,6 +106,30 @@ def reopen_attempt(c, lid, move):
         move(c, at, "live", f"L{lid} resumed in {loop['phase']}")
 
 
+def past_block(c, loop, new):
+    """What the resume of parked loop in new, a loop_transition result, overrides, "" when nothing: the block of its
+    verified head, with a blocker that no judge overruled, or a last block before a head that no review saw
+    (#494). Acceptance would merge that head without a word, so it is Refused. Land is a person's order: the head gets a
+    `skipped` review, as from `ork review --dangerously-skip-review`, which ork status and the closing card list."""
+    ids, head = ", ".join(str(f.get("id")) for f in new["open_blockers"]), loop["verified_head"] or ""
+    rows = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid DESC", (loop["attempt"],)).fetchall()
+    seen = next((r for r in rows if r["head"] == head), None)
+    row = seen or next((r for r in rows if r["verdict"] != "skipped"), None)
+    if new["phase"] not in ("acceptance", "land") or not row or row["verdict"] != "block" or seen and not ids:
+        return ""
+    unseen = "" if seen else f"; no review of {head[:12]} since"
+    ref, block = f"L{loop['id']}", (f"the block of review {row['thread']} at {(row['head'] or '?')[:12]} "
+                                    f"(open blockers: {ids or 'none'}{unseen})")
+    if new["phase"] == "acceptance":
+        raise Refused(f"{ref} cannot resume in acceptance past {block}; --phase green repairs it, --phase review reviews "
+                      "it again" + (", --phase land merges it all the same" if "land" in new["reached"] else ""))
+    text = f"ork loop resume {ref} --phase land overrides {block}"
+    c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
+              " VALUES(?,0,'skipped',0,0,0,?,?,?)", (loop["attempt"], text, core.now(), head))
+    core.event(c, loop["job"], loop["attempt"], "review-skipped", text)
+    return text
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
@@ -142,7 +166,7 @@ def cmd_loop_resume(a):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
-        config, raised = json.loads(loop["config"]), []
+        config, raised, past = json.loads(loop["config"]), [], ""
         raised += apply_sets(config, sets)
         if a.take_job_suite:
             raised += take_job(c, loop, config)
@@ -162,8 +186,9 @@ def cmd_loop_resume(a):
             c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
         else:
             cfg = store.loop_cfg(c, loop)
-            store.loop_apply(c, loop, loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase
-                                                else "resume", cfg))
+            new = loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase else "resume", cfg)
+            past = past_block(c, loop, new)
+            store.loop_apply(c, loop, new)
             reopen_attempt(c, lid, a.move)
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
         c.commit()
@@ -171,6 +196,8 @@ def cmd_loop_resume(a):
         print(f"{ref} {key} = {value}")
     if a.take_job_suite:
         print(f"{ref} {TAKEN}")
+    if past:
+        print(f"{past}; ork status lists it as a skipped review")
     print(f"{ref} resumed")
 
 

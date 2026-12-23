@@ -6,7 +6,7 @@ A file `broken-<a>-<b>` there makes every `gh <a> <b>` print oops to stderr and 
 FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 `fake_gh.py complete <n>` finishes a queued auto-merge.
 Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
-`pr merge` fails with that text; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
+`pr merge` fails with that text; "merge_queue": every `pr merge` exits 0 and gives the PR that state, OPEN or CLOSED; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
 FAKE_GH_ON_CREATE: a shell command run by `pr create` before it answers. Like gh, `pr create` refuses a
 second open PR for the same head branch.
 `pr checks <n> --json ...` prints the PR's "checks" list, else the state file's "checks", else one passing check
@@ -97,12 +97,20 @@ def main(a):
             print("head does not match", file=sys.stderr)
             return 1
         squash = "--squash" in a
+        if s.get("merge_queue"):
+            pr["state"] = s["merge_queue"]
+            save(s)
+            print("! The merge strategy for main is set by the merge queue", file=sys.stderr)
+            return 0
         if s.get("refuse"):
             print(s["refuse"], file=sys.stderr)
             return 1
         if os.environ.get("FAKE_GH_REQUIRE_CHECKS") or s.get("require_checks"):
             if "--auto" not in a:
-                print("required status checks pending", file=sys.stderr)
+                pr["squash"] = squash
+                save(s)
+                print("required status checks pending\nTo have it merged later, add the `--auto` flag.\n"
+                      "To merge it now, add the `--admin` flag.", file=sys.stderr)
                 return 1
             pr["auto"], pr["squash"] = True, squash
             save(s)

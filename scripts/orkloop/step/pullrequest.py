@@ -59,7 +59,7 @@ def _cmd_land(c, ctx, at, seen):
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
-                              trial=_check(c, ctx, seen), auto=False, loop=ctx["loop"])
+                              trial=_check(c, ctx, seen), loop=ctx["loop"])
     try:
         with contextlib.redirect_stdout(out):
             landing.cmd_land(args)
@@ -366,8 +366,7 @@ def _github(c, ctx, job, at, seen, asked=False):
             with core.locked():
                 names = landing.expect_now(c, at, ctx["loop"])
                 how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
-                                               else "--merge", before_merge=before_merge, auto=False,
-                                               expect=names)
+                                               else "--merge", before_merge=before_merge, expect=names)
     except core.ChecksFailed as e:
         failed = _ci_failed(c, ctx, e)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
@@ -382,6 +381,4 @@ def _github(c, ctx, job, at, seen, asked=False):
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
             "; its checks ran the suite on the merge" if seen.get("ci") else ""))
-    if how == "waiting":
-        return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, how, pending))
-    return {"event": "merge-pending", "detail": f"PR #{at['pr']} set to auto-merge"}
+    return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, pending))

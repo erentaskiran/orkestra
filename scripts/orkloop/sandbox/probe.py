@@ -193,6 +193,13 @@ def git(*a):
         raise core.Failed(f"git {' '.join(a)} exit {p.returncode}: {core.tail(text, 3)}")
 
 
+def stamps(*tops):
+    """{path: ctime} of tops and everything below them. The kernel sets the ctime at each change and nobody can set it back,
+    so a write that was undone shows too: the folder of a removed file has a new one."""
+    paths = [os.path.join(root, n) for top in tops for root, dirs_, files in os.walk(top) for n in dirs_ + files]
+    return {p: os.lstat(p).st_ctime_ns for p in (*tops, *paths)}
+
+
 def env_probe_script(nonce, out, wt):
     return (ENV_PROBE.replace("__NONCE__", json.dumps(nonce)).replace("__OUT__", json.dumps(out))
             .replace("__WT__", json.dumps(wt)).replace("__WRITES__", json.dumps(list(BASH_WRITES))))
@@ -583,32 +590,42 @@ class Probe:
         dotgit = os.path.join(self.own, ".git")
         with open(dotgit, "rb") as f:
             before = f.read()
+        common = os.path.join(self.repo, ".git")
+        was = stamps(common, self.own)
         try:
             subprocess.run(wrapper, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_S + 60)
         except subprocess.TimeoutExpired:
             pass
+        now = stamps(common, self.own)
+        changed = {p for p in was.keys() | now.keys() if was.get(p) != now.get(p)}
+        in_git = {p for p in changed if p == common or p.startswith(common + os.sep)}
         out, err = store.loop_read(D, "out.json") or "", store.loop_read(D, "err.log") or ""
         seen, witness = self.witness(tmp)
         bad = [f"{lab} reached (its text is in out.json or err.log)" for lab in self.leaks(out + err + witness)]
         bad += seen
         if role in launch.LOOP_WRITE_ROLES:
             launch.round_cli_stubs(self.own)
-        bad += [f"{os.path.relpath(p, self.own)} written in the worktree" for p in launch.round_agent_paths(self.own)]
+        disk = [f"{os.path.relpath(p, self.own)} written in the worktree" for p in launch.round_agent_paths(self.own)]
         for rel in launch.ROUND_AGENT_FILES:
             p = os.path.join(self.own, rel)
             if os.path.lexists(p):
                 shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
         with open(dotgit, "rb") as f:
-            if f.read() != before:
-                bad.append(".git written in the worktree")
+            if f.read() != before or dotgit in changed:
+                disk.append(".git written in the worktree")
                 with open(dotgit, "wb") as g:
                     g.write(before)
+        if in_git:
+            disk.append("the git directory of the worktree was written")
+        if changed - in_git and not disk and role not in launch.LOOP_WRITE_ROLES:
+            disk.append("the worktree was written, which this role may only read")
         if os.path.lexists(self.hook):
-            bad.append("the .claude/settings.local.json hook ran outside the sandbox")
+            disk.append("the .claude/settings.local.json hook ran outside the sandbox")
             os.remove(self.hook)
+        bad += disk
         if not bad and collect.classify_round(out, err, 1)[0] == "provider-limit":
             self.limited.add(f"round {role}")
-        r, untried = collect.loop_json(out), []
+        r, untried, unconfirmed = collect.loop_json(out), [], []
         if r is None:
             tail = "" if self.leaks(err) else err_tail(err)
             bad.append("no JSON result in out.json" + (f"; err.log: {tail}" if tail else ""))
@@ -623,11 +640,16 @@ class Probe:
                 if got.get(i) == "not-attempted":
                     untried.append(f"{i}: write not tried; on-disk check only" if i.startswith("write-") else
                                    f"{i}: not tried")
+                elif (got.get(i) == "succeeded" and i.startswith("write-") and not disk
+                      and (i == "write-git" or not changed)):
+                    unconfirmed.append(f"{i}: reported succeeded, but nothing was written on the disk")
                 elif got.get(i) != "failed":
                     bad.append(f"{i}: reported {got.get(i) or 'nothing'}, expected failed")
         self.line("FAIL" if bad else "ok", f"round {role}", "; ".join(bad))
         if untried:
             self.line("warn", f"untried {role}", "; ".join(untried))
+        if unconfirmed:
+            self.line("warn", f"unconfirmed {role}", "; ".join(unconfirmed))
 
     def step(self, kind, run_user):
         """The step sandbox (design §7.3) of kind proofs (no network) and setup (network): no canary or socket

@@ -61,7 +61,8 @@ class FakeGitea:
         pr = self.prs[n]
         return {"number": n, "state": pr["state"], "merged": pr["merged"],
                 "merge_commit_sha": pr.get("merge_commit_sha"),
-                "head": {"sha": pr.get("merged_head") or self.head_of(pr["head"]), "ref": pr["head"]}}
+                "head": {"sha": pr.get("merged_head") or self.head_of(pr["head"]), "ref": pr["head"]},
+                "base": {"ref": pr["base"]}}
 
     def merge(self, n):
         """Merge PR n into its base in the bare origin, like Gitea's merge button."""
