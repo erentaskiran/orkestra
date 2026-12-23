@@ -63,7 +63,7 @@ def _trial_proofs(c, ctx, job, merged):
 
 
 def loop_trial(c, ctx, job, head, base, ci=False):
-    """ork.py's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
+    """attempt/trial's trial_merge for a loop (B4, design §14), the caller holding no lock: head merged onto base in
     STATE/trial/L<id>, then the loop's SETUP and SUITE as step commands in the step sandbox, then, after the suite
     passed, each promise proof of the task on the merge commit alone in its own trial (#366). The repo lock is taken
     here around the git operations only (worktree add, the merge, worktree remove); SETUP, the suite and the proofs

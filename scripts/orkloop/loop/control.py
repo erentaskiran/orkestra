@@ -108,7 +108,7 @@ def take_job(c, loop, config):
 
 def reopen_attempt(c, lid, move):
     """A loop resumed into a phase that verify still follows takes its pr_open attempt back to live, as the sync
-    step does, so that verify can be recorded. move is ork.py's attempt move (FLOW rules)."""
+    step does, so that verify can be recorded. move is states.move (FLOW rules)."""
     loop = c.execute("SELECT phase, attempt FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["phase"] not in VERIFY_AHEAD or not loop["attempt"]:
         return
@@ -120,7 +120,7 @@ def reopen_attempt(c, lid, move):
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
-    for one more round), and may move its attempt (reopen_attempt; a.move is ork.py's attempt move). --set and
+    for one more round), and may move its attempt (reopen_attempt; a.move is states.move). --set and
     --take-job-suite (take_job, #368) also work on a running or waiting loop, and --take-job-suite alone on a
     queued one: they change its config and leave its state."""
     if a.add_rounds is not None and a.add_rounds < 1:
@@ -187,7 +187,7 @@ def cmd_loop_resume(a):
 
 def cmd_loop_cancel(a):
     """Q6: the loop is cancelled and its attempt kept (design §14) in one commit, so no tick retries the unit
-    that is stopped next; the worktree and dossier stay. a.move is ork.py's attempt move (FLOW rules)."""
+    that is stopped next; the worktree and dossier stay. a.move is states.move (FLOW rules)."""
     with core.locked():
         c = schema.db()
         loop = queue.get_loop(c, a.loop)

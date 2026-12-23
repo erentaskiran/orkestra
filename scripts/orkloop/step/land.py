@@ -2,9 +2,9 @@
 
 ork loop: the land step and the end of a loop (design §3, §9, §14; S1, M7, Q3, B4).
 
-The land step branches on the attempt state (design §14): `approved` and a Gitea `pr_open` go through ork.py's
-cmd_land (the Gitea one through its re-entry path); a GitHub
-`pr_open` is settled with settle_pr and, still open, goes through ork.py's pr_merge again, which merges with
+The land step branches on the attempt state (design §14): `approved` and a Gitea `pr_open` go through
+landing.cmd_land (the Gitea one through its re-entry path); a GitHub
+`pr_open` is settled with settle_pr and, still open, goes through pull.pr_merge again, which merges with
 --match-head-commit only once every check on the verified head passed (D15); `merged`
 is success, so a re-run after a kill finds a merge that already happened (Q3). The land step runs no trial and no
 suite. When the PR head, the newest base sha or the loop's SUITE and SETUP differ from

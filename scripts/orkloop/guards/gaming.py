@@ -61,9 +61,25 @@ ALLOW_LINE = re.compile(r"ALLOW: (\S+) (\S+)[ \t]*$")
 
 def allow_lines(text):
     """The (id, path) of each `ALLOW: <id> <path>` line of a brief text; the line starts at column 0 and the
-    path has surrounding backticks stripped. Unknown ids are kept and match nothing."""
+    path has surrounding backticks stripped. Unknown ids are kept and match nothing (unread_allows)."""
     found = (ALLOW_LINE.match(line) for line in (text or "").splitlines())
     return [(m.group(1), m.group(2).strip("`")) for m in found if m]
+
+
+def unread_allows(text):
+    """A problem for each `ALLOW:` line of a brief text that allows nothing: an unknown id or not one id and one
+    path."""
+    ids = sorted({i for known in ALLOW_IDS.values() for i in known})
+    return [f"`{line}` allows nothing: write `ALLOW: <id> <path>` with one path a line; the ids are {', '.join(ids)}"
+            for line in (text or "").splitlines() if line.startswith("ALLOW:")
+            and not any(i in ids for i, _path in allow_lines(line))]
+
+
+def allow_hint(path, kind):
+    """The end of a problem text: the brief line that allows a hit of this kind in path. A character that such a
+    line cannot hold as itself (white space, a backtick, `[`) is written as the glob `?`."""
+    entry = re.sub(r"[\s`\[]", "?", path)
+    return f" (a brief allows it with the line ALLOW: {ALLOW_IDS[kind][0]} {entry})"
 
 
 def _allowed(path, kind, allows):
@@ -139,13 +155,15 @@ def _hit_lists(wt, since, head, globs, diff):
 
 def gaming_problems(wt, since, head, globs, text, ignore, advisory):
     """The test-gaming problems of the diff since..head: tripwires and suppression and skip markers that green
-    added, less the hits the base had and the ones an `ALLOW: <id> <path>` brief line covers. TW6 hits are
-    appended to advisory, never returned."""
+    added, less the hits the base had and the ones an `ALLOW: <id> <path>` brief line covers; each names the line
+    that would allow it. TW6 hits are appended to advisory, never returned."""
     diff = steps.step_git(wt, *GAMING_DIFF, f"{since}..{head}")
     quoted, tws, sups, skips = _hit_lists(wt, since, head, globs, diff)
     allows = allow_lines(text)
     advisory += [f"tripwire {t}: {p}:{n} {d}" for p, t, n, d in tws if t in ADVISORY_TRIPWIRES and p not in ignore]
-    out = quoted + [f"tripwire {t}: {p}:{n} {d}" for p, t, n, d in tws
+    out = quoted + [f"tripwire {t}: {p}:{n} {d}{allow_hint(p, t)}" for p, t, n, d in tws
                     if t not in ADVISORY_TRIPWIRES and p not in ignore and not _allowed(p, t, allows)]
-    out += [f"suppression added: {p}:{n} {k}" for p, n, k in sups if p not in ignore and not _allowed(p, k, allows)]
-    return out + [f"skip added: {p}:{n} {k}" for p, n, k in skips if p not in ignore and not _allowed(p, k, allows)]
+    out += [f"suppression added: {p}:{n} {k}{allow_hint(p, k)}" for p, n, k in sups
+            if p not in ignore and not _allowed(p, k, allows)]
+    return out + [f"skip added: {p}:{n} {k}{allow_hint(p, k)}" for p, n, k in skips
+                  if p not in ignore and not _allowed(p, k, allows)]

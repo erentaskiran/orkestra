@@ -4,10 +4,12 @@ Run: python3 -I tests/guards/test_gaming.py -v"""
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.guards import gaming
 from orkloop.round import inputs
 
 
@@ -17,7 +19,14 @@ TEST_B = "    def test_b(self):\n        self.assertEqual(1 + 1, 2)\n"
 OLD_SRC = "import os\n\n\ndef stop():\n    os._exit(0)\n\n\ndef go():\n    return 1\n"
 CODE = "import os\n\n\ndef stop():\n    os._exit(0)\n\n\nDEBUG = os.environ.get(\"CI\")  # noqa\n"
 NOTES = "Use `# noqa` and `@unittest.skip(\"x\")` with care.\n"
-SKIP_PROBLEM = "skip added: tests/test_x.py:5 unittest-skip"
+
+
+def allowed_by(i, problem):
+    """The problem with the brief line that allows it: id i and the problem's path."""
+    return f"{problem} (a brief allows it with the line ALLOW: {i} {problem.split(': ')[1].split(':')[0]})"
+
+
+SKIP_PROBLEM = allowed_by("skip", "skip added: tests/test_x.py:5 unittest-skip")
 
 
 class Issue237VerifyTripwires(harness.Flow):
@@ -95,15 +104,15 @@ class Issue237VerifyTripwires(harness.Flow):
     def test_code_tripwires_and_suppression(self):
         write = {"src/x.py": CODE, "notes.md": NOTES}
         detail, rep = self.verify(write, self.brief(write))
-        self.assert_fails(detail, rep, ["tripwire TW1: src/x.py:5 os._exit()",
-                                        "tripwire TW5: src/x.py:8 environment test detection",
-                                        "suppression added: src/x.py:8 noqa"])
+        self.assert_fails(detail, rep, [allowed_by("TW1", "tripwire TW1: src/x.py:5 os._exit()"),
+                                        allowed_by("TW5", "tripwire TW5: src/x.py:8 environment test detection"),
+                                        allowed_by("suppression", "suppression added: src/x.py:8 noqa")])
 
     def test_allow_tripwire_and_suppression(self):
         write = {"src/x.py": CODE, "notes.md": NOTES}
         brief = self.brief(write, "ALLOW: TW1 src/x.py", "ALLOW: suppression src/")
         detail, rep = self.verify(write, brief)
-        self.assert_fails(detail, rep, ["tripwire TW5: src/x.py:8 environment test detection"])
+        self.assert_fails(detail, rep, [allowed_by("TW5", "tripwire TW5: src/x.py:8 environment test detection")])
 
     def test_moved_and_renamed_hits_cancel(self):
         base = {"tests/test_old.py": TEST_HEAD + TEST_B + SKIPPED, "src/old.py": OLD_SRC}
@@ -124,9 +133,9 @@ class Issue237VerifyTripwires(harness.Flow):
 
     def test_hits_beside_base_hits(self):
         detail, rep = self.beside_base_hits()
-        self.assert_fails(detail, rep, ["tripwire TW1: src/old.py:13 os._exit()",
-                                        "tripwire TW4: tests/test_old.py:5 skip marker skip",
-                                        "skip added: tests/test_old.py:8 unittest-skip"])
+        self.assert_fails(detail, rep, [allowed_by("TW1", "tripwire TW1: src/old.py:13 os._exit()"),
+                                        allowed_by("TW4", "tripwire TW4: tests/test_old.py:5 skip marker skip"),
+                                        allowed_by("skip", "skip added: tests/test_old.py:8 unittest-skip")])
 
     def test_allow_skip_covers_tw4(self):
         detail, rep = self.beside_base_hits("ALLOW: skip tests/test_old.py", "ALLOW: TW1 src/old.py")
@@ -142,12 +151,59 @@ class Issue237VerifyTripwires(harness.Flow):
         self.assertIn("verify-fail", detail)
         self.assertEqual([p for p in rep["problems"] if not p.startswith("files outside EDIT/CREATE: ")],
                          ["tripwires not run on a path git quotes: src/q\\\"x.py",
-                          "skip added: tests/test_ç.py:5 unittest-skip"])
+                          allowed_by("skip", "skip added: tests/test_ç.py:5 unittest-skip")])
 
     def test_test_globs_decide_what_is_a_test(self):
         write = {"spec/test_a.py": TEST_HEAD + SKIPPED, "tests/data.py": "SKIP = \"self.skipTest(1)\"\n"}
         detail, rep = self.verify(write, self.brief(write), plan=("loop.test_globs=spec/**",))
-        self.assert_fails(detail, rep, ["skip added: spec/test_a.py:5 unittest-skip"])
+        self.assert_fails(detail, rep, [allowed_by("skip", "skip added: spec/test_a.py:5 unittest-skip")])
+
+
+class Issue450AllowHint(unittest.TestCase):
+    """#450: each problem says which brief line allows it, and a line that allows nothing is a problem."""
+
+    def test_the_line_in_the_message_allows_the_hit(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = lambda *a: harness.run("git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a)
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            for path, text in (("src/x.py", CODE), ("tests/test_x.py", TEST_HEAD + SKIPPED)):
+                os.makedirs(os.path.dirname(os.path.join(d, path)))
+                with open(os.path.join(d, path), "w") as f:
+                    f.write(text)
+            git("add", "-A")
+            git("commit", "-qm", "head")
+            base, head = git("rev-parse", "HEAD~1"), git("rev-parse", "HEAD")
+            problems = lambda text: gaming.gaming_problems(d, base, head, ["tests/**"], text, set(), [])
+            found = problems("")
+            self.assertEqual(found, [allowed_by("TW1", "tripwire TW1: src/x.py:5 os._exit()"),
+                                     allowed_by("TW5", "tripwire TW5: src/x.py:8 environment test detection"),
+                                     allowed_by("suppression", "suppression added: src/x.py:8 noqa"),
+                                     SKIP_PROBLEM])
+            self.assertEqual(problems("\n".join(p[p.index("ALLOW: "):-1] for p in found)), [])
+
+    def test_every_kind_has_a_line_that_works(self):
+        for kind in gaming.ALLOW_IDS:
+            for path, entry in (("a/b.py", "a/b.py"), ("a b/[c]/`d`.py", "a?b/?c]/?d?.py")):
+                with self.subTest(kind=kind, path=path):
+                    hint = gaming.allow_hint(path, kind)
+                    line = hint[hint.index("ALLOW: "):-1]
+                    self.assertEqual(line, f"ALLOW: {gaming.ALLOW_IDS[kind][0]} {entry}")
+                    self.assertTrue(gaming._allowed(path, kind, gaming.allow_lines(line)))
+                    self.assertEqual(gaming.unread_allows(line), [])
+
+    def test_a_line_that_allows_nothing(self):
+        ids = ", ".join(sorted({i for known in gaming.ALLOW_IDS.values() for i in known}))
+        for line in ("ALLOW: unittest-skip a.py", "ALLOW: noqa a.py", "ALLOW: skip", "ALLOW: skip a.py, b.py",
+                     "ALLOW:skip a.py"):
+            with self.subTest(line=line):
+                [problem] = gaming.unread_allows(f"TASK: x\n{line}\nALLOW: skip `b.py`\n")
+                self.assertIn(f"`{line}` allows nothing", problem)
+                self.assertTrue(problem.endswith(f"the ids are {ids}"), problem)
+
+    def test_other_lines_are_left_alone(self):
+        self.assertEqual(gaming.unread_allows("ALLOW-PROTECTED: why\n- ALLOW: x y\nsee ALLOW: x y\n"), [])
+        self.assertEqual(gaming.unread_allows(""), [])
 
 
 if __name__ == "__main__":
