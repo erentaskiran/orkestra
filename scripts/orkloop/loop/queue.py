@@ -67,6 +67,17 @@ def refused_flag():
     return os.path.join(core.STATE, "loops", "admission-refused")
 
 
+def refusal():
+    """(since, reason) of the refusal the last tick ended with, as refused_flag() holds it: the epoch of the first
+    refused tick in a row (None when it cannot be read) and the limit with the measured value. None without one."""
+    try:
+        with open(refused_flag(), errors="replace") as f:
+            since, _, reason = f.read().strip().partition(" ")
+    except OSError:
+        return None
+    return int(since) if since.isdecimal() else None, reason
+
+
 def loop_create(c, job, n, start, state):
     """Q1: a loops row for task <job> T<n> with its configuration and the job's SUITE and SETUP (#368) frozen now
     (C3; start holds the S values); exit 3 while the task has a live loop (Q9: parked counts as live). Returns

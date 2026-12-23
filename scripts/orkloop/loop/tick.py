@@ -118,7 +118,8 @@ def notify(c, lid, reason, text):
     post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "text": text})
 
 
-GATE_PAUSED = "renders and syncs paused until ork loop runner --check passes"
+ADMISSION_ERROR = (False, "the admission check failed; the runner journal has the error")
+GATE_PAUSED ="renders and syncs paused until ork loop runner --check passes"
 
 
 def gate_closed():
@@ -216,6 +217,18 @@ def start_jobs_notice(c, prof):
             notify_now(c, text)
     except OSError as e:
         print(f"start-jobs: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def refused(c, prof, reason):
+    """Keep the reason of the tick's refusal, or None, for `ork loops`. When only queued loops wait and that takes longer
+    than notify.wait_hours, tell the user once; a started loop in waiting:admission does it itself (waits.loop_wait).
+    The state lock is taken only then."""
+    start_mod.refused_mark(reason)
+    since = (queue.refusal() or (None,))[0]
+    if since is None or loop_clock() - since <= float(loop_live(prof, "notify.wait_hours")) * 3600:
+        return
+    if not c.execute("SELECT 1 FROM loops WHERE state='waiting:admission'").fetchone():
+        tick_guard(c, "admission", waits.wait_long, None, "admission", since, prof)
 
 
 def loop_tick():
@@ -316,9 +329,9 @@ def loop_tick():
                                                                        default=[]):
             if full():
                 break
-            ok, _ = tick_guard(c, "admission", start_mod.admit_unit, prof, meas, starts, default=(False, None))
+            ok, reason = tick_guard(c, "admission", start_mod.admit_unit, prof, meas, starts, default=ADMISSION_ERROR)
             if not ok:
-                out["refused"] = True
+                out["refused"] = reason
                 break
             starts += bool(tick_guard(c, "claims", claimflow.verify_start, cid, prof, default=False))
         for lid in [] if queue.draining() or stop_new or out.get("refused") else queued_loops(c):
@@ -336,14 +349,14 @@ def loop_tick():
                 if out.get("refused"):
                     break
                 continue
-            ok, _ = tick_guard(c, "admission", start_mod.admit_unit, prof, meas, starts, default=(False, None))
+            ok, reason = tick_guard(c, "admission", start_mod.admit_unit, prof, meas, starts, default=ADMISSION_ERROR)
             if not ok:
-                out["refused"] = True
+                out["refused"] = reason
                 break
             loop_guard(c, lid, loop_promote)
             loop_guard(c, lid, launch.loop_start_next, prof)
             starts += seq(lid) != before
-        start_mod.refused_mark(bool(out.get("refused")))
+        refused(c, prof, out.get("refused"))
     finally:
         c.close()
 
