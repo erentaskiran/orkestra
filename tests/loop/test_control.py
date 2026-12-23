@@ -136,7 +136,7 @@ class Lifecycle(harness.Queue):
         self.assertEqual(self.ork("loop", "cancel", "L1"), "L1 cancelled; stopped ork-L1-u1; "
                          "systemd does not know ork-L1-u9, which ended or did not start in time\n")
         self.sql("DELETE FROM loop_units WHERE seq=9")
-        self.assertIn(["stop"],[c["command"] for c in self.calls("systemctl")])
+        self.assertIn(["stop"], [c["command"] for c in self.calls("systemctl")])
         self.assertEqual(self.loop_row()[:2], ("green", "cancelled"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("kept",)])
         self.assertTrue(os.path.isdir(wt))
