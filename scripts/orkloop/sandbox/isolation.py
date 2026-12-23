@@ -41,7 +41,8 @@ def _masked_mounts(home, masks):
 def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit_dir=None, trial2=None,
                     masks=(), bwrap='bwrap') -> list[str]:
     """Step sandbox argv (design §7.3), ending in `--chdir <dir> -- sh -c`; the caller appends the command.
-    Each path in `masks` becomes an empty `--tmpfs` right after the base mounts, before every bind."""
+    Each path in `masks` becomes an empty `--tmpfs` right after the base mounts, before every bind. TMPDIR is in the
+    tree the step works on, but for proofs, which can write nowhere in it, it is the sandbox's own /tmp."""
     if kind not in STEP_KINDS:
         raise ValueError(f"unknown step kind {kind!r}")
     if kind == "mutation" and not trial2:
@@ -53,7 +54,7 @@ def step_bwrap_argv(kind, trial, *, home, git_common, ro_paths, path, pkg, junit
     argv.append("--clearenv")
     path = ":".join(_expand(p, home) for p in path.split(":"))
     for k, v in (("PATH", path), ("HOME", home), ("LANG", "C.UTF-8"),
-                 ("TMPDIR", os.path.join(work, ".ork-tmp")),
+                 ("TMPDIR", "/tmp" if kind == "proofs" else os.path.join(work, ".ork-tmp")),
                  ("PIP_CACHE_DIR", os.path.join(pkg, "pip")), ("UV_CACHE_DIR", os.path.join(pkg, "uv")),
                  ("npm_config_cache", os.path.join(pkg, "npm")), ("UV_LINK_MODE", "copy")):
         argv += ["--setenv", k, v]

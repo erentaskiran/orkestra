@@ -307,6 +307,16 @@ class GitHardening(harness.Sim):
 SHELL_VARS = ("PWD", "SHLVL", "_")
 
 
+class ProofsTmpdir(unittest.TestCase):
+    """A command that proves something can use mktemp although the tree it runs in is read-only."""
+
+    def test_only_proofs_leave_the_tree(self):
+        for kind in isolation.STEP_KINDS:
+            want = {"proofs": "/tmp", "mutation": "/s/trial2/.ork-tmp"}.get(kind, "/s/trial/.ork-tmp")
+            self.assertTrue(has_pair(step(kind), "TMPDIR", want), (kind, step(kind)))
+        self.assertEqual(triples(step("proofs"), "--bind"), [])
+
+
 def bwrap_works():
     try:
         return subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True,
@@ -426,7 +436,10 @@ class RealBwrap(unittest.TestCase):
 
     def test_proofs_read_only(self):
         self.assertEqual(self.ok(self.step("proofs", "cat src.py")), "x = 1\n")
-        self.assertNotEqual(self.step("proofs", "echo y > src.py").returncode, 0)
+        for path in ("src.py", ".ork-tmp/t"):
+            self.assertNotEqual(self.step("proofs", f"echo y > {path}").returncode, 0, path)
+        self.assertEqual(self.ok(self.step("proofs", 'd=$(mktemp -d) && cp src.py "$d" && cat "$d/src.py"')), "x = 1\n")
+        self.assertEqual(self.ok(self.step("proofs", "ls -A /tmp")), "")
 
     def rnd(self, role, cmd, hidden=None):
         wt = os.path.join(self.home, "wt")
