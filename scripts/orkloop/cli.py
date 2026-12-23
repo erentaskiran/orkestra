@@ -228,7 +228,7 @@ def main(argv=None):
     except core.Damaged as e:
         print(e, file=sys.stderr)
         print("To restore: run no ork command until the copy is in place.\n"
-              f"1. Stop the runner, also when it seems to be off: systemctl --user stop {service.RUNNER_UNIT}\n"
+              f"1. Stop the runner, also when it seems to be off: systemctl --user stop {service.old_unit() or service.runner_unit()}\n"
               f"2. Move ork.db out of {core.STATE} into a new folder, and ork.db-wal and ork.db-shm too when they are there;"
               " do not delete them.\n"
               f"3. Look again: if one of the three is in {core.STATE}, move it out too. Then copy the newest"
@@ -236,7 +236,7 @@ def main(argv=None):
               "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the"
               " copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then"
               " run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.\n"
-              f"5. Start the runner: systemctl --user start {service.RUNNER_UNIT}. It drains the queue and pauses the"
+              f"5. Start the runner: systemctl --user start {service.old_unit() or service.runner_unit()}. It drains the queue and pauses the"
               " loops of the copy: then ork loop resume L<id> for each loop that is to go on, and ork loop drain --off."
               " If it stops with exit 65 again, repeat from step 1 with the next older copy.", file=sys.stderr)
         return core.DAMAGED_EXIT

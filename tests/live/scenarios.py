@@ -627,7 +627,8 @@ def install_service(ctx):
     files = []
     for old, body in ((parts[1], parts[2]), (parts[3], parts[4])):
         body = "\n".join(ln for ln in body.splitlines() if not ln.startswith("# then:")).strip() + "\n"
-        body = body.replace("ork-notify@", f"ork-live-{rand}-notify@").replace("[Service]\n", "[Service]\n" + extra, 1)
+        body = body.replace(parts[3].removesuffix(".service"), f"ork-live-{rand}-notify@")
+        body = body.replace("[Service]\n", "[Service]\n" + extra, 1)
         path = os.path.join(unit_dir, names[old])
         files.append(path)
         write_text(path, body)

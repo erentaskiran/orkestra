@@ -84,6 +84,8 @@ systemctl --user enable --now ork-loop-runner.service
 
 The unit `ork-notify@.service` holds the value of `notify.cmd` from the moment you printed it. After you change `notify.cmd`, write the units again.
 
+With an `ORK_STATE` of its own, an instance has a tag in the names of its units, such as `ork-1a2b3c-loop-runner.service`, so two instances can run on one machine. Instead of the last two commands above, run the one that `ork loop runner --units | tail -1` prints after `# then:`. If the instance is installed as `ork-loop-runner.service`, from ork 0.7.3 or older, that command also removes the old service, because two runners must not work on one state directory.
+
 Without a service and without a terminal, a timer can run single ticks with `ork loop runner --once`. If it is slower than every 5 minutes, set `loop.tick_s` to its interval in seconds. Otherwise the time between two ticks counts as downtime, and not toward the wait limits.
 
 ## Before the first loop of a job

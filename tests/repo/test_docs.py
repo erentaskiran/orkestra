@@ -324,7 +324,7 @@ class DocsRestoreSteps(unittest.TestCase):
                 contextlib.redirect_stderr(err):
             code = cli.main(["plans"])
         self.assertEqual(code, 65)
-        state, unit = core.STATE, service.RUNNER_UNIT
+        state, unit = core.STATE, service.runner_unit()
         self.assertEqual(err.getvalue().splitlines(), [
             "damaged: test",
             "To restore: run no ork command until the copy is in place.",
