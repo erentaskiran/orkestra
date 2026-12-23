@@ -13,13 +13,17 @@ WORKSPACE = re.compile(r"(?:/[^/\s'\"]+){1,6}?/_?work/([^/\s'\"]+)/\1/")
 STEP_START, STEP_END = "##[group]Run ", "##[error]Process completed with exit code"
 SIGN = re.compile(r"\b(?:FAIL(?:ED|URES?)?|panicked|not ok|[Aa]ssert(?:ion)?|\w*(?:Error|Exception))\b"
                   r"|(?i:(?<!\b0 )(?<!\bno )\berror\b)|^E\s")
+WIDTH, LIMIT, IDS = 1000, 20000, 4000
 
 
 def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
     """(ids, excerpt) for the output of a test command (#182): ids are the failing tests named by unittest FAIL:/ERROR:
     headers and pytest FAILED lines, in order of appearance, once each. The excerpt holds the `failed: <files>`
     lines, each unittest block (header and traceback, cut at block_lines) up to max_blocks, the pytest FAILED and
-    `E   ` lines, then the last tail_lines lines. With no ids and no `failed:` line it is the plain tail."""
+    `E   ` lines, then the last tail_lines lines. With no ids and no `failed:` line it is the plain tail. Each line is cut
+    to WIDTH and the excerpt to LIMIT characters: it stands in every later prompt, and a prompt that has no room for the
+    newest failure shows only its first line. Over LIMIT each block loses its own middle first, so that every failure
+    shown keeps its name and its error. The ids are whole."""
     lines = (text or "").splitlines()
     ids, blocks, extra, failed = [], [], [], []
     i = 0
@@ -51,22 +55,24 @@ def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
         elif line.startswith("failed:") and line not in failed:
             failed.append(line)
         i += 1
-    tail = "\n".join(lines[-tail_lines:] if tail_lines > 0 else [])
+    tail = lines[-tail_lines:] if tail_lines > 0 else []
     if not ids and not failed:
-        return ids, tail
-    parts = list(failed)
-    for block in blocks[:max_blocks]:
-        parts.extend(block)
+        return ids, _middle_out(_clipped(tail), LIMIT)
     if len(blocks) > max_blocks:
-        parts.append(f"... ({len(blocks) - max_blocks} more failing blocks)")
-    parts.extend(extra)
-    return ids, "\n".join(parts + ["--- tail ---", tail])
+        extra.insert(0, f"... ({len(blocks) - max_blocks} more failing blocks)")
+    shown, first = [_clipped(block) for block in blocks[:max_blocks]], [_clipped(failed)] if failed else []
+    end = _clipped([*extra, "--- tail ---", *(tail or [""])])
+    room = max(LIMIT - len("".join(first)) - len(end), LIMIT // 2)
+    if sum(map(len, shown)) > room:
+        shown = [_middle_out(block, room // len(shown) - 50) for block in shown]
+    return ids, _middle_out("\n".join([*first, *shown, end]), LIMIT)
 
 
 def failure_text(what, rc, cmd, out):
-    """The text of a failed command (#182): `<what> (exit <rc>):` and the failing test ids, `$ <cmd>`, the excerpt."""
+    """The text of a failed command (#182): `<what> (exit <rc>):` and the failing test ids, in at most IDS characters,
+    `$ <cmd>`, the excerpt."""
     ids, excerpt = failure_excerpt(out)
-    return f"{what} (exit {rc}):{' ' + ', '.join(ids) if ids else ''}\n$ {cmd}\n{excerpt}"
+    return f"{what} (exit {rc}):{' ' + _clip(', '.join(ids), IDS) if ids else ''}\n$ {cmd}\n{excerpt}"
 
 
 def log_text(log):
@@ -90,6 +96,17 @@ def _clip(line, width):
     return line[:head] + mark + line[-(width - len(mark) - head):]
 
 
+def _middle_out(text, limit):
+    half = limit // 2
+    if len(text) <= limit:
+        return text
+    return f"{text[:half]}\n[... {len(text) - 2 * half} characters left out ...]\n{text[-half:]}"
+
+
+def _clipped(lines):
+    return "\n".join(_clip(x, WIDTH) for x in lines)
+
+
 def log_excerpt(text, limit=4000, width=300):
     """(headline, excerpt) of log_text's output, for any test runner: the lines with a word of failure (SIGN) and those
     around them, then the last ten lines; without such a line the last forty. Each line is cut to width, and an
@@ -105,9 +122,6 @@ def log_excerpt(text, limit=4000, width=300):
             out.append("...")
         out.append(lines[i])
         last = i
-    excerpt = "\n".join(out)
-    half = limit // 2
-    if len(excerpt) > limit:
-        excerpt = f"{excerpt[:half]}\n[... {len(excerpt) - 2 * half} characters left out ...]\n{excerpt[-half:]}"
+    excerpt = _middle_out("\n".join(out), limit)
     shown = [lines[i] for i in hits[:3]] or [x for x in lines if x.strip() and not x.startswith("##[")][-1:]
     return "; ".join(_clip(" ".join(x.split()), 160) for x in shown), excerpt

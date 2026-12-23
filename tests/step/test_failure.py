@@ -9,7 +9,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.round import inputs
+from orkloop.round import inputs, prompt
+from orkloop.state import config
 from orkloop.step import failure
 
 
@@ -124,6 +125,82 @@ class Issue182FailureExcerpt(harness.Flow, harness.Land):
         detail = verdict["detail"]
         self.assertIn("suite fails on the newest base (exit 3): " + ID_B, detail)
         self.assertIn(ASSERT_B, detail)
+
+
+class LongFailure(unittest.TestCase):
+    """The text of a failed command stays small whatever the command prints: it goes into every later prompt."""
+
+    def block(self, name, line):
+        return [RULE_EQ, f"FAIL: {name}", RULE_DASH, "Traceback (most recent call last):", line, "", RULE_DASH,
+                "Ran 1 test in 0.1s", "", "FAILED (failures=1)"]
+
+    def text(self, lines):
+        return failure.failure_text("SUITE failed", 1, "run-the-suite", "\n".join(lines))
+
+    def test_the_next_green_round_reads_the_failure_with_a_very_long_line(self):
+        line = "AssertionError: 'x' unexpectedly found in '" + "y" * 300000 + "' : end-of-line"
+        newest = "u9 verify failed at abc:\n- " + self.text(self.block(ID_B, line))
+        got = prompt.build_prompt("green", {"loop": 1, "unit": 10, "request": "R", "brief": "B", "contract": "C",
+                                            "rounds": ["u5 verify failed at abc:\n- old", newest]},
+                                  int(config.LOOP_KEYS["loop.context_budget"][0]))
+        self.assertIn(newest, got)
+        self.assertIn("SUITE failed (exit 1): " + ID_B + "\n$ run-the-suite\n", got)
+        self.assertIn("AssertionError: 'x' unexpectedly found in 'yyy", got)
+        self.assertIn("y [...] y", got)
+        self.assertIn("yyy' : end-of-line", got)
+        self.assertLess(len(newest), 5000)
+
+    def test_every_part_has_a_limit(self):
+        long = "z" * 300000
+        for name, lines in {
+                "tail only": [long] * 10,
+                "failed files": ["failed: " + long, "ok"],
+                "pytest lines": [f"E       assert {i} == {'z' * 90}" for i in range(9000)] + ["FAILED t.py::test_a - x"],
+                "a parameter in the id": self.block(f"test_a (m.T.test_a) (text='{long}')", "AssertionError"),
+                "many ids": [x for i in range(3000) for x in self.block(f"test_{i} (m.T.test_{i})", "AssertionError")],
+        }.items():
+            with self.subTest(name):
+                self.assertLess(len(self.text(lines)), 25000)
+
+    def test_the_first_failure_and_the_last_lines_stay(self):
+        lines = self.block("test_first (m.T.test_first)", "AssertionError: first") + [
+            f"E       assert {i} == {'z' * 90}" for i in range(9000)] + ["last line"]
+        _, excerpt = failure.failure_excerpt("\n".join(lines))
+        self.assertIn("AssertionError: first", excerpt)
+        self.assertIn("characters left out", excerpt)
+        self.assertTrue(excerpt.endswith("\nlast line"))
+
+    def test_each_of_several_failures_keeps_its_name_and_its_error(self):
+        diff = ["  ğ😀" + "y" * 2000] * 30
+        for name, wide in {"the error first": (0, 30), "the error last": (30, 0), "between": (3, 27)}.items():
+            lines = [x for i in range(10) for x in self.block(
+                f"test_{i} (m.T.test_{i})", "\n".join([*diff[:wide[0]], f"ValueError: ş{i}.", *diff[:wide[1]]]))]
+            if name == "between":
+                lines = [x.replace("y" * 2000, "y" * 80) for x in lines]
+            text = self.text(lines)
+            with self.subTest(name):
+                self.assertEqual([i for i in range(10) if f"FAIL: test_{i} (m.T.test_{i})\n" not in text
+                                  or f"ValueError: ş{i}." not in text], [])
+                self.assertLess(len(text), 25000)
+
+    def test_the_ids_are_whole_and_forty_usual_ones_stand_in_the_first_line(self):
+        long = f"test_a (m.T.test_a) (text='{'z' * 1500}')"
+        self.assertEqual(failure.failure_excerpt("\n".join(self.block(long, "AssertionError")))[0], [long])
+        ids = [f"test_a_name_of_usual_length_{i} (__main__.Issue100Name.test_a_name_of_usual_length_{i})"
+               for i in range(40)]
+        first = self.text([x for i in ids for x in self.block(i, "AssertionError")]).split("\n")[0]
+        self.assertEqual(first, "SUITE failed (exit 1): " + ", ".join(ids))
+
+    def test_a_usual_failure_is_not_changed(self):
+        line = "AssertionError: " + "w" * 900
+        ids, excerpt = failure.failure_excerpt("\n".join(self.block(ID_B, line)))
+        self.assertEqual(ids, [ID_B])
+        self.assertEqual(excerpt.split("\n")[:3], ["FAIL: " + ID_B, "Traceback (most recent call last):", line])
+        self.assertNotIn("[...", excerpt)
+        lines = self.block("test_wide (m.T.test_wide)", "\n".join(["  " + "w" * 300] * 30)) + [
+            x for i in range(8) for x in self.block(f"test_{i} (m.T.test_{i})", "AssertionError")]
+        self.assertNotIn("left out", self.text(lines))
+        self.assertEqual(self.text(["short"]), "SUITE failed (exit 1):\n$ run-the-suite\nshort")
 
 
 RUNNER = """\
