@@ -9,7 +9,7 @@ section for the tagged version as the GitHub release notes.
 
 ## [0.7.3] - 2026-12-23
 
-Every way of merging now ends in one check that reads the facts again directly before the merge, and a test tries each way with each fact out of date. A head that no review has seen no longer merges in silence.
+Every way of merging now ends in one check that reads the facts again directly before the merge, and a test tries each way with each fact out of date. `ork loop resume` no longer goes past a missing review in silence.
 
 ### Upgrading
 
@@ -17,8 +17,8 @@ From 0.7.2: stop the runner (`systemctl --user stop ork-loop-runner.service`), u
 
 What you will notice:
 
-- **Landing by hand:** `ork land` and `ork reconcile` now stop when the base, a check, the pull request, the approval or a setting of the job changed since the trial, and name what changed and the command to run. Each merge takes about 2 or 3 seconds longer. (#565)
-- **Local landing:** when the base moved during the trial, ork no longer merges and reports it afterwards; it does not merge. Run `ork land` again. (#565)
+- **Landing by hand:** `ork land` and `ork reconcile` now do not merge when the base, a check, the pull request, the approval or a setting of the job changed since the trial. They name what changed. The attempt stays as it is, and on GitHub `ork land` still exits 0, as when it waits for checks. For a new trial run `ork reconcile` on GitHub, and `ork land` again on Gitea and for local landing. Each merge takes about 2 or 3 seconds longer. (#565)
+- **Local landing:** when the base moved during the trial, ork no longer merges and reports it afterwards; it does not merge. (#565)
 - **Resuming:** `ork loop resume --phase acceptance` is also refused for a verified head that no review has seen, and while a review of a rerun check is due. (#537, #564)
 
 ### Changed

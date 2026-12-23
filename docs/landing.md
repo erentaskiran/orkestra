@@ -12,6 +12,8 @@ Every mode begins with a trial: ork merges the change onto the newest base in a 
 
 This page describes `ork land <attempt>`, the command you run by hand. Loops do the same checks in two steps, `trial` and `land`. `loop.trial_suite` counts only for loops.
 
+Directly before the merge, ork reads the checks, the base, the pull request, the approval and the job's settings once more. When one of them changed since the trial, it does not merge and names what changed. Nothing is lost. For a new trial on the newest base run `ork reconcile <job>` on GitHub, where the pull request is open already, and `ork land <attempt>` again on Gitea and for local landing. When the job has another base now, change the base of the job or of the pull request first. While the base moves during every trial, a landing by hand does not finish; loops take turns by themselves.
+
 ## GitHub (`pr`)
 
 After the trial, `ork land` pushes the branch, opens the pull request and looks at its checks once.
