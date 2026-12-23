@@ -392,7 +392,7 @@ class Ctx:
         return ", ".join(f"L{i} {ph}/{st}" + (f" ({pr})" if pr else "") for i, ph, st, pr in self.loop_rows(lids))
 
     def drive(self, lids, deadline, pace=None, service=False):
-        pace = pace if pace is not None else (0.25 if self.dry else 5.0)
+        pace = pace if pace is not None else (0.02 if self.dry else 5.0)
         while True:
             if not service:
                 self.tick()
