@@ -231,8 +231,9 @@ def main(argv=None):
               "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the"
               " copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then"
               " run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.\n"
-              f"5. Start the runner: systemctl --user start {service.RUNNER_UNIT}. If it stops with exit 65 again, repeat"
-              " from step 1 with the next older copy.", file=sys.stderr)
+              f"5. Start the runner: systemctl --user start {service.RUNNER_UNIT}. It drains the queue and pauses the"
+              " loops of the copy: then ork loop resume L<id> for each loop that is to go on, and ork loop drain --off."
+              " If it stops with exit 65 again, repeat from step 1 with the next older copy.", file=sys.stderr)
         return core.DAMAGED_EXIT
     except Failed as e:
         print(e, file=sys.stderr); return 1

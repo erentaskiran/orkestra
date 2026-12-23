@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import time
 
-from . import tick
+from . import backup, tick
 from ..sandbox import check
 from ..state import core, integrity, schema
 from .store import loop_live, loop_profile
@@ -81,7 +81,8 @@ def cmd_loop_runner(a):
     run forever as the systemd service:
     a tick every loop.tick_s (live), READY=1 after the first, WATCHDOG=1 after each.
     The service and --once refuse to start on a damaged ork.db (integrity.refuse_damaged) and stop when they find the
-    damage while they run (integrity.stop_if_damaged); both end with core.DAMAGED_EXIT."""
+    damage while they run (integrity.stop_if_damaged); both end with core.DAMAGED_EXIT. On a daily copy that was put
+    back, both drain the queue and pause its live loops before the first tick (backup.hold_restored)."""
     if a.units:
         runner_units()
         return
@@ -90,6 +91,7 @@ def cmd_loop_runner(a):
         return
     integrity.refuse_damaged()
     try:
+        backup.hold_restored()
         run_ticks(a.once)
     except sqlite3.DatabaseError as e:
         integrity.stop_if_damaged(e)

@@ -499,5 +499,7 @@ that task yourself. Before the job's first attempt it needs a passed
   loop that was cancelled after it (`ORK loop cancel <L-id>`), only then run
   `ORK reconcile`, which can merge open PRs, and cancel each loop whose task was merged
   after the copy (compare with `gh pr list --state merged`). Then
-  `systemctl --user start ork-loop-runner.service`; when it exits 65 again, repeat all of
-  this with the next older copy and a new folder name (`damaged-2`).
+  `systemctl --user start ork-loop-runner.service`: it drains the queue and pauses the
+  loops of the copy: `ORK loop resume <L-id>` what goes on, then `ORK loop drain --off`.
+  When it exits 65 again, repeat all of this with the next older copy and a new folder
+  name (`damaged-2`).

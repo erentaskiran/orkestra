@@ -290,7 +290,8 @@ class DocsRestoreSteps(unittest.TestCase):
         at = []
         for part in ("ask before you restore", "systemctl --user stop ork-loop-runner.service", "mv ork.db*",
                      "cp backup/", "ORK loop cancel", "ORK reconcile",
-                     "systemctl --user start ork-loop-runner.service"):
+                     "systemctl --user start ork-loop-runner.service", "`ORK loop resume <L-id>`",
+                     "`ORK loop drain --off`"):
             self.assertIn(part, text)
             at.append(text.index(part))
         self.assertEqual(at, sorted(set(at)))
@@ -335,8 +336,9 @@ class DocsRestoreSteps(unittest.TestCase):
             "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the "
             "copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then "
             "run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.",
-            f"5. Start the runner: systemctl --user start {unit}. If it stops with exit 65 again, repeat from step 1 "
-            "with the next older copy."])
+            f"5. Start the runner: systemctl --user start {unit}. It drains the queue and pauses the loops of the copy: "
+            "then ork loop resume L<id> for each loop that is to go on, and ork loop drain --off. If it stops with exit 65 "
+            "again, repeat from step 1 with the next older copy."])
 
     def test_section_9_stays_short(self):
         lines = self.section_9().splitlines()
