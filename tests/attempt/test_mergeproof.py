@@ -1019,6 +1019,9 @@ class Issue418ReconcileHang(MergeBase):
         self.assertEqual(code, 1, out.getvalue())
         before, passed, error = out.getvalue().partition(self.passed_text(merge) + "\n")
         self.assertTrue(passed, out.getvalue())
+        reminder, _, error = error.partition("\n")
+        self.assertEqual(reminder, "1 built promises are not checked since the last merge: ork spec recheck "
+                                   + os.path.realpath(self.repo))
         self.assertIn("locked", error)
         self.assertGreater(len(error.splitlines()), 1, error)
         self.assertIn(f"a job could not be settled, the proofs run first: {error.splitlines()[0]}",

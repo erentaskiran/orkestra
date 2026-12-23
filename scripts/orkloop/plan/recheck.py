@@ -245,6 +245,15 @@ def store(c, item, result):
     return kind
 
 
+def reminder(c, path):
+    """The line that names how many built promises of the repository of path are due, or None."""
+    if not path or not c.execute("SELECT 1 FROM specs LIMIT 1").fetchone():
+        return None
+    repo = spec.repo_key(path)
+    n = sum(x["due"] and x["row"].get("word") != "broken" for x in candidates(c, repo))
+    return f"{n} built promises are not checked since the last merge: ork spec recheck {repo}" if n else None
+
+
 def begin(c, item):
     """The item with the newest merged event that its check will cover; read it before the fetch."""
     base = core.get_job(c, item["job"])["base"]
