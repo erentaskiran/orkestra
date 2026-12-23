@@ -175,6 +175,14 @@ class RatchetAgainstCommit(unittest.TestCase):
         self.assertEqual(self.check({"a.py": fun("f", 6), "b.py": b'x = "\xff"\n'}), (
             1, f"FAILED scripts/b.py:1 outside a function: syntax stream did not contain valid UTF-8, 0 -> 1\n{ratchet.FIX}\n", ""))
 
+    def test_a_broken_file_has_not_lost_its_functions(self):
+        """#561: nobody can tell what a file with a syntax error holds, so nothing has moved out of it."""
+        moved = fun("f", 0, "    nope")
+        self.base({"a.py": moved})
+        code, out, _ = self.check({"a.py": "def g(:\n", "b.py": moved})
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED scripts/b.py:2 f: F821 Undefined name `nope`, 0 -> 1\n", out)
+
     def test_a_file_that_only_python_cannot_read_is_no_finding(self):
         self.base({"a.py": ""})
 

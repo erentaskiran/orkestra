@@ -88,11 +88,12 @@ def scopes_of(path):
 class Tree:
     """The findings of one tree under the key (file, function, code, message): how many, and the measured value of a
     message such as "`f` is too complex (12 > 10)", whose key has the measure's name instead. No key holds a line number.
-    A file with a syntax error has no functions: its findings stand outside of them."""
+    A file with a syntax error has no functions: its findings stand outside of them, and no function counts as moved from it."""
 
     def __init__(self, root, findings):
         self.root = root
-        self.scopes = {path: [] for path, code, _, _ in findings if code == SYNTAX}
+        self.broken = {path for path, code, _, _ in findings if code == SYNTAX}
+        self.scopes = {path: [] for path in self.broken}
         self.counts, self.values, self.rows, self.limits = Counter(), {}, {}, {}
         for path, code, message, row in findings:
             measure = MEASURE.search(message)
@@ -123,7 +124,7 @@ def origin(key, base, head, used):
     the one with the nearest value, each once."""
     if base.has(*key[:2]):
         return key
-    lost = [k for k in sorted(base.counts) if k[1:] == key[1:] and k not in used and not head.has(*k[:2])]
+    lost = [k for k in sorted(base.counts) if k[1:] == key[1:] and k not in used and k[0] not in head.broken and not head.has(*k[:2])]
     if not lost:
         return key
     old = min(lost, key=lambda k: abs(base.values.get(k, 0) - head.values.get(key, 0)))
