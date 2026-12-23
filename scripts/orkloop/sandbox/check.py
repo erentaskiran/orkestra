@@ -110,8 +110,9 @@ def run_check(c):
 
 
 def unrun(failed):
-    """Whether a check with these failed probes started no round: one that needs no model is among them."""
-    return any(not n.startswith(("round ", "step ")) for n in failed)
+    """Whether a check with these failed probes started no round: one that needs no model is among them, such as
+    `round setup`, which prepares the rounds."""
+    return any(n == "round setup" or not n.startswith(("round ", "step ")) for n in failed)
 
 
 def write_state(ok, failed, cli, weaker):

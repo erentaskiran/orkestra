@@ -4,6 +4,7 @@ Run: python3 -I tests/loop/test_control.py -v"""
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import unittest
@@ -534,6 +535,102 @@ class Issue537UnseenHead(harness.RepairRedCI):
                             self.assertEqual(control.past_block(c, loop, new), want if past and phase == "land" else "")
                         added = c.execute("SELECT verdict, head FROM reviews ORDER BY rowid").fetchall()[len(reviews):]
                         self.assertEqual([tuple(r) for r in added], [("skipped", head)] * (past != "" and phase == "land"))
+
+
+class Issue564RerunReview(harness.RepairRedCI):
+    """#564: the review of checks that failed and passed on the rerun (#484), once a land step has asked for it, is skipped
+    only by a person's `--phase land`, and that is recorded."""
+
+    def setUp(self):
+        super().setUp()
+        self.aid, _, self.head = self.approved()
+        self.sql("UPDATE attempts SET state='pr_open'")
+        self.sql("UPDATE loops SET phase='review', state='parked', park_reason='invalid-twice'")
+        self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', 'L1', 'ci-rerun', ?)",
+                 f"{self.head} test (3.14): runs 77 jobs 1")
+        self.sql("INSERT INTO reviews(attempt, round, verdict, thread, head) VALUES(?, 1, 'pass', 'L1 u1', ?)", self.aid, self.head)
+        with open(os.path.join(self.d, "out.json"), "w") as f:
+            json.dump({"event": "land-ci-went-away", "head": self.head}, f)
+        self.what = f"the review of the checks that failed and passed on the rerun (test (3.14)) at {self.head[:12]}"
+        self.said = f"ork loop resume L1 --phase land overrides {self.what}"
+
+    def unit(self, seq, role, outcome):
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, outcome, dir) VALUES(1, ?, 'step', ?, ?, ?, ?)",
+                 seq, role, role, outcome, self.d)
+
+    def test_acceptance_is_refused_and_land_is_recorded_once(self):
+        for seq, role, outcome in ((91, "acceptance", "ok"), (92, "land", "ok"), (93, "review", "invalid"), (94, "review", "invalid")):
+            self.unit(seq, role, outcome)
+        self.assertIn(f"L1 cannot resume in acceptance past {self.what}; --phase review reviews it, --phase land merges it all the same",
+                      self.ork("loop", "resume", "L1", "--phase", "acceptance", code=3))
+        self.assertEqual(self.loop_row()[:3], ("review", "parked", "invalid-twice"))
+        self.assertEqual(self.ork("loop", "resume", "L1", "--phase", "land"),
+                         f"{self.said}; ork status lists it as a skipped review\nL1 resumed\n")
+        self.assertIn(f"Decided for you: {self.aid} review skipped: {self.said}\n", self.ork("status"))
+        self.sql("UPDATE loops SET state='parked', park_reason='merge-wait-max'")
+        self.assertEqual(self.ork("loop", "resume", "L1"), "L1 resumed\n")
+        self.assertEqual(self.sql("SELECT ref, detail FROM events WHERE kind='review-skipped'"), [(self.aid, self.said)])
+
+    def test_what_a_resume_overrides(self):
+        """Only a review that a land step asked for and whose verdict is not recorded, of the head that the land merges."""
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            asked, lost, held = ("land", "ok"), ("review", "lost"), ("review", "ok")
+            for name, units, change, past in (
+                    ("no land step has asked yet", [], "", False),
+                    ("asked", [asked], "", True), ("the review was lost", [asked, lost], "", True),
+                    ("its verdict is not recorded", [asked, held], "", True),
+                    ("verified again", [asked], "UPDATE attempts SET state='verified'", True),
+                    ("approved", [asked], "UPDATE attempts SET state='approved'", True),
+                    ("reviewed", [asked, lost, held], "INSERT INTO reviews(attempt, verdict, thread, head)"
+                     " SELECT id, 'pass', 'L1 u3', head FROM attempts", False),
+                    ("no rerun", [asked], "DELETE FROM events WHERE kind='ci-rerun'", False),
+                    ("the attempt has another head", [asked], f"UPDATE attempts SET head='{harness.OTHER_HEAD}'", False),
+                    ("merged by a person", [asked], "UPDATE attempts SET state='merged'", False)):
+                for phase in ("acceptance", "land", "review", "green"):
+                    with self.subTest(name, phase=phase):
+                        c.execute("DELETE FROM loop_units")
+                        c.executemany("INSERT INTO loop_units(loop, seq, kind, role, outcome, dir) VALUES(1, ?, 'step', ?, ?, ?)",
+                                      [(n, *u, self.d) for n, u in enumerate(units, 1)])
+                        c.execute(change)
+                        loop = c.execute("SELECT * FROM loops").fetchone()
+                        new = {"phase": phase, "open_blockers": [], "reached": ["review", "acceptance"]}
+                        if past and phase == "acceptance":
+                            with self.assertRaisesRegex(core.Refused, "--phase review reviews it$"):
+                                control.past_block(c, loop, new)
+                        else:
+                            self.assertEqual(control.past_block(c, loop, new), self.said if past and phase == "land" else "")
+                        skipped = c.execute("SELECT head FROM reviews WHERE verdict='skipped'").fetchall()
+                        self.assertEqual([tuple(r) for r in skipped], [(self.head,)] * (past and phase == "land"))
+                        c.rollback()
+
+    def test_what_else_the_land_overrides(self):
+        """A block or a missing review of the same head is said with it; an override settles only what it names."""
+        self.unit(91, "land", "ok")
+        blocked = f"the block of review L1 u4 at {self.head[:12]} (open blockers: F1)"
+        missing = f"the missing review of {self.head[:12]} (last review: none)"
+        over = "ork loop resume L1 --phase land overrides "
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            loop = c.execute("SELECT * FROM loops").fetchone()
+            block = ("block", "L1 u4")
+            for name, reviews, blockers, want in (
+                    ("a missing review", [], [], f"{missing} and {self.what}"), ("a block", [block], ["F1"], f"{blocked} and {self.what}"),
+                    ("a block overridden before the checks failed", [block, ("skipped", over + blocked)], ["F1"], self.what),
+                    ("a block that a judge overruled", [block], [], self.what),
+                    ("both overridden", [block, ("skipped", f"{over}{blocked} and {self.what}")], ["F1"], ""),
+                    ("blocked again after the override", [("skipped", self.said), block], ["F1"], blocked)):
+                with self.subTest(name):
+                    c.execute("DELETE FROM reviews")
+                    c.executemany("INSERT INTO reviews(attempt, verdict, thread, head) VALUES(?, ?, ?, ?)",
+                                  [(self.aid, *r, self.head) for r in reviews])
+                    new = {"phase": "acceptance", "open_blockers": [{"id": b} for b in blockers], "reached": ["land"]}
+                    if want:
+                        ways = "--phase green repairs it, --phase review reviews it again" if blocked in want else "--phase review reviews it"
+                        with self.assertRaisesRegex(core.Refused, re.escape(f"past {want}; {ways}, --phase land merges")):
+                            control.past_block(c, loop, new)
+                    self.assertEqual(control.past_block(c, loop, dict(new, phase="land")), want and over + want)
+                    self.assertEqual(control.past_block(c, loop, new), "")
 
 
 if __name__ == "__main__":

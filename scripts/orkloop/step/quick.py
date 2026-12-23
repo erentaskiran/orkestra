@@ -34,13 +34,14 @@ def note(cfg, base):
 
 
 def finding(c, ctx, trial):
-    """Run the quick check in trial as a suite step command, for at most LIMIT_MIN minutes: None when it passes or there
-    is none, else the finding with its output. Failed when it did not work."""
+    """Run the quick check in trial as a suite step command, for at most LIMIT_MIN minutes, less when loop.step_timeout_min
+    is lower: None when it passes or there is none, else the finding with its output. Failed when it did not work."""
     own = ctx["cfg"]
+    limit = min(LIMIT_MIN, float(own["loop.step_timeout_min"]))
     cmd = command(own, core.get_attempt(c, ctx["loop"]["attempt"])["base_sha"])
     if not cmd:
         return None
-    ctx["cfg"] = dict(own, **{"loop.step_timeout_min": str(min(LIMIT_MIN, float(own["loop.step_timeout_min"])))})
+    ctx["cfg"] = dict(own, **{"loop.step_timeout_min": str(limit)})
     try:
         k, rc = redphase.step_cmd(ctx, "suite", trial, cmd)
     finally:
@@ -53,4 +54,4 @@ def finding(c, ctx, trial):
         return f"the quick check failed (exit 1):\n$ {cmd}\n{failure_excerpt(printed + errors, tail_lines=LINES)[1]}"
     said = failure_excerpt(printed + errors, tail_lines=3)[1] or "no output"
     raise core.Failed(f"loop.quick_check did not work (exit {'-' if rc is None else rc}; 0 passes, 1 with output is a "
-                      f"finding, 124 is the limit of {LIMIT_MIN} min): {said}; see {d}")
+                      f"finding, 124 is the limit of {limit:g} min): {said}; see {d}")

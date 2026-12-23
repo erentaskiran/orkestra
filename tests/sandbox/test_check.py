@@ -754,6 +754,18 @@ class Issue119Recheck(harness.CheckRounds):
         self.assertEqual([json.loads(r["payload"])["reason"] for r in c.execute("SELECT payload FROM outbox")],
                          [paused, f"{paused}; it failed: auth-token, round green", f"{paused}; it failed: round green"])
 
+    def test_the_first_failed_rounds_after_a_failed_round_setup_are_told(self):
+        self.in_process()
+        for before, told in ((["round setup"], True), (["round setup", "step proofs"], True), (["round green"], False)):
+            with self.subTest(before=before):
+                check.write_state(True, [], {}, False)
+                check.write_state(False, before, {}, False)
+                self.backdate_ts()
+                check.write_state(False, before, {}, False)
+                self.assertEqual(check.load()["ts"], self.OLD)
+                check.write_state(False, ["round review"], {}, False)
+                self.assertIs(check.load()["ts"] != self.OLD, told)
+
     def recorded(self):
         with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
             return json.load(f)["failed"]
