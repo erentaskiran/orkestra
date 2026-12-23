@@ -312,6 +312,12 @@ class PromptSections(unittest.TestCase):
                 with self.subTest(role=role):
                     self.assertNotIn("RESOLVE:", self.prompt(role))
 
+    def test_quick_check_only_when_set(self):
+        self.assertIn("\n## QUICK CHECK\n", self.prompt("green"))
+        for empty in (None, ""):
+            self.assertNotIn("QUICK CHECK", self.prompt("green", quick_check=empty))
+        self.assertNotIn("QUICK CHECK", prompt.build_prompt("green", {"loop": 1, "unit": 1}, 60000))
+
     def test_coverage_rule_only_when_tdd_off(self):
         self.assertNotIn("Coverage rule (TDD is off, T9)", self.prompt("review"))
         self.assertIn("Coverage rule (TDD is off, T9)", self.prompt("review", tdd=False))
