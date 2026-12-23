@@ -190,10 +190,17 @@ def runner_build() -> str:
     return _RUNNER_BUILD
 
 
+OTHER_REPOSITORY = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+
+
 def load_env(script):
-    """Read the ORK_* environment. ork.py calls it each time it is executed, so a reload reads it again; every module
-    reads these names as core.<name>."""
+    """Read the ORK_* environment, and drop the git variables that a git hook or `git rebase --exec` sets for its own
+    repository: they win over `git -C`, so every git call of ork would go there (#376). ork.py calls it each time it is
+    executed, so a reload reads it again; every module reads these names as core.<name>."""
     global STATE, WT_ROOT, BRIEFS, GH, GITEA_ENV, ORK_SCRIPT
+    for name in OTHER_REPOSITORY:
+        os.environ.pop(name, None)
     STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
     WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
     BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS") or (os.path.join(STATE, "briefs") if "ORK_STATE" in os.environ
