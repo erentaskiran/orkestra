@@ -362,6 +362,7 @@ PROMPT_SECTIONS = (
     ("went_away", "SUITE FAILURES THAT WENT AWAY", {"review"}),
     ("changed_files", "CHANGED FILES AND CONTRACT COMMAND OUTPUT", {"acceptance"}),
     ("open_criteria", "OPEN CRITERIA", {"acceptance"}),
+    ("quick_check", "QUICK CHECK", {"green"}),
     ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
     ("findings", "FINDINGS TO ADDRESS", {"green"}),
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),

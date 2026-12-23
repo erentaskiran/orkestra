@@ -12,7 +12,7 @@ import uuid
 from . import collect, dirs as dirs_mod, inputs as inputs_mod, settings as settings_mod
 from ..loop import store, systemd
 from ..state import briefs, core
-from ..step import steps
+from ..step import quick, steps
 from ..loop.phase import loop_transition
 from .prompt import build_prompt, load_schema
 from ..sandbox.isolation import git_config_hash, git_safe_args, round_bwrap_argv
@@ -143,6 +143,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
                             "verify accepts them. Every other protected file stays off limits.")
     if role == "green":
         inputs["resolve"] = resolve_text(c, loop)
+        inputs["quick_check"] = quick.note(cfg, base)
     if role == "review":
         inputs["went_away"] = inputs_mod.went_away_text(inputs_mod.went_away(c, loop["id"], seq))
     if role == "acceptance":

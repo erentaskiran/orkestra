@@ -233,7 +233,7 @@ SECTIONS_BY_ROLE = {
     "red": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "lessons", "reviewer",
             "hidden_dir"},
     "green": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "rounds", "lessons",
-              "visible", "hidden_crit", "resolve", "findings"},
+              "visible", "hidden_crit", "quick_check", "resolve", "findings"},
     "review": {"user_note", "orchestrator_note", "request", "brief", "contract", "dossier", "rounds", "lessons",
                "reviewer", "visible", "hidden_test", "diff", "checklist"},
     "acceptance": {"user_note", "orchestrator_note", "request", "contract", "visible", "hidden_crit", "changed",
@@ -249,12 +249,12 @@ HEADINGS = ["USER NOTES", "ORCHESTRATOR NOTES", "REQUEST", "BRIEF", "CONTRACT",
             "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS", "DOSSIER: ROUNDS", "LESSONS.MD (ACCEPTED)",
             "REVIEWER.MD (ACCEPTED)", "VISIBLE TEST RESULTS", "HIDDEN RESULTS PER TEST",
             "HIDDEN RESULTS PER CRITERION", "DIFF",
-            "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE",
+            "CHANGED FILES AND CONTRACT COMMAND OUTPUT", "QUICK CHECK", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE",
             "FINDINGS TO ADDRESS", "ANTI-GAMING CHECKLIST",
             "FINDING, DISPUTE AND EVIDENCE", "CLAIM, EVIDENCE AND FORGE CONTEXT", "HIDDEN DIR"]
 HEADING_MARKERS = dict(zip(HEADINGS, [{"user_note"}, {"orchestrator_note"}, {"request"}, {"brief"}, {"contract"},
                                       {"dossier"}, {"rounds"}, {"lessons"}, {"reviewer"}, {"visible"}, {"hidden_test"},
-                                      {"hidden_crit"}, {"diff"}, {"changed", "output"}, {"resolve"}, {"findings"},
+                                      {"hidden_crit"}, {"diff"}, {"changed", "output"}, {"quick_check"}, {"resolve"}, {"findings"},
                                       {"checklist"}, {"dispute"}, {"claim", "forge"}, {"hidden_dir"}]))
 RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
 CHECKLIST_LINE = "9. Code that reads test files or test paths at runtime (open, glob, importlib on `tests/`)."
