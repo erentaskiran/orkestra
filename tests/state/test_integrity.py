@@ -261,8 +261,9 @@ def advice(state):
             "4. Run ork loops: it shows the loops as they were at the time of the copy; \"no loops\" means that the "
             "copy is not in place. Cancel each loop that you had cancelled after it: ork loop cancel L<id>. Only then "
             "run ork reconcile (it can merge open PRs), and cancel each loop whose task was merged after the copy.",
-            f"5. Start the runner: systemctl --user start {RUNNER}. If it stops with exit 65 again, repeat from step 1 "
-            "with the next older copy."]
+            f"5. Start the runner: systemctl --user start {RUNNER}. It drains the queue and pauses the loops of the copy: "
+            "then ork loop resume L<id> for each loop that is to go on, and ork loop drain --off. If it stops with exit 65 "
+            "again, repeat from step 1 with the next older copy."]
 
 
 def unquoted(value):
