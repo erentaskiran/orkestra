@@ -7,6 +7,84 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
+Loops merge sooner and stop less often. The checks of the pull request can take the place of the test suite on your machine, a green round gets the log when those checks stay red, and a loop that parked because of an outage goes on by itself. This release also gives every round and step a memory limit, starts no loop by itself after you restore a copy of `ork.db`, and does not merge a head that the loop's latest review has blocked. The code now lies in folders by topic.
+
+### Upgrading
+
+Steps 1 to 4 in this order. Without the loop service, only step 2 applies. From 0.5.0, do the steps under 0.6.0 as well.
+
+1. Before you update the code, run `ork loop drain`, pause every running or waiting loop (`ork loop pause <L-id>`) and wait until no round or step runs. Then stop the runner: `systemctl --user stop ork-loop-runner.service`. All modules have moved, so an old runner must not run on the new code.
+2. Copy `~/.local/state/orkestra/ork.db*` to another folder, then update the code. `ork.db` stays in place and is used as it is; coming from 0.5.0, the first command upgrades it. The path `scripts/ork.py`, the commands and the systemd units are the same as in 0.6.0.
+3. Look at the parked loops in `ork loops`. A loop that parked in 0.6.0 because a unit was lost twice, a provider limit lasted too long, or the network failed in a `start` or `sync` step can now resume by itself. Cancel those that must not go on (`ork loop cancel <L-id>`). (#119)
+4. Start the runner (`systemctl --user start ork-loop-runner.service`), resume the loops you paused, then run `ork loop drain --off`.
+
+What you will notice:
+
+- **Memory:** each round, step and command of a step may use 25% of the machine's memory and no swap. If your suite needs more, set `loop.unit_memory_max` (such as `8G`, or `none`) with `ork config-set`, or on the job; for a loop that exists, use `ork loop resume <L-id> --set loop.unit_memory_max=8G`. With systemd older than 253, one process over the limit ends the whole unit. (#455)
+- **Model:** a loop made by 0.7.0 runs `green` on the model of its task (`ork task-add --model`) when no setting names `loop.implementer.model`. Loops that exist, also queued ones, keep their model. A task with `--model opus` now costs what Opus costs. (#400)
+- **`waiting:brief-check`:** a queued loop whose brief or `ACCEPT` changed after its last passing brief-check does not start. Run `ork brief-check <job> <n>`. (#426)
+- **`request-gap`:** a loop parks with this reason when every criterion is met but the result misses something you asked for. Answer with `ork loop say <L-id> "<note>" --by user`, then resume it. A note does not change the contract; if that has to change, resume with `--phase contract`. (#242)
+- **Briefs:** `ork brief-check` now refuses an `ALLOW:` line that allows nothing, and a stored brief file that was edited by hand. (#450, #426)
+- **Red checks:** when the checks of a GitHub pull request stay red after one rerun, the loop starts a `green` round, which costs tokens, instead of parking at once. (#463)
+- **Restored copies:** when you put back a daily copy made by 0.7.0, the runner drains the queue and pauses the loops of the copy. Copies made by 0.6.0 do not have the mark for this: with one of those, run `ork loop drain` and pause its loops yourself before you start the runner. Its old notifications and issue comments can be sent again, and its claim checks can start. (#413)
+- **Scripts that read `ork loops --json`:** `flags` can now also hold `waiting:brief-check` and, in brackets, the limit that refused a start. (#426, #433)
+
+To leave the suite to the checks of a GitHub pull request, set both keys on the job before you queue its loops: `ork plan-set <job> --loop loop.trial_suite=ci --loop 'loop.ci.expect=<name>;<name>'`. The named checks must run the whole suite on the merge commit of a `pull_request` event, which `actions/checkout` takes by default. ork cannot see whether they do. The base branch must also never be force-pushed. If your CI does less, or your base branch can be force-pushed, keep the default `always`.
+
+### Added
+
+- `loop.trial_suite` (default `always`) says where the suite runs before a merge into a GitHub repository. With `moved`, the trial merge before the push leaves out `SETUP` and the suite, and the checks named in `loop.ci.expect` prove the merge. With `ci`, `verify` leaves the suite to these checks too and still runs `ACCEPT` and all other checks. The suite still runs locally when the base moved, a named check was skipped, the pull request changes `.github/`, or its branch also has a pull request, open or closed, into another base. When a named check never appears, the loop parks as `ci-missing`. (#342, #457, #508)
+- `loop.unit_memory_max` (default `25%`) limits the memory of each round, step and step command. A command that the kernel killed for memory fails its step with a message that names the limit, and does not count as a failing test. `ork loop resume --set` changes the key. (#455)
+- A loop that parked because of an outage resumes by itself, at most five times, after 10 minutes to 16 hours, once another unit has run well. This covers lost units, long provider limits, and network failures in `start` and `sync`, also when git uses ssh. It also covers a `loop-error` from a locked database or a `systemctl` call that timed out. You get one notification each time. (#119, #198)
+- A `green` round gets an excerpt of the logs of pull request checks that stay red after one rerun, without tokens and home paths. When it changes nothing, or no round is left, the loop parks as `failed-ci`. (#463)
+- After a daily copy of `ork.db` was put back, the runner starts none of its loops: it drains the queue, pauses the loops and tells you what to do. (#413)
+- A suite failure that went away on the next run is put before the next review, which must say whether the change can cause it. (#482)
+- `ork loops` names the limit behind `waiting:admission` with the measured value. When only queued loops wait for longer than `notify.wait_hours`, you get one notification. (#433)
+- The runner reports units that systemd does not start and calls `notify.cmd` itself for it. A loop that parks with `loop-error` now sends a notification too. (#119, #397)
+- Every setting that must be a number refuses a value that is not one, in `ork config-set`, `ork plan-set`, `ork task-set` and `--set`. Values that are already stored still load. (#498)
+
+### Changed
+
+- When several loops of one repository wait to merge, only the next one runs its trial, because each merge makes the other trials useless. (#481)
+- Loops on Gitea no longer run a second trial after the checks are green, unless the base moved. (#451)
+- `proofs` steps no longer wait for a place under `loop.max_heavy`. (#447)
+- Outside the model, a loop now takes a median of 7 minutes instead of 60. This was measured on this repository's own loops. The machine was busier in the first period, and the later loops used `loop.trial_suite=ci`, so expect less with the default. (#344)
+- When no setting names `loop.implementer.model`, `green` rounds use the model of the task. (#400)
+- A commit made by a loop has the title of its task as subject, and `L<id> u<n> <role>` in the body. (#420)
+- An acceptance that finds a gap in the request while every criterion is met parks the loop as `request-gap`, because no `green` round can change the contract. An acceptance must judge every criterion exactly once. (#242)
+- A queued loop whose brief or `ACCEPT` changed after its last passing brief-check waits for a new one. A stored brief file that was edited by hand is refused until you store it with `ork task-add`. (#426)
+- A verify message about an added skip, suppression or tripwire names the `ALLOW:` line that permits it. (#450)
+- Provider errors of the 5xx kind and failed connections make a loop wait and try again, as rate limits do. (#459)
+- Rounds may read `scripts/ork.py` with Bash; only starting `ork` stays denied. (#190)
+- `ork` starts faster, because it builds only the parser of the chosen command. (#456)
+- For contributors: the code of `scripts/ork.py` and `scripts/orkloop/` lies in folders by topic, and `scripts/ork.py` is only the entry. A test of `scripts/orkloop/<folder>/<module>.py` is in `tests/<folder>/test_<module>.py`, and shared helpers are in `tests/harness.py`. A test keeps the map in `scripts/orkloop/__init__.py`, the sizes and the import rules. (#169, #464)
+- For contributors: tests fork loop steps and test doubles instead of starting Python, each test class has a limit on `ork` calls and new processes, the suite runner names skipped tests, and CI runs six shards per Python version. (#344, #441, #452, #458, #461, #462, #469, #480)
+- For contributors: tests that depended on timing are fixed, and damage in the WAL and failing daily copies have tests. (#381, #394, #428, #485)
+- For contributors: `scripts/orkloop/attempt/setup.py` is now `prepare.py`, because the old name matched `loop.protected_globs` and no loop could change it. (#496)
+
+### Fixed
+
+- ork no longer merges a head that the loop's latest review or acceptance did not pass. The attempt loses its approval, `ork land` refuses it and says why, `ork reconcile` leaves its pull request open, and the next pass approves it again. (#487)
+- Repairs of a loop with an open pull request: `ork loop resume` retries a failed step only in the phase that step belongs to, a block after `ork loop resume --phase review` no longer ends in a refused verify, and `ork reconcile` settles a pull request that a person merged during the repair. `ork verify --brief` reports a path that is not a file. (#375)
+- A unit whose systemd start job still waits is no longer taken for lost. (#397)
+- An automatic runner check that did not finish, or that a provider limit or outage stopped, repeats every hour; before, the runner started nothing until you ran it by hand. (#119)
+- Two processes that upgrade `ork.db` at the same time both succeed. (#435)
+- `ork task-add` refuses the number of a task that a loop proposed and that still waits for your answer. (#398)
+- Every way to set a time limit refuses a value that the runner cannot use, such as `nan`, a negative number or more than a year. (#322)
+- Test output that is not UTF-8 no longer crashes `ork brief-check` and `ork verify`. (#380)
+- A broken character (a lone surrogate) in a round's result no longer parks the loop for good. (#258)
+- A round no longer fails because it was refused to read its own stored tool output. (#468)
+- With TDD, a line that the contract or the brief already shows no longer counts as a leaked hidden test. (#437)
+- A failing promise proof that prints a line starting with `bwrap:` starts a `green` round, and is no longer taken for a sandbox that did not start. (#388)
+- A second stop signal no longer leaves a proof running, and `ork reconcile` names a job that it could not settle before it starts the proofs. (#430, #449)
+- A stop signal that arrives just before `ork` waits for a proof at a merge commit ends the wait within a second; before, `ork` could wait until the proof ended. Output of such a proof that is not UTF-8 no longer leaves the promise unproven. (#474)
+- An acceptance that calls the request met while a criterion is open no longer leads to a merge. `not met` starts a `green` round. `cannot tell` gets one more acceptance round on the same commit, with the brief and what was missing; when the criterion is still open after that, the loop parks as `cannot-tell`. (#499)
+- One queued task that the runner cannot read parks only its own loop and no longer stops the runner. (#500)
+- A restored daily copy made by 0.7.0 also sends no old notifications or issue comments and starts no claim checks until `ork loop drain --off`. (#500)
+- Commands of the contract can write temporary files: their `TMPDIR` is now the sandbox's own `/tmp`, so `mktemp` works. (#497)
+
 ## [0.6.0] - 2026-12-22
 
 Specs and promises: approve the outcomes a repository owes its users, tie tasks to them with proof commands, and see a promise as `built` only after its proof failed on the base and passed on the merged result. This release also makes daily checked copies of `ork.db`, stops the runner on a damaged one, limits the load that loops put on the machine, and closes gaps in brief checks, verify, landing and waits.
@@ -347,7 +425,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/erentaskiran/orkestra/compare/v0.4.1...v0.4.2
