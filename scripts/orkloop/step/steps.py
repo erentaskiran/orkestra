@@ -1,0 +1,171 @@
+"""Launches a step unit and finds the next due step.
+
+ork loop: steps (design §3, §4, §7.2, §7.3, §14). A step is `ORK loop step L<id> <kind> --unit <seq>`, run
+by the runner as a scope in orksteps.slice; every command it runs is its own scope in ork.slice, bound to the
+step's scope, around the step sandbox. A step prints its verdict as one JSON object {event, detail} (D/out.json);
+the runner collects it: `pass` releases the round the step follows, any other event goes to the phase table."""
+import os
+import shutil
+import subprocess
+import sys
+
+from . import after, redphase, sync, trial as trial_mod
+from ..loop import store, systemd
+from ..round import collect, dirs, launch
+from ..state import core
+from ..sandbox.isolation import git_safe_args, step_bwrap_argv
+
+
+STEP_SLICE = "orksteps.slice"
+
+
+def step_git(cwd, *args, check=True):
+    """git with hooks and fsmonitor off (design §7.2). The caller checks the worktree pointer first. Output is
+    decoded with errors="replace": a binary diff is scanned, never a crash, and ASCII bytes survive as they are."""
+    p = subprocess.run(["git", *git_safe_args(), "-C", cwd, *args], capture_output=True, encoding="utf-8",
+                       errors="replace")
+    if check and p.returncode:
+        raise core.Failed(f"git {' '.join(args)} failed ({p.returncode}) in {cwd}\n{core.tail(p.stdout + p.stderr)}")
+    return p.stdout
+
+
+def loop_common(c, loop):
+    """The git common dir of the loop's repo, read from the job's repo (never through the loop worktree)."""
+    repo = core.get_job(c, loop["job"])["repo"]
+    return step_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+
+
+def step_env(cfg, lid):
+    """The step supervisor environment of design §4: the round list minus CLAUDE_* and ORK_ROUND*, TMPDIR and
+    caches under STATE/tmp/L<id>, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for nested systemd-run, and the
+    runner's own ORK_* overrides."""
+    state = os.path.abspath(core.STATE)
+    tmp = os.path.join(state, "tmp", f"L{lid}")
+    env = {k: v for k, v in os.environ.items() if k.startswith("ORK_") and not k.startswith("ORK_ROUND")}
+    env.update({"HOME": os.path.expanduser("~"),
+                "PATH": ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":")),
+                "LANG": "C.UTF-8", "ORK_STATE": state, "TMPDIR": os.path.join(tmp, "tmp"),
+                "PIP_CACHE_DIR": os.path.join(tmp, "pip"), "UV_CACHE_DIR": os.path.join(tmp, "uv"),
+                "npm_config_cache": os.path.join(tmp, "npm")})
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    return env
+
+
+def step_timeout(cfg):
+    return int(float(cfg["loop.step_timeout_min"]) * 60)
+
+
+def unit_launch(cfg, lid, seq, kind, record):
+    """Launch step unit u<seq> of loop L<lid> (L0 for a post step): make its D and cache dirs, write the empty
+    prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the supervisor detached
+    in orksteps.slice."""
+    D = dirs.loop_unit_paths(lid, seq)[0]
+    unit, t = dirs.unit_name(f"L{lid}-u{seq}"), step_timeout(cfg)
+    env = step_env(cfg, lid)
+    for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
+        os.makedirs(p, exist_ok=True)
+    with open(os.path.join(D, "prompt.txt"), "w"):
+        pass
+    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
+    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
+            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            *launch.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
+    record(D, unit)
+    systemd.loop_spawn(srun, D)
+
+
+def unit_outcome(D, rc, verdict):
+    """(outcome, error) of a unit that wrote rc (design §15): 124 and 137 -> timeout; rc 0 -> ok, when verdict
+    is set only with a string `event` in D/out.json (the error is then its detail unless the event is pass);
+    anything else -> failed with the tail of D/err.log."""
+    code = int(rc) if rc.lstrip("-").isdigit() else None
+    if code in (124, 137):
+        return "timeout", f"timeout(1) exit {code}"
+    if code == 0 and not verdict:
+        return "ok", None
+    result = collect.loop_json(store.loop_read(D, "out.json") or "") if code == 0 else None
+    if result and isinstance(result.get("event"), str):
+        return "ok", result.get("detail") if result["event"] != "pass" else None
+    return "failed", f"exit {rc}; {core.tail(store.loop_read(D, 'err.log') or '', 3)}"
+
+
+def step_launch(c, loop, cfg, kind, retry):
+    """Start step u<seq+1> (design §4): record the loop_units row (kind step, role = the step kind) and commit,
+    then launch the supervisor detached in orksteps.slice."""
+    lid, seq = loop["id"], (loop["seq"] or 0) + 1
+    since = c.execute("SELECT heavy_since FROM loops WHERE id=?", (lid,)).fetchone()[0]
+
+    def record(D, unit):
+        c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, retry_of,"
+                  " runner_build) VALUES(?,?,'step',?,?,?,?,?,?,?)",
+                  (lid, seq, kind, loop["phase"], unit, D, store.loop_ts(store.loop_clock()), retry and retry["id"],
+                   core.runner_build()))
+        c.execute("UPDATE loops SET seq=?, heavy_since=NULL, updated=? WHERE id=?", (seq, core.now(), lid))
+        if retry is not None:
+            core.event(c, loop["job"], f"L{lid}", "unit-retry",
+                       f"u{seq} retries u{retry['seq']} ({retry['outcome']})")
+        waited = f", waited {max(0, store.loop_clock() - store.loop_epoch(since))} s" if since else ""
+        core.event(c, loop["job"], f"L{lid}", "unit-start", f"u{seq} step {kind}{waited}")
+        c.commit()
+    unit_launch(cfg, lid, seq, kind, record)
+
+
+def step_retry(loop, last):
+    """True when last, the loop's last unit or None, is a step to run again: it was lost, timed out or failed in
+    the phase the loop is in now."""
+    return (last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed")
+            and last["phase"] == loop["phase"])
+
+
+def step_due(c, loop):
+    """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
+    failed step, only in the phase that step was started in (step_retry); the next step the last round waits for
+    (launch.round_step) while nothing but passed steps came after it (a step that parked the loop is not re-run by
+    a resume); setup before the red round (redphase.setup_due); start while the loop is in phase start; verify while it
+    is in phase verify with an attempt."""
+    if loop["phase"] == "land" and loop["attempt"]: return trial_mod.land_due(c, loop)
+    if loop["phase"] == "sync" and loop["attempt"]: return sync.sync_due(c, loop)
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    if step_retry(loop, last) and not after.red_refused(last):
+        return last["role"], last
+    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
+                    (loop["id"],)).fetchone()
+    held = rnd and (last["id"] == rnd["id"]
+                    or (collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}).get("event") == "pass")
+    kind = held and launch.round_step(c, loop, rnd)
+    if kind:
+        return kind, None
+    if redphase.setup_due(c, loop):
+        return "setup", None
+    if loop["phase"] == "start":
+        return "start", None
+    return ("verify", None) if loop["phase"] == "verify" and loop["attempt"] else None
+
+
+def step_command(ctx, k, kind, trial, command, junit_dir=None):
+    """Run one step command (design §4, §7.3) and return its exit code (None without rc): a scope in ork.slice
+    bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox."""
+    cfg, u = ctx["cfg"], ctx["unit"]
+    Dk = os.path.join(u["dir"], f"c{k}")
+    shutil.rmtree(Dk, ignore_errors=True)
+    os.makedirs(Dk)
+    with open(os.path.join(Dk, "prompt.txt"), "w"):
+        pass
+    if junit_dir:
+        os.makedirs(junit_dir, exist_ok=True)
+    t = step_timeout(cfg)
+    bw = step_bwrap_argv(kind, trial, home=os.path.expanduser("~"), git_common=ctx["common"],
+                         ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
+                         path=cfg["loop.step_path"], pkg=ctx["pkg"], junit_dir=junit_dir,
+                         trial2=trial if kind == "mutation" else None, masks=dirs.sandbox_masks(),
+                         bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
+    srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
+            f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
+            "-p", f"RuntimeMaxSec={t + 60}",
+            *launch.loop_wrapper(step_env(cfg, ctx["loop"]["id"]), Dk, trial, cfg["loop.timeout_bin"], t,
+                                bw + [command])]
+    subprocess.run(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rc = (store.loop_read(Dk, "rc") or "").strip()
+    return int(rc) if rc.lstrip("-").isdigit() else None

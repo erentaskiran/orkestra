@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Tests for scripts/orkloop/loop/phase.py.
+Run: python3 -I tests/loop/test_phase.py -v"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import harness
+from orkloop.loop import phase as phase_mod
+from orkloop.state import core
+
+
+PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "sync",
+          "distill", "done"]
+DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
+         ("contract", "question"), ("red", "red-done"), ("green", "green-done"), ("green", "green-disputes"),
+         ("green", "green-blocked"), ("green", "question"), ("verify", "verify-pass"), ("verify", "verify-fail"),
+         ("review", "review-pass"), ("review", "review-block"), ("acceptance", "acceptance-met"),
+         ("acceptance", "acceptance-not-met"), ("acceptance", "acceptance-cannot-tell"), ("judge", "judged"),
+         ("land", "merged"), ("land", "merge-pending"), ("land", "trial-due"), ("land", "trial-pass"),
+         ("land", "land-conflict"), ("land", "land-suite-red"), ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
+         ("land", "land-ci-missing"),
+         ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled")}
+ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
+            "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
+            "failed-twice", "worktree-missing"}
+EVENTS = sorted({e for _, e in DRAWN} | ANYWHERE | {"resume", "nonsense"} | {f"resume:{p}" for p in PHASES})
+
+
+class PhaseTable(unittest.TestCase):
+    """V-L1: every (phase, event) pair; exactly the edges of design §3 succeed, the rest are Refused
+    (exit 3) and leave the loop unchanged."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ork = harness.load_ork()
+
+    def loop(self, phase, **kw):
+        d = {"phase": phase, "state": "running", "blocked_rounds": 0, "judged_at_max": 0, "open_blockers": [],
+             "reached": PHASES[:PHASES.index(phase) + 1], "tdd": True}
+        d.update(kw)
+        return d
+
+    def go(self, loop, event, cfg=None):
+        import copy
+        before = copy.deepcopy(loop)
+        try:
+            return phase_mod.loop_transition(loop, event, cfg or {})
+        finally:
+            self.assertEqual(loop, before, f"{loop['phase']} {event}: input changed")
+
+    def test_table_matches_design(self):
+        self.assertEqual(set(phase_mod.PHASE_EDGES), DRAWN)
+        self.assertEqual(set(phase_mod.LOOP_PARK_ANYWHERE), ANYWHERE)
+        self.assertEqual(list(phase_mod.LOOP_PHASES), PHASES)
+
+    def test_every_pair_running(self):
+        for state in ("running", "paused", "waiting:merge"):
+            for phase in PHASES:
+                for event in EVENTS:
+                    with self.subTest(state=state, phase=phase, event=event):
+                        loop = self.loop(phase, state=state)
+                        ok = phase != "done" and ((phase, event) in DRAWN or event in ANYWHERE)
+                        if ok:
+                            self.go(loop, event)
+                        else:
+                            with self.assertRaises(core.Refused):
+                                self.go(loop, event)
+
+    def test_every_pair_parked_and_finished(self):
+        for phase in PHASES[:-1]:
+            for event in EVENTS:
+                with self.subTest(phase=phase, event=event):
+                    loop = self.loop(phase, state="parked", park_reason="x")
+                    target = phase if event == "resume" else event[7:] if event.startswith("resume:") else None
+                    if target in loop["reached"]:
+                        new = self.go(loop, event)
+                        self.assertEqual((new["phase"], new["state"], new["park_reason"]),
+                                         (target, "running", None))
+                    else:
+                        with self.assertRaises(core.Refused):
+                            self.go(loop, event)
+        for state in ("done", "cancelled"):
+            for event in EVENTS:
+                with self.subTest(state=state, event=event), self.assertRaises(core.Refused):
+                    self.go(self.loop("distill" if state == "cancelled" else "done", state=state), event)
+
+    def test_guards(self):
+        B = ["F1"]
+        cases = [
+            ("start", "started", {"state": "queued"}, {}, "contract", "running", 0, 0, None),
+            ("start", "start-refused", {}, {}, "start", "parked", 0, 0, "start-refused"),
+            ("contract", "contract-done", {"tdd": True}, {"loop.tdd": "auto"}, "red", "running", 0, 0, None),
+            ("contract", "contract-done", {"tdd": False}, {"loop.tdd": "auto"}, "green", "running", 0, 0, None),
+            ("contract", "contract-done", {"tdd": False}, {"loop.tdd": "on"}, "red", "running", 0, 0, None),
+            ("contract", "contract-done", {"tdd": True}, {"loop.tdd": "off"}, "green", "running", 0, 0, None),
+            ("contract", "question", {}, {}, "contract", "parked", 0, 0, "question"),
+            ("red", "red-done", {}, {}, "green", "running", 0, 0, None),
+            ("green", "question", {}, {}, "green", "parked", 0, 0, "question"),
+            ("green", "green-done", {}, {}, "verify", "running", 0, 0, None),
+            ("green", "green-disputes", {"open_blockers": B}, {}, "judge", "running", 0, 0, None),
+            ("green", "green-blocked", {}, {}, "green", "running", 1, 0, None),
+            ("verify", "verify-pass", {}, {}, "review", "running", 0, 0, None),
+            ("verify", "verify-fail", {"blocked_rounds": 1}, {}, "green", "running", 2, 0, None),
+            ("verify", "verify-fail", {"blocked_rounds": 2, "open_blockers": B}, {}, "judge", "running", 3, 0,
+             None),
+            ("verify", "verify-fail", {"blocked_rounds": 2}, {}, "verify", "parked", 3, 0, "max-rounds"),
+            ("verify", "verify-fail", {"blocked_rounds": 3}, {"loop.max_rounds": "5"}, "green", "running", 4, 0,
+             None),
+            ("review", "review-block", {"blocked_rounds": 2, "open_blockers": B, "judged_at_max": 1}, {},
+             "review", "parked", 3, 1, "max-rounds"),
+            ("review", "review-block", {"blocked_rounds": 5, "open_blockers": B}, {}, "judge", "running", 6, 0,
+             None),
+            ("review", "review-pass", {"open_blockers": B}, {"loop.acceptance": "on"}, "acceptance", "running",
+             0, 0, None),
+            ("review", "review-pass", {}, {"loop.acceptance": "off"}, "land", "running", 0, 0, None),
+            ("acceptance", "acceptance-met", {}, {}, "land", "running", 0, 0, None),
+            ("acceptance", "acceptance-not-met", {}, {}, "green", "running", 1, 0, None),
+            ("acceptance", "acceptance-not-met", {"blocked_rounds": 2}, {}, "acceptance", "parked", 3, 0,
+             "max-rounds"),
+            ("acceptance", "acceptance-cannot-tell", {}, {}, "acceptance", "parked", 0, 0, "cannot-tell"),
+            ("judge", "judged", {}, {}, "verify", "running", 0, 0, None),
+            ("judge", "judged", {"blocked_rounds": 1, "open_blockers": B}, {}, "green", "running", 1, 0, None),
+            ("judge", "judged", {"blocked_rounds": 3, "open_blockers": B}, {}, "judge", "parked", 3, 1,
+             "max-rounds"),
+            ("judge", "judged", {"blocked_rounds": 3}, {}, "verify", "running", 3, 1, None),
+            ("land", "merged", {}, {}, "distill", "running", 0, 0, None),
+            ("land", "merged", {"state": "waiting:merge"}, {}, "distill", "running", 0, 0, None),
+            ("land", "merge-pending", {}, {}, "land", "waiting:merge", 0, 0, None),
+            ("land", "merge-pending", {"state": "waiting:merge"}, {}, "land", "waiting:merge", 0, 0, None),
+            ("land", "trial-due", {}, {}, "land", "running", 0, 0, None),
+            ("land", "trial-due", {"state": "paused"}, {}, "land", "paused", 0, 0, None),
+            ("land", "trial-pass", {}, {}, "land", "running", 0, 0, None),
+            ("land", "land-conflict", {}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-conflict", {"syncs": 1}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-conflict", {"syncs": 2}, {}, "land", "parked", 0, 0, "conflict"),
+            ("land", "land-conflict", {}, {"loop.max_syncs": "0"}, "land", "parked", 0, 0, "conflict"),
+            ("land", "land-conflict", {"syncs": 3}, {"loop.max_syncs": "4"}, "sync", "running", 0, 0, None),
+            ("land", "land-suite-red", {}, {}, "sync", "running", 0, 0, None),
+            ("land", "land-suite-red", {"syncs": 2}, {}, "land", "parked", 0, 0, "red-suite"),
+            ("land", "land-suite-red", {}, {"loop.max_syncs": "0"}, "land", "parked", 0, 0, "red-suite"),
+            ("sync", "synced", {}, {}, "verify", "running", 0, 0, None),
+            ("sync", "sync-conflict", {}, {}, "green", "running", 0, 0, None),
+            ("land", "land-ci-failed", {}, {}, "land", "parked", 0, 0, "failed-ci"),
+            ("land", "land-ci-missing", {}, {}, "land", "parked", 0, 0, "ci-missing"),
+            ("land", "merge-wait-max", {}, {}, "land", "parked", 0, 0, "merge-wait-max"),
+            ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
+            ("distill", "distilled", {}, {}, "done", "done", 0, 0, None),
+            ("green", "green-done", {"state": "paused"}, {}, "verify", "paused", 0, 0, None),
+        ] + [(p, e, {}, {}, p, "parked", 0, 0, e) for p in PHASES[:-1] for e in sorted(ANYWHERE)]
+        for phase, event, kw, cfg, *want in cases:
+            with self.subTest(phase=phase, event=event, loop=kw, cfg=cfg):
+                new = self.go(self.loop(phase, **kw), event, cfg)
+                self.assertEqual([new["phase"], new["state"], new["blocked_rounds"], new["judged_at_max"],
+                                  new.get("park_reason")], want)
+
+    def test_review_pass_clears_blockers_and_judge_adds_no_round(self):
+        new = self.go(self.loop("review", open_blockers=["F1"]), "review-pass")
+        self.assertEqual(new["open_blockers"], [])
+        new = self.go(self.loop("judge", blocked_rounds=2, open_blockers=["F1"]), "judged")
+        self.assertEqual(new["blocked_rounds"], 2)
+
+    def test_tdd_auto_needs_the_start_step(self):
+        loop = self.loop("contract")
+        del loop["tdd"]
+        with self.assertRaises(core.Usage):
+            self.go(loop, "contract-done", {"loop.tdd": "auto"})
+
+    def test_resume_only_to_a_reached_phase(self):
+        loop = self.loop("green", state="parked", reached=["start", "contract", "green"])
+        self.assertEqual(self.go(loop, "resume:contract")["phase"], "contract")
+        for p in ("red", "land", "done", "bogus"):
+            with self.subTest(p=p), self.assertRaises(core.Refused):
+                self.go(loop, f"resume:{p}")
+
+
+if __name__ == "__main__":
+    unittest.main()

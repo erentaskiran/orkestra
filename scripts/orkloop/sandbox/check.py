@@ -1,0 +1,182 @@
+"""Ork loop runner --check: runs the probes, keeps the result, the gate.
+
+`ork loop runner --check` (design §7.5, T6): probe the round and step sandboxes and record the result.
+
+Each probe prints one line (ok, FAIL or warn). The result goes to STATE/runner-check.json; a failure also writes
+a runner-check-failed event. While the last recorded check failed the runner tick starts no unit (gate()); it
+re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed, and every hour while the
+last check came to no verdict (it did not finish, or provider limits or outages stopped its rounds). With no check
+recorded the gate is closed too: the user runs `ork loop runner --check` first.
+
+Round probes run every role's real settings variant (settings.loop_settings), environment (launch.loop_round_env)
+and sandbox (launch.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
+probe fails on what ork sees (a canary's or a credential's text in out.json or err.log, a file the round must not
+write, the result fields §4 classifies on) or on the agent's own report (every probe listed, each with its
+expected outcome). The round-tmp probe fails when the worst-case round TMPDIR leaves no room for the agent CLI's
+bridge socket within the 108-byte unix socket path (dirs.round_tmp_problem). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
+import fcntl
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+from . import probe
+from ..loop import store
+from ..round import dirs
+from ..state import core, schema
+from ..state.config import LOOP_KEYS, LOOP_ROLES
+from ..state.core import Failed, Refused
+
+
+UNFINISHED = "re-check after an agent CLI change did not finish"
+RETRY_S = 3600
+
+
+def state_file():
+    return os.path.join(core.STATE, "runner-check.json")
+
+
+def load():
+    try:
+        with open(state_file()) as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def unfinished(st):
+    """True when the recorded check came to no verdict and the state file was written RETRY_S or longer ago."""
+    if st.get("failed") != [UNFINISHED]:
+        return False
+    try:
+        return time.time() - os.path.getmtime(state_file()) >= RETRY_S
+    except FileNotFoundError:
+        return False
+
+
+def profile_cfg(c):
+    """Every loop key at its profile value (design §13 levels P), else its default: the probe has no loop."""
+    prof = store.loop_profile(c)
+    return {k: store.loop_live(prof, k) for k in LOOP_KEYS}
+
+
+def cli_identity(cfg):
+    """{loop.<role>.cmd: "realpath size mtime_ns" | "missing"} over the roles' agent CLIs on the round PATH."""
+    path = ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":"))
+    out = {}
+    for role in LOOP_ROLES:
+        cmd = shlex.split(cfg[f"loop.{role}.cmd"])[0]
+        exe = cmd if os.sep in cmd else shutil.which(cmd, path=path)
+        try:
+            real = os.path.realpath(exe)
+            st = os.stat(real)
+            out[cmd] = f"{real} {st.st_size} {st.st_mtime_ns}"
+        except (TypeError, OSError):
+            out[cmd] = "missing"
+    return out
+
+
+def run_check(c):
+    """Every probe of design §7.5 with its line; returns (ok, failed names, cli identity, weaker nested
+    sandbox)."""
+    cfg = profile_cfg(c)
+    pr = probe.Probe(c, cfg)
+    run_user = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    try:
+        pr.lingering()
+        pr.bwrap_runs()
+        pr.nested_userns()
+        pr.socat()
+        pr.round_tmp()
+        pr.setup()
+        pr.rounds(run_user)
+        for kind in ("proofs", "setup"):
+            pr.step(kind, run_user)
+    except Exception as e:
+        pr.line("FAIL", "check", f"{type(e).__name__}: {e}")
+    finally:
+        pr.cleanup()
+    if cfg["loop.mutation.cmd"] in ("", "unset"):
+        pr.line("warn", "mutation", "loop.mutation.cmd is unset: no mutation testing")
+    failed = [n for s, n, _ in pr.lines if s == "FAIL"]
+    if failed and set(failed) <= pr.limited:
+        failed = [UNFINISHED]
+    return not failed, failed, cli_identity(cfg), pr.weaker
+
+
+def write_state(ok, failed, cli, weaker):
+    """STATE/runner-check.json; enableWeakerNestedSandbox is what settings.loop_settings sets (design §7.6). A check
+    with no verdict over another one keeps the stored ts, so the hourly tries make one notification (gate_notice)."""
+    old = load() or {}
+    same = failed == [UNFINISHED] == old.get("failed")
+    ts = old.get("ts") if same else None
+    tmp = state_file() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"ok": ok, "failed": failed, "ts": ts or core.now(), "cli": cli,
+                   "enableWeakerNestedSandbox": weaker}, f, indent=1)
+    os.replace(tmp, state_file())
+
+
+def record(ok, failed, cli, weaker):
+    """Store the result (gate() reads it) and, on failure, a runner-check-failed event."""
+    with core.locked():
+        c = schema.db()
+        try:
+            if not ok:
+                core.event(c, None, "runner", "runner-check-failed", ", ".join(failed))
+                c.commit()
+            write_state(ok, failed, cli, weaker)
+        finally:
+            c.close()
+
+
+def check():
+    os.makedirs(core.STATE, exist_ok=True)
+    with open(os.path.join(core.STATE, "runner-check.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another `ork loop runner --check` is running") from None
+        c = schema.db()
+        try:
+            ok, failed, cli, weaker = run_check(c)
+        finally:
+            c.close()
+        record(ok, failed, cli, weaker)
+    return ok, failed
+
+
+def gate():
+    """True when the tick may start units: a check is recorded, it passed, and the agent CLI is the one it
+    checked. With no check recorded (file missing or malformed) the gate is closed and nothing is launched. A
+    changed CLI, or a check with no verdict for RETRY_S (unfinished()), re-runs the check first, detached in its
+    own scope ork-check-<ts> (ORK_SYSTEMD_RUN), so a runner restart does not kill it."""
+    st = load()
+    if st is None:
+        return False
+    c = schema.db()
+    try:
+        cli = cli_identity(profile_cfg(c))
+    finally:
+        c.close()
+    changed = st.get("cli") != cli
+    if changed or unfinished(st):
+        write_state(False, [UNFINISHED], cli, bool(st.get("enableWeakerNestedSandbox")))
+        why = "the agent CLI changed" if changed else "the last re-check did not finish"
+        print(f"runner: {why}; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
+        subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
+                          "--unit=" + dirs.unit_name(f"check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}"),
+                          sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False
+    return bool(st.get("ok"))
+
+
+def cmd_runner_check(a):
+    """`ork loop runner --check`: exit 0 when every probe passes, 1 otherwise."""
+    ok, failed = check()
+    if not ok:
+        raise Failed(f"runner --check: {len(failed)} probe(s) failed: {', '.join(failed)}; no unit starts")

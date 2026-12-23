@@ -1,0 +1,187 @@
+"""The loop row and its frozen config: read, apply an event, park; unit clock."""
+import calendar
+import json
+import os
+import time
+
+from . import post
+from ..round import inputs
+from ..state import core
+from ..state.config import LOOP_KEYS
+
+
+LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def loop_clock():
+    """Epoch seconds for unit timestamps (design §4): ORK_CLOCK (a file holding epoch seconds, or the number
+    itself), else the real time."""
+    v = os.environ.get("ORK_CLOCK")
+    if v:
+        try:
+            if os.path.isfile(v):
+                with open(v) as f:
+                    return int(float(f.read().strip()))
+            return int(float(v))
+        except ValueError:
+            pass
+    return int(time.time())
+
+
+def loop_ts(t):
+    return time.strftime(LOOP_TS, time.gmtime(t))
+
+
+def loop_epoch(ts):
+    return calendar.timegm(time.strptime(ts, LOOP_TS))
+
+
+def loop_sess():
+    return os.path.expanduser(os.environ.get("ORK_SESSIONS", "~/.local/share/orkestra-sessions"))
+
+
+def loop_read(d, name):
+    try:
+        with open(os.path.join(d, name), errors="replace") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def loop_profile(c):
+    return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM config")}
+
+
+def loop_live(prof, key):
+    return prof.get(key, LOOP_KEYS[key][0])
+
+
+JOB_KEYS = {"job.suite": "SUITE", "job.setup": "SETUP"}
+JOB_STORED = "the job's SUITE and SETUP stored: the loop had none"
+CORRUPT_CONFIG = (TypeError, ValueError, KeyError, AttributeError)
+
+
+def job_values(job, level="J"):
+    """The job's SUITE and SETUP as entries of a loop's frozen config (#368); an unset one is ""."""
+    return {"job.suite": {"value": job["suite"] or "", "level": level},
+            "job.setup": {"value": job["setup"] or "", "level": level}}
+
+
+def job_stored(config):
+    """Whether a loop's frozen config holds the SUITE and SETUP (a loop of an older ork has none)."""
+    return all(key in config for key in JOB_KEYS)
+
+
+def take_command(loop):
+    """The command that gives the loop the job's SUITE and SETUP, as a hint names it (#415)."""
+    return f"ork loop resume L{loop['id']} --take-job-suite" + (
+        ", which also resumes the loop" if loop["state"] in ("paused", "parked") else "")
+
+
+def store_job(c, loop):
+    """Store the job's SUITE and SETUP in the loop's config when it has none (#368). The caller holds the state lock
+    and commits."""
+    config = json.loads(c.execute("SELECT config FROM loops WHERE id=?", (loop["id"],)).fetchone()[0])
+    if not job_stored(config):
+        config.update(job_values(core.get_job(c, loop["job"])))
+        c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), loop["id"]))
+        core.event(c, loop["job"], f"L{loop['id']}", "loop-config", JOB_STORED)
+
+
+def store_job_all(c, job):
+    """store_job for every loop of the job that is not done or cancelled, before the job's values change (#415). A
+    loop whose config loop_cfg cannot read stays as it is. The caller holds the state lock and commits."""
+    for loop in c.execute("SELECT * FROM loops WHERE job=? AND state NOT IN ('done','cancelled') ORDER BY id",
+                          (job,)).fetchall():
+        try:
+            loop_cfg(c, loop)
+        except CORRUPT_CONFIG:
+            continue
+        store_job(c, loop)
+
+
+def loop_pin(c, loop):
+    """The loops row, with the job's SUITE and SETUP stored in its config now when it had none (#368)."""
+    if job_stored(json.loads(loop["config"])):
+        return loop
+    with core.locked():
+        store_job(c, loop)
+        c.commit()
+    return c.execute("SELECT * FROM loops WHERE id=?", (loop["id"],)).fetchone()
+
+
+def loop_cfg(c, loop):
+    """The loop's configuration frozen at start (C3), with the live keys of design §13 read now: key -> value.
+    A loop without a stored SUITE and SETUP gets the job's (#368). A corrupt config column raises (Q8 parks that
+    loop)."""
+    config = json.loads(loop["config"])
+    if not job_stored(config):
+        config.update(job_values(core.get_job(c, loop["job"])))
+    cfg = {k: v["value"] for k, v in config.items()}
+    prof = loop_profile(c)
+    cfg.update({k: prof.get(k, row[0]) for k, row in LOOP_KEYS.items() if row[2]})
+    return cfg
+
+
+def loop_tdd(cfg, baseline=None):
+    """loop.tdd as a bool. auto: on when the start step recorded a baseline, i.e. loop.suite_junit_cmd is set
+    and gave a JUnit report on the base (T1); a caller that passes no baseline gets whether the suite is set."""
+    v = cfg["loop.tdd"]
+    if v != "auto":
+        return v == "on"
+    return cfg["loop.suite_junit_cmd"] not in ("", "unset") if baseline is None else baseline
+
+
+def loop_state(c, loop, cfg):
+    """The loops row as the dict loop_transition takes."""
+    d = dict(loop)
+    phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
+    d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
+    d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
+    d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
+                           "outcome='ok'", (loop["id"],)).fetchone()[0]
+    d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
+    return d
+
+
+def loop_apply(c, loop, new, detail=None):
+    """Write a loop_transition result back to the loops row, with its phase and parked events. A detail is
+    appended to the parked event's text; park_reason itself stays the bare reason."""
+    c.execute("UPDATE loops SET phase=?, state=?, blocked_rounds=?, judged_at_max=?, open_blockers=?, park_reason=?,"
+              " updated=? WHERE id=?", (new["phase"], new["state"], new.get("blocked_rounds") or 0,
+                                        new.get("judged_at_max") or 0, json.dumps(new["open_blockers"]),
+                                        new.get("park_reason"), core.now(), loop["id"]))
+    ref = f"L{loop['id']}"
+    if new["phase"] != loop["phase"]:
+        core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
+    if new["state"] == "parked":
+        end_merge_wait(c, loop["id"])
+        c.execute("UPDATE loops SET heavy_since=NULL WHERE id=?", (loop["id"],))
+    if new["state"] == "parked" and loop["state"] != "parked":
+        reason = new.get("park_reason") or ""
+        core.event(c, loop["job"], ref, "parked", f"{reason}: {detail}" if detail else reason)
+    inputs.applied(c, loop, new, detail)
+
+
+def end_merge_wait(c, lid):
+    """End loop lid's merge wait (wait_since, wait_kind, backoff_s to NULL); any other wait is left as it is."""
+    c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL, backoff_s=NULL WHERE id=? AND wait_kind='merge'",
+              (lid,))
+
+
+def loop_park(c, lid, reason, detail):
+    """Park a loop outside the phase table, needing no config: Q8's loop-error."""
+    row = c.execute("SELECT job, n, state, park_reason FROM loops WHERE id=?", (lid,)).fetchone()
+    job = row["job"]
+    told = row["state"] == "parked" and row["park_reason"] == "loop-error"
+    c.execute("UPDATE loops SET state='parked', park_reason=?, heavy_since=NULL, updated=? WHERE id=?",
+              (reason, core.now(), lid))
+    c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (job, row["n"]))
+    end_merge_wait(c, lid)
+    if reason == "loop-error":
+        core.event(c, job, f"L{lid}", "loop-error", detail)
+        if not told:
+            last = (detail.strip().splitlines() or [""])[-1]
+            post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "at": loop_ts(loop_clock()),
+                                                    "text": f"L{lid} {job} T{row['n']} parked: {reason}: {last}"})
+    core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")

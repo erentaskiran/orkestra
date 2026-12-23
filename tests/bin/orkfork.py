@@ -180,10 +180,11 @@ class KeptFinder:
             file, where = self.ork, None
         elif name == "fakelib":
             file, where = os.path.join(HERE, "fakelib.py"), None
-        elif name == "orkloop":
-            file, where = os.path.join(self.package, "__init__.py"), [self.package]
-        elif name.startswith("orkloop.") and name.count(".") == 1:
-            file, where = os.path.join(self.package, name[8:] + ".py"), None
+        elif name.split(".")[0] == "orkloop":
+            base = os.path.join(self.package, *name.split(".")[1:])
+            file, where = os.path.join(base, "__init__.py"), [base]
+            if file not in KeptLoader.kept:
+                file, where = base + ".py", None
         else:
             return None
         if file not in KeptLoader.kept:
@@ -463,13 +464,10 @@ def run_child(script, argv, text, formats):
 
 
 def refresh(ork, seen):
-    """Load the code of ork.py, orkloop/*.py and the doubles: from __pycache__ when a file is new here, compiled when
+    """Load the code of ork.py, all files of orkloop and the doubles: from __pycache__ when a file is new here, compiled when
     it changed or was broken. Drop what is gone, unreadable or broken."""
     package = os.path.join(os.path.dirname(ork), "orkloop")
-    try:
-        files = [ork] + [os.path.join(package, n) for n in sorted(os.listdir(package)) if n.endswith(".py")]
-    except OSError:
-        files = [ork]
+    files = [ork] + sorted(os.path.join(d, n) for d, _, names in os.walk(package) for n in names if n.endswith(".py"))
     files += [os.path.join(HERE, n) for n in sorted(os.listdir(HERE)) if n.startswith("fake") and n.endswith(".py")]
     files.append(GH)
     for path in set(seen) - set(files):

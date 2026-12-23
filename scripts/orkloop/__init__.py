@@ -1,4 +1,106 @@
-"""ork loop (specs/ork-loop/): the code behind `ork loop`. Standard library only.
+"""The code of ork. Standard library only. scripts/ork.py starts cli; no module here imports ork.
 
-Loaded by scripts/ork.py, which adds scripts/ to sys.path, keeps the CLI wiring and binds its helpers
-into orkloop.core (see that module). No module here imports ork."""
+New code goes into the module whose line below names its job. No line fits: a new module in the folder that owns the
+job, with its line here. tests/repo/test_map.py keeps the map, the sizes and the imports.
+
+The folders. guards, state and forge import only each other; the rest may use everything but cli:
+
+guards/: pure judgements on a diff, a test report or a test file; no database, no git writes
+state/: ork.db, the environment, the settings; not what a job, attempt or loop means
+forge/: talks to GitHub and Gitea; does not decide whether a merge is allowed
+attempt/: one try at a task, by hand or by a loop, from worktree to merge and cleanup; not the loop's steps
+round/: one run of the model: prompt, sandboxed settings, launch, result; not what happens between rounds
+loop/: the life of a loop between units: queue, phases, tick, waits, places, outbox; not the work of a step
+sandbox/: what a unit may reach, and the probes that check it; not what a role is told
+plan/: jobs, tasks, decisions, promises, runs and the texts that show them; not running a task
+brief/: the text of a task: fields, checks, dispatch; not the state of the task
+step/: the work ork does between rounds, one module per step kind; not when a step may start
+claims/: issues and tasks that rounds propose; not the forge calls of a merge
+
+The modules:
+
+cli: the ork command: parser order, the round guard, exit codes
+attempt/clean: removes worktrees and branches that are safe to remove (ork clean, cleanup)
+attempt/create: a new attempt and its worktree (ork attempt-new, attempt-set, attempt-show)
+attempt/landing: ork land: trial, then PR and merge, Gitea merge or local merge
+attempt/mergeproof: the promise proofs owed at a merge commit
+attempt/preflight: ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt
+attempt/proofs: the proofs of an attempt run by hand: at the base and at the head
+attempt/review: ork review: the rounds of a hand review and their limit
+attempt/settle: reads the PR of an attempt and moves the attempt (ork reconcile)
+attempt/setup: fresh worktrees, the job's SETUP, and commands with a time limit
+attempt/states: the attempt states, the moves between them, unverify
+attempt/tree: git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count
+attempt/trial: the trial merge on the newest base and its gate
+attempt/verify: ork verify: clean tree, scope, ACCEPT, SUITE, proofs
+brief/dispatch: ork dispatch: the text a worker starts with
+brief/impact: test files outside a brief's scope that pin what it changes
+brief/lint: ork brief-check and its rules for ACCEPT, SUITE and denied commands
+claims/claimflow: claims of rounds: record, verify, post as issue, queue as task (ork claim)
+claims/claims: the claim states, admission, redaction, duplicate matching; no I/O
+forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
+forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
+forge/pull: GitHub pull requests through gh: checks and merge
+guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
+guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
+guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
+guards/t12: the scan for tests that read the hidden tests or the test environment
+loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
+loop/alive: when the runner was alive: the mark of each tick and the host gaps
+loop/backup: the daily copy of ork.db
+loop/control: ork loop resume, cancel and drain
+loop/heavy: which heavy step gets the next place
+loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/phase: the phase machine: event to next phase; pure
+loop/places: the places for heavy steps: who holds one, who waits
+loop/post: the outbox and its post steps: dossier, memory, notifications (ork loop say, event, ork memory)
+loop/provider: provider limits with a reset time
+loop/queue: the loop queue: create, entry gate, enqueue, pause
+loop/resume: which parks resume by themselves, and how often
+loop/service: the runner service and its systemd user units (ork loop runner)
+loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
+loop/store: the loop row and its frozen config: read, apply an event, park; unit clock
+loop/systemd: systemctl calls and the state of a unit's scope
+loop/tick: one runner tick and its guards (ork loop start)
+loop/waits: how long a loop waits for a merge, a provider, admission or the budget
+plan/close: the end of a job: ork close, discard, followups
+plan/jobs: ork plan-new, plan-set, plan-move, plans
+plan/notes: decisions, notes and programs
+plan/runs: mode runs: ork run-start, run-note, run-show, run-end
+plan/show: ork plan-show: the whole plan as Markdown
+plan/spec: promises: ork spec, covers of a task, what is built and what is owed
+plan/status: ork status and ork log
+plan/tasks: ork task-add, task-set, ready, uses
+plan/watch: ork watchdog and ork handoff
+round/collect: what a finished round gave: classify, usage, contract, next unit
+round/dirs: where a round's files are: unit names, hidden tests, cache, temp, masked paths
+round/dossier: the rendered dossier and the memory files
+round/inputs: what a round is told about the loop, and what its result writes to the dossier
+round/launch: starts a round: agent files, token, wrapper, claude command line
+round/prompt: round prompts, the schemas and the validation of a round's result
+round/settings: the Claude Code settings of a round: denied commands, writable paths
+sandbox/check: ork loop runner --check: runs the probes, keeps the result, the gate
+sandbox/check_probe: the program that probes the kernel layer inside a round sandbox
+sandbox/isolation: bwrap arguments of steps and rounds, git hardening
+sandbox/probe: the probes of the round and step sandboxes
+state/briefs: the paths and keys of a brief: EDIT, CREATE, scope, hash, file
+state/config: the loop config keys, their levels and checks (ork loop config)
+state/core: errors, ORK_* environment, clock, commands, git, locks, rows, events
+state/integrity: damage of ork.db: integrity check and full read
+state/profile: the profile: ork config-set, config-show
+state/schema: the tables of ork.db
+step/after: what follows a step that ended
+step/commit: the commit step, and the collect that step/proofrun builds on
+step/failure: the excerpt of a failed test run that a green round gets
+step/kinds: the table of step kinds and ork loop step
+step/land: the land step
+step/mutation: hidden runs, mutation score, canaries, leak filter
+step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
+step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks
+step/redphase: the red round's tests: staging, setup step, redcheck step
+step/start: the start step and the trial worktree
+step/steps: launches a step unit and finds the next due step
+step/sync: the sync step
+step/trial: the trial step
+step/verify: the verify step
+"""
