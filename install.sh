@@ -9,7 +9,7 @@ Install orkestra as an agent skill by linking this checkout into skill directori
   ./install.sh --all           also ~/.agents/skills and ~/.codex/skills when they exist
   ./install.sh --dir <path>    link into a skill directory of your choice (repeatable)
   ./install.sh --check         only check requirements, change nothing
-  ./install.sh --uninstall     remove the links this script made
+  ./install.sh --uninstall     remove the links this script made; print what stays and how to remove it
 
 A link, not a copy: `git pull` in this checkout updates the installed skill.
 An existing real directory named orkestra is never replaced.
@@ -44,6 +44,12 @@ if [ "$mode" != uninstall ]; then
 need "python3 >= 3.10" 'python3 -c "import sys; assert sys.version_info >= (3, 10)"' yes
 need "git >= 2.17 (worktree remove)" '[[ $(git --version) =~ ([0-9]+)\.([0-9]+) ]] && ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 2017))' yes
 need "sqlite3 module" 'python3 -c "import sqlite3"' yes
+loop_need() { need "$1" "PATH=\"\$PATH:\$HOME/.local/bin\" command -v $1" no "$2; ork loop needs it, the chat skill does not"; }
+loop_need claude "the agent CLI"
+loop_need bwrap "the sandbox, package bubblewrap"
+loop_need socat "the sandbox"
+loop_need systemctl "every step runs as a unit of systemd"
+loop_need loginctl "work goes on while you are logged out"
 need "gh, logged in" 'gh auth status' no "without it ork merges locally instead of through GitHub PRs"
 [ "$mode" = check ] && exit $fail
 [ $fail -eq 0 ] || { echo "fix the required items above first" >&2; exit 1; }
@@ -75,4 +81,30 @@ for d in "${dirs[@]}"; do
   ln -s "$SRC/orkestra-setup" "$target"
   echo "linked $target -> $SRC/orkestra-setup"
 done
-[ "$mode" = install ] && echo "done. Run /orkestra-setup once to pick your models, then /orkestra in your project"
+if [ "$mode" = install ]; then
+  echo "done. Next, for ork loop: the token, under \"Quick start\" in $SRC/README.md"
+  echo "      or, for the chat skill: /orkestra-setup once to pick your models, then /orkestra in your project"
+  exit 0
+fi
+
+left() {
+  if [ -e "$2" ] || [ -L "$2" ]; then echo "left  $2 ($1)"; echo "      $3 $(printf %q "$2")"; fi
+}
+units=$HOME/.config/systemd/user
+echo "Nothing else is removed. Still there, each with the command that removes it for good:"
+for link in "$HOME"/.{claude,agents,codex}/skills/orkestra{,-setup}; do
+  case $(readlink "$link") in "$SRC"|"$SRC/orkestra-setup") left "a link that --all or --dir made" "$link" "rm" ;; esac
+done
+for unit in "$units"/ork-*loop-runner.service; do
+  left "the runner service; stop it first" "$unit" "systemctl --user disable --now ${unit##*/}; rm"
+done
+for unit in "$units"/ork-*notify@.service; do left "its notification" "$unit" "rm"; done
+left "the agent token and other logins" "$HOME/.config/orkestra" "rm -r"
+left "the database: all jobs, loops and decisions" "$HOME/.local/state/orkestra" "rm -r"
+left "worktrees, briefs and memory" "$HOME/.local/share/orkestra" "rm -rf"
+left "sessions of the agents" "$HOME/.local/share/orkestra-sessions" "rm -r"
+left "hidden tests" "$HOME/.local/share/orkestra-hidden" "rm -r"
+left "caches" "$HOME/.cache/orkestra" "rm -rf"
+left "this checkout" "$SRC" "rm -rf"
+echo "Not looked for: other links that --dir made, folders that ORK_* variables name, ork/ branches in your repositories (there also run git worktree prune),"
+echo "the alias ork in ~/.bashrc, and lingering (loginctl disable-linger)."

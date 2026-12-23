@@ -2,6 +2,7 @@
 """Tests for install.sh.
 Run: python3 -I tests/scripts/test_install.py -v"""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,81 @@ class Issue434Requirements(unittest.TestCase):
                 got, out = self.check(version)
                 self.assertIn(f"{mark}  git >= 2.17", out)
                 self.assertEqual(got, code, out)
+
+
+class FirstUser(unittest.TestCase):
+    """The installer on a machine that has only the named programs, in an own HOME."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="install-test-")
+        self.addCleanup(shutil.rmtree, self.d)
+        self.bin, self.home = os.path.join(self.d, "bin"), os.path.join(self.d, "my home")
+        for folder in (self.bin, self.home):
+            os.mkdir(folder)
+        for name in ("bash", "dirname", "python3", "git", "readlink", "ln", "mkdir", "rm"):
+            os.symlink(shutil.which(name), os.path.join(self.bin, name))
+
+    def install(self, *args):
+        p = subprocess.run(["bash", os.path.join(harness.ROOT, "install.sh"), *args], cwd=self.d, capture_output=True, text=True,
+                           env={"HOME": self.home, "PATH": self.bin})
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        return p.stdout
+
+    def made(self):
+        return sorted(os.path.relpath(os.path.join(d, n), self.home) for d, folders, names in os.walk(self.home) for n in names + folders)
+
+    def test_what_ork_loop_needs_is_looked_for(self):
+        tools = ("claude", "bwrap", "socat", "systemctl", "loginctl")
+        out = self.install("--check")
+        for tool in tools:
+            self.assertRegex(out, rf"(?m)^warn  {tool} \(optional: .*; ork loop needs it, the chat skill does not\)$")
+        os.makedirs(os.path.join(self.home, ".local", "bin"))
+        for tool in tools:
+            folder = os.path.join(self.home, ".local", "bin") if tool == "claude" else self.bin
+            os.symlink(shutil.which("true"), os.path.join(folder, tool))
+        out = self.install("--check")
+        for tool in tools:
+            self.assertRegex(out, rf"(?m)^ok    {tool}$")
+
+    def test_the_last_lines_name_both_ways_on(self):
+        out = self.install().splitlines()
+        self.assertIn("ork loop", out[-2])
+        self.assertIn(f"{harness.ROOT}/README.md", out[-2])
+        self.assertIn("/orkestra-setup", out[-1])
+
+    def test_uninstall_names_what_stays_and_removes_only_the_links(self):
+        self.install()
+        stays = (".config/systemd/user/ork-loop-runner.service", ".config/systemd/user/ork-notify@.service",
+                 ".config/systemd/user/ork-1a2b3c-loop-runner.service", ".config/systemd/user/ork-1a2b3c-notify@.service", ".config/orkestra",
+                 ".local/state/orkestra", ".local/share/orkestra", ".local/share/orkestra-sessions", ".local/share/orkestra-hidden",
+                 ".cache/orkestra")
+        for path in stays:
+            os.makedirs(os.path.join(self.home, path))
+        with open(os.path.join(self.home, ".config", "orkestra", "claude.token"), "w") as f:
+            f.write("sentinel-token\n")
+        before = self.made()
+        out = self.install("--uninstall")
+        links = [".claude/skills/orkestra", ".claude/skills/orkestra-setup"]
+        self.assertEqual(self.made(), [x for x in before if x not in links])
+        self.assertNotIn("sentinel", out)
+        for unit in ("ork-loop-runner.service", "ork-1a2b3c-loop-runner.service"):
+            self.assertIn(f"systemctl --user disable --now {unit}; rm ", out)
+        for path in stays:
+            self.assertIn(f"left  {self.home}/{path} (", out)
+            self.assertIn(" " + f"{self.home}/{path}".replace(" ", "\\ ") + "\n", out)
+        shutil.rmtree(self.home)
+        os.makedirs(os.path.join(self.home, ".codex", "skills"))
+        os.makedirs(os.path.join(self.home, ".agents", "skills"))
+        others = [os.path.join(self.home, ".agents", "skills", name) for name in ("orkestra", "orkestra-setup")]
+        for other in others:
+            os.symlink("/another/checkout", other)
+        subprocess.run(["bash", os.path.join(harness.ROOT, "install.sh"), "--all"], env={"HOME": self.home, "PATH": self.bin},
+                       capture_output=True, check=True)
+        self.assertIn(f"left  {self.home}/.codex/skills/orkestra (a link", self.install("--uninstall"))
+        self.assertNotIn("(a link", self.install("--all", "--uninstall"))
+        self.assertEqual([os.readlink(other) for other in others], ["/another/checkout"] * 2)
+        self.assertEqual([x for x in self.install("--uninstall").splitlines() if x.startswith("left")],
+                         [f"left  {harness.ROOT} (this checkout)"])
 
 
 if __name__ == "__main__":
