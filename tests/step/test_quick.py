@@ -53,6 +53,12 @@ class QuickCheckEnds(unittest.TestCase):
             self.assertIn(f"loop.quick_check did not work (exit {'-' if rc is None else rc};", str(e.exception))
             self.assertIn(printed or errors or "no output", str(e.exception))
 
+    def test_the_error_names_the_limit_that_ended_the_command(self):
+        for minutes, limit in (("60", "10"), ("5", "5"), ("0.5", "0.5")):
+            with self.subTest(minutes=minutes), self.assertRaisesRegex(core.Failed, f"124 is the limit of {limit} min"):
+                self.ends(124, minutes=minutes)
+            self.assertEqual(self.minutes, float(limit))
+
     def test_no_quick_check(self):
         for cfg in ({}, {"loop.quick_check": "unset"}, {"loop.quick_check": " "}):
             self.assertEqual((quick.command(cfg, "abc"), quick.note(cfg, "abc")), ("", ""))
