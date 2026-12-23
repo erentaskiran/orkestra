@@ -165,7 +165,7 @@ def redact(text, *, home, memory_root, secrets, user_note_lines, paths=()):
     for s in sorted((s for s in secrets if s and s.strip()), key=len, reverse=True):
         text = text.replace(s.strip(), "[redacted]")
     text = hide_tokens(text)
-    roots =[(memory_root, "<memory>")] + [(p, "<path>") for p in sorted(paths, key=len, reverse=True)]
+    roots = [(memory_root, "<memory>")] + [(p, "<path>") for p in sorted(paths, key=len, reverse=True)]
     for root, mark in roots + [(home, "<path>")]:
         root = (root or "").rstrip("/")
         if root:

@@ -20,6 +20,7 @@ orkestra/
 │   ├── junit_unittest.py     test runner: one process per file or class, shards, JUnit report
 │   ├── ratchet.py            runs ruff at a base commit and now, names what got worse
 │   ├── check_comments.py     fails on comment lines in the code
+│   ├── check_code.py         checks of our own for scripts/, each for a defect we had
 │   ├── overlap.sh            verifies parallel briefs declare disjoint files
 │   ├── snap.sh               working-tree snapshot helper
 │   └── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
@@ -40,6 +41,7 @@ orkestra/
 │   └── live/                 release scenarios on a real host (run.sh)
 ├── install.sh                requirement checker and symlink installer
 ├── ruff.toml                 lint rules for ruff
+├── .githooks/pre-commit      the quick checks: before a commit, and in ork loop
 ├── VERSION & CHANGELOG.md    semantic version and release notes
 └── .github/                  CI (Python 3.10–3.14), version check on pull requests, automatic releases
 ```

@@ -107,7 +107,7 @@ def run_ticks(once):
         c = schema.db()
         gone = trial_leftovers(c)
         core.event(c, None, "runner", "runner-start", f"build {core.runner_build()}; pid {os.getpid()}"
-                   +(f"; trial leftovers removed: {', '.join(gone)}" if gone else ""))
+                   + (f"; trial leftovers removed: {', '.join(gone)}" if gone else ""))
         c.commit()
         c.close()
     ready = False

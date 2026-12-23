@@ -251,7 +251,7 @@ class WorkflowFiles(unittest.TestCase):
 
     def test_pre_commit_hook_runs_no_tests(self):
         hook = self.text(".githooks", "pre-commit")
-        self.assertIn("check_comments.py", hook)
+        self.assertIn("scripts/check_*.py", hook)
         self.assertNotIn("test", hook)
 
 
