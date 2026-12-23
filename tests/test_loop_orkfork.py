@@ -7,7 +7,7 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import test_loop, test_ork
+import test_loop, test_loop_admit, test_loop_steps, test_ork
 from test_loop import ORK, Sim, orkfork
 
 PRELUDE = f"""import json, os, signal, subprocess, sys, threading, time
@@ -227,7 +227,8 @@ class Issue332ForkServer(Forked):
         self.assertEqual(rows, [False, True, True, True, False])
 
     def test_server_adds_no_module_flag_thread_or_group(self):
-        code = f"import sys; sys.path.insert(0, {os.path.dirname(ORK)!r}); import ork; print(*sys.modules)"
+        code = (f"import sys; sys.path.insert(0, {os.path.dirname(ORK)!r}); import ork, argparse, gc; "
+                "argparse.ArgumentParser(prog='x').format_usage(); print(*sys.modules)")
         cold = set(subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True,
                                   check=True).stdout.split())
         row = self.process("""
@@ -244,7 +245,7 @@ class Issue332ForkServer(Forked):
             print(json.dumps([json.loads(orkfork.run(["first"], env).stdout), tasks,
                               orkfork.run(["shape"], env).stdout == p.stdout, os.getpgid(server) == os.getpgrp()]))
             """)
-        self.assertEqual(sorted(set(row[0]) - cold - {"__main__"}), [],
+        self.assertEqual(sorted(set(row[0]) - cold - {"__main__", "atexit"}), [],
                          "ork no longer loads these: remove them from PRELOAD in tests/bin/orkfork.py")
         self.assertEqual([m for m in row[0] if m.startswith("orkloop")], [])
         self.assertEqual(row[1:], [[1, 1], True, True])
@@ -464,6 +465,196 @@ class Issue332ColdStartGuards(unittest.TestCase):
                           ('"tests/test_ork.py"', 0), ('f"{HERE}/test_ork.py"', 0)):
             with self.subTest(source=source):
                 self.assertEqual(direct_starts(source), n)
+
+
+@unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
+class Issue344CheapCalls(Forked):
+    """#344: a forked call costs what ork does, not what the server holds; helper texts and set-up calls are forked."""
+    ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "distill")
+    COLD_IDENTITY = """import json, sys
+sys.path.insert(0, sys.argv[1])
+import ork
+from orkloop import check
+print(json.dumps(check.cli_identity(check.profile_cfg(ork.db()))))
+"""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ORK_TEST_SPAWN", None)
+
+    def case(self, cls):
+        """A case of cls after its setUp, and how often that called orkfork.run."""
+        case = cls("setUp")
+        self.addCleanup(case.doCleanups)
+        with mock.patch.object(orkfork, "run", side_effect=orkfork.run) as run:
+            case.setUp()
+        self.addCleanup(case.tearDown)
+        return case, run.call_count
+
+    def test_code_calls_equal_cold_ones(self):
+        texts = ("import sys; print(__name__, sys.argv, '__file__' in globals(), sys.stdin.read() == '')",
+                 "import sys; sys.path.insert(0, sys.argv[1]); import ork; print(ork.COUNT, ork.__file__, ork.part.WORD)",
+                 "import sys; print('a'); sys.exit('text')", "import sys; sys.exit(7)", "{}['key']")
+        rows = self.process(f"""
+            env, args, rows = dict(os.environ), [{self.scripts!r}, "x"], []
+            for text in {texts!r}:
+                ways = [subprocess.run([sys.executable, "-I", "-c", text, *args], env=env, stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True), orkfork.run(args, env, code=text)]
+                rows.append([[p.returncode, p.stdout, p.stderr.splitlines()[-1:]] for p in ways])
+            print(json.dumps(rows + [orkfork.CLIENT.server.poll()]))
+            """)
+        self.assertIsNone(rows.pop())
+        for text, (cold, forked) in zip(texts, rows, strict=True):
+            with self.subTest(text=text):
+                self.assertEqual(forked, cold)
+        self.assertEqual([forked[0] for _, forked in rows], [0, 0, 1, 7, 1])
+
+    def test_a_cold_code_call_starts_no_server(self):
+        row = self.process("""
+            env, code = dict(os.environ), "import sys; print(sys.argv)"
+            os.environ["ORK_TEST_SPAWN"] = "1"
+            p = orkfork.run(["a"], env, code=code)
+            print(json.dumps([p.args == [sys.executable, "-I", "-c", code, "a"], p.stdout, orkfork.CLIENT.server is None]))
+            """)
+        self.assertEqual(row, [True, "['-c', 'a']\n", True])
+
+    def test_the_end_of_a_call_leaves_out_what_the_server_holds(self):
+        p = orkfork.run([], self.env, code="import gc; print(gc.get_freeze_count(), len(gc.get_objects()))")
+        frozen, own = map(int, p.stdout.split())
+        self.assertGreater(frozen, 10 * own, "a call pays for what the server holds: warm() in tests/bin/orkfork.py "
+                                             "must end with gc.freeze()")
+
+    def test_patterns_of_ork_are_compiled_once(self):
+        self.write("orkloop/part.py", PART + "import re\nNAME = re.compile('only-in-part-[0-9]+')\n")
+        text = textwrap.dedent("""
+            import re, sys
+            real, seen = re._compiler.compile, []
+            def count(p, flags=0):
+                seen.append(p)
+                return real(p, flags)
+            re._compiler.compile = count
+            sys.path.insert(0, sys.argv[1])
+            import ork
+            re.compile("only-in-text")
+            print(ork.part.NAME.pattern, seen.count(ork.part.NAME.pattern), seen.count("only-in-text"))
+            """)
+        out = self.process(f"print(json.dumps(orkfork.run([{self.scripts!r}], dict(os.environ), code={text!r}).stdout))")
+        self.assertEqual(out, "only-in-part-[0-9]+ 0 1\n")
+
+    def test_no_module_of_ork_is_loaded_at_the_start(self):
+        text = "import sys; print([n for n in sys.modules if n.split('.')[0] in ('ork', 'orkloop')], sys.path.count({!r}))"
+        out = self.process(f"print(json.dumps(orkfork.run([], dict(os.environ), code={text.format(self.scripts)!r}).stdout))")
+        self.assertEqual(out, "[] 1\n")
+
+    def test_files_held_in_the_imported_ork_are_written(self):
+        text = "import sys; sys.path.insert(0, sys.argv[1]); import ork; ork.F = open('held', 'w'); ork.F.write('kept')"
+        self.process(f"print(orkfork.run([{self.scripts!r}], dict(os.environ), code={text!r}).returncode)")
+        with open(os.path.join(self.d, "held")) as f:
+            self.assertEqual(f.read(), "kept")
+
+    def test_refresh_loads_only_what_is_new_or_changed(self):
+        part, seen = os.path.join(self.scripts, "orkloop", "part.py"), {}
+        files = {self.probe, part, os.path.join(self.scripts, "orkloop", "__init__.py")}
+
+        def refresh():
+            """(files loaded, files compiled) by one refresh."""
+            with (mock.patch.dict(orkfork.KeptLoader.kept),
+                  mock.patch.object(orkfork.SourceFileLoader, "get_code", autospec=True, return_value="code") as load,
+                  mock.patch.object(orkfork, "compile", create=True, side_effect=compile) as comp):
+                orkfork.refresh(self.probe, seen)
+            return sorted(c.args[0].path for c in load.call_args_list), [c.args[1] for c in comp.call_args_list]
+        self.assertEqual(refresh(), (sorted(files), []))
+        self.assertEqual(set(seen), files)
+        self.assertEqual(refresh(), ([], []))
+        for text in ("COUNT = 10\n", "COUNT = (\n", PART):
+            self.write("orkloop/part.py", text)
+            self.assertEqual(refresh(), ([], [part]), text)
+        self.assertEqual(refresh(), ([], []))
+
+    def test_a_server_started_with_a_broken_ork_serves(self):
+        self.write("orkloop/part.py", "COUNT = (\n")
+        rows = self.process(f"""
+            rows = []
+            for text in (None, {PART!r}):
+                if text:
+                    with open({os.path.join(self.scripts, "orkloop", "part.py")!r}, "w") as f:
+                        f.write(text)
+                p = orkfork.run(["count"], dict(os.environ))
+                rows.append([p.returncode, p.stdout, "SyntaxError" in p.stderr, orkfork.CLIENT.server.poll()])
+                server = server if text else orkfork.CLIENT.server.pid
+            print(json.dumps(rows + [server == orkfork.CLIENT.server.pid]))
+            """)
+        self.assertEqual(rows, [[1, "", True, None], [0, "1 1 one\n", False, None], True])
+
+    def test_set_up_is_a_few_calls(self):
+        for cls, most in ((test_loop.Rounds, 2), (test_loop_steps.Steps, 3), (test_loop_admit.Admit, 3)):
+            with self.subTest(cls=cls.__name__):
+                self.assertLessEqual(self.case(cls)[1], most, "set-up pays for single calls of ork: put them in one "
+                                                              "self.orks(...)")
+
+    def test_set_up_leaves_the_state_of_single_calls(self):
+        case, _ = self.case(test_loop.Rounds)
+        want = {"loop.auth_token_file": case.token, "loop.timeout_bin": case.bin("fake_timeout.py"),
+                "loop.max_heavy": "none", "admission.max_starts_per_tick": "100", "admission.min_disk_gb": "0",
+                "admission.reserve_gb": "0", **{f"loop.{role}.cmd": case.bin("claude") for role in self.ROLES}}
+        self.assertEqual(dict(case.sql("SELECT key, value FROM config")), want)
+        self.assertEqual(case.sql("SELECT id, repo FROM jobs"), [("j", case.repo)])
+        self.assertEqual(case.sql("SELECT job, n, title, accept FROM tasks"), [("j", 1, "t", "true")])
+        case, _ = self.case(test_loop_steps.Steps)
+        self.assertEqual(case.sql("SELECT id, repo, suite, done_cmd, done_cond, landing, state FROM jobs"),
+                         [("j", case.repo, "true", "true", "done", "local", "next")])
+        case, _ = self.case(test_loop_admit.Admit)
+        self.assertEqual(case.sql("SELECT n, title, accept FROM tasks ORDER BY n"),
+                         [(1, "t", "true"), *((n, f"t{n}", "true") for n in range(2, 11))])
+        self.assertEqual(case.sql("SELECT value FROM config WHERE key='admission.reserve_gb'"), [])
+
+    def test_a_batch_is_one_call(self):
+        with mock.patch.object(orkfork, "run", side_effect=orkfork.run) as run:
+            self.orks(["plan-new", "First", "--id", "a"], ["plan-new", "Second", "--id", "b"])
+        self.assertEqual(run.call_count, 1)
+        out = self.ork("plans")
+        self.assertIn("First", out)
+        self.assertIn("Second", out)
+
+    def test_a_failing_set_up_call_is_named(self):
+        for bad in (["plan-show", "nope"], ["no-such-command"]):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(AssertionError, f"ork {' '.join(bad)} exited 2"):
+                    self.orks(["plans"], bad, ["plan-new", "never", "--id", "n"])
+                self.assertNotIn("never", self.ork("plans"))
+
+    def test_identity_is_asked_again_when_the_profile_changes(self):
+        case, _ = self.case(test_loop.Rounds)
+        cli = os.path.join(case.d, "cli")
+        shutil.copy(case.bin("claude"), cli)
+        case.ork("config-set", "loop.green.cmd", cli)
+        first = case.cli_identity()
+        with mock.patch.object(orkfork, "run", side_effect=AssertionError("asked")):
+            self.assertEqual(case.cli_identity(), first)
+            with open(cli, "a") as f:
+                f.write("\n")
+            self.assertNotEqual(case.cli_identity()[cli], first[cli])
+        case.ork("config-set", "loop.green.cmd", case.bin("claude"))
+        self.assertNotIn(cli, case.cli_identity())
+
+    def test_identity_equals_that_of_a_process_of_its_own(self):
+        case, _ = self.case(test_loop.Rounds)
+        tools = os.path.join(case.home, "tools")
+        os.mkdir(tools)
+        shutil.copy(case.bin("claude"), os.path.join(tools, "only-at-home"))
+        case.orks(["config-set", "loop.step_path", "~/tools:/usr/bin"], ["config-set", "loop.judge.cmd", "only-at-home"])
+        before = dict(os.environ)
+        self.assertNotEqual(before.get("HOME"), case.home)
+        got = case.cli_identity()
+        self.assertEqual(dict(os.environ), before)
+        p = subprocess.run([sys.executable, "-I", "-c", self.COLD_IDENTITY, os.path.dirname(ORK)], env=case.env,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(got, json.loads(p.stdout))
+        self.assertTrue(got["only-at-home"].startswith(os.path.realpath(tools)), got)
 
 
 if __name__ == "__main__":
