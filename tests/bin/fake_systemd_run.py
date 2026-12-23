@@ -73,7 +73,7 @@ def main(a):
                     ActiveState="failed", Result="timeout")
             print(f"systemd-run: {unit} reached RuntimeMaxSec", file=sys.stderr)
             return 1
-        time.sleep(fakelib.POLL)
+        fakelib.wait_child(p)
     rc = p.returncode
     with fakelib.state("units.json") as units:
         e = units.get(unit)

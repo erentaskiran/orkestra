@@ -76,7 +76,7 @@ def main(a):
         elif expired and not killed and o["kill_after"] is not None and t >= deadline + o["kill_after"]:
             killed = True
             fakelib.kill_tree(p.pid, signal.SIGKILL)
-        time.sleep(fakelib.POLL)
+        fakelib.wait_child(p)
     rc = p.returncode if p.returncode >= 0 else 128 - p.returncode
     if killed:
         return 137

@@ -779,7 +779,7 @@ class Issue418ReconcileHang(MergeBase):
 
     def stopped_line(self, commit, pid="S-1"):
         return (f"{pid} is unproven: its proof could not run at the merge commit {commit[:12]}: the proof ran longer "
-                "than 0.05 minutes and was stopped")
+                "than 0.02 minutes and was stopped")
 
     def child_then_sleep(self, then="true"):
         self.hook(f"sleep 60 & echo $! > {shlex.quote(self.path_of('child'))}; {then}; sleep 60")
@@ -829,7 +829,7 @@ class Issue418ReconcileHang(MergeBase):
         merge = self.owed()
         self.child_then_sleep()
         before = self.handlers()
-        out = self.main("reconcile", "j", limit=3)
+        out = self.main("reconcile", "j", limit=1.2)
         self.assertIn(self.stopped_line(merge), out.splitlines())
         self.assertEqual(self.handlers(), before)
         self.assertNothingLeft()
@@ -851,7 +851,7 @@ class Issue418ReconcileHang(MergeBase):
                 os.kill(int(harness.read_file(detached)), signal.SIGKILL)
 
         self.addCleanup(kill)
-        self.assertIn(self.stopped_line(merge), self.main("reconcile", "j", limit=3).splitlines())
+        self.assertIn(self.stopped_line(merge), self.main("reconcile", "j", limit=1.2).splitlines())
         self.assertEqual(self.checks("proof-merged"), [])
 
     def test_a_stopped_proof_does_not_stop_the_next(self):
@@ -863,7 +863,7 @@ class Issue418ReconcileHang(MergeBase):
         first = self.merge(1)
         merge = self.merge(2)
         self.hook("sleep 60")
-        out = self.main("reconcile", limit=3)
+        out = self.main("reconcile", limit=1.2)
         self.assertIn(self.stopped_line(first), out.splitlines())
         self.assertIn(f"the proof of S-2 passed at the merge commit {merge[:12]} (k T1)", out)
         self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge, "S-2", second)])
@@ -873,7 +873,7 @@ class Issue418ReconcileHang(MergeBase):
         self.approved(("S-1", self.command))
         self.pushed_on_create("src/other.txt")
         self.hook("if test -f src/other.txt; then sleep 60; fi")
-        out = self.main("land", self.aid, limit=3)
+        out = self.main("land", self.aid, limit=1.2)
         merge = self.tip()
         self.assertLess(out.index("MERGED j/T1.1 as PR #1"), out.index(self.stopped_line(merge)))
         self.assertEqual(self.checks("proof-merged"), [])
@@ -980,7 +980,7 @@ class Issue418ReconcileHang(MergeBase):
                 return real(*args)
 
         with mock.patch.object(setup, "sh_limited", limited), self.assertRaises(SystemExit) as caught:
-            self.main("reconcile", "j", limit=3)
+            self.main("reconcile", "j", limit=1.2)
         self.assertEqual(caught.exception.code, 143)
         self.assertEqual(self.handlers(), before)
         self.assertNothingLeft()
@@ -1038,13 +1038,13 @@ class Issue418ReconcileHang(MergeBase):
 
     def test_setup_and_the_other_proof_runs_have_no_limit(self):
         merge = self.owed()
-        self.ork("plan-set", "j", "--setup", "sleep 2")
+        self.ork("plan-set", "j", "--setup", "sleep 1.2")
         self.assertIn(self.passed_text(merge), self.main("reconcile", "j", limit=1))
         self.assertBuilt()
         with self.patched(limit=1):
             c = schema.db()
             self.addCleanup(c.close)
-            self.assertEqual(proofs.proof_run(core.get_job(c, "j"), merge, "sleep 2; echo done"), (None, 0, "done\n"))
+            self.assertEqual(proofs.proof_run(core.get_job(c, "j"), merge, "sleep 1.2; echo done"), (None, 0, "done\n"))
 
 
 if __name__ == "__main__":

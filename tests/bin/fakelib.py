@@ -2,7 +2,7 @@
 
 Units run under `env -i`, so every double finds its configuration and its log through
 $HOME/.fake/ (clock, claude.json, units.json, slices.json, linger, log/<name>.jsonl)."""
-import contextlib, fcntl, json, os, signal, sys, time
+import contextlib, fcntl, json, os, select, signal, sys, time
 
 POLL = 0.02
 
@@ -34,6 +34,17 @@ def sleep(seconds, start=None):
     end = (now() if start is None else start) + seconds
     while now() < end:
         time.sleep(POLL)
+
+
+def wait_child(p):
+    """Wait for the end of the child `p`, but at most POLL seconds, so that the caller sees a moved fake clock."""
+    if not hasattr(os, "pidfd_open"):
+        return time.sleep(POLL)
+    fd = os.pidfd_open(p.pid)
+    try:
+        select.select([fd], [], [], POLL)
+    finally:
+        os.close(fd)
 
 
 def write_text(p, text):

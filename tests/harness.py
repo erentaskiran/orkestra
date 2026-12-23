@@ -10,6 +10,7 @@ import contextlib
 import errno
 import fcntl
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -121,6 +122,49 @@ def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+@functools.cache
+def repo_template():
+    """A repository with a pushed commit and its bare origin, made once for each test process: the directory they were made
+    in and {path: (mode, content, None for a directory)}. In memory, because the suite's runner ends a process without its
+    exit handlers. Commit and push start no background maintenance, which would add and remove files during the read;
+    the settings for that are given to these commands only and are in neither repository."""
+    with tempfile.TemporaryDirectory(prefix="ork-test-repo-") as made:
+        origin, repo = os.path.join(made, "origin.git"), os.path.join(made, "repo")
+        run("git", "init", "-q", "--bare", "-b", "main", origin)
+        run("git", "init", "-q", "-b", "main", repo)
+        g = lambda *a: run("git", "-C", repo, "-c", "maintenance.auto=false", "-c", "gc.auto=0", *a)
+        g("config", "user.name", "t"); g("config", "user.email", "t@t")
+        fakelib.write_text(os.path.join(repo, "a.txt"), "a\n")
+        fakelib.write_text(os.path.join(repo, "src", "m.txt"), "m\n")
+        g("add", "."); g("commit", "-qm", "init")
+        g("remote", "add", "origin", origin)
+        g("push", "-q", "--receive-pack=git -c receive.autogc=false receive-pack", "origin", "main")
+        found = {}
+        for d, folders, names in os.walk(made):
+            for name in folders + names:
+                path = os.path.join(d, name)
+                content = None
+                if name in names:
+                    with open(path, "rb") as f:
+                        content = f.read()
+                found[os.path.relpath(path, made)] = stat.S_IMODE(os.stat(path).st_mode), content
+        return made, found
+
+
+def new_repo(d):
+    """(origin, repo) in d: copies of repo_template, so that a test's set-up starts no git."""
+    made, found = repo_template()
+    for name, (mode, content) in found.items():
+        path = os.path.join(d, name)
+        if content is None:
+            os.mkdir(path)
+        else:
+            with open(path, "wb") as f:
+                f.write(content.replace(made.encode(), d.encode()) if name == "repo/.git/config" else content)
+        os.chmod(path, mode)
+    return os.path.join(d, "origin.git"), os.path.join(d, "repo")
+
+
 AF_UNIX_DENIED = (errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT)
 
 
@@ -143,19 +187,7 @@ class Sim(unittest.TestCase):
         self.home = os.path.join(self.d, "home")
         self.fake = os.path.join(self.home, ".fake")
         os.makedirs(os.path.join(self.fake, "log"))
-        self.origin = os.path.join(self.d, "origin.git")
-        self.repo = os.path.join(self.d, "repo")
-        run("git", "init", "-q", "--bare", "-b", "main", self.origin)
-        run("git", "init", "-q", "-b", "main", self.repo)
-        g = lambda *a: run("git", "-C", self.repo, *a)
-        g("config", "user.name", "t"); g("config", "user.email", "t@t")
-        with open(os.path.join(self.repo, "a.txt"), "w") as f:
-            f.write("a\n")
-        os.makedirs(os.path.join(self.repo, "src"))
-        with open(os.path.join(self.repo, "src", "m.txt"), "w") as f:
-            f.write("m\n")
-        g("add", "."); g("commit", "-qm", "init")
-        g("remote", "add", "origin", self.origin); g("push", "-q", "origin", "main")
+        self.origin, self.repo = new_repo(self.d)
         cgroup, proc = os.path.join(self.d, "cgroup"), os.path.join(self.d, "proc")
         os.makedirs(cgroup)
         os.makedirs(os.path.join(proc, "pressure"))
@@ -335,12 +367,13 @@ for argv in json.loads(sys.argv[2]):
         p.stdout.close(); p.stderr.close()
 
     def until(self, cond, what):
-        end = time.time() + WAIT
+        end, pause = time.time() + WAIT, 0.001
         while time.time() < end:
             v = cond()
             if v:
                 return v
-            time.sleep(0.02)
+            time.sleep(pause)
+            pause = min(2 * pause, fakelib.POLL)
         Sim._on_timeout(self, what)
         self.fail(f"timed out waiting for {what}")
 
@@ -1240,19 +1273,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="ork-test-")
-        self.origin = os.path.join(self.d, "origin.git")
-        self.repo = os.path.join(self.d, "repo")
-        run("git", "init", "-q", "--bare", "-b", "main", self.origin)
-        run("git", "init", "-q", "-b", "main", self.repo)
-        g = lambda *a: run("git", "-C", self.repo, *a)
-        g("config", "user.name", "t"); g("config", "user.email", "t@t")
-        with open(os.path.join(self.repo, "a.txt"), "w") as f:
-            f.write("a\n")
-        os.makedirs(os.path.join(self.repo, "src"))
-        with open(os.path.join(self.repo, "src", "m.txt"), "w") as f:
-            f.write("m\n")
-        g("add", "."); g("commit", "-qm", "init")
-        g("remote", "add", "origin", self.origin); g("push", "-q", "origin", "main")
+        self.origin, self.repo = new_repo(self.d)
         fake = os.path.join(self.d, "gh")
         os.symlink(os.path.join(HERE, "fake_gh.py"), fake)
         self.env = dict(os.environ, ORK_STATE=os.path.join(self.d, "state"),

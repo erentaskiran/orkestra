@@ -344,12 +344,16 @@ class Issue245Gitea(Loop, harness.GiteaLand):
         self.assertTrue(self.gitea.prs[1]["merged"])
 
     def test_the_trial_before_the_pr_does_not_count(self):
-        self.ork("plan-set", "j", "--suite", "sleep 5")
+        go = os.path.join(self.d, "go")
         self.open_pr([status(A)])
+        self.ork("plan-set", "j", "--suite", f"while test ! -e {shlex.quote(go)}; do sleep 0.05; done")
+        self.take_suite()
         self.drive(stop_at=3)
         for _ in range(3):
             self.advance(280)
             self.tick()
+        self.assertEqual(self.gitea.prs, {})
+        fakelib.write_text(go, "")
         self.drive()
         self.assertEqual(self.last()["event"], "merge-pending")
         self.assertEqual(self.last()["missing"], [B])

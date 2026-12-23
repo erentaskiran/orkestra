@@ -155,7 +155,7 @@ class Issue98LiveHarnessDry(Harness):
     def setUpClass(cls):
         super().setUpClass()
         cls.s1 = cls.sh("--dry", "S1", ORK_LIVE_DRY_TOKEN=SENTINEL)
-        cls.hang = cls.sh("--dry", "S1", ORK_LIVE_DRY_HANG="contract", ORK_LIVE_TIMEOUT_MIN="0.1")
+        cls.hang = cls.sh("--dry", "S1", ORK_LIVE_DRY_HANG="contract", ORK_LIVE_TIMEOUT_MIN="0.02")
         cls.gate = cls.sh("--dry", "all", ORK_LIVE_DRY_FAIL_PROBE="green")
         cls.everything = cls.sh("--dry", "all")
 
@@ -205,7 +205,7 @@ class Issue98LiveHarnessDry(Harness):
         run = self.hang
         self.assertNotEqual(run["p"].returncode, 0)
         reason = self.scenario_lines(run).get("S1", "")
-        self.assertTrue(reason.startswith("FAIL: timeout after 0.1 min"), run["lines"])
+        self.assertTrue(reason.startswith("FAIL: timeout after 0.02 min"), run["lines"])
         self.assertTrue(any(re.match(r"^L1 s1 T1 +contract/", x.strip()) for x in run["lines"]), run["lines"])
         self.assertTrue(any(re.search(r"\bu\d+ round contract\b", x) for x in run["lines"]))
         self.assertRegex(run["lines"][-1], r"^LIVE: 0 pass, 1 fail, \$[0-9]+(\.[0-9]+)?$")

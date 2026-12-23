@@ -16,6 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+import fake_systemd_run
+import fake_timeout
 import fakelib
 from orkloop.sandbox import probe
 from orkloop.state import core
@@ -452,6 +454,69 @@ class Issue175HarnessDetails(Issue175Helpers):
             self.assertIn((pid, signal.SIGTERM), calls)
             if (pid, signal.SIGSTOP) in calls:
                 self.assertIn((pid, signal.SIGCONT), calls[calls.index((pid, signal.SIGTERM)):])
+
+
+class Issue344NoWaiting(Issue175Helpers):
+    """#344: a double sees the end of its child at once, until() looks again soon, and a set-up copies its
+    repository."""
+
+    def test_a_double_waits_without_sleeping(self):
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        too_slow = AssertionError("a double slept while its child ran: use fakelib.wait_child")
+        with mock.patch.dict(os.environ, HOME=d), mock.patch.object(time, "sleep", side_effect=too_slow):
+            for main, words in ((fake_timeout.main, ["60"]), (fake_systemd_run.main, ["--unit=u", "--"])):
+                with self.subTest(main.__module__):
+                    self.assertEqual(main([*words, "sh", "-c", "sleep 0.1; exit 3"]), 3)
+
+    def test_until_looks_again_soon_and_then_less_often(self):
+        clock = self.fake_clock()
+        looks = []
+        with self.assertRaises(AssertionError):
+            harness.Sim.until(self, lambda: looks.append(clock["t"]), "thing")
+        pauses = [b - a for a, b in zip(looks, looks[1:])]
+        self.assertLess(pauses[0], fakelib.POLL / 10)
+        self.assertAlmostEqual(max(pauses), fakelib.POLL)
+
+    def test_a_set_up_starts_no_git(self):
+        harness.repo_template()
+        for cls in (harness.Sim, harness.Base):
+            with self.subTest(cls.__name__):
+                case = cls()
+                self.addCleanup(case.doCleanups)
+                with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as started:
+                    case.setUp()
+                self.addCleanup(case.tearDown)
+                gits = [c.args[0] for c in started.call_args_list if c.args[0][0] == "git"]
+                self.assertEqual(gits, [], "copy harness.new_repo, or change repo_template")
+
+    def test_the_template_is_made_without_background_git(self):
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        trace = os.path.join(d, "trace")
+        with mock.patch.dict(os.environ, GIT_TRACE=trace):
+            _, found = harness.repo_template.__wrapped__()
+        with open(trace) as f:
+            log = f.read()
+        self.assertIn("receive-pack", log)
+        self.assertNotRegex(log, r"\bgit (maintenance|gc)\b")
+        for name in ("repo/.git/config", "origin.git/config"):
+            self.assertNotRegex(found[name][1].decode(), r"maintenance|autogc|\[gc\]")
+
+    def test_each_copy_is_a_repository_of_its_own(self):
+        repos = []
+        for _ in range(2):
+            d = tempfile.mkdtemp(prefix="ork-loop-test-")
+            self.addCleanup(shutil.rmtree, d, True)
+            repos.append(harness.new_repo(d))
+        (origin, repo), (other_origin, other) = repos
+        git = lambda *a: harness.run("git", "-C", repo, *a)
+        self.assertEqual((git("status", "--porcelain"), git("remote", "get-url", "origin")), ("", origin))
+        before = harness.run("git", "-C", other, "rev-parse", "HEAD")
+        git("commit", "-q", "--allow-empty", "-m", "more"); git("push", "-q", "origin", "main")
+        self.assertEqual(harness.run("git", "-C", origin, "rev-parse", "main"), git("rev-parse", "HEAD"))
+        for place in (other, other_origin):
+            self.assertEqual(harness.run("git", "-C", place, "rev-parse", "main"), before)
 
 
 class Issue175FlakeFamilies(Issue175Helpers):
