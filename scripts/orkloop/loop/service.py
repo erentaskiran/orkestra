@@ -1,5 +1,6 @@
 """The runner service and its systemd user units (ork loop runner)."""
 import os
+import re
 import shlex
 import socket
 import sqlite3
@@ -11,7 +12,7 @@ from ..sandbox import check
 from ..state import core, integrity, schema
 from .store import loop_live, loop_profile
 from .tick import trial_leftovers
-from ..round.dirs import loop_cache_root, loop_hidden_root
+from ..round import dirs
 
 
 def args_loop_runner(ls):
@@ -24,8 +25,26 @@ def args_loop_runner(ls):
     y.set_defaults(f=cmd_loop_runner)
 
 
-RUNNER_UNIT = "ork-loop-runner.service"
-NOTIFY_UNIT = "ork-notify@.service"
+def unit_file(rest):
+    """The name of a service: ork-<rest> for the default state directory, whatever ORK_UNIT_TAG says, because it is
+    installed under this name; else with the tag of the instance (#224), as its rounds and steps have it."""
+    return f"ork-{rest}" if dirs.state_is_default() else dirs.unit_name(rest)
+
+
+def runner_unit():
+    return unit_file("loop-runner.service")
+
+
+def old_unit():
+    """ork-loop-runner.service while it is installed for this instance, whose own name has a tag (#224), else None."""
+    old = "ork-loop-runner.service"
+    try:
+        with open(os.path.expanduser(f"~/.config/systemd/user/{old}")) as f:
+            states = re.findall(r"(?m)^Environment=ORK_STATE=(.+)$", f.read())
+        found = [os.path.realpath(shlex.split(s.replace("%%", "%"))[0]) for s in states]
+    except (OSError, ValueError, IndexError):
+        return None
+    return old if runner_unit() != old and os.path.realpath(core.STATE) in found else None
 
 
 def sd_notify(state):
@@ -49,8 +68,8 @@ def runner_units():
     def cmdline(v):
         return unit(v).replace("$", "$$")
     me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(core.ORK_SCRIPT))}"
-    loop_hidden_root()
-    loop_cache_root()
+    dirs.loop_hidden_root()
+    dirs.loop_cache_root()
     env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
                   for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
                             "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
@@ -64,16 +83,18 @@ def runner_units():
     cmd = row["value"].strip() if row and row["value"].strip() not in ("", "unset") else None
     run = (f"/bin/sh -c {cmdline(shlex.quote(cmd))}" if cmd else
            "/bin/sh -c 'echo \"ork: $$ORK_NOTIFY_REASON (notify.cmd is unset)\" >&2'")
-    print(f"# ~/.config/systemd/user/{RUNNER_UNIT}\n[Unit]\nDescription=ork loop runner\n"
-          f"OnFailure=ork-notify@%n.service\n\n[Service]\nType=notify\nNotifyAccess=main\n"
+    runner, notify, old = runner_unit(), unit_file("notify@"), old_unit()
+    leave = f"systemctl --user disable --now {old} && rm ~/.config/systemd/user/{old} && " if old else ""
+    print(f"# ~/.config/systemd/user/{runner}\n[Unit]\nDescription=ork loop runner\n"
+          f"OnFailure={notify}%n.service\n\n[Service]\nType=notify\nNotifyAccess=main\n"
           f"ExecStart={cmdline(me)} loop runner\nWatchdogSec=300\nRestart=on-failure\nRestartSec=30\n"
           f"RestartPreventExitStatus={core.DAMAGED_EXIT}\n"
           f"Environment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n{env}\n"
           f"[Install]\nWantedBy=default.target\n\n"
-          f"# ~/.config/systemd/user/{NOTIFY_UNIT}\n[Unit]\nDescription=ork notify: %i failed\n\n"
+          f"# ~/.config/systemd/user/{notify}.service\n[Unit]\nDescription=ork notify: %i failed\n\n"
           f"[Service]\nType=oneshot\nEnvironment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n"
           f"Environment=\"ORK_NOTIFY_REASON=runner failure: %i\"\n{env}ExecStart={run}\n\n"
-          f"# then: systemctl --user daemon-reload && systemctl --user enable --now {RUNNER_UNIT}")
+          f"# then: {leave}systemctl --user daemon-reload && systemctl --user enable --now {runner}")
 
 
 def cmd_loop_runner(a):

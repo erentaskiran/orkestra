@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/loop/service.py.
 Run: python3 -I tests/loop/test_service.py -v"""
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -76,6 +77,57 @@ class Service(harness.Queue):
         self.assertIsNone(p.poll())
         self.assertEqual(self.loop_row()[:2], ("start", "running"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-start'"), [(1,)])
+
+
+class Issue224UnitNames(harness.Rounds):
+    """#224: two instances on one machine do not overwrite each other's services."""
+
+    def names(self, **env):
+        """The names of the runner and the notify unit; every other place of the text has the same ones."""
+        for name in ("ORK_STATE", "ORK_UNIT_TAG"):
+            self.env.pop(name, None)
+        self.env.update(env)
+        out = self.ork("loop", "runner", "--units")
+        runner, notify = re.findall(r"(?m)^# ~/\.config/systemd/user/(\S+)$", out)
+        self.assertIn(f"\nOnFailure={notify.removesuffix('.service')}%n.service\n", out)
+        self.assertTrue(out.endswith(f" enable --now {runner}\n"), out)
+        self.then = out.splitlines()[-1]
+        return runner, notify
+
+    def restore(self):
+        """The services that the restore steps of a damaged ork.db stop and start."""
+        with open(os.path.join(self.env["ORK_STATE"], "ork.db"), "r+b") as f:
+            f.write(b"\xff" * 100)
+        return re.findall(r"--user (?:stop|start) (\S+\.service)", self.ork("loops", code=65))
+
+    def test_each_state_directory_has_its_own_names(self):
+        one, two = (self.names(ORK_STATE=os.path.join(self.d, name)) for name in ("one", "two"))
+        self.assertEqual(len({*one, *two}), 4)
+        self.assertRegex(" ".join(two), r"^ork-([0-9a-f]{6})-loop-runner\.service ork-\1-notify@\.service$")
+        self.assertEqual(self.restore(), [two[0]] * 2)
+        self.assertEqual(self.names(ORK_STATE=os.path.join(self.d, "one"), ORK_UNIT_TAG="ab12"),
+                         ("ork-ab12-loop-runner.service", "ork-ab12-notify@.service"))
+
+    def test_a_service_installed_under_the_old_name_is_replaced(self):
+        old = "ork-loop-runner.service"
+        path = os.path.join(self.home, ".config", "systemd", "user", old)
+        os.makedirs(os.path.dirname(path))
+        for state, there in (("another", False), ("a 1%", True)):
+            with open(path, "w") as f:
+                f.write(f"[Service]\nEnvironment=ORK_STATE='{self.d}/{state.replace('%', '%%')}'\n")
+            runner, _ = self.names(ORK_STATE=os.path.join(self.d, "a 1%"))
+            self.assertNotEqual(runner, old)
+            self.assertEqual(f"disable --now {old} && rm ~/.config/systemd/user/{old} && " in self.then, there)
+        self.names(ORK_STATE=os.path.join(self.d, "a 1%"), ORK_UNIT_TAG="")
+        self.assertNotIn("disable", self.then)
+        self.env.pop("ORK_UNIT_TAG")
+        self.assertEqual(self.restore(), [old] * 2)
+
+    def test_the_default_state_directory_keeps_its_names(self):
+        installed = ("ork-loop-runner.service", "ork-notify@.service")
+        self.assertEqual(self.names(), installed)
+        self.assertEqual(self.names(ORK_STATE=os.path.join(self.home, ".local", "state", "orkestra")), installed)
+        self.assertEqual(self.names(ORK_UNIT_TAG="ab12"), installed)
 
 
 if __name__ == "__main__":
