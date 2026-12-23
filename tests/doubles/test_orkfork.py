@@ -136,7 +136,7 @@ class Issue332ForkServer(Forked):
             seen = []
             sys.addaudithook(lambda e, a: seen.append([str(x) for x in a[1]]) if e == "subprocess.Popen" else None)
             import harness
-            for cls in (harness.LoopJob, harness.Base, harness.Rounds):
+            for cls in (harness.LoopJob, harness.Base, harness.WorktreeLocks):
                 case = cls("setUp")
                 case.setUp()
                 for _ in range(3):
