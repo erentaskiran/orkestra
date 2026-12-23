@@ -19,6 +19,17 @@ class Plans(harness.Base):
         self.start(1)
         self.assertIn("(j · open)", self.ork("plan-show", "j"))
 
+    def test_plan_new_with_a_wrong_repository_makes_no_job(self):
+        self.env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(self.d)
+        for wrong in ("nowhere", "home"):
+            os.makedirs(os.path.join(self.d, "home"), exist_ok=True)
+            out = self.ork("plan-new", "Other", "--id", "o", "--repo", os.path.join(self.d, wrong), "--suite", "true", code=2)
+            self.assertIn(f"{os.path.join(self.d, wrong)} is not a git repository that git can use; job o is not made\nfatal: ", out)
+        self.assertIn('"id": "o"', self.ork("plan-new", "Other", "--id", "o", "--repo", self.repo, "--suite", "true"))
+        folder = os.path.join(self.repo, "folder")
+        os.makedirs(folder)
+        self.assertIn('"id": "p"', self.ork("plan-new", "Folder of a repository", "--id", "p", "--repo", folder, "--suite", "true"))
+
     def test_decisions_notes_and_status(self):
         self.assertEqual(self.ork("decide", "j", "use sqlite").strip(), "D1")
         self.ork("decide", "j", "picked by me", "--by", "orkestra (full send)")

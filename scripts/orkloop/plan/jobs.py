@@ -9,7 +9,7 @@ from ..state import core, schema
 from ..attempt.tree import merge_count
 from ..forge.gitea import install_credential_helper, is_gitea
 from ..state.config import loop_sets
-from ..state.core import Refused, Usage, get_job, git, now, slug
+from ..state.core import Refused, Usage, get_job, git, now, sh, slug
 
 
 def detect_landing(repo):
@@ -21,6 +21,10 @@ def detect_landing(repo):
 
 def cmd_plan_new(a):
     jid = a.id or slug(a.title)
+    if a.repo:
+        code, out = sh(["git", "-C", os.path.abspath(a.repo), "rev-parse", "--git-dir"], check=False)
+        if code:
+            raise Usage(f"--repo {os.path.abspath(a.repo)} is not a git repository that git can use; job {jid} is not made\n{out.strip()}")
     with core.locked():
         c = schema.db()
         if c.execute("SELECT 1 FROM jobs WHERE id=?", (jid,)).fetchone():
