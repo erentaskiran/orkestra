@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/loop/control.py.
 Run: python3 -I tests/loop/test_control.py -v"""
+import argparse
 import contextlib
+import fcntl
+import io
 import itertools
 import json
 import os
@@ -9,9 +12,11 @@ import re
 import sqlite3
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.attempt import states
 from orkloop.loop import control, phase as phase_mod, store
 from orkloop.round import inputs
 from orkloop.state import core
@@ -125,8 +130,13 @@ class Lifecycle(harness.Queue):
             f.write("# j T1 t\n")
         self.tick()
         self.active("ork-L1-u1")
-        self.ork("loop", "cancel", "L1")
-        self.assertIn(["stop"], [c["command"] for c in self.calls("systemctl")])
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, unit, dir) VALUES(1, 9, 'step', 'verify', 'ork-L1-u9', ?)", self.d)
+        with open(os.path.join(self.d, "rc"), "w") as f:
+            f.write("0\n")
+        self.assertEqual(self.ork("loop", "cancel", "L1"), "L1 cancelled; stopped ork-L1-u1; "
+                         "systemd does not know ork-L1-u9, which ended or did not start in time\n")
+        self.sql("DELETE FROM loop_units WHERE seq=9")
+        self.assertIn(["stop"],[c["command"] for c in self.calls("systemctl")])
         self.assertEqual(self.loop_row()[:2], ("green", "cancelled"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("kept",)])
         self.assertTrue(os.path.isdir(wt))
@@ -135,6 +145,21 @@ class Lifecycle(harness.Queue):
         self.tick()
         self.assertEqual([u["outcome"] for u in self.show()["units"]], ["lost"])
         self.assertEqual(len(self.calls("systemd_run")), 1)
+
+    def test_cancel_holds_no_lock_while_it_asks_systemd(self):
+        self.start(1, "green")
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, unit, dir) VALUES(1, 9, 'step', 'verify', 'ork-L1-u9', ?)", self.d)
+        free = []
+
+        def stop(*_):
+            with open(os.path.join(core.STATE, core.lock_name())) as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free.append(self.loop_row()[1])
+            return True
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
+                mock.patch.object(control.systemd, "loop_stop", stop), contextlib.redirect_stdout(io.StringIO()):
+            control.cmd_loop_cancel(argparse.Namespace(loop="L1", move=states.move))
+        self.assertEqual(free, ["cancelled"])
 
     def test_cancel_leaves_a_merged_attempt(self):
         self.start(1, "distill")

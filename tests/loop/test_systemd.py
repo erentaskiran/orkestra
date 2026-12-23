@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -148,6 +149,29 @@ class Issue116WaitingJob(harness.Rounds):
         [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='parked' ORDER BY rowid DESC LIMIT 1")
         self.assertTrue(detail.startswith("lost-twice: u2 commit: no rc and the scope is gone"), detail)
         c.close()
+
+
+class Issue483StopWhileStarting(unittest.TestCase):
+    """#483: loop_stop with systemctl and the clock replaced: rcs are the answers of `stop`, 5 is an unknown unit."""
+
+    def stop(self, *rcs, ended=False):
+        """(result, how often systemctl was asked, seconds slept)"""
+        with tempfile.TemporaryDirectory() as D, mock.patch.object(systemd.time, "sleep") as sleep, \
+                mock.patch.object(systemd, "loop_systemctl", side_effect=[(rc, "") for rc in rcs]) as asked:
+            if ended:
+                with open(os.path.join(D, "rc"), "w") as f:
+                    f.write("0\n")
+            known = systemd.loop_stop("ork-L1-u1", D)
+        self.assertEqual({call.args for call in asked.call_args_list}, {("stop", "ork-L1-u1.scope")})
+        return known, asked.call_count, round(sum(call.args[0] for call in sleep.call_args_list), 1)
+
+    def test_a_start_that_is_under_way_is_stopped_once_systemd_knows_it(self):
+        self.assertEqual(self.stop(0), (True, 1, 0))
+        self.assertEqual(self.stop(5, 1, 0), (True, 3, 0.2))
+
+    def test_a_unit_that_ended_or_never_starts_is_not_called_stopped(self):
+        self.assertEqual(self.stop(5, ended=True), (False, 1, 0))
+        self.assertEqual(self.stop(*[5] * systemd.STOP_TRIES), (False, 20, 1.9))
 
 
 class Issue397StartJobWaits(harness.Rounds):

@@ -3,6 +3,7 @@ import glob
 import os
 import re
 import subprocess
+import time
 
 from . import store
 from ..state import core
@@ -10,6 +11,7 @@ from ..state.config import LOOP_KEYS
 
 
 MEMORY_KEY = "loop.unit_memory_max"
+STOP_TRIES = 20
 MEMORY_RAISE = f"raise {MEMORY_KEY} (ork loop resume L<id> --set {MEMORY_KEY}=<size>)"
 
 
@@ -25,6 +27,19 @@ def loop_spawn(srun, D):
     leaves its reason behind; the parent closes its descriptor at once."""
     with open(os.path.join(D, "systemd-run.err"), "a") as f:
         subprocess.Popen(srun, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+
+
+def loop_stop(unit, D):
+    """Stop U.scope; whether systemd knew it. A start that is under way reaches systemd some milliseconds after its row is
+    in ork.db (#483), so a unit without rc is asked for again for about 2 s."""
+    for n in range(STOP_TRIES):
+        if n:
+            time.sleep(0.1)
+        if loop_systemctl("stop", f"{unit}.scope")[0] == 0:
+            return True
+        if store.loop_read(D, "rc"):
+            break
+    return False
 
 
 def loop_waiting_job(unit):

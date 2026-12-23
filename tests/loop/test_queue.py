@@ -120,7 +120,7 @@ class Enqueue(harness.Queue):
         self.assertEqual(self.unit_loops(), [1, 4, 2])
         self.ork("loop", "cancel", "L2")
         stops = [c["args"] for c in self.calls("systemctl") if c["command"] == ["stop"]]
-        self.assertEqual(stops, [["ork-L2-u1.scope", "ork-L2-u1"]])
+        self.assertEqual(stops, [["ork-L2-u1.scope"]])
         self.assertEqual(self.state("units.json")["ork-L2-u1"]["ActiveState"], "inactive")
         self.advance(16)
         self.tick()

@@ -29,4 +29,4 @@ A loop does not go on by itself, even after the cause is gone, when
 
 Fix the cause, then run `ork loop resume <L-id>`.
 
-`ork loop cancel` can miss a unit that is just being started. It prints `stopped`, and the unit still runs to its end ([#483](https://github.com/erentaskiran/orkestra/issues/483)).
+`ork loop cancel` asks systemd for about two seconds for a unit that is just being started. When systemd takes longer, cancel says that systemd does not know the unit, and the unit can still run to its end.
