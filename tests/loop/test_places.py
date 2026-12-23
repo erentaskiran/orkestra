@@ -4,6 +4,7 @@ Run: python3 -I tests/loop/test_places.py -v"""
 import glob
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 import fakelib
 import orkfork
-from orkloop.loop import places
+from orkloop.loop import heavy, places
 
 
 SCRIPTS = os.path.join(os.path.dirname(harness.HERE), "scripts")
@@ -631,6 +632,81 @@ class Issue344LightProofs(Places):
         self.assertEqual(sorted(self.open()), [(proofs, "proofs"), (first, "verify")])
         self.assertIsNone(self.since(first))
         self.assertIsNotNone(self.since(second))
+
+
+class Issue344OneTrial(Places):
+    """#344: of the loops with an open PR on one base only the next to merge runs its trial; a merge makes the trials of
+    the others useless."""
+
+    def setUp(self):
+        super().setUp()
+        self.prof(loop_max_heavy=2)
+
+    def tearDown(self):
+        for lid, _ in self.open("land"):
+            self.put(f"go-L{lid}", "{}")
+        super().tearDown()
+
+    def ready(self, n, state="pr_open"):
+        """A started loop for task n whose trial is due, its attempt in state."""
+        lid = self.due(n, "trial")
+        self.sql("INSERT INTO attempts(id, job, n, a, state) VALUES(?, 'j', ?, 1, ?)", f"j/T{n}.1", n, state)
+        self.sql("UPDATE loops SET attempt=? WHERE id=?", f"j/T{n}.1", lid)
+        return lid
+
+    def test_the_others_wait_until_the_first_has_merged(self):
+        first, second = self.ready(1), self.ready(2)
+        new, verify = self.ready(3, "approved"), self.due(4, "verify")
+        self.tick()
+        self.assertEqual(self.open(), [(first, "trial"), (new, "trial")])
+        self.assertEqual(self.waits()[0], (f"L{second}", f"trial: waits for the merge of L{first}"))
+        self.finish(new)
+        self.tick()
+        self.assertEqual(self.open(), [(first, "trial"), (verify, "verify")])
+        self.finish(first, "trial-pass")
+        self.tick()
+        self.assertEqual(self.open(), [(verify, "verify"), (first, "land")])
+        self.tick()
+        self.assertEqual(self.open("trial"), [])
+        self.assertIsNotNone(self.since(second))
+        self.finish(first, "merged")
+        self.tick()
+        self.assertEqual(self.open("trial"), [(second, "trial")])
+        self.assertIsNone(self.since(second))
+        self.assertEqual([w for w in self.waits() if w[0] == f"L{second}"], self.waits()[:1])
+
+    def test_who_is_next_to_merge(self):
+        first, second = self.ready(1), self.ready(2)
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        job = dict(c.execute("SELECT * FROM jobs WHERE id='j'").fetchone())
+        for change in ({"id": "same"}, {"id": "base", "base": "other"}, {"id": "repo", "repo": "/other"}):
+            c.execute(f"INSERT INTO jobs({', '.join(job)}) VALUES({', '.join('?' * len(job))})", [*{**job, **change}.values()])
+        c.commit()
+
+        def ahead(units, loop="state='running'", attempt="state='pr_open'"):
+            c.execute("DELETE FROM loop_units WHERE loop=?", (first,))
+            for seq, (role, outcome) in enumerate(units, 1):
+                c.execute("INSERT INTO loop_units(loop, seq, kind, role, outcome) VALUES(?, ?, 'step', ?, ?)",
+                          (first, seq, role, outcome))
+            c.execute(f"UPDATE loops SET {loop} WHERE id=?", (first,))
+            c.execute(f"UPDATE attempts SET {attempt} WHERE id='j/T1.1'")
+            found = heavy.next_to_merge(c, c.execute("SELECT * FROM loops WHERE id=?", (second,)).fetchone())
+            c.rollback()
+            return found
+
+        trial, passed = [("trial", None)], [("trial", "ok")]
+        for units in (trial, passed, passed + [("land", None)]):
+            self.assertEqual(ahead(units), first, units)
+        for units in ([], [("trial", "lost")], [("trial", "failed")], passed + [("land", "ok")],
+                      [("trial", "lost"), ("land", None)], [("land", "ok"), ("land", None)]):
+            self.assertIsNone(ahead(units), units)
+        for state in ("paused", "parked", "cancelled", "done", "waiting:merge"):
+            self.assertIsNone(ahead(trial, loop=f"state='{state}'"), state)
+        self.assertIsNone(ahead(passed, loop="phase='sync'"))
+        self.assertIsNone(ahead(trial, attempt="state='approved'"))
+        self.assertEqual([ahead(trial, loop=f"job='{j}'") for j in ("same", "base", "repo")], [first, None, None])
 
 
 if __name__ == "__main__":

@@ -50,10 +50,28 @@ def heavy_due(c, stop_new, cap):
     return cands, held
 
 
+def next_to_merge(c, loop):
+    """The id of the loop whose merge would make a trial of loop's open PR useless now, else None (#344): another
+    running loop with an open PR on the same repository and base whose trial runs, or has passed and its land step has
+    not ended. Read from the units each time, so a park, a pause, a cancel, a lost trial or a land step that did not
+    merge ends the wait. A trial before the PR is open waits for nobody: with loop.trial_suite=ci it takes seconds."""
+    mine = c.execute("SELECT j.repo, j.base FROM jobs j JOIN attempts a ON a.job=j.id WHERE a.id=? AND a.state='pr_open'",
+                     (loop["attempt"],)).fetchone()
+    for (lid,) in c.execute("SELECT l.id FROM loops l JOIN jobs j ON j.id=l.job JOIN attempts a ON a.id=l.attempt"
+                            " WHERE l.id!=? AND l.state='running' AND l.phase='land' AND a.state='pr_open'"
+                            " AND j.repo=? AND j.base=? ORDER BY l.id", (loop["id"], *mine)).fetchall() if mine else ():
+        last = [tuple(u) for u in c.execute("SELECT role, outcome FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 2",
+                                            (lid,))]
+        if last[:1] in ([("trial", None)], [("trial", "ok")]) or last == [("land", None), ("trial", "ok")]:
+            return lid
+    return None
+
+
 def heavy_start(c, lid, prof, meas, starts, out, queued, res):
     """The heavy pass for one candidate, in one locked guard call: prune the entries, look for a place, then admission,
     promotion of a queued loop and the start, then end the turn. res gets "holder" when no place is free and
-    "unknown" when systemctl gives no answer; out["refused"] is set on an admission refusal."""
+    "unknown" when systemctl gives no answer; out["refused"] is set on an admission refusal. A trial that another
+    merge is about to make useless (next_to_merge) does not start, and the pass goes on with the next candidate."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if queued:
         if loop["state"] != "queued" or start_waits(c, loop["job"], loop["n"]) \
@@ -62,6 +80,12 @@ def heavy_start(c, lid, prof, meas, starts, out, queued, res):
     else:
         due = start.unit_due(c, loop) if loop["state"] in ("running", "waiting:admission") else None
         if not due or due[0] != "step" or not places.heavy(due[1], loop_cfg(c, loop)):
+            return
+        ahead = next_to_merge(c, loop) if due[1] == "trial" else None
+        if ahead:
+            if loop["heavy_since"] is None:
+                c.execute("UPDATE loops SET heavy_since=? WHERE id=?", (loop_ts(loop_clock()), lid))
+                core.event(c, loop["job"], f"L{lid}", "heavy-wait", f"trial: waits for the merge of L{ahead}")
             return
     try:
         places.prune(c, prof)
