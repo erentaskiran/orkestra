@@ -408,6 +408,29 @@ class Issue164Resolve(harness.SyncBase):
                          ["b.txt"])
 
 
+class Issue608Names(harness.SyncBase):
+    def test_a_conflict_names_files_with_a_space_or_a_non_ascii_name_as_they_are(self):
+        aid, wt, head = self.approved("a b.txt", "mine\n")
+        with open(os.path.join(wt, "ü.txt"), "w") as f:
+            f.write("mine\n")
+        subprocess.run(["git", "-C", wt, "add", "-A"], env=self.env, check=True)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "more work"], env=self.env, check=True)
+        head = harness.run("git", "-C", wt, "rev-parse", "HEAD")
+        self.sql("UPDATE attempts SET head=? WHERE id=?", head, aid)
+        self.sql("UPDATE loops SET verified_head=? WHERE id=1", head)
+        self.push_other("a b.txt", "theirs\n")
+        base = self.push_other("ü.txt", "theirs\n")
+        self.scenario("green", [{"hang": True}])
+        self.drive(5)
+        out = json.loads(harness.read_file(os.path.join(self.udir(1, 4), "out.json")))
+        self.assertEqual((out["event"], out["files"], out["detail"]),
+                         ("sync-conflict", ["a b.txt", "ü.txt"], "conflict in a b.txt, ü.txt"))
+        self.assertEqual(self.events("sync-conflict"), [f"u4 {base[:12]}: conflict in a b.txt, ü.txt"])
+        prompt = harness.read_file(os.path.join(self.udir(1, 5), "prompt.txt"))
+        section = prompt.split("## " + RESOLVE_HEAD, 1)[1].split("\n## ", 1)[0]
+        self.assertEqual([x for x in section.splitlines() if x.startswith("- ")], ["- a b.txt", "- ü.txt"])
+
+
 class Issue297HeadingUnderline(harness.SyncBase):
     conflicted = Issue164Resolve.conflicted
     resolved = Issue164Resolve.resolved

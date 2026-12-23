@@ -192,7 +192,7 @@ def cmd_brief_check(a):
     problems += gaming.unread_allows(text)
     base = tree_mod.fresh_base(job) if job["repo"] else ""
     if base:
-        tree = set(git(job["repo"], "ls-tree", "-r", "--name-only", base).splitlines())
+        tree = set(git(job["repo"], "ls-tree", "-r", "-z", "--name-only", base).split("\0")) - {""}
         dirs = {os.path.dirname(p) for p in tree}
         scope = brief_paths(text)
         protected = [g.strip() for g in cfg["loop.protected_globs"][0].split(",") if g.strip()]

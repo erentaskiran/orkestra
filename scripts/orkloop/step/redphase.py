@@ -293,7 +293,8 @@ def step_setup(c, ctx):
     if start.held_round(c, u)["role"] == "red":
         base = core.get_attempt(c, loop["attempt"])["base_sha"]
         deps = {d["file"] for d in (collect.loop_contract(c, loop["id"]) or {}).get("deps", ())}
-        changed = set(steps.step_git(wt, "diff", "--name-only", f"{base}..{loop['red_head'] or base}").split("\n"))
+        names = steps.step_git(wt, "diff", "--name-only", "-z", f"{base}..{loop['red_head'] or base}")
+        changed = set(names.split("\0"))
         if not deps & changed:
             return {"event": "pass", "detail": "red changed no contract deps file: SETUP not re-run"}
     rc = _run_setup(ctx, wt, cmd)
