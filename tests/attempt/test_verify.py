@@ -160,6 +160,15 @@ class Issue361FailedVerify(harness.Base):
         self.work(at["wt"], "a.txt", "changed\n")
         self.assertIn("files outside EDIT/CREATE: a.txt", self.ork("verify", at["attempt"], code=1))
 
+    def test_a_name_that_git_quotes_is_read_as_it_is(self):
+        """src/ü.txt is below src/, and a folder whose name starts with a space is another folder than src (#599)."""
+        self.task(1)
+        at = self.start(1)
+        os.makedirs(os.path.join(at["wt"], " src"))
+        for name in ("src/ü.txt", " src/t1.txt"):
+            self.work(at["wt"], name)
+        self.assertIn("files outside EDIT/CREATE:  src/t1.txt\n", self.ork("verify", at["attempt"], code=1))
+
     def test_the_stored_brief_as_a_file_is_accepted(self):
         aid = self.verified()[0]
         shown = self.ork("attempt-show", aid, "--brief")

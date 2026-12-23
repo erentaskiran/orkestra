@@ -3,7 +3,7 @@ import json
 import os
 
 from . import proofs as proofs_mod, states
-from ..guards import proof
+from ..guards import gaming, proof
 from ..loop import store
 from ..state import core, schema
 from .tree import changed_lines, parent_dirty
@@ -73,7 +73,7 @@ def cmd_verify(a):
     wt = at["wt"]
     head = git(wt, "rev-parse", "HEAD")
     problems = tree_problems(lambda *args: sh(["git", "-C", wt, *args], check=False), at, head)
-    changed = git(wt, "diff", "--name-only", "--no-renames", at["base_sha"], head).splitlines()
+    changed = sorted(gaming.diff_names(wt, at["base_sha"], head))
     if a.brief:
         text = given
     elif t["brief_text"]:

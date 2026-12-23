@@ -382,12 +382,14 @@ class Verify(harness.Flow):
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
         self.scenario("green", [{"write": {"src/x.py": "x\n", "tests/test_x.py": "t\n", "pyproject.toml": "p\n",
-                                           "src/x.pth": "p\n", "AGENTS.md": "a\n"},
+                                           "src/x.pth": "p\n", "AGENTS.md": "a\n", ".github/ü.yml": "y\n",
+                                           ".github/a\nb.yml": "y\n", "tests/ü/test_y.py": "t\n"},
                                  "out": harness.result({"status": "done", "summary": "s", "disputes": []})},
                                 {"hang": True}])
         self.drive(7)
         [r] = self.rounds()
-        self.assertIn("(T5): AGENTS.md, pyproject.toml, src/x.pth, tests/test_x.py\n", r)
+        self.assertIn("(T5): .github/a\nb.yml, .github/ü.yml, AGENTS.md, pyproject.toml, src/x.pth, tests/test_x.py, "
+                      "tests/ü/test_y.py\n", r)
         self.assertNotIn("src/x.py,", r)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("live",)])
 
