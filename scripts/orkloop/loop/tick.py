@@ -241,7 +241,8 @@ def loop_tick():
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
     daily budget is hit or a loop waits on a provider (B1). While the drain of a restored ork.db is on
     (queue.restored), no claim-verify round starts and no outbox row of the copy is handed over. With the gate open and neither of those two, the
-    parked loops that are due resume by themselves (resume.run, #119). Over-limit round loops are parked before
+    parked loops that are due resume by themselves (resume.run, #119), and a unit is tried when only the sign that systemd
+    works is missing (resume.probe). Over-limit round loops are parked before
     admission and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts. The very last start is a check of a built promise (recheck.start, #432)."""
@@ -278,6 +279,8 @@ def loop_tick():
             return
         for lid in [] if stop_new else resume.due(c):
             tick_guard(c, "resume", resume.run, lid)
+        if not stop_new and c.execute("SELECT 1 FROM loops WHERE state='parked'").fetchone():
+            post_guard(c, resume.probe, prof)
         for lid in tick_guard(c, "park", start_mod.park_candidates, default=[]):
             loop_guard(c, lid, start_mod.loop_park_check)
         cap = loop_live(prof, "loop.parallel")
