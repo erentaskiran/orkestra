@@ -255,8 +255,11 @@ def cmd_loop_cancel(a):
         c.execute("UPDATE loops SET state='cancelled', heavy_since=NULL, updated=? WHERE id=?", (core.now(), lid))
         c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
         detail = f"was {loop['phase']}/{loop['state']}"
+        said = []
         if loop["attempt"]:
             at = core.get_attempt(c, loop["attempt"])
+            if at["pr"] and at["state"] not in ("merged", "cleaned"):
+                said.append(f"ork leaves PR #{at['pr']} as it is; if it is still open, close it before the task runs again, or both can be merged")
             try:
                 a.move(c, at, "kept", f"loop {ref} cancelled")
                 detail += f"; attempt {at['id']} kept"
@@ -266,8 +269,8 @@ def cmd_loop_cancel(a):
                           (lid,)).fetchall()
         core.event(c, loop["job"], ref, "cancelled", detail)
         c.commit()
-    said = [f"stopped {u['unit']}" if systemd.loop_stop(u["unit"], u["dir"]) else
-            f"systemd does not know {u['unit']}, which ended or did not start in time" for u in units]
+    said += [f"stopped {u['unit']}" if systemd.loop_stop(u["unit"], u["dir"]) else
+             f"systemd does not know {u['unit']}, which ended or did not start in time" for u in units]
     print("; ".join([f"{ref} cancelled", *said]))
 
 

@@ -166,6 +166,18 @@ class Lifecycle(harness.Queue):
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
         self.assertEqual(self.loop_row()[:2], ("distill", "cancelled"))
 
+    def test_cancel_names_a_pull_request_that_stays_open(self):
+        """A PR that ork last saw unmerged; cancel asks no forge, so the words are true for a PR closed or merged since."""
+        self.start(1, "land")
+        left = "; ork leaves PR #7 as it is; if it is still open, close it before the task runs again, or both can be merged"
+        for state, pr, said in (("pr_open", 7, left), ("live", 7, left), ("kept", 7, left), ("approved", None, ""),
+                                ("merged", 7, ""), ("cleaned", 7, "")):
+            with self.subTest(state=state, pr=pr):
+                self.sql("DELETE FROM attempts")
+                self.sql("INSERT INTO attempts(id, job, n, a, state, pr) VALUES('j-T1-a1', 'j', 1, 1, ?, ?)", state, pr)
+                self.sql("UPDATE loops SET attempt='j-T1-a1', state='waiting:merge'")
+                self.assertEqual(self.ork("loop", "cancel", "L1"), f"L1 cancelled{said}\n")
+
     def park(self, phase, blocked):
         self.start(1, phase, "--set", "loop.tdd=off")
         self.sql("UPDATE loops SET state='parked', park_reason='max-rounds', blocked_rounds=?, total_rounds=? "

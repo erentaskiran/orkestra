@@ -219,7 +219,7 @@ class MetNeedsEveryCriterion(harness.Flow):
         self.assertEqual([bool(p) for p in prompts], [False, True, False, True])
         self.assertIn("- K1: no listing\n\nBRIEF:\nEDIT: src/x.py", prompts[1])
         self.assertIn("- K1: still none\n", prompts[3])
-        self.assertEqual((self.loop_row()[0], self.notifies()[0]["reason"]), ("distill", "landed"))
+        self.assertEqual((self.loop_row()[0], self.notifies()[0]["reason"]), ("done", "landed"))
 
     def test_a_criterion_left_open_twice_parks(self):
         self.started()

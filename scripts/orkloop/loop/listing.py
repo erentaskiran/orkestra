@@ -140,8 +140,11 @@ def park_why(text):
 
 def why_lines(c, loop):
     """What keeps a loop that is parked or waits for its merge, as the lines of `ork loop show`: the reason with its
-    detail, as the last parked event has it."""
+    detail, as the last parked event has it. For a loop that ended without its lessons, why (the lessons-lost event)."""
     lid = loop["id"]
+    if loop["state"] == "done":
+        lost = c.execute("SELECT detail FROM events WHERE ref=? AND kind='lessons-lost'", (f"L{lid}",)).fetchone()
+        return [f"  merged, but its lessons are lost: {park_why(lost['detail'])}"] if lost else []
     if loop["state"] == "parked":
         last = c.execute("SELECT detail FROM events WHERE ref=? AND kind='parked' ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
         why = park_why(last["detail"]) if last else ""
