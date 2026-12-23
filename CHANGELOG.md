@@ -13,7 +13,7 @@ The quick start of the README now ends in a merge, and a live test runs its comm
 
 ### Upgrading
 
-From 0.7.3: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database stays as it is, and so do the systemd units, unless you use an `ORK_STATE` of your own.
+From 0.7.3: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database gets one new, empty table by itself. The systemd units stay as they are, unless you use an `ORK_STATE` of your own.
 
 What you will notice:
 
