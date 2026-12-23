@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Tests for scripts/ratchet.py.
 Run: python3 -I tests/scripts/test_ratchet.py -v"""
+import ast
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -8,222 +12,174 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 
-REPO = os.path.dirname(harness.HERE)
-PROG = os.path.join(REPO, "scripts", "ratchet.py")
-FLOW = "scripts/orkloop/flow.py"
-KEY = FLOW + "::C901::step_verify"
-BLE = "Do not catch blind exception: `Exception`"
-MOD_SRC = "def outer():\n    x = 1\n    def inner():\n        y = 2\n        return y\n    return x\n"
+SPEC = importlib.util.spec_from_file_location("ratchet", os.path.join(harness.ROOT, "scripts", "ratchet.py"))
+ratchet = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ratchet)
+RUN = ratchet.run
 
 
-def c901(n):
-    return "`step_verify` is too complex (%d > 10)" % n
+def fun(name, branches, *body):
+    """A function with this many branches; its complexity is one more."""
+    return "\n".join([f"def {name}(x):", *body, *["    if x: x = 1"] * branches, "    return x", ""])
 
 
-class Issue251Ratchet(unittest.TestCase):
-    """#251: init/check/shrink over keys path::code::symbol; counts and measured values may only fall."""
+def fake_ruff(argv, **kw):
+    """ratchet.run with a small ruff: C901 above the number in the --config file, F821 for each use of `nope`."""
+    if argv[0] != "ruff":
+        return RUN(argv, **kw)
+    if argv[1] == "--version":
+        return f"ruff {ratchet.VERSION}\n".encode()
+    with open(argv[argv.index("--config") + 1]) as f:
+        limit = int(f.read())
+    out = []
+    for top, _, names in os.walk(os.path.join(kw["cwd"], argv[-1])):
+        for name in names:
+            path = os.path.join(top, name)
+            with open(path) as f:
+                tree = ast.parse(f.read())
+            for n in ast.walk(tree):
+                if isinstance(n, ast.FunctionDef):
+                    value = 1 + sum(isinstance(x, ast.If) for x in ast.walk(n))
+                    if value > limit:
+                        out.append((path, "C901", f"`{n.name}` is too complex ({value} > {limit})", n.lineno))
+                if isinstance(n, ast.Pass):
+                    out.append((path, "F811", f"Redefinition of `x` from line {n.lineno - 1}", n.lineno))
+                if isinstance(n, ast.Name) and n.id == "nope":
+                    out.append((path, "F821", "Undefined name `nope`", n.lineno))
+    return json.dumps([{"filename": p, "code": c, "message": m, "location": {"row": r}} for p, c, m, r in out]).encode()
+
+
+class RatchetAgainstCommit(unittest.TestCase):
+    """The tree here against a base commit, with a real git and fake_ruff."""
+
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="rt-")
         self.addCleanup(shutil.rmtree, self.d, True)
-        self.root = os.path.join(self.d, "repo")
-        os.makedirs(os.path.join(self.root, "scripts", "orkloop"))
-        with open(os.path.join(self.root, "scripts", "mod.py"), "w") as f:
-            f.write(MOD_SRC)
-        self.base = os.path.join(self.d, "base.json")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.d)
+        self.git("init", "-q")
 
-    def finding(self, rel, code, message, row=1):
-        return {"filename": os.path.join(self.root, rel), "code": code, "message": message, "location": {"row": row, "column": 1}}
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
 
-    def run_mode(self, mode, report, base=None, root=True):
-        args = [mode, base or self.base] + ([self.root] if root else [])
-        stdin = report if isinstance(report, str) else json.dumps(report)
-        return subprocess.run([sys.executable, "-I", PROG, *args], input=stdin, capture_output=True, text=True, timeout=60)
+    def tree(self, files):
+        shutil.rmtree("scripts", True)
+        for name, text in {"ruff.toml": "3", **files}.items():
+            path = name if name == "ruff.toml" else os.path.join("scripts", name)
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
 
-    def raw(self, *args, stdin="[]"):
-        return subprocess.run([sys.executable, "-I", PROG, *args], input=stdin, capture_output=True, text=True, timeout=60)
+    def base(self, files):
+        self.tree(files)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base", "--allow-empty")
 
-    def data(self, path=None):
-        with open(path or self.base) as f:
-            return json.load(f)
+    def check(self, files=None, run=fake_ruff, tree=()):
+        """(exit code, stdout, stderr) of the ratchet against HEAD, with files as the tree here."""
+        if files is not None:
+            self.tree(files)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ratchet, "run", run), mock.patch.object(shutil, "which", lambda name: name if name == "ruff" else None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ratchet.main(["ratchet.py", "HEAD", *tree])
+        return code, out.getvalue(), err.getvalue()
 
-    def blob(self, path=None):
-        with open(path or self.base, "rb") as f:
-            return f.read()
+    def test_what_is_worse_and_what_is_not(self):
+        old = {"a.py": fun("long", 6) + fun("short", 2)}
+        self.base(old)
+        for files in (old, {"a.py": fun("long", 5) + fun("short", 0)}, {}, {"a.py": fun("first", 1) + old["a.py"]}):
+            with self.subTest(files=files):
+                self.assertEqual(self.check(files), (0, "", ""))
+        cases = (({"a.py": fun("long", 7) + fun("short", 2)}, "scripts/a.py:1 long: complexity 7 -> 8 (limit 3)"),
+                 ({"a.py": fun("long", 6) + fun("short", 3)}, "scripts/a.py:9 short: complexity at most 3 -> 4 (limit 3)"),
+                 ({**old, "b.py": fun("made", 4)}, "scripts/b.py:1 made: complexity new function -> 5 (limit 3)"),
+                 ({**old, "b.py": fun("long", 6)}, "scripts/b.py:1 long: complexity new function -> 7 (limit 3)"))
+        for files, line in cases:
+            with self.subTest(line=line):
+                self.assertEqual(self.check(files), (0, f"SIZE {line}\n{ratchet.INFO}\n", ""))
 
-    def write(self, text):
-        with open(self.base, "w") as f:
-            f.write(text)
+    def test_the_size_of_a_function_stops_nothing_and_hides_nothing(self):
+        self.assertEqual(set(ratchet.WORDS), {"C901", "PLR0912", "PLR0915"})
+        self.base({"a.py": fun("f", 6)})
+        self.assertEqual(self.check({"a.py": fun("f", 7, "    nope")}),
+                         (1, f"FAILED scripts/a.py:2 f: F821 Undefined name `nope`, 0 -> 1\n{ratchet.FIX}\n"
+                             f"SIZE scripts/a.py:1 f: complexity 7 -> 8 (limit 3)\n{ratchet.INFO}\n", ""))
+        with mock.patch.dict(ratchet.WORDS, clear=True):
+            self.assertEqual(self.check({"a.py": fun("f", 7)}),
+                             (1, f"FAILED scripts/a.py:1 f: C901 7 -> 8 (limit 3)\n{ratchet.FIX}\n", ""))
 
-    def seed(self, report):
-        r = self.run_mode("init", report)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    def test_a_moved_function_keeps_its_number(self):
+        self.base({"a.py": fun("run", 6), "b.py": fun("run", 9), "c.py": fun("stays", 1) + fun("goes", 5, "    nope")})
+        moved = {"x/a.py": fun("run", 9), "x/b.py": fun("run", 6), "c.py": fun("stays", 1), "x/c.py": fun("goes", 5, "    nope")}
+        self.assertEqual(self.check(moved), (0, "", ""))
+        self.assertEqual(self.check({**moved, "x/c.py": fun("goes", 6, "    nope")})[1].splitlines()[0],
+                         "SIZE scripts/x/c.py:1 goes: complexity 6 -> 7 (limit 3)")
+        self.assertEqual(self.check({**moved, "x/d.py": fun("run", 6)})[1].count("SIZE scripts"), 1)
+        self.assertEqual(self.check({**moved, "x/d.py": fun("goes", 0, "    nope")})[0], 1)
 
-    def test_init_then_check(self):
-        report = [self.finding(FLOW, "C901", c901(23)), self.finding(FLOW, "BLE001", BLE),
-                  self.finding("scripts/mod.py", "PLR0912", "Too many branches (13 > 12)", 4)]
-        r = self.run_mode("init", report)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "baseline: 3 finding(s) in 3 key(s)")
-        data = self.data()
-        self.assertEqual(data["counts"][KEY], 1)
-        self.assertEqual(data["values"][KEY], 23)
-        self.assertIn(FLOW + "::BLE001::Exception", data["counts"])
-        self.assertIn("scripts/mod.py::PLR0912::inner", data["counts"])
-        self.assertEqual(self.blob().decode(), json.dumps(data, indent=1, sort_keys=True) + "\n")
-        self.assertNotIn(self.d, self.blob().decode())
-        r = self.run_mode("check", report)
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertNotIn("RATCHET", r.stdout)
+    def test_counted_findings_belong_to_their_function(self):
+        self.base({"a.py": "nope\n" + fun("f", 0, "    nope")})
+        self.assertEqual(self.check({"a.py": "x = 1\nnope\n" + fun("f", 0, "    nope")}), (0, "", ""))
+        self.base({"a.py": "pass\n"})
+        self.assertEqual(self.check({"a.py": "x = 1\npass\n"}), (0, "", ""))
+        self.base({"a.py": "nope\n" + fun("f", 0, "    nope")})
+        self.assertEqual(self.check({"a.py": fun("f", 0, "    nope", "    nope")}),
+                         (1, f"FAILED scripts/a.py:3 f: F821 Undefined name `nope`, 1 -> 2\n{ratchet.FIX}\n", ""))
+        self.assertIn(" f.g: F821", self.check({"a.py": fun("f", 0, "    def g():", "        nope")})[1])
 
-    def test_value_rise_fails_and_check_never_writes(self):
-        self.seed([self.finding(FLOW, "C901", c901(23))])
-        before = self.blob()
-        r = self.run_mode("check", [self.finding(FLOW, "C901", c901(25))])
-        self.assertEqual(r.returncode, 1)
-        line = [x for x in r.stdout.splitlines() if x.startswith("RATCHET ")][0]
-        self.assertIn(KEY, line)
-        self.assertIn("25", line)
-        self.assertIn("23", line)
-        self.assertEqual(self.blob(), before)
+    def test_a_tree_is_checked_instead_of_the_files_here(self):
+        self.base({"a.py": fun("f", 1)})
+        self.tree({"a.py": fun("f", 1, "    nope")})
+        self.git("add", "-A")
+        tree = subprocess.run(["git", "write-tree"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.check({"a.py": fun("f", 1)}, tree=[tree])[0], 1)
+        self.assertEqual(self.check({"a.py": fun("f", 1, "    nope")}, tree=["HEAD"])[0], 0)
 
-    def test_equal_lower_and_empty_pass(self):
-        self.seed([self.finding(FLOW, "C901", c901(23))])
-        for report in ([self.finding(FLOW, "C901", c901(23))], [self.finding(FLOW, "C901", c901(21))], []):
-            r = self.run_mode("check", report)
-            self.assertEqual(r.returncode, 0, r.stdout)
+    def test_the_change_cannot_weaken_the_check(self):
+        self.base({"a.py": fun("f", 1)})
+        seen = []
 
-    def test_new_key_counts_as_rise(self):
-        self.seed([self.finding(FLOW, "C901", c901(23))])
-        r = self.run_mode("check", [self.finding(FLOW, "C901", c901(23)), self.finding("scripts/new.py", "BLE001", BLE)])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("RATCHET scripts/new.py::BLE001::Exception", r.stdout)
-        self.assertNotIn(KEY, r.stdout)
+        def run(argv, **kw):
+            seen.extend(argv)
+            return fake_ruff(argv, **kw)
+        self.assertIn("(limit 3)", self.check({"a.py": fun("f", 4), "ruff.toml": "99"}, run)[1])
+        for option in ("--ignore-noqa", "--no-respect-gitignore"):
+            self.assertEqual(seen.count(option), 2)
 
-    def test_count_rise_fails(self):
-        self.seed([self.finding(FLOW, "BLE001", BLE)])
-        r = self.run_mode("check", [self.finding(FLOW, "BLE001", BLE, 3), self.finding(FLOW, "BLE001", BLE, 9)])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("RATCHET " + FLOW + "::BLE001::Exception: 2 finding(s), baseline 1", r.stdout)
+    def test_a_long_list_is_cut(self):
+        self.base({"a.py": ""})
+        code, out, _ = self.check({"a.py": "".join(fun(f"f{i}", 4, "    nope") for i in range(12))})
+        self.assertEqual((code, len(out.splitlines())), (1, 26))
+        self.assertNotIn("more", out)
+        code, out, _ = self.check({"a.py": "".join(fun(f"f{i}", 4, "    nope") for i in range(24))})
+        self.assertEqual((code, len(out.splitlines())), (1, 44))
+        self.assertIn("\nFAILED 4 more\n", out)
+        self.assertIn("\nSIZE 4 more\n", out)
 
-    def test_symbol_is_innermost_scope(self):
-        msg = "Too many branches (13 > 12)"
-        self.seed([self.finding("scripts/mod.py", "PLR0912", msg, 4)])
-        r = self.run_mode("check", [self.finding("scripts/mod.py", "PLR0912", msg, 5)])
-        self.assertEqual(r.returncode, 0, r.stdout)
-        r = self.run_mode("check", [self.finding("scripts/mod.py", "PLR0912", msg, 2)])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("RATCHET scripts/mod.py::PLR0912::outer", r.stdout)
+    def test_a_check_that_did_not_work_exits_2(self):
+        self.base({"a.py": fun("f", 4)})
 
-    def test_symbol_empty_without_scope_or_file(self):
-        msg = "Too many branches (13 > 12)"
-        with open(os.path.join(self.root, "scripts", "bad.py"), "w") as f:
-            f.write("def (:\n")
-        report = [self.finding("scripts/mod.py", "PLR0912", msg, 7), self.finding("scripts/gone.py", "PLR0912", msg, 1),
-                  self.finding("scripts/bad.py", "PLR0912", msg, 1)]
-        self.run_mode("init", report)
-        keys = sorted(self.data()["counts"])
-        self.assertEqual(keys, ["scripts/bad.py::PLR0912::", "scripts/gone.py::PLR0912::", "scripts/mod.py::PLR0912::"])
-
-    def test_missing_baseline_is_empty_and_not_created(self):
-        r = self.run_mode("check", [self.finding(FLOW, "C901", c901(11))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn(KEY, r.stdout)
-        r = self.run_mode("check", [])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(self.base))
-
-    def test_shrink(self):
-        self.seed([self.finding(FLOW, "C901", c901(23)), self.finding(FLOW, "BLE001", BLE)])
-        before = self.blob()
-        new = self.finding("scripts/x.py", "F841", "Local variable `v` is assigned to but never used")
-        r = self.run_mode("shrink", [self.finding(FLOW, "C901", c901(21)), new])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("refusing to shrink while the ratchet fails", r.stderr)
-        self.assertEqual(self.blob(), before)
-        self.assertEqual(self.data()["values"][KEY], 23)
-        r = self.run_mode("shrink", [self.finding(FLOW, "C901", c901(21))])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        data = self.data()
-        self.assertEqual(data["values"][KEY], 21)
-        self.assertEqual(list(data["counts"]), [KEY])
-        r = self.run_mode("check", [self.finding(FLOW, "C901", c901(22))])
-        self.assertEqual(r.returncode, 1)
-
-    def test_shrink_lowers_counts_and_never_adds(self):
-        self.seed([self.finding(FLOW, "BLE001", BLE, 1), self.finding(FLOW, "BLE001", BLE, 2)])
-        r = self.run_mode("shrink", [self.finding(FLOW, "BLE001", BLE)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.data()["counts"], {FLOW + "::BLE001::Exception": 1})
-
-    def test_usage_errors_exit_2(self):
-        self.seed([self.finding(FLOW, "C901", c901(23))])
-        before = self.blob()
-        cases = [("frobnicate", "[]"), ("init", "not json"), ("check", "{}"), ("check", '[{"code": "F841"}]')]
-        for mode, stdin in cases:
-            r = self.run_mode(mode, stdin)
-            self.assertEqual(r.returncode, 2, (mode, stdin, r.stdout))
-            self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
-            self.assertEqual(self.blob(), before)
-        self.assertEqual(self.raw("check").returncode, 2)
-        self.assertEqual(self.raw("check", self.base, self.root, "extra").returncode, 2)
-
-    def test_bad_baseline_exits_2(self):
-        for text in ('{"counts": {}}', '{"values": {}}', "not json", "[]"):
-            self.write(text)
-            r = self.run_mode("check", [])
-            self.assertEqual(r.returncode, 2, text)
-            self.assertEqual(self.blob().decode(), text)
-
-    def test_output_is_capped_at_40_lines(self):
-        report = [self.finding("scripts/f%d.py" % i, "BLE001", BLE) for i in range(45)]
-        r = self.run_mode("check", report)
-        self.assertEqual(r.returncode, 1)
-        lines = r.stdout.splitlines()
-        self.assertEqual(len(lines), 41)
-        self.assertEqual(lines[-1], "RATCHET ... 5 more")
-
-    def test_root_prefix_is_exact(self):
-        outside = {"filename": os.path.join(self.d, "repo2", "a.py"), "code": "BLE001", "message": BLE, "location": {"row": 1}}
-        self.run_mode("init", [outside])
-        self.assertEqual(list(self.data()["counts"]), [os.path.join(self.d, "repo2", "a.py") + "::BLE001::Exception"])
-
-    def test_without_root_filename_is_kept(self):
-        f = self.finding(FLOW, "BLE001", BLE)
-        r = self.run_mode("init", [f], root=False)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(list(self.data()["counts"]), [f["filename"] + "::BLE001::Exception"])
-
-    def test_ruff_toml(self):
-        try:
-            import tomllib
-        except ImportError:
-            tomllib = None
-        if tomllib is None:
-            self.skipTest("tomllib needs Python 3.11")
-        with open(os.path.join(REPO, "ruff.toml"), "rb") as f:
-            cfg = tomllib.load(f)
-        self.assertEqual(cfg["target-version"], "py310")
-        self.assertEqual(cfg["line-length"], 150)
-        want = ["F", "B", "BLE", "E722", "S110", "PGH", "RUF100", "C90", "PLR0912", "PLR0915"]
-        self.assertEqual(sorted(cfg["lint"]["select"]), sorted(want))
-        self.assertEqual(cfg["lint"]["mccabe"]["max-complexity"], 10)
-        self.assertNotIn("per-file-ignores", cfg["lint"])
-
-    def test_committed_baseline(self):
-        path = os.path.join(REPO, ".ruff-baseline.json")
-        data = self.data(path)
-        self.assertEqual(sorted(data), ["counts", "values"])
-        for name in ("counts", "values"):
-            for k, v in data[name].items():
-                self.assertIsInstance(k, str)
-                self.assertIsInstance(v, int)
-        r = self.raw("check", path, REPO)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        def broken(result):
+            return lambda argv, **kw: result(argv) if argv[:2] == ["ruff", "check"] else fake_ruff(argv, **kw)
+        for run, said in ((broken(lambda _: b"no json"), "JSONDecodeError"),
+                          (broken(lambda _: RUN(["no-such-ruff"])), "cannot run no-such-ruff"),
+                          (broken(lambda _: RUN(["sh", "-c", "echo bad config >&2; exit 2"])), "exit 2: bad config")):
+            code, out, err = self.check(run=run)
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn(said, err)
+        with mock.patch.object(ratchet, "VERSION", "9.9.9"):
+            self.assertIn("uv tool install ruff==", self.check(run=lambda argv, **kw: b"ruff 1.0" if argv[0] == "ruff" else RUN(argv, **kw))[2])
+        self.assertEqual(self.check({"a.py": "def (:\n"})[:2], (2, ""))
+        with contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ["a", "b", "c"], ["--help"], ["no-such-commit"]):
+                self.assertEqual(ratchet.main(["ratchet.py", *args]), 2)
 
 
 if __name__ == "__main__":
