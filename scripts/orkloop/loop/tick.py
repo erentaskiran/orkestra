@@ -1,6 +1,7 @@
 """One runner tick and its guards (ork loop start).
 
 ork loop: the runner tick (design §15), the runner service (Q2) and the `ork loop start|runner|show` commands."""
+import contextlib
 import os
 import re
 import shutil
@@ -229,6 +230,14 @@ def refused(c, prof, reason):
         tick_guard(c, "admission", waits.wait_long, None, "admission", since, prof)
 
 
+def tell(c, since):
+    """Say on stderr, for a runner in a terminal, what happened to a loop after event since that a person must know. A
+    loop-error is said where it happens (loop_guard)."""
+    for r in c.execute("SELECT ref, kind, detail FROM events WHERE kind='parked' AND detail NOT LIKE 'loop-error%'"
+                       " AND rowid>? ORDER BY rowid", (since,)).fetchall():
+        print(f"{r['ref']} {r['kind']}: {store.why_line(r['detail'])}; ork loop show {r['ref']} says more", file=sys.stderr)
+
+
 def loop_tick():
     """One runner tick of design §15: first record when the tick began, and the pause before it when the runner
     made no tick for too long (alive.tick), before the backup copy; then make the day's verified backup copy of
@@ -247,6 +256,7 @@ def loop_tick():
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts. The very last start is a check of a built promise (recheck.start, #432)."""
     c = schema.db()
+    since = c.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0
     try:
         prof = loop_profile(c)
         alive.tick(c, prof)
@@ -365,6 +375,8 @@ def loop_tick():
             recheck.start(c, prof, meas, starts)
         refused(c, prof, out.get("refused"))
     finally:
+        with contextlib.suppress(sqlite3.Error):
+            tell(c, since)
         c.close()
 
 
