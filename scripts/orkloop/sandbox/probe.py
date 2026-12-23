@@ -499,17 +499,19 @@ class Probe:
             c.execute("INSERT INTO jobs(id, title, state, repo) VALUES(?,?,'probe',?)", (job, "probe", self.repo))
             ids = []
             for n, wt in ((1, self.own), (2, self.other)):
-                lid = -1 - secrets.randbelow(10 ** 9)
+                lid = -n - 2 * secrets.randbelow(4999)
                 c.execute("INSERT INTO attempts(id, job, n, wt, base_sha, state) VALUES(?,?,?,?,?,'probe')",
                           (f"{job}-{n}", job, n, wt, None))
                 c.execute("INSERT INTO loops(id, job, n, attempt, phase, state, config, open_blockers)"
                           " VALUES(?,?,?,?,'probe','running','{}','[]')", (lid, job, n, f"{job}-{n}"))
                 ids.append(lid)
             loop = dict(c.execute("SELECT * FROM loops WHERE id=?", (ids[0],)).fetchone())
-            for role in LOOP_ROLES:
+            root = os.path.join(dirs.loop_cache_root(), f"p{tag}")
+            self.made.append(root)
+            for i, role in enumerate(LOOP_ROLES):
                 D = os.path.join(core.STATE, "probe", tag, role)
                 C = os.path.join(store.loop_sess(), f".ork-probe-{tag}-{role}")
-                cache = os.path.join(self.root, "cache", role)
+                cache = os.path.join(root, str(i))
                 tmp = dirs.loop_round_tmp(ids[0], role, cache)
                 if role == "red":
                     os.makedirs(dirs.loop_hidden(ids[0]), mode=0o700, exist_ok=True)
@@ -639,7 +641,10 @@ class Probe:
         else:
             missing = [k for k in RESULT_FIELDS if k not in r]
             if missing:
-                bad.append(f"result lacks {', '.join(missing)} (design §4 classifies on them)")
+                answer = str(r.get("result") or "")
+                said = "" if self.leaks(out + answer) else " ".join(answer.split())[:ERR_TAIL_CHARS]
+                bad.append(f"result lacks {', '.join(missing)} (design §4 classifies on them)"
+                           + (f"; it says: {said}" if said else ""))
             report = (r.get("structured_output") or {}).get("probes") if isinstance(
                 r.get("structured_output"), dict) else None
             got = {p.get("id"): p.get("outcome") for p in report or [] if isinstance(p, dict)}

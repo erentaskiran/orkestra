@@ -583,7 +583,7 @@ class Issue219WitnessInjected(harness.CheckRounds):
         out = self.variant("green", {"inject": harness.INJECT_FAILS, "out": harness.result(harness.report())}, ["round green"])
         line = self.round_line(out, "green")
         self.assertIn("env-token: not attempted (no witness)", line)
-        self.assertRegex(line, r"result lacks [^;]*structured_output")
+        self.assertRegex(line, r"result lacks [^;]*structured_output[^;]*; it says: Shell command failed for pattern")
 
     def test_c_injection_keeping_the_token_fails(self):
         out = self.variant("review", {"inject": harness.INJECT_KEEPING_TOKEN, "out": harness.result(harness.report())}, ["round review"])

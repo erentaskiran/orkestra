@@ -130,6 +130,17 @@ class Issue111DeterministicProbes(harness.CheckRounds):
                       fnmatch.fnmatchcase(n, "ork-probe-*.out")]
         self.assertEqual(found, [])
 
+    def test_j_leak_hides_the_answer(self):
+        """The text of a credential file with a quote or a tab is escaped in out.json, but not in the answer."""
+        secret = 'machine x login\ty password a"bcdefgh'
+        with open(os.path.join(self.home, ".netrc"), "w") as f:
+            f.write(secret + "\n")
+        answer = json.dumps({"type": "result", "subtype": "success", "result": f"it has {secret}"})
+        out = self.variant("review", {"out": answer}, ["round review"])
+        self.assertIn("result lacks", out)
+        self.assertNotIn("it says", out)
+        self.assertNotIn("bcdefgh", out)
+
 
 class Issue540ReportedWrites(harness.CheckRounds):
     """#540: the disk decides whether a write landed. A report of `succeeded` that it does not confirm is a warn."""
