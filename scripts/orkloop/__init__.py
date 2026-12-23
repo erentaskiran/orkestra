@@ -54,7 +54,7 @@ loop/backup: the daily copy of ork.db
 loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/control: ork loop resume, cancel and drain
 loop/heavy: which heavy step gets the next place
-loop/issue: the stored text of the GitHub issue a task was made from
+loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure

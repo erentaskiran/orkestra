@@ -1,6 +1,190 @@
 """The stored text of the GitHub issue a task was made from."""
+import json
+import os
+import re
+
+from ..state import core, schema
+from ..state.core import Refused, Usage
+
+
+TRIAL = "a trial for small bugs: take an open GitHub issue of your own login into the loop queue without a brief"
+SETTINGS = {"loop.acceptance": "on", "loop.tdd": "off"}
 
 
 def run_of(c, job, n):
     """The issue_runs row of the task, or None."""
     return c.execute("SELECT * FROM issue_runs WHERE job=? AND n=?", (job, n)).fetchone()
+
+
+def args_issue(s):
+    x = s.add_parser("issue", help=TRIAL, description=f"ork issue <n> is {TRIAL}. ork issue show <n> prints what became of it.")
+    x.add_argument("what", help="the number of the issue, or show")
+    x.add_argument("number", nargs="?", help="the number of the issue after show")
+    x.add_argument("--job", help="default: the job in state next or open of the current folder's repository")
+    x.set_defaults(f=cmd_issue)
+
+
+def cmd_issue(a):
+    show = a.what == "show"
+    given = a.number if show else a.what
+    m = re.fullmatch(r"#?([1-9][0-9]{0,17})", given or "")
+    if not m or (a.number and not show):
+        raise Usage("expected ork issue <n> or ork issue show <n>, with the number of one issue")
+    (_show if show else _start)(a.job, int(m.group(1)))
+
+
+def _slug(repo):
+    """forge.issues.slug, None for a job without a repository. The modules that lead back to this one are imported at the
+    call: attempt/gate, which they all load, takes run_of from here."""
+    from ..forge import issues
+    return issues.slug(repo) if repo else None
+
+
+def _job_here(c):
+    """The id of the one job in state next or open whose repository is that of the current folder."""
+    from ..plan import spec
+    here = spec.repo_key(os.getcwd())
+    found = [j["id"] for j in c.execute("SELECT id, repo FROM jobs WHERE state IN ('next', 'open') ORDER BY id").fetchall()
+             if spec.repo_key(j["repo"]) == here]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise Usage(f"the jobs {', '.join(found)} have the repository of this folder; choose one with --job")
+    raise Usage("no job in state next or open has the repository of this folder; name the job with --job")
+
+
+def _takes_issues(c, job_id):
+    """(job row, owner/name on GitHub) of a job that can work on an issue; else Refused."""
+    from ..state.config import loop_config
+    job = core.get_job(c, job_id)
+    if job["state"] not in ("next", "open"):
+        way = f"run ork plan-move {job_id} next" if job["state"] == "draft" else "choose another job with --job"
+        raise Refused(f"job {job_id} is {job['state']}, not next or open; {way}")
+    if job["landing"] != "pr":
+        raise Refused(f"job {job_id} lands with {job['landing']}, and ork issue needs GitHub pull requests; run ork plan-set "
+                      f"{job_id} --landing pr, or choose another job with --job")
+    name = _slug(job["repo"])
+    if not name:
+        raise Refused(f"the origin of job {job_id} is not on github.com; choose another job with --job")
+    if loop_config(c, job_id, 0)["loop.suite_junit_cmd"][0] not in ("", "unset"):
+        raise Refused(f"job {job_id} has loop.suite_junit_cmd, which ork issue does not support; choose another job with --job, "
+                      "or write a brief for the issue")
+    return job, name
+
+
+def _refuse_taken(c, name, number):
+    """Refused while something works on the issue in any job of the GitHub repository name: a live loop or an open attempt of
+    a task made from it or named after it, or such a task of a person that is neither merged nor cancelled."""
+    from ..plan import tasks
+    rows = c.execute("SELECT t.job, t.n, t.state, j.repo AS checkout, r.repo FROM tasks t JOIN jobs j ON j.id=t.job"
+                     " LEFT JOIN issue_runs r ON r.job=t.job AND r.n=t.n"
+                     " WHERE r.number=? OR (r.number IS NULL AND (t.title LIKE ? OR t.title LIKE ?)) ORDER BY t.rowid",
+                     (number, f"#{number}:%", f"%(part of #{number})%")).fetchall()
+    for t in rows:
+        if (t["repo"] or _slug(t["checkout"])) != name:
+            continue
+        task, work = f"{t['job']} T{t['n']}", tasks.live_work(c, t["job"], t["n"])
+        if work:
+            end = f"ork attempt-set {work} --state failed" if "/" in work else f"ork loop cancel {work}"
+            raise Refused(f"issue #{number} is taken by {work} ({task}); wait until it has ended, or end it with {end}")
+        if not t["repo"] and t["state"] != "cancelled" and not core.task_merged(c, t["job"], t["n"]):
+            raise Refused(f"issue #{number} is taken by {task}, which is {t['state']}; finish that task, or drop it with ork "
+                          f"task-set {t['job']} {t['n']} cancelled")
+
+
+def _refuse_solved(c, name, number, text, digest):
+    """Refused when a task that ork issue made from exactly this title and text is merged."""
+    for r in c.execute("SELECT job, n FROM issue_runs WHERE repo=? AND number=? AND hash=? AND text=?",
+                       (name, number, digest, text)).fetchall():
+        if core.task_merged(c, r["job"], r["n"]):
+            raise Refused(f"issue #{number} is solved: {r['job']} T{r['n']} was made from the same text and is merged; write in "
+                          "the issue what is still wrong and start again, or close the issue")
+
+
+def _from_github(repo, name, number):
+    """(issue, its text, how many comments of other people are left out) of an open issue of gh's login that no open pull
+    request closes; else Refused. The text is the body, then the comments of the login, each below its date."""
+    from ..forge import issues
+    me = issues.login(repo)
+    try:
+        got = issues.read(repo, name, number)
+    except Refused as e:
+        raise Refused(f"{e}; give the number of an issue") from None
+    if got["author"] != me:
+        raise Refused(f"issue #{number} was written by {got['author'] or 'a deleted account'}, and gh works as {me}: ork takes only "
+                      "issues of its own login for now; open an issue of your own for it")
+    if got["state"] != "OPEN":
+        raise Refused(f"issue #{number} is closed; reopen it and start again")
+    closing = issues.closers(repo, name, number)
+    if closing:
+        raise Refused(f"the open pull request {', '.join(f'#{x}' for x in closing)} closes issue #{number}; merge or close it first")
+    mine = [x for x in got["comments"] if x["author"] == me]
+    text = "\n\n".join([got["body"], *(f"Comment of {x['created']}:\n{x['body']}" for x in mine)])
+    return got, text, len(got["comments"]) - len(mine)
+
+
+def _refuse_unfit(c, job_id, n, lid, cfg, number):
+    """Refused when the REQUEST of the new task fills over half of the prompt, or the task may not enter the queue."""
+    from . import queue
+    from ..round import launch, prompt
+    task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (job_id, n)).fetchone()
+    size, budget = prompt.loop_tokens(launch.request(c, lid, "contract", task)), int(cfg["loop.context_budget"][0])
+    if size > budget / 2:
+        raise Refused(f"the text of issue #{number} is about {size} tokens, over half of loop.context_budget {budget}; shorten the "
+                      "issue, or write a brief for a part of it")
+    try:
+        queue.entry_gate(c, job_id, n, {})
+    except Refused as e:
+        raise Refused(f"issue #{number}: {e}\nput this right in job {job_id} (ork plan-set {job_id} --suite <cmd> sets the "
+                      "SUITE) and start again") from None
+
+
+def _start(job_id, number):
+    """Everything is looked at before GitHub is asked and again under the state lock, which no gh call may hold up. The rows
+    are written in one transaction."""
+    from . import queue
+    from ..forge import issues
+    from ..plan import spec
+    c = schema.db()
+    job_id = job_id or _job_here(c)
+    job, name = _takes_issues(c, job_id)
+    _refuse_taken(c, name, number)
+    got, text, others = _from_github(job["repo"], name, number)
+    title, digest = spec.one_line(f"#{number}: {got['title']}"), issues.digest(got["title"], got["body"])
+    with core.locked(), c:
+        if _takes_issues(c, job_id)[1] != name:
+            raise Refused(f"the origin of job {job_id} is no longer {name}; start again")
+        _refuse_taken(c, name, number)
+        _refuse_solved(c, name, number, text, digest)
+        n = c.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM tasks WHERE job=?", (job_id,)).fetchone()[0]
+        c.execute("INSERT INTO tasks(job, n, title, role, model, after, accept, brief, state, uses, brief_text, loop_config)"
+                  " VALUES(?,?,?,'implement','sonnet','','',NULL,'queued','',NULL,?)", (job_id, n, title, json.dumps(SETTINGS)))
+        c.execute("INSERT INTO issue_runs(job, n, repo, number, text, hash, created) VALUES(?,?,?,?,?,?,?)",
+                  (job_id, n, name, number, text, digest, core.now()))
+        core.event(c, job_id, f"T{n}", "task", title)
+        lid, cfg = queue.loop_create(c, job_id, n, {}, "queued")
+        c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job_id, n, core.now()))
+        core.event(c, job_id, f"L{lid}", "loop-enqueued", f"T{n} prio 0")
+        _refuse_unfit(c, job_id, n, lid, cfg, number)
+    print(f"L{lid} {job_id} T{n} {title}", flush=True)
+    if others:
+        print(f"{others} comment{'s' if others > 1 else ''} of other people left out")
+
+
+def _show(job_id, number):
+    """The runs of the issue in the GitHub repository of the job, else of the current folder, whatever the state of the job."""
+    c = schema.db()
+    name = _slug(core.get_job(c, job_id)["repo"] if job_id else os.getcwd())
+    if not name:
+        raise Usage(f"the origin of {f'job {job_id}' if job_id else 'this folder'} is not on github.com; name the job with --job")
+    rows = c.execute("SELECT r.job, r.n, r.text, l.id, l.phase, l.state, l.park_reason, a.pr FROM issue_runs r"
+                     " JOIN loops l ON l.id=(SELECT MAX(id) FROM loops WHERE job=r.job AND n=r.n)"
+                     " LEFT JOIN attempts a ON a.id=l.attempt WHERE r.repo=? AND r.number=? ORDER BY r.rowid",
+                     (name, number)).fetchall()
+    if not rows:
+        raise Usage(f"ork issue made no task from issue #{number} of {name}")
+    for r in rows:
+        park = f" ({r['park_reason']})" if r["state"] == "parked" else ""
+        print(f"L{r['id']} {r['job']} T{r['n']} | phase {r['phase']} | {r['state']}{park} | "
+              + (f"PR #{r['pr']}" if r["pr"] else "no PR"))
+    print(f"\n{rows[-1]['text']}")
