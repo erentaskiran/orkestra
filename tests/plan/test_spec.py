@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/plan/spec.py.
 Run: python3 -I tests/plan/test_spec.py -v"""
+import contextlib
+import fcntl
 import io
 import os
 import random
@@ -708,6 +710,42 @@ class Issue362Approval(harness.SpecBase):
             ("promise-ask-accept", "S-2", ""), ("promise-ask-none", "S-2", ""), ("promise-ask-accept", "S-2", ""),
             ("promise-ask-drop", "S-1", ""), ("promise-dropped", "S-1", ""), ("promise-accepted", "S-2", ""),
             ("spec-approved", "S", second)])
+
+
+class Issue376ApprovalLock(harness.SpecBase):
+    def test_a_promise_added_during_an_approval_is_not_approved(self):
+        self.new()
+        self.add("S", "a")
+        real_code, real_locked, seen, state = spec.code, core.locked, self.printed(), self.env["ORK_STATE"]
+        added = []
+
+        def another_process():
+            """One `ork spec add` that gets in as soon as nothing holds the state lock."""
+            with open(os.path.join(state, core.lock_name()), "w") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return
+            if not added:
+                added.append("b")
+                self.add("S", "b")
+
+        def code(c, sid):
+            found = real_code(c, sid)
+            another_process()
+            return found
+
+        @contextlib.contextmanager
+        def locked(*key):
+            with real_locked(*key):
+                yield
+            another_process()
+
+        with mock.patch.object(core, "STATE", state), mock.patch.object(spec, "code", code), \
+                mock.patch.object(core, "locked", locked), redirect_stdout(io.StringIO()):
+            spec.cmd_approve(types.SimpleNamespace(spec="S", code=seen))
+        self.assertEqual(self.q("SELECT id, state FROM promises ORDER BY n"), [("S-1", "active"), ("S-2", "new")],
+                         "approved a promise that was not in the text the code stands for")
 
 
 class Issue363Covers(CoversBase):
