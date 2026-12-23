@@ -39,6 +39,9 @@ know is in this prompt. These rules are binding.
     them, unless its role's section says so.
 11. **Write no comments.** Code and tests you write or change carry no comment lines and no trailing
     comments. A shebang is not a comment.
+12. **A process ends with its Bash call.** What you start with `&` is gone when that call returns: end the call
+    with `wait`. For a run longer than one call use the Bash tool's `run_in_background`. When its output does
+    not grow, look whether the process still runs before you wait again.
 
 ## contract
 
@@ -79,7 +82,8 @@ read-only: you cannot change the worktree.
    cannot change manifests; the red round makes these changes. Leave it empty when none are needed.
 8. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; ork
    runs it. Run test commands one after another. No criterion's command is the job's suite or runs all test
-   files; ork's verify proves that. Do not write that as a `manual` criterion either.
+   files; ork's verify proves that. Do not write that as a `manual` criterion either. Nor does it run a whole test
+   file when a class or a test name proves the criterion: ork runs these commands again after every review.
 9. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
    question in `questions[]`; the loop parks until the user answers.
 10. notes[] sections allowed: `Open questions`.

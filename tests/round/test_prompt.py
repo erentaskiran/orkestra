@@ -743,7 +743,8 @@ class Issue339RoleTests(unittest.TestCase):
     RULE = ("**Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite; "
             "ork runs it. Run test commands one after another.")
     MORE = {"contract": " No criterion's command is the job's suite or runs all test files; ork's verify proves that. "
-                        "Do not write that as a `manual` criterion either.",
+                        "Do not write that as a `manual` criterion either. Nor does it run a whole test file when a "
+                        "class or a test name proves the criterion: ork runs these commands again after every review.",
             "red": "", "green": "", "review": "",
             "acceptance": " A criterion that the job's suite or all tests pass is ork's: this round starts only after "
                           "ork's verify passed. Judge it `met` with evidence `ork's verify passed`, unless a test you "
@@ -769,6 +770,22 @@ class Issue339RoleTests(unittest.TestCase):
         for role in self.MORE:
             with self.subTest(role=role):
                 self.assertEqual(prompt.role_text(role).count("Run only the tests"), 1)
+
+
+class Issue356RoleTexts(unittest.TestCase):
+    """#356: no round waits for a process that is gone, and the contract picks the smallest command."""
+
+    def test_every_role_knows_that_a_process_ends_with_its_bash_call(self):
+        rule = ("12. **A process ends with its Bash call.** What you start with `&` is gone when that call returns: end "
+                "the call with `wait`. For a run longer than one call use the Bash tool's `run_in_background`. When its "
+                "output does not grow, look whether the process still runs before you wait again.")
+        for role in STEMS:
+            with self.subTest(role=role):
+                self.assertTrue(" ".join(prompt.role_text(role).split("\n## " + role)[0].split()).endswith(rule))
+
+    def test_a_criterion_runs_no_whole_test_file(self):
+        self.assertIn("Nor does it run a whole test file when a class or a test name proves the criterion",
+                      " ".join(prompt.role_text("contract").split("\n## contract\n")[1].split()))
 
 
 if __name__ == "__main__":
