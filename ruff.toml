@@ -2,10 +2,23 @@ target-version = "py310"
 line-length = 150
 
 [lint]
-select = ["F", "B", "BLE", "E722", "S110", "PGH", "RUF100", "C90", "PLR0912", "PLR0915"]
+preview = true
+explicit-preview-rules = true
+select = [
+    "F",     # Unused imports and locals. The review of #226 found `jobs`, assigned and never read (also #253); it was merged and is still there.
+    "E225",  # `x =(1)`: edits lost the space on lines they did not mean to touch. 15 reviews and 5 claims named such places since #199; #496 repaired 12.
+    "E226",  # The same for `"a"+ b` (#287, #477).
+    "E231",  # The same for `a,b` and `("a"):(` (#516, #520, #530).
+    # The size of a function (#251, #307). scripts/ratchet.py only reports these three: our history and the literature show no effect on defects.
+    # `scripts/ratchet.py M^1 M` for a merge M counts them again at any time. Compare after about 150 merges from 2026-12-23 on, then keep or delete them.
+    "C90", "PLR0912", "PLR0915",
+]
 
 [lint.mccabe]
 max-complexity = 10
 
+# A new rule needs a defect of ours that it would have caught, and 8 of 10 right findings in a replay of old merges. It gets its reason and issue here.
+# Tried and left out, because the replay found no defect of ours or too many false alarms: B, BLE, E722, S110, S112, S602, S608, PLW1510, PLW1514,
+# ARG001, RUF021, RUF059. PGH and RUF100 judge suppression comments, which scripts/check_comments.py refuses.
 # E501 and E702 are deliberately not selected: long lines and semicolon joins are the house style.
 # Comments are allowed here because scripts/check_comments.py does not read TOML.

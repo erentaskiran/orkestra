@@ -228,7 +228,7 @@ def load_env(script):
         os.environ.pop(name, None)
     keep_new_worktrees()
     end_silent_transfers()
-    STATE =os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
+    STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
     WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
     BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS") or (os.path.join(STATE, "briefs") if "ORK_STATE" in os.environ
                                                                    else "~/.local/share/orkestra/briefs"))

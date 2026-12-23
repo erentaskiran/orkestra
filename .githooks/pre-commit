@@ -1,2 +1,19 @@
 #!/bin/sh
-exec python3 "$(git rev-parse --show-toplevel)/scripts/check_comments.py" --staged
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 2
+if [ $# -eq 0 ]; then
+  new=$(git write-tree) || exit 2
+  bad=0
+  for check in scripts/check_*.py; do python3 "$check" --staged || bad=1; done
+  python3 scripts/ratchet.py HEAD "$new"
+else
+  own=$(mktemp -d) || exit 2
+  trap 'rm -rf "$own"' EXIT
+  git ls-files -z --cached --others --exclude-standard > "$own/files" || exit 2
+  git archive -o "$own/base.tar" "$1" scripts && tar xf "$own/base.tar" -C "$own" || exit 2
+  bad=0
+  for check in "$own"/scripts/check_*.py; do xargs -0 python3 -I "$check" < "$own/files" || bad=1; done
+  python3 -I "$own/scripts/ratchet.py" "$1"
+fi
+lint=$?
+[ $lint -eq 0 ] && exit $bad
+exit $lint
