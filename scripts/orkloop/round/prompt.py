@@ -32,7 +32,7 @@ GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--c
 GIT_SCOPE_PROSE = re.compile(r"\bgit\s+(?:status|diff)(?![\w-])", re.I)
 REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
 REF_SUFFIX = re.compile(r"[\^~:]|@\{")
-ONLY_WHEN_SET = ("resolve", "went_away")
+ONLY_WHEN_SET = ("resolve", "went_away", "open_criteria")
 GIT_SEPARATORS = ("|", "||", "&&", ";", "&")
 BACKTICKED = re.compile(r"`([^`]+)`")
 LAND_TEXT = re.compile(r"\b(?:commit|PR|pull request|squash|merge)(?:\s*/\s*(?:commit|PR))?\s+"
@@ -361,6 +361,7 @@ PROMPT_SECTIONS = (
     ("diff", "DIFF", {"review"}),
     ("went_away", "SUITE FAILURES THAT WENT AWAY", {"review"}),
     ("changed_files", "CHANGED FILES AND CONTRACT COMMAND OUTPUT", {"acceptance"}),
+    ("open_criteria", "OPEN CRITERIA", {"acceptance"}),
     ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
     ("findings", "FINDINGS TO ADDRESS", {"green"}),
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),

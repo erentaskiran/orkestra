@@ -160,7 +160,9 @@ def loop_ctx(c, loop):
 
 
 def loop_result_event(role, r, loop):
-    """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]."""
+    """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]. An acceptance
+    is met only when every criterion is, whatever request_met says. The first one at a commit that cannot tell a
+    criterion gets a second look (inputs.looks); one that cannot tell only the request does not."""
     if r["status"] == "question":
         return "question"
     if role == "green":
@@ -171,9 +173,14 @@ def loop_result_event(role, r, loop):
         loop["open_blockers"] = [f for f in r["findings"] if f.get("blocks")]
         return "review-block"
     if role == "acceptance":
-        if r["request_met"] == "not met" and all(k["result"] == "met" for k in r["per_criterion"]):
-            return "acceptance-request-gap"
-        return "acceptance-" + {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
+        met, results = r["request_met"], {k["result"] for k in r["per_criterion"]}
+        if "not met" in results or met == "not met" and "cannot tell" in results:
+            return "acceptance-not-met"
+        if "cannot tell" in results and loop["looks"] < 2:
+            return "acceptance-look-again"
+        if "cannot tell" in results or met == "cannot tell":
+            return "acceptance-cannot-tell"
+        return "acceptance-met" if met == "met" else "acceptance-request-gap"
     if role == "judge":
         over = {x["finding_id"] for x in r["rulings"] if x["ruling"] == "overruled"}
         loop["open_blockers"] = [f for f in loop["open_blockers"] if f.get("id") not in over]

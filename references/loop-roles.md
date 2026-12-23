@@ -59,7 +59,8 @@ read-only: you cannot change the worktree.
    scope. In a TDD loop, a `cmd` criterion whose command is `git status` or `git diff` counts as `manual` and
    CONTRACT marks it `file scope`. A `cmd` criterion whose `how` has no backticked command but names
    `git status` or `git diff` counts the same. In a TDD loop, a `test` or `output` criterion whose first
-   backticked command is `git status` or `git diff` makes the contract invalid.
+   backticked command is `git status` or `git diff` makes the contract invalid. The acceptance round does not get
+   the BRIEF: write out what a criterion needs from it, never "as in the BRIEF".
 5. For each criterion set `proof`: `test` (an automated test proves it), `cmd` (a command and its expected
    result), `output` (an observable output of the program) or `manual` (a person or the acceptance round
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
@@ -203,7 +204,11 @@ reasoning. You are read-only: you cannot change the worktree.
 3. Set `request_met` for the request as a whole, with `evidence`. It is `not met` when the result misses
    something the user asked for, even when every criterion is `met`. In that case quote in `evidence` the words of
    REQUEST that the result misses: the loop parks and asks the user, because no round can change the contract.
-4. Use `cannot tell` only when the evidence you have cannot settle it; it parks the loop and asks the user.
+   It is `met` only when every criterion is `met`; else ork goes by the worst `result`.
+4. Use `cannot tell` only when the evidence you have cannot settle it, and say in `evidence` what is missing. ork then
+   asks one more acceptance round, which gets OPEN CRITERIA: what was missing, and the BRIEF. When you have that
+   section, look for the missing evidence first. Judge a criterion in it `met` only with evidence that shows it; when
+   there is none, say `cannot tell` again: the loop parks and asks the user.
 5. **Commit and PR text are ork's.** A criterion about this change's own commit, PR or merge text, or the
    issue's state is out of scope for this round: judge it `met` with evidence `ork owns commit and PR text`.
    Never answer `cannot tell` for it. Such a criterion does not make `request_met` 'not met' or 'cannot tell'.

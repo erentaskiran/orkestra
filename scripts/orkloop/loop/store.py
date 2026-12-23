@@ -140,6 +140,7 @@ def loop_state(c, loop, cfg):
     d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
     d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
                            "outcome='ok'", (loop["id"],)).fetchone()[0]
+    d["looks"] = len(inputs.looks(c, loop["id"]))
     d["tdd"] = loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None)
     return d
 
