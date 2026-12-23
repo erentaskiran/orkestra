@@ -76,14 +76,15 @@ def _within(cmd, cwd, env, limit):
     mark = f"ORK_CALL_{os.urandom(8).hex()}"
     p = subprocess.Popen(cmd, cwd=cwd, shell=isinstance(cmd, str), env={**(os.environ if env is None else env), mark: "1"},
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    pipe = os.readlink(f"/proc/self/fd/{p.stdout.fileno()}")
     try:
         out = p.communicate(timeout=limit)[0]
         return p.returncode, out
     except subprocess.TimeoutExpired:
-        _end(p, mark)
+        _end(p, pipe, mark)
         return None
     except BaseException:
-        _end(p, mark)
+        _end(p, pipe, mark)
         raise
     finally:
         p.stdout.close()
@@ -104,9 +105,8 @@ def _started(pipe, mark):
     return found
 
 
-def _end(p, mark):
+def _end(p, pipe, mark):
     """SIGTERM to the command and all that it started, then SIGKILL after KILL_AFTER_S to what is still there."""
-    pipe = os.readlink(f"/proc/self/fd/{p.stdout.fileno()}")
     kill_at = time.monotonic() + KILL_AFTER_S
     asked = set()
     while time.monotonic() < kill_at + KILL_AFTER_S:

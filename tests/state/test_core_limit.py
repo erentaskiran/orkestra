@@ -105,6 +105,10 @@ class TimeLimit(unittest.TestCase):
         self.cut("env -i sleep 15 & echo $! > pids")
         self.assertEqual([alive(p) for p in self.pids()], [False])
 
+    def test_a_command_that_closed_its_output_is_ended(self):
+        self.cut("exec >/dev/null 2>&1; sleep 15 & echo $$ $! > pids; wait")
+        self.assertEqual([alive(p) for p in self.pids()], [False, False])
+
     def test_sigterm_comes_first_and_sigkill_later(self):
         self.assertEqual(core.KILL_AFTER_S, 10)
         self.patch(core, "KILL_AFTER_S", 1)
