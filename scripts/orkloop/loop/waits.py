@@ -175,7 +175,9 @@ def provider_wait(c, loop, prof):
     wait and park the same way. A refused token, a bad file and an outage are three causes, and each has its own start and
     its own notification. The first two count from their first round in this wait, because an error in between does not
     say that they are over. An outage counts from the first error after the last refusal, because a provider that refuses
-    a token has answered; a bad file says nothing about the provider, so it starts only the limit of the park again."""
+    a token has answered; a bad file says nothing about the provider, so it starts only the limit of the park again. What
+    came first is told by the order of the rounds, not by their times, because the clock can be set back (#559): then the
+    earliest time counts as the start, and the next round begins at once instead of when the clock is there again."""
     lid, now = loop["id"], loop_clock()
     rounds, reset = provider.streak(c, lid)
     if reset is not None and reset > now:
@@ -187,16 +189,16 @@ def provider_wait(c, loop, prof):
                       " WHERE id=?", (core.now(), lid))
         return
     _, last, why, cause = rounds[-1]
-    answered = max((r[1] for r in rounds if r[3] == TOKEN_REFUSED), default=0)
-    first = next(r[1] for r in rounds if r[3] == cause and (cause or r[1] > answered))
+    answered = max((i for i, r in enumerate(rounds) if r[3] == TOKEN_REFUSED), default=-1)
+    first = min(r[1] for i, r in enumerate(rounds) if r[3] == cause and (cause or i > answered))
     outage = list(itertools.takewhile(lambda r: not r[3], reversed(rounds)))
     cfg = loop_cfg(c, loop)
-    if outage and alive.waited(c, outage[-1][1]) > float(cfg["loop.provider_wait_max_h"]) * 3600:
+    if outage and alive.waited(c, min(r[1] for r in outage)) > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg), why)
         return
     wait_long(c, loop, "provider", first, prof, why)
     backoff = min(60 * 2 ** (len(rounds) - 1), 3600)
-    if now >= last + backoff:
+    if not last <= now < last + backoff:
         c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=?, updated=?"
                   " WHERE id=?", (backoff, core.now(), lid))
     else:

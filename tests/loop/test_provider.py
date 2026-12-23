@@ -292,10 +292,11 @@ class Issue535TwoCauses(harness.Admit):
             self.assertEqual((self.loop_row(1)[1], self.loop_row(2)[1]), ("waiting:provider", "queued"), hours)
             self.assertEqual(self.told(), told, hours)
 
-    def play(self, c, end, *causes, mark=None):
+    def play(self, c, end, *causes, mark=None, back=None):
         """Loop 1 for end hours with a tick each half hour, in this process; causes are (hour, the answer to each round
         from then on: a CLI result, BAD, None for a good round); at each such hour after the first a person starts a round.
-        mark is a wait-long event that an older version left. Returns [(hour, cause)] of what the user is told."""
+        mark is a wait-long event that an older version left, back the hour at which the clock is set back 2 hours.
+        Returns [(hour, cause)] of what the user is told."""
         c.execute("DELETE FROM loop_units")
         c.execute("DELETE FROM events")
         if mark:
@@ -305,6 +306,7 @@ class Issue535TwoCauses(harness.Admit):
         out, seen, seq = [], 0, 0
         for half in range(end * 2 + 1):
             now, (since, answer) = NOON + half * 1800, [x for x in causes if x[0] <= half / 2][-1]
+            now -= 7200 if back is not None and half / 2 >= back else 0
             self.set_clock(now)
             alive.tick(c, {"loop.tick_s": "1800"})
             waits.loop_wait(c, 1, {})
@@ -351,7 +353,18 @@ class Issue535TwoCauses(harness.Admit):
             "0.7.0 told of the outage": ((9, (0, down)), [(6.5, "park")]),
         }, mark=f"provider wait since {self.ts(NOON)}")
 
-    def check(self, orders, mark=None):
+    def test_a_clock_that_is_set_back_stops_no_wait(self):
+        """#559: the rounds after it have earlier times than those before it."""
+        self.start(1, "distill")
+        token, down = self.REFUSED, self.DOWN
+        self.check({
+            "token, outage": ((8, (0, token), (1, down)), [(3.5, "outage"), (7.5, "park")]),
+            "token, short outage, token": ((8, (0, token), (1, down), (2, token)), [(4.5, "token")]),
+            "outage": ((8, (0, down)), [(3.5, "outage"), (7.5, "park")]),
+        }, back=1)
+        self.assertEqual(self.sql("SELECT ended FROM loop_units WHERE seq=3"), [(self.ts(NOON - 3600),)])
+
+    def check(self, orders, mark=None, back=None):
         """Play each order; what the user is told is the hour and the cause that it names."""
         env = {k: self.env[k] for k in ("ORK_CLOCK", "HOME")}
         with mock.patch.dict(os.environ, env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
@@ -359,7 +372,7 @@ class Issue535TwoCauses(harness.Admit):
             self.addCleanup(c.close)
             for name, (args, want) in orders.items():
                 with self.subTest(order=name):
-                    self.assertEqual(self.play(c, *args, mark=mark), want)
+                    self.assertEqual(self.play(c, *args, mark=mark, back=back), want)
 
 
 class UnreadAgentToken(harness.Admit):
