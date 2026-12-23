@@ -173,6 +173,8 @@ def loop_result_event(role, r, loop):
     criterion gets a second look (inputs.looks); one that cannot tell only the request does not."""
     if r["status"] == "question":
         return "question"
+    if role == "brief":
+        return "brief-done" if r["status"] == "done" else "brief-no"
     if role == "green":
         return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
     if role == "review":
@@ -197,10 +199,12 @@ def loop_result_event(role, r, loop):
 
 
 def round_why(role, r):
-    """What a valid result says, when it parks the loop: its questions, why green is blocked, the blocking findings, what
-    acceptance did not find met, or the rulings."""
+    """What a valid result says, when it parks the loop: its questions, why the issue is nothing for a loop, why green is
+    blocked, the blocking findings, what acceptance did not find met, or the rulings."""
     if r["status"] == "question":
         return " ".join(r.get("questions") or ())
+    if role == "brief":
+        return r.get("reason")
     if role == "review":
         return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if f.get("blocks"))
     if role == "acceptance":

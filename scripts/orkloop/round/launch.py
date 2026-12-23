@@ -21,7 +21,7 @@ from ..state.core import Refused, Usage
 
 
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
-                   "acceptance": "acceptance", "distill": "distill"}
+                   "acceptance": "acceptance", "distill": "distill", "brief": "brief"}
 LOOP_WRITE_ROLES = ("red", "green", "brief")
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
@@ -174,9 +174,12 @@ def runner_examples(suite, accept):
     return "\n".join(["ork: a criterion starts a test runner the way these commands do (contract rule 5).", *known]) if known else ""
 
 
+ASKED = "An earlier brief round of this loop asked these questions. The answers are in USER NOTES or ORCHESTRATOR NOTES:"
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
-    commit (#221); the contract round also gets runner_examples; a retry of an invalid result appends its validation
+    commit (#221); the contract round also gets runner_examples, a brief round the questions of earlier ones; a retry of an invalid result appends its validation
     errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
@@ -191,6 +194,9 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
         inputs["brief"] += (f"\n\n{TDD_OFF}green rule 2 does not cover the test "
                             "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
                             "verify accepts them. Every other protected file stays off limits.")
+    asked = inputs["dossier"]["Open questions"] if role == "brief" else ()
+    if asked:
+        inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], ASKED + "\n" + "\n".join(f"- {q}" for q in asked))))
     if role == "contract":
         inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], runner_examples(cfg["job.suite"], task["accept"]))))
     if role == "green":
@@ -401,12 +407,12 @@ def loop_launch(c, loop, cfg, role, retry):
 
 def round_steps(loop, u):
     """The steps a finished round of a loop with an attempt waits for, in order, before the loop moves on:
-    commit after an accepted green result (L8); commit, setup and redcheck after an accepted red result (§3,
+    commit after an accepted green (L8) or brief result, whatever its status; commit, setup and redcheck after an accepted red result (§3,
     §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4), and proofs after an
     accepted review's collect (R3, A1)."""
     if not loop["attempt"]:
         return ()
-    if u["role"] == "green" and u["outcome"] == "ok":
+    if u["role"] in ("green", "brief") and u["outcome"] == "ok":
         return ("commit",)
     if u["role"] == "red" and u["outcome"] == "ok":
         return ("commit", "setup", "redcheck")

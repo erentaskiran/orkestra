@@ -86,10 +86,10 @@ class IssueAtTheStart(harness.Land):
                 self.ork("loop", "resume", "L1")
                 self.drive()
         self.issue()
-        self.scenario("contract", [{"hang": True}])
+        self.scenario("brief", [{"hang": True}])
         self.ork("loop", "resume", "L1")
         self.drive(4)
-        self.assertEqual(self.units()[2:], [(3, "step", "start", "ok"), (4, "round", "contract", None)])
+        self.assertEqual(self.units()[2:], [(3, "step", "start", "ok"), (4, "round", "brief", None)])
         self.assertEqual(self.attempts(), [("j/T1.1",)])
 
     def test_an_answer_that_cannot_be_read_fails_the_step(self):

@@ -5,7 +5,7 @@ import re
 from . import collect
 from ..attempt import states
 from ..loop import listing, post, store
-from ..state import core
+from ..state import briefs, core
 from ..step import failure, mutation, verify
 from .dossier import entry_line
 from .prompt import loop_tokens, render_findings, review_verdict
@@ -14,6 +14,7 @@ from .prompt import loop_tokens, render_findings, review_verdict
 VERIFY_FILE = "verify.json"
 DIFF_FILE = "diff.txt"
 OUTPUT_FILE = "contract.txt"
+BRIEF_FILE = "brief.json"
 NOT_MET = ("acceptance-not-met", "acceptance-request-gap", "acceptance-look-again", "acceptance-cannot-tell")
 MEMORY_TOKENS = 3000
 NOT_PASSED = ("review-block", *NOT_MET)
@@ -156,7 +157,8 @@ def recorded(c, loop, u, result, ev, st):
     """What a collected round with a valid result writes before the loop moves on (D9): the contract (L5);
     questions to Open questions (Q9); the reason of a blocked green (Q9), the review rows (_review_rows), an
     acceptance that is not met or cannot tell (A2) and the judge's rulings (E3) to Rounds. A review or acceptance that
-    does not pass takes the approval of the attempt back (#487)."""
+    does not pass takes the approval of the attempt back (#487). A done brief round: the brief that its commit step left
+    (step/briefing.finish) and its ACCEPT go into the task, and the brief file is written."""
     lid, role, seq = loop["id"], u["role"], u["seq"]
     if ev in NOT_PASSED and loop["attempt"]:
         states.unapprove(c, loop["attempt"], lid, f"{ev} in L{lid} u{seq} at {(loop['verified_head'] or '-')[:12]}")
@@ -164,6 +166,11 @@ def recorded(c, loop, u, result, ev, st):
     if ev == "question":
         for q in result.get("questions") or ():
             dossier_add(c, lid, "Open questions", author, q, u["id"])
+    elif ev == "brief-done":
+        made = json.loads(store.loop_read(u["dir"], BRIEF_FILE))
+        path = briefs.brief_file(loop["job"], loop["n"], made["text"])
+        c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=? WHERE job=? AND n=?",
+                  (made["text"], path, made["accept"], loop["job"], loop["n"]))
     elif role == "contract":
         dossier_add(c, lid, "Contract", author, collect.loop_contract_text(result), u["id"])
     elif ev == "green-blocked":

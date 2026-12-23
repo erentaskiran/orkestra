@@ -30,6 +30,7 @@ REFUSED: rate-limit T1 already has a live loop L1
 ```mermaid
 flowchart TD
     Start["start"] --> Contract["contract"]
+    Start -- "from ork issue" --> Brief["brief"] --> Contract
     Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
     Red --> Green
     Contract -- "TDD off" --> Green
@@ -58,6 +59,8 @@ flowchart TD
 ```
 
 **`start`** (step). Makes the worktree. With `loop.suite_junit_cmd` set, it also runs the job's setup command, where a failure fails the step, and records which tests pass before the change.
+
+**`brief`** (round, only in a loop of `ork issue`). Turns the issue into a brief with an acceptance test. ork commits only the new test files that the round names, removes everything else that it left in the worktree, and stores the brief and its `ACCEPT` in the task. A question parks the loop as `question`. An issue that is no work for a loop, for example because it is solved already, parks it as `not-for-a-loop` with the reason.
 
 **`contract`** (read-only round). Turns your request and the brief into numbered criteria that can be checked (`K1`, `K2`, …), and lists the packages the change needs.
 
@@ -92,7 +95,7 @@ With `loop.trial_suite=ci` the job's suite is left to the checks of the pull req
 Two more ways through:
 
 - When the trial merge conflicts or its suite is red, a `sync` step merges the new base into the branch. The loop then goes back to `verify`, or to `green` for conflicts.
-- A question from `contract` or `green`, a "cannot tell" from `acceptance`, a reached limit or a broken rule [parks the loop](operations.md#what-needs-you).
+- A question from `brief`, `contract` or `green`, a "cannot tell" from `acceptance`, a reached limit or a broken rule [parks the loop](operations.md#what-needs-you).
 
 ## The sandbox
 

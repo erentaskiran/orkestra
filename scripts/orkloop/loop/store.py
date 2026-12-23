@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from . import post
+from . import issue, post
 from ..claims import claims
 from ..round import inputs
 from ..state import core
@@ -137,10 +137,17 @@ def loop_tdd(cfg, baseline=None):
 
 
 def loop_state(c, loop, cfg):
-    """The loops row as the dict loop_transition takes. from_land: its review leads back to land (inputs.from_land)."""
+    """The loops row as the dict loop_transition takes. from_land: its review leads back to land (inputs.from_land). brief:
+    a loop of ork issue, unless an older ork made it without loop.brief.model. Its way is one-way: once a phase after brief
+    ran, start and brief no longer count as reached, because the worktree may hold the fix."""
     d = dict(loop)
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
-    d["reached"] = list(dict.fromkeys(["start", "contract", *phases, loop["phase"]]))
+    d["brief"] = "loop.brief.model" in cfg and issue.run_of(c, loop["job"], loop["n"]) is not None
+    first, before = ["start", "contract"], ("start", "brief")
+    if d["brief"]:
+        later = [p for p in phases if p not in before]
+        first, phases = ([], later) if later else (["start"], phases)
+    d["reached"] = list(dict.fromkeys([*first, *phases, loop["phase"]]))
     d["open_blockers"] = json.loads(loop["open_blockers"] or "[]")
     d["syncs"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND kind='step' AND role='sync' AND "
                            "outcome='ok'", (loop["id"],)).fetchone()[0]

@@ -3,11 +3,14 @@ from ..state.config import LOOP_KEYS
 from ..state.core import Refused, Usage
 
 
-LOOP_PHASES = ("start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
+LOOP_PHASES = ("start", "brief", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
                "sync", "distill", "done")
 PHASE_EDGES = {
-    ("start", "started"): ((None, "contract"),),
+    ("start", "started"): (("brief", "brief"), (None, "contract")),
     ("start", "start-refused"): ((None, "park:start-refused"),),
+    ("brief", "brief-done"): ((None, "contract"),),
+    ("brief", "question"): ((None, "park:question"),),
+    ("brief", "brief-no"): ((None, "park:not-for-a-loop"),),
     ("contract", "contract-done"): (("tdd", "red"), (None, "green")),
     ("contract", "question"): ((None, "park:question"),),
     ("red", "red-done"): ((None, "green"),),
@@ -75,6 +78,7 @@ def _below_max_syncs(loop, cfg):
 
 LOOP_GUARDS = {
     None: lambda loop, cfg: True,
+    "brief": lambda loop, cfg: bool(loop.get("brief")),
     "tdd": _loop_tdd,
     "acceptance": lambda loop, cfg: (cfg.get("loop.acceptance", LOOP_KEYS["loop.acceptance"][0]) == "on"
                                      and not loop.get("from_land")),
@@ -93,7 +97,8 @@ def _loop_pick(edges, loop, cfg):
 def loop_transition(loop, event, cfg):
     """Pure: the loop dict after event (a new dict; loop is not changed), or Refused (exit 3) for an
     edge design §3 does not draw. loop: phase, state, blocked_rounds, judged_at_max, open_blockers
-    (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto).
+    (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto), brief (bool: a brief
+    round follows the start step).
     A loop in distill has merged, so an event of LESSONS_LOST ends it without its lessons (lessons_lost) instead of parking.
     cfg: key -> value (LOOP_KEYS defaults for missing keys)."""
     phase, state = loop.get("phase"), loop.get("state")
