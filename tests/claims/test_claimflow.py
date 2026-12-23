@@ -417,6 +417,7 @@ class Proposals(harness.Claims):
         self.start()
         self.scenario("claim-verify", [{"hang": True}])
         self.proposed(harness.claim())
+        self.tick()
         posts = [r[0] for r in self.sql("SELECT dir FROM loop_units WHERE role='post' AND outcome IS NULL")]
         self.until(lambda: harness.read_file(os.path.join(posts[0], "rc")).endswith("\n"), "the fetch")
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
