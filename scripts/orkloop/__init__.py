@@ -29,7 +29,7 @@ attempt/proofs: the proofs of an attempt run by hand: at the base and at the hea
 attempt/review: ork review: the rounds of a hand review and their limit
 attempt/settle: reads the PR of an attempt and moves the attempt (ork reconcile)
 attempt/setup: fresh worktrees, the job's SETUP, and commands with a time limit
-attempt/states: the attempt states, the moves between them, unverify
+attempt/states: the attempt states, the moves between them, unverify, unapprove
 attempt/tree: git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count
 attempt/trial: the trial merge on the newest base and its gate
 attempt/verify: ork verify: clean tree, scope, ACCEPT, SUITE, proofs

@@ -1,7 +1,10 @@
-"""The attempt states, the moves between them, unverify."""
+"""The attempt states, the moves between them, unverify and unapprove."""
 from . import create
 from ..state import core
 from ..state.core import Refused, get_attempt, now
+
+
+TAKEN_BACK = "approval taken back: "
 
 
 def move(c, a, new, note=None):
@@ -19,3 +22,19 @@ def unverify(c, aid, head):
     at = get_attempt(c, aid)
     if at["state"] in ("verified", "approved", "pr_open"):
         move(c, at, "live", f"verify failed at {head[:12]}")
+
+
+def unapprove(c, aid, lid, what):
+    """A review or acceptance of loop lid that does not pass takes an earlier approval back (#487): an approved or
+    pr_open attempt is only verified again, which no merge accepts. Its PR stays open; the next pass approves it. what
+    is the event, the unit and the head."""
+    at = get_attempt(c, aid)
+    if at["state"] in ("approved", "pr_open"):
+        move(c, at, "verified", f"{TAKEN_BACK}{what}; ork loop show L{lid} tells more. The loop repairs it, or goes on "
+                                f"with ork loop resume L{lid} when it is parked; by hand: ork review {aid}")
+
+
+def taken_back(at):
+    """Why the attempt is not approved any more and what to run, "" when unapprove did not move it last."""
+    note = at["note"] or ""
+    return note if at["state"] == "verified" and note.startswith(TAKEN_BACK) else ""

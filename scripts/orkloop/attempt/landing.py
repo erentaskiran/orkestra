@@ -47,7 +47,8 @@ def try_land(a):
         t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
         reenter = at["state"] == "pr_open" and job["landing"] == "gitea" and at["pr"]
         if at["state"] != "approved" and not reenter:
-            raise Refused(f"{a.id} is {at['state']}; only an approved attempt lands")
+            why = states.taken_back(at)
+            raise Refused(f"{a.id} is {at['state']}; only an approved attempt lands" + (f"; {why}" if why else ""))
         if git(at["wt"], "rev-parse", "HEAD") != at["head"]:
             raise Refused("the worktree head moved after verification; run ork verify and review again")
         if at["collapsed"] == "0" and not c.execute("SELECT 1 FROM dispatches WHERE attempt=? AND role='implement'",
@@ -83,6 +84,7 @@ def try_land(a):
             print(f"MERGED {a.id} into {job['base']}")
             return
         git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}")
+        at = get_attempt(c, a.id)
         body = a.body or land_body(job, at, t)
         if job["landing"] == "gitea":
             gitea_land(c, job, at, api, title, body, a.no_merge, expect=expect)

@@ -47,9 +47,10 @@ def cmd_pr(a):
 
 def settle_merged(c, at, head, commit):
     """Move an attempt whose PR a person merged at head; returns the new state. A pr_open or approved attempt is
-    merged at its recorded head and kept at any other. An attempt in repair is merged when the newest review at head
-    approved it, and head becomes its recorded head; else it stays as it is (#375)."""
-    if at["state"] in ("pr_open", "approved"):
+    merged at its recorded head and kept at any other; one whose approval a review took back is merged at its recorded
+    head too (#487). An attempt in repair is merged when the newest review at head approved it, and head becomes its
+    recorded head; else it stays as it is (#375)."""
+    if at["state"] in ("pr_open", "approved") or states.taken_back(at) and head == at["head"]:
         if head != at["head"]:
             states.move(c, at, "kept", f"merged head {head[:12]} is not the verified head")
             return "kept"
