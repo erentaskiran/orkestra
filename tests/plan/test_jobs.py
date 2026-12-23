@@ -20,6 +20,7 @@ class Plans(harness.Base):
         self.assertIn("(j · open)", self.ork("plan-show", "j"))
 
     def test_plan_new_with_a_wrong_repository_makes_no_job(self):
+        self.env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(self.d)
         for wrong in ("nowhere", "home"):
             os.makedirs(os.path.join(self.d, "home"), exist_ok=True)
             out = self.ork("plan-new", "Other", "--id", "o", "--repo", os.path.join(self.d, wrong), "--suite", "true", code=2)
