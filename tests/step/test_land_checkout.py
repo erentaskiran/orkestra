@@ -61,6 +61,26 @@ class BusyCheckout(harness.Land):
         self.assertEqual(len(self.trials()), 2)
         self.assertEqual(self.notifies(), ["checkout-busy", "checkout-busy", "landed"])
 
+    def test_a_file_that_the_merge_would_overwrite(self):
+        """#584: git merge overwrites an ignored file of the user without a word."""
+        aid, path = self.approved()[0], os.path.join(self.repo, "src", "land.txt")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("land.txt\n")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("mine\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        why = "has ignored files that the merge would overwrite (src/land.txt): take them out of it"
+        self.assertIn(why, self.ork("land", aid, code=3))
+        self.drive()
+        self.waits(why)
+        self.assertEqual(harness.read_file(path), "mine\n")
+        os.remove(path)
+        self.advance(70)
+        self.scenario("distill", [{"out": harness.result(harness.LAND_DISTILL)}])
+        self.drive()
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)])
+
     def test_a_runner_that_stays_says_it_at_its_next_tick(self):
         self.approved()
 

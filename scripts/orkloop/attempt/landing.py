@@ -81,7 +81,7 @@ def try_land(a):
         title = f"{job['id']}: T{at['n']} {t['title']}"
         if job["landing"] == "local":
             repo = job["repo"]
-            busy = not_ready(job)
+            busy = not_ready(job, at["head"])
             if busy:
                 raise Refused(busy)
             why = gate.last_look(c, job, at, tried)

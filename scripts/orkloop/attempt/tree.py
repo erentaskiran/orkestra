@@ -1,6 +1,7 @@
 """Git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count."""
 import os
 import re
+import subprocess
 import tempfile
 
 from ..state import core
@@ -48,20 +49,53 @@ def parent_dirty(repo):
     return out
 
 
-def not_ready(job):
-    """What keeps ork from a local merge into the checkout of job's repository, "" when nothing: git merges into the
-    branch that is checked out there, and would mix the merge with changes that are not committed. git status also sees
-    a change that is only staged, and stores no file of the user in the repository."""
+def listed(names):
+    shown = ", ".join(os.fsencode(n).decode(errors="replace") for n in names[:NAMES])
+    return shown + (f" and {len(names) - NAMES} more" if len(names) > NAMES else "")
+
+
+def paths(repo, *args):
+    """The paths that a git command with -z prints, byte for byte: core.git mixes in the warnings of git and strips."""
+    p = subprocess.run(["git", "-C", repo, "--literal-pathspecs", *args], capture_output=True)
+    if p.returncode:
+        raise core.Failed(f"git {args[0]} failed ({p.returncode}) in {repo}:\n{core.tail(p.stderr.decode(errors='replace'))}")
+    return [os.fsdecode(name) for name in p.stdout.split(b"\0") if name]
+
+
+def in_the_way(repo, head):
+    """The paths in the clean checkout repo that a merge of head overwrites or removes without a word (#584): git keeps an
+    untracked file of the user, but not an ignored one, nor one where head needs a folder or a folder where it needs a file.
+    Each new path of head is walked from the top: what the checkout tracks is in a commit, also a link to a folder."""
+    known, lost = set(paths(repo, "ls-files", "-z")), set()
+    for path in paths(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", f"HEAD...{head}"):
+        part = ""
+        for name in path.split("/"):
+            part = os.path.join(part, name)
+            full = os.path.join(repo, part)
+            if part in known or not os.path.lexists(full):
+                break
+            if os.path.islink(full) or not os.path.isdir(full):
+                lost.add(part)
+                break
+        else:
+            lost.update(paths(repo, "ls-files", "--others", "-z", "--", path))
+    return sorted(lost)
+
+
+def not_ready(job, head=None):
+    """What keeps ork from a local merge of head into the checkout of job's repository, "" when nothing: git merges into
+    the branch that is checked out there, and would mix the merge with changes that are not committed. git status also sees
+    a change that is only staged, and stores no file of the user in the repository. Without head, as before the first round,
+    nobody knows yet which ignored files are in the way."""
     repo = job["repo"]
     branch = git(repo, "branch", "--show-current")
     if branch != job["base"]:
         return f"the checkout {repo} is not on {job['base']} but on {branch or 'no branch'}: check out {job['base']} there"
     names = re.findall(r"(?m)^ ?[MTADRCU?]{1,2} +(.+)$", git(repo, *STATUS))
-    if not names:
-        return ""
-    more = f" and {len(names) - NAMES} more" if len(names) > NAMES else ""
-    return (f"the checkout {repo} has changes that are not committed ({', '.join(names[:NAMES])}{more}): commit them or "
-            "take them out of it")
+    if names:
+        return f"the checkout {repo} has changes that are not committed ({listed(names)}): commit them or take them out of it"
+    lost = in_the_way(repo, head) if head else []
+    return f"the checkout {repo} has ignored files that the merge would overwrite ({listed(lost)}): take them out of it" if lost else ""
 
 
 def base_ref(job):
