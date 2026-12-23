@@ -91,8 +91,9 @@ class Values(harness.Proofs):
 class Issue368Loop(Values, harness.Flow):
     ONCE = ["setup", "suite", "setup"]
 
-    def words(self, name, times=2):
-        return [f"{name}-{kind}" for kind in self.ONCE * times]
+    def words(self, name):
+        """The commands of the verify step, the SETUP of the proofs step and the commands of the trial step."""
+        return [f"{name}-{kind}" for kind in [*self.ONCE, "setup", *self.ONCE]]
 
     def finish(self):
         self.drive()
@@ -147,7 +148,8 @@ class Issue368Loop(Values, harness.Flow):
                         self.changes("resumed"))
         self.assertEqual(self.changes(), [])
         self.finish()
-        self.assertEqual(self.runs()[4:], ["old-setup", "new-suite", "old-setup"] * 2)
+        self.assertEqual(self.runs()[4:], ["old-setup", "new-suite", "old-setup", "old-setup",
+                                           "old-setup", "new-suite", "old-setup"])
 
     def test_d_a_loop_without_values_stores_them_at_its_next_step(self):
         self.create()
