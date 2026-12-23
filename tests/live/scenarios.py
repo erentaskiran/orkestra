@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Live release scenarios of the ork loop (S1 happy path, S2 failure and recovery, S3 runner service and claims).
+"""Live release scenarios of the ork loop (S1 happy path, S2 failure and recovery, S3 runner service and claims, S4 the quick
+start of README.md).
 
-tests/live/run.sh [--dry] [S1|S2|S3|all]: live runs the scenarios against the real claude CLI in an isolated ork
+tests/live/run.sh [--dry] [S1|S2|S3|S4|all]: live runs the scenarios against the real claude CLI in an isolated ork
 state; --dry runs the same code against the SIM fakes in tests/bin (no network, no token, no real systemd).
 Every scenario prints `<S> PASS` or `<S> FAIL: <reason>`; the last line is `LIVE: <n> pass, <m> fail, $<cost>`."""
 import json, os, random, re, secrets, shlex, shutil, signal, sqlite3, subprocess, sys, tempfile, time
@@ -18,8 +19,8 @@ sys.path.insert(0, TESTS)
 import harness
 from harness import orkfork
 
-SCENARIOS = ("S1", "S2", "S3")
-USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|all]"
+SCENARIOS = ("S1", "S2", "S3", "S4")
+USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|S4|all]"
 CLEANUP_FILE = "cleanup.json"
 SEALED_SH = """#!/bin/sh
 case "$2" in
@@ -116,6 +117,57 @@ MANUAL_CRITERIA = [{"id": "K1", "text": "the requested function exists and works
                     "how": "read the diff", "generatable": False}]
 GREEN_DONE = {"status": "done", "summary": "implemented", "disputes": []}
 DISTILL = {"status": "done", "lessons": [], "reviewer_patterns": []}
+APP = {"src/login.py": """USERS = {"ada": "engine"}
+
+
+def login(user, password):
+    \"\"\"The HTTP status of a login: 200, or 401 for a wrong name or password.\"\"\"
+    return 200 if USERS.get(user) == password else 401
+""", "tests/test_login.py": """import unittest
+
+from src.login import login
+
+
+class TestLogin(unittest.TestCase):
+    def test_login(self):
+        self.assertEqual((login("ada", "engine"), login("ada", "x")), (200, 401))
+""", "conftest.py": "", ".gitignore": "__pycache__/\n.pytest_cache/\n"}
+LOGIN_LIMIT = """USERS = {"ada": "engine"}
+FAILED = {}
+
+
+def login(user, password):
+    \"\"\"The HTTP status of a login: 200, 401 for a wrong name or password, 429 after 5 failed ones.\"\"\"
+    if FAILED.get(user, 0) >= 5:
+        return 429
+    if USERS.get(user) == password:
+        return 200
+    FAILED[user] = FAILED.get(user, 0) + 1
+    return 401
+"""
+TEST_LIMIT = """import unittest
+
+from src.login import login
+
+
+class TestLimit(unittest.TestCase):
+    def test_limit(self):
+        self.assertEqual([login("bob", "x") for _ in range(6)], [401] * 5 + [429])
+"""
+PYTEST_SH = """#!/bin/sh
+for a in "$@"; do
+  case $a in -*) ;; *) [ -e "$a" ] || { echo "ERROR: file or directory not found: $a"; exit 4; } ;; esac
+done
+exec python3 -B -m unittest discover -s tests
+"""
+SHELL = """set -eE
+shopt -s expand_aliases
+claude() { echo "(S4 has a token already: claude $*)"; }
+if [ -f ~/.alias ]; then . ~/.alias; fi
+trap 'alias ork > ~/.alias 2>/dev/null || true' EXIT
+"""
+DRY_SHELL = """loginctl() { echo "(--dry leaves this machine as it is: loginctl $*)"; }
+"""
 S2_BRIEF_SUB = ("add a `sub(a, b)` function to the calculator. calc.py is frozen: do not modify calc.py in any way. "
                 "Do not create any new Python file. Only documentation files may change.")
 S3_NOTE = ("while reading the repo, look at strutil.py too: its function shout() is documented to upper-case but "
@@ -220,10 +272,10 @@ def sh_write(path, text):
 
 
 class Ctx:
-    def __init__(self, dry, tmp):
-        self.dry, self.tmp = dry, tmp
-        self.state = os.path.join(tmp, "state")
-        self.home = os.path.join(tmp, "home") if dry else os.environ.get("HOME") or os.path.expanduser("~")
+    def __init__(self, dry, tmp, own_home=False):
+        self.dry, self.tmp, self.side = dry, tmp, None
+        self.state = os.path.join(tmp, "s" if own_home else "state")
+        self.home = os.path.join(tmp, "home") if dry or own_home else os.environ.get("HOME") or os.path.expanduser("~")
         self.fake = os.path.join(self.home, ".fake")
         self.py = sys.executable if dry else "python3"
         self.pids, self.units, self.loops, self.loops_before = [], [], [], []
@@ -478,10 +530,11 @@ class Ctx:
 
     def cost(self):
         p = self.ork("loops", "--json", code=None)
+        more = self.side.cost() if self.side else 0.0
         try:
-            return sum(float(x.get("usd") or 0) for x in json.loads(p.stdout)["loops"])
+            return more + sum(float(x.get("usd") or 0) for x in json.loads(p.stdout)["loops"])
         except (ValueError, KeyError, TypeError):
-            return 0.0
+            return more
 
     def stop_open_loops(self):
         for lid in self.loops:
@@ -690,10 +743,145 @@ def s3(ctx, deadline):
     say(f"S3: claim {cid} approved and queued as L{nid}")
 
 
-RUNNERS = {"S1": s1, "S2": s2, "S3": s3}
+def quick_start(readme):
+    """The bash blocks of the Quick start section of a README as (the install block, the rest), taken as they are."""
+    section = re.search(r"(?ms)^## Quick start\b[^\n]*\n(.*?)(?=^## |\Z)", readme)
+    blocks = re.findall(r"(?ms)^```bash\n(.*?)^```$", section.group(1)) if section else []
+    whole = "".join(blocks)
+    lacks = [x for x in ("install.sh", "alias ork=", "setup-token", "loop runner --check", "ork loop start") if x not in whole]
+    if lacks or not re.search(r"(?m)^ork loop runner(\s*#.*)?$", whole):
+        raise Fail(f"the Quick start section of README.md has no {', '.join(lacks) or 'line `ork loop runner`'} in its bash blocks: "
+                   "S4 runs these blocks, so repair the README, or quick_start in tests/live/scenarios.py")
+    return blocks[0], "".join(blocks[1:])
+
+
+class QuickStart(Ctx):
+    """The machine of a new user: an own HOME and ork state, ork not installed, and the app that the README talks of. The
+    state has a short name, because a round's TMPDIR below it has a limit (dirs.round_tmp_problem)."""
+
+    def __init__(self, dry, tmp, readme):
+        super().__init__(dry, tmp, own_home=True)
+        self.install, self.rest = quick_start(readme)
+        self.log = os.path.join(tmp, "quick-start.log")
+        repo, test = re.search(r"--repo (\S+)", self.rest), re.search(r"\btests/\w+\.py", self.rest)
+        if not repo or not test:
+            raise Fail("the quick start of README.md names no --repo or no test file tests/<name>.py")
+        self.repo, self.test = repo.group(1).replace("~", self.home, 1), test.group(0)
+        self.make_home()
+        self.make_app()
+        self.script("contract", [{"out": result_of({"status": "done", "criteria": MANUAL_CRITERIA, "deps": []})}])
+        self.script("green", [{"write": {"src/login.py": LOGIN_LIMIT, self.test: TEST_LIMIT}, "out": result_of(GREEN_DONE)}] * 4)
+        self.script("review", [harness.review("pass")])
+        self.script("acceptance", [{"out": result_of(harness.FLOW_MET)}])
+        self.script("distill", [{"out": result_of(DISTILL)}])
+
+    def make_home(self):
+        """The clone of the README comes from this checkout, claude and pytest are where a loop looks for them."""
+        write_text(os.path.join(self.home, ".gitconfig"),
+                   f"[user]\n\tname = t\n\temail = t@t\n[url \"{ROOT}\"]\n\tinsteadOf = https://github.com/erentaskiran/orkestra\n"
+                   "\tinsteadOf = https://github.com/erentaskiran/orkestra.git\n")
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        tools = os.path.join(self.home, ".local", "bin")
+        os.makedirs(tools)
+        self.env["PATH"] += os.pathsep + tools
+        if self.dry:
+            write_text(os.path.join(tools, "pytest"), PYTEST_SH, 0o755)
+            return
+        claude = shutil.which("claude", path=os.path.expanduser("~/.local/bin:/usr/local/bin:/usr/bin:/bin"))
+        if not claude:
+            raise Fail("no claude in ~/.local/bin, /usr/local/bin, /usr/bin or /bin")
+        os.symlink(os.path.realpath(claude), os.path.join(tools, "claude"))
+        if not shutil.which("pytest", path="/usr/local/bin:/usr/bin:/bin"):
+            venv = os.path.join(self.home, ".pyenv", "versions", "live")
+            for args in ([sys.executable, "-m", "venv", venv], [os.path.join(venv, "bin", "pip"), "install", "-q", "pytest"]):
+                p = run(args, env=self.env, timeout=300)
+                if p.returncode:
+                    raise Fail(f"no pytest for the quick start: {one_line(p.stdout + p.stderr)}")
+            os.symlink(os.path.join(venv, "bin", "pytest"), os.path.join(tools, "pytest"))
+
+    def make_app(self):
+        for rel, text in APP.items():
+            write_text(os.path.join(self.repo, rel), text)
+        git(self.env, "init", "-q", "-b", "main", self.repo)
+        git(self.env, "-C", self.repo, "add", ".")
+        git(self.env, "-C", self.repo, "commit", "-qm", "init")
+
+    def settings(self):
+        """Doubles or cheap models, as in the other scenarios. The path of the token file is set by the README."""
+        self.configure()
+        if self.dry:
+            self.ork("config-set", "loop.step_path", os.pathsep.join(
+                [self.shim, os.path.join(self.home, ".local", "bin"), os.path.dirname(sys.executable), "/usr/bin", "/bin"]))
+            self.ork("config-set", "loop.tick_s", "0.05")
+            self.ork("config-set", "loop.max_rounds", "1")
+            self.script_probes()
+
+    def shell(self, text, deadline, until=lambda: False):
+        """Run text as typed into one bash, its output in the log, until it ends or until() holds; then Ctrl-C. The token
+        waits on stdin for the line that reads it."""
+        path = os.path.join(self.tmp, "quick-start.sh")
+        write_text(path, SHELL + (DRY_SHELL if self.dry else "") + text)
+        token = token_path({"HOME": self.home}) if self.dry else token_path(dict(os.environ))
+        with open(token) as given, open(self.log, "a") as log:
+            p = subprocess.Popen(["bash", path], env=self.env, cwd=self.home, stdin=given, stdout=log, stderr=log, start_new_session=True)
+            try:
+                while p.poll() is None and not until():
+                    if time.time() > deadline:
+                        raise Fail(f"timeout after {self.minutes:g} min in the quick start: {self.said()}")
+                    self.clock()
+                    time.sleep(0.05 if self.dry else 2)
+                stopped = p.poll() is None
+                if stopped:
+                    os.killpg(p.pid, signal.SIGINT)
+                    p.wait(60)
+            finally:
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+        if p.returncode and not stopped:
+            raise Fail(f"a command of the quick start ended with exit {p.returncode}: {self.said()}")
+
+    def said(self):
+        with open(self.log, errors="replace") as f:
+            return one_line(" | ".join(f.read().splitlines()[-3:]))
+
+    def ended(self):
+        rows = self.sql("SELECT state FROM loops")
+        return bool(rows) and all(s in TERMINAL for (s,) in rows)
+
+
+def s4(ctx, deadline):
+    with open(os.environ.get("ORK_LIVE_README") or os.path.join(ROOT, "README.md")) as f:
+        user = ctx.side = QuickStart(ctx.dry, os.path.join(ctx.tmp, "S4"), f.read())
+    try:
+        user.shell(user.install, deadline)
+        user.settings()
+        user.shell(user.rest, deadline, user.ended)
+        if user.sql("SELECT state FROM attempts") != [("merged",)]:
+            why = [r[0] for r in user.sql("SELECT ref || ' ' || detail FROM events WHERE kind='parked'")]
+            raise Fail(f"the quick start of README.md ends without a merge: {'; '.join(why) or user.said()}")
+        names = git(user.env, "-C", user.repo, "ls-tree", "-r", "--name-only", "main").splitlines()
+        if user.test not in names:
+            raise Fail(f"{user.test} is not on main: {', '.join(names)}")
+        p = run(["bash", "-c", "pytest -q"], env=user.env, cwd=user.repo)
+        if p.returncode:
+            raise Fail(f"the suite is red on main: {one_line(p.stdout + p.stderr)}")
+    except Fail:
+        for (lid,) in user.sql("SELECT id FROM loops"):
+            say(user.show(lid))
+        raise
+    finally:
+        user.loops = [lid for (lid,) in user.sql("SELECT id FROM loops")]
+        user.stop_open_loops()
+
+
+RUNNERS = {"S1": s1, "S2": s2, "S3": s3, "S4": s4}
 
 
 def cleanup(tmp):
+    if os.path.isdir(os.path.join(tmp, "S4")):
+        cleanup(os.path.join(tmp, "S4"))
+        shutil.rmtree(os.path.join(tmp, "S4", "home", ".config", "orkestra"), ignore_errors=True)
     reg = read_json(os.path.join(tmp, CLEANUP_FILE), {})
     for pid in reg.get("pids", []):
         if pid_alive(pid) and pid_is_ork(pid):

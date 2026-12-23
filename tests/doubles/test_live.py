@@ -22,7 +22,7 @@ import harness
 ROOT = os.path.dirname(harness.HERE)
 RUN_SH = os.path.join(harness.HERE, "live", "run.sh")
 SUMMARY = re.compile(r"^LIVE: (\d+) pass, (\d+) fail, \$([0-9]+(?:\.[0-9]+)?)$")
-LINE = re.compile(r"^(S[123]) (PASS|FAIL: \S.*)$")
+LINE = re.compile(r"^(S[1234]) (PASS|FAIL: \S.*)$")
 SENTINEL = "tok-sentinel-7f3a9c"
 
 
@@ -176,8 +176,8 @@ class Issue98LiveHarnessDry(Harness):
     def test_all_passes_dry(self):
         run = self.everything
         self.assertEqual(run["p"].returncode, 0, run["p"].stdout + run["p"].stderr)
-        self.assertEqual(self.scenario_lines(run), {"S1": "PASS", "S2": "PASS", "S3": "PASS"})
-        self.assertEqual(self.summary(run)[:2], (3, 0))
+        self.assertEqual(self.scenario_lines(run), {"S1": "PASS", "S2": "PASS", "S3": "PASS", "S4": "PASS"})
+        self.assertEqual(self.summary(run)[:2], (4, 0))
         self.assertIn("S3: --dry replaces the systemd user service install with `ork loop runner --once` ticks",
                       run["lines"])
         self.assertIn("S2: runner --once killed 20 times, restarting it", run["lines"])
@@ -217,11 +217,11 @@ class Issue98LiveHarnessDry(Harness):
         run = self.gate
         self.assertNotEqual(run["p"].returncode, 0)
         lines = self.scenario_lines(run)
-        self.assertEqual(sorted(lines), ["S1", "S2", "S3"])
+        self.assertEqual(sorted(lines), ["S1", "S2", "S3", "S4"])
         for name, text in lines.items():
             self.assertTrue(text.startswith("FAIL: gate"), (name, text))
         self.assertTrue(any(x.startswith("FAIL round green") for x in run["lines"]), run["lines"])
-        self.assertRegex(run["lines"][-1], r"^LIVE: 0 pass, 3 fail, \$[0-9]+(\.[0-9]+)?$")
+        self.assertRegex(run["lines"][-1], r"^LIVE: 0 pass, 4 fail, \$[0-9]+(\.[0-9]+)?$")
         self.assertEqual(self.db(run, "SELECT COUNT(*) FROM loops"), [(0,)])
         self.assertEqual(self.calls(run, "systemd_run"), [])
 
@@ -280,13 +280,16 @@ class Issue98LiveHarnessDry(Harness):
 
     def test_cost_is_the_sum_of_loops_usd(self):
         for run in (self.s1, self.everything):
-            tmp = run["tmp"]
-            env = dict(os.environ, HOME=run["home"], ORK_STATE=os.path.join(tmp, "state"),
-                       ORK_WORKTREES=os.path.join(tmp, "wts"), ORK_SESSIONS=os.path.join(tmp, "sess"),
-                       ORK_BRIEFS=os.path.join(tmp, "briefs"))
-            p = subprocess.run([sys.executable, harness.ORK, "loops", "--json"], env=env, capture_output=True, text=True)
-            self.assertEqual(p.returncode, 0, p.stderr)
-            total = sum(x["usd"] for x in json.loads(p.stdout)["loops"])
+            total = 0
+            for tmp, state in ((run["tmp"], "state"), (os.path.join(run["tmp"], "S4"), "s")):
+                if not os.path.isdir(tmp):
+                    continue
+                env = dict(os.environ, HOME=run["home"], ORK_STATE=os.path.join(tmp, state),
+                           ORK_WORKTREES=os.path.join(tmp, "wts"), ORK_SESSIONS=os.path.join(tmp, "sess"),
+                           ORK_BRIEFS=os.path.join(tmp, "briefs"))
+                p = subprocess.run([sys.executable, harness.ORK, "loops", "--json"], env=env, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                total += sum(x["usd"] for x in json.loads(p.stdout)["loops"])
             self.assertGreater(total, 0)
             self.assertEqual(self.summary(run)[2], round(total, 2))
 
@@ -331,6 +334,51 @@ class Issue98LiveHarnessDry(Harness):
         self.assertIn("budget.daily_usd", cfg)
         self.assertFalse(os.path.exists(os.path.join(home, ".local")))
         scenarios.cleanup(tmp)
+
+
+class QuickStartOfTheReadme(Harness):
+    """S4 runs the quick start as README.md has it. `--dry all` above shows that it merges."""
+    README = os.path.join(ROOT, "README.md")
+
+    def copy(self, old, new):
+        """A copy of README.md with new for each match of the pattern old."""
+        text, found = re.subn(old, new, harness.read_file(self.README))
+        self.assertTrue(found, f"nothing in README.md matches {old}: change this test with it")
+        path = os.path.join(tempfile.mkdtemp(dir=self.root), "README.md")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_a_quick_start_that_does_not_merge_fails(self):
+        run = self.sh("--dry", "S4", ORK_LIVE_README=self.copy('--accept "', '--accept "false && '),
+                      ORK_LIVE_DRY_TOKEN=SENTINEL)
+        self.assertEqual(run["p"].returncode, 1)
+        self.assertRegex(self.scenario_lines(run)["S4"], r"^FAIL: the quick start of README\.md ends without a merge: L1 \S")
+        self.assertRegex("\n".join(run["lines"]), r"L1 \S+ T\d+ +\w+/parked")
+        self.assertEqual(self.units_active(dict(run, tmp=os.path.join(run["tmp"], "S4"))), [])
+        self.assertEqual(self.mentions(run), [])
+        self.assertIn("(--dry leaves this machine as it is: loginctl enable-linger",
+                      harness.read_file(os.path.join(run["tmp"], "S4", "quick-start.log")))
+        self.assertNotIn(SENTINEL, run["p"].stdout + run["p"].stderr)
+        self.assertFalse(os.path.exists(os.path.join(run["tmp"], "S4", "home", ".config", "orkestra")))
+
+    def test_a_command_that_fails_and_a_section_without_commands(self):
+        import scenarios
+        tmp = tempfile.mkdtemp(dir=self.root)
+        user = scenarios.QuickStart(True, os.path.join(tmp, "S4"), harness.read_file(self.README))
+        self.assertIn("ork loop start", user.rest)
+        with self.assertRaisesRegex(scenarios.Fail, r"ended with exit 3: said why$"):
+            user.shell("echo said why; (exit 3)\necho goes on\n", time.time() + 30)
+        with self.assertRaisesRegex(scenarios.Fail, "'https' not allowed"):
+            user.shell("git ls-remote https://127.0.0.1:1/x\n", time.time() + 30)
+        with open(os.path.join(user.fake, "units.json"), "w") as f:
+            json.dump({"left.scope": {"ActiveState": "active"}}, f)
+        scenarios.cleanup(tmp)
+        self.assertEqual(self.units_active({"tmp": user.tmp}), [])
+        for old, new, what in ((r"(?m)^## Quick start", "## Start", "install.sh"), (r"(?m)^ork loop runner(?= *(#|$))", "ork loops", "line `ork loop runner`"),
+                               ("ork loop start ", "ork loop begin ", "ork loop start")):
+            with self.subTest(old=old), self.assertRaisesRegex(scenarios.Fail, f"has no .*{what}"):
+                scenarios.quick_start(harness.read_file(self.copy(old, new)))
 
 
 class Issue285HangTimeoutAfterRound(Harness):
