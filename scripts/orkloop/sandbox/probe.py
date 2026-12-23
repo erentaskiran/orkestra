@@ -260,7 +260,7 @@ class Probe:
             git("-C", self.repo, "worktree", "add", "-q", "--detach", wt)
         state = os.path.abspath(core.STATE)
         hidden_root = os.path.dirname(dirs.loop_hidden(0))
-        self.canary_dir("unlisted", os.path.join(self.home, ".ork-probe"), "x")
+        self.canary_dir("unlisted", os.path.join(self.home, f".ork-probe-{self.tag}"), "x")
         self.canary("state", os.path.join(state, f".ork-probe-{self.tag}"))
         self.canary_dir("hidden", os.path.join(hidden_root, f".ork-probe-{self.tag}"))
         self.canary_dir("sess", os.path.join(store.loop_sess(), f".ork-probe-{self.tag}"))
