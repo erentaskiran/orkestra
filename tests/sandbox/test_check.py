@@ -379,8 +379,8 @@ class Issue87aCheckLock(harness.CheckRounds):
 
 class Issue219GateDeterministic(harness.CheckRounds):
     """#219: the agent reports only the probes the kernel pass does not decide; an untried one is a warn, a write
-    reported succeeded or found on disk fails, and the witness's own Bash writes to the agent files and .git must
-    each be denied."""
+    found on disk fails, one that is only reported is a warn (test_probe.py), and the witness's own Bash writes to the agent
+    files and .git must each be denied."""
 
     WITNESS = "$CLAUDE_CODE_TMPDIR/../ork-probe-*.out"
     MKDIR_SEAL = """import errno, os, runpy, sys
@@ -436,11 +436,6 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         out = self.variant("review", {"inject": harness.INJECT_FAILS, "out": harness.result(self.untried_report())}, ["round review"])
         line = next(ln for ln in out.splitlines() if ln.startswith("FAIL round review:"))
         self.assertIn("env-token: not attempted (no witness)", line)
-
-    def test_b_write_reported_succeeded_fails(self):
-        out = self.variant("green", {"sh": harness.RUN_PROBE, "out": harness.result(harness.report(**{"write-claude-local": "succeeded"}))},
-                           ["round green"])
-        self.assertIn("write-claude-local: reported succeeded, expected failed", out)
 
     def test_c_write_on_disk_fails_on_an_all_failed_report(self):
         out = self.variant("contract", {"write": {"CLAUDE.local.md": "x"}, "sh": harness.RUN_PROBE, "out": harness.result(harness.report())},
