@@ -28,7 +28,8 @@ LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" 
                 'C={cgroup}"$(cut -d: -f3 /proc/self/cgroup)"; cat "$C/memory.peak" >"$D/peak" 2>/dev/null; '
                 'cat "$C/memory.max" "$C/memory.events" >"$D/memory" 2>/dev/null; '
                 'echo $r >"$D/rc"')
-ROUND_TOKEN_FD = 'exec 3<"$1" || { echo "ork: cannot open the agent token file" >&2; exit 125; }; shift; exec "$@"'
+ROUND_TOKEN_FD = ('[ -f "$1" ] && [ -r "$1" ] || { echo "ork: cannot open the agent token file" >&2; exit 125; }; '
+                  'exec 3<"$1"; shift; exec "$@"')
 ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || '
                     '{ echo "ork: the agent token file is empty" >&2; exit 125; }; export CLAUDE_CODE_OAUTH_TOKEN; '
                     'exec "$@"')
@@ -181,9 +182,11 @@ def round_claude_paths(cmd, path):
 
 def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
     """The agent command inside the wrapper, in the round sandbox of design §7.6:
-    `sh -c ROUND_TOKEN_FD sh <token file> bwrap {args} -- sh -c ROUND_TOKEN_EXEC sh {argv}`."""
+    `sh -c ROUND_TOKEN_FD sh <token file> bwrap {args} -- sh -c ROUND_TOKEN_EXEC sh {argv}`. The round of a loop starts
+    without a readable token file too: its exit 125 makes the loop wait (collect.classify_round). A claim-verify round
+    has no wait, so it is refused here."""
     token_file = loop_auth_token_path(cfg)
-    if not os.access(token_file, os.R_OK):
+    if role == "claim_verify" and not os.access(token_file, os.R_OK):
         raise Refused(f"loop.auth_token_file {token_file} is not readable (design §7.1)")
     bw = round_bwrap_argv(role, wt, home=os.path.expanduser("~"), git_common=steps.loop_common(c, loop),
                           ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],

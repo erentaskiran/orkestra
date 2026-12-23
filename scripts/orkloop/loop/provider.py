@@ -6,7 +6,7 @@ import zoneinfo
 
 from ..state import core
 from .store import loop_epoch, loop_read, loop_ts
-from ..round.collect import TOKEN_REFUSED, loop_json
+from ..round.collect import TOKEN_REFUSED, TOKEN_UNREAD, loop_json
 
 
 MAX_AHEAD = 8 * 86400
@@ -79,9 +79,10 @@ def limit_text(u):
 
 def streak(c, lid):
     """(rounds, reset): the loop's trailing ended provider-limit rounds, newest first walked; reset is the reset
-    named by the newest of them that names one, or the start of the first round after that one whose token was refused:
-    such a round ends the hold, because only a person can end its cause. rounds are their (started, ended, error, whether
-    the token was refused), oldest first, those that started at or after reset (all of them when reset is None)."""
+    named by the newest of them that names one, or the start of the first round after that one that failed for its token:
+    such a round ends the hold, because only a person can end its cause. rounds are their (started, ended, error, cause),
+    oldest first, those that started at or after reset (all of them when reset is None); cause is TOKEN_REFUSED,
+    TOKEN_UNREAD or, for an outage, ""."""
     got, reset = [], None
     for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC", (lid,)):
         if u["outcome"] != "provider-limit" or not u["ended"]:
@@ -91,7 +92,8 @@ def streak(c, lid):
             reset = reset_at(limit_text(u), started)
             if reset is not None:
                 reset = min([reset, *(r[0] for r in got if r[3])])
-        got.append((started, loop_epoch(u["ended"]), error, error.startswith(TOKEN_REFUSED)))
+        cause = next((t for t in (TOKEN_REFUSED, TOKEN_UNREAD) if error.startswith(t)), "")
+        got.append((started, loop_epoch(u["ended"]), error, cause))
     got = got[::-1]
     return ([r for r in got if r[0] >= reset] if reset is not None else got), reset
 

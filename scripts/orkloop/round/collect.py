@@ -17,6 +17,8 @@ COMPACTED = ".ork-compacted"
 LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
 TOKEN_REFUSED = "loop.auth_token_file needs a new token, the provider refuses this one"
+TOKEN_UNREAD = "loop.auth_token_file is empty or cannot be read"
+NO_TOKEN = re.compile(r"^ork: (?:cannot open the agent token file|the agent token file is empty)$", re.M)
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
 LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
                              r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
@@ -47,10 +49,13 @@ def loop_json(text):
 
 def classify_round(out, err, rc):
     """Design §4's classification table, rows in order, before schema validation: (outcome, result object or
-    None, detail). rc 124/137 is the wrapper's timeout; "ok" means the structured output is validated next.
+    None, detail). rc 124/137 is the wrapper's timeout; 125 without output and with a line of launch.ROUND_TOKEN_* is a
+    token file without a token, which waits like a token that the provider refuses; "ok" means the structured output is validated next.
     No-sandbox phrases count anywhere in stderr and terminal_reason, but in the result only at the start of a line."""
     if rc in (124, 137):
         return "timeout", None, f"timeout(1) exit {rc}"
+    if rc == 125 and not (out or "").strip() and NO_TOKEN.search(err or ""):
+        return "provider-limit", None, TOKEN_UNREAD
     r = loop_json(out or "")
     d = r or {}
     term = str(d.get("terminal_reason") or "")

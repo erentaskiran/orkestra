@@ -521,14 +521,16 @@ class TokenNotInArgv(harness.CheckRounds, harness.Claims):
         self.assertEqual(n, len(config.LOOP_ROLES))
         self.assert_hidden(n)
 
-    def test_unreadable_token_file_refused_at_launch(self):
+    def test_unreadable_token_file_starts_no_agent_cli(self):
         os.chmod(self.token, 0)
         if os.access(self.token, os.R_OK):
             self.skipTest("running as a user that reads mode 000 files")
         self.start()
         self.tick()
-        self.assertEqual(self.calls("systemd_run"), [])
-        self.assertEqual(self.show()["units"], [])
+        self.round(1, 1)
+        self.assertEqual(self.sql("SELECT outcome, error FROM loop_units"),
+                         [("provider-limit", "loop.auth_token_file is empty or cannot be read")])
+        self.assertEqual(self.calls("claude"), [])
 
 
 class Issue81RoundArgv(harness.CheckRounds, harness.Claims):

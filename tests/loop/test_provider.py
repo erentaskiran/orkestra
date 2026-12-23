@@ -4,7 +4,9 @@ Run: python3 -I tests/loop/test_provider.py -v"""
 import calendar
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -12,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.loop import alive, provider, waits
-from orkloop.round import collect
+from orkloop.round import collect, launch
 from orkloop.state import core, schema
 
 
@@ -268,7 +270,8 @@ class Issue535TwoCauses(harness.Admit):
     REFUSED = dict(harness.PROVIDER, api_error_status=401, terminal_reason="api_error", result="401 OAuth token has expired")
     DOWN = dict(harness.PROVIDER, api_error_status=503, terminal_reason="api_error", result="down")
     TOLD = {"park": "provider-wait-max: api_error_status 503", "token": "loop.auth_token_file needs a new token",
-            "outage": "api_error_status 503"}
+            "outage": "api_error_status 503", "file": "loop.auth_token_file is empty or cannot be read"}
+    BAD = ("", "ork: the agent token file is empty\n", 125)
 
     def told(self, since=0):
         """The cause that each notification after outbox row since names."""
@@ -291,7 +294,7 @@ class Issue535TwoCauses(harness.Admit):
 
     def play(self, c, end, *causes, mark=None):
         """Loop 1 for end hours with a tick each half hour, in this process; causes are (hour, the answer to each round
-        from then on: a CLI result, None for a good round); at each such hour after the first a person starts a round.
+        from then on: a CLI result, BAD, None for a good round); at each such hour after the first a person starts a round.
         mark is a wait-long event that an older version left. Returns [(hour, cause)] of what the user is told."""
         c.execute("DELETE FROM loop_units")
         c.execute("DELETE FROM events")
@@ -313,7 +316,8 @@ class Issue535TwoCauses(harness.Admit):
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, "out.json"), "w") as f:
                     json.dump(answer, f)
-                outcome, _, error = collect.classify_round(json.dumps(answer), "", 1) if answer else ("ok", None, "")
+                said = answer if answer is self.BAD else (json.dumps(answer), "", 1)
+                outcome, _, error = collect.classify_round(*said) if answer else ("ok", None, "")
                 c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, dir, started, ended, outcome, error)"
                           " VALUES(1, ?, 'round', 'distill', 'distill', ?, ?, ?, ?, ?)",
                           (seq, d, self.ts(now), self.ts(now), outcome, error))
@@ -330,7 +334,7 @@ class Issue535TwoCauses(harness.Admit):
         token, down = self.REFUSED, self.DOWN
         limit = dict(harness.PROVIDER, result=f"resets {self.ts(NOON + 15 * 3600)}")
         turns = [(h, (token, down)[h % 2]) for h in range(12)]
-        orders = {
+        self.check({
             "outage, token": ((60, (0, down), (4, token)), [(2.5, "outage"), (6.5, "token")]),
             "token, outage": ((14, (0, token), (9, down)), [(2.5, "token"), (11.5, "outage")]),
             "token, outage without end": ((20, (0, token), (9, down)), [(2.5, "token"), (11.5, "outage"), (15.5, "park")]),
@@ -341,21 +345,135 @@ class Issue535TwoCauses(harness.Admit):
             "a limit, resumed by a person, token": ((14, (0, limit), (1, token)), [(3.5, "token")]),
             "a limit, resumed by a person, outage": ((14, (0, limit), (1, down)), []),
             "a limit that ended, token": ((24, (0, limit), (15, token)), [(17.5, "token")]),
-        }
+        })
+        self.check({
+            "cd877a6 told of the outage": ((9, (0, token), (1, down), (6, token)), [(3.5, "outage"), (6.5, "token")]),
+            "0.7.0 told of the outage": ((9, (0, down)), [(6.5, "park")]),
+        }, mark=f"provider wait since {self.ts(NOON)}")
+
+    def check(self, orders, mark=None):
+        """Play each order; what the user is told is the hour and the cause that it names."""
         env = {k: self.env[k] for k in ("ORK_CLOCK", "HOME")}
         with mock.patch.dict(os.environ, env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
             c = schema.db()
             self.addCleanup(c.close)
             for name, (args, want) in orders.items():
                 with self.subTest(order=name):
-                    self.assertEqual(self.play(c, *args), want)
-            old = f"provider wait since {self.ts(NOON)}"
-            for name, mark, args, want in (
-                    ("cd877a6 told of the outage", old, (9, (0, token), (1, down), (6, token)),
-                     [(3.5, "outage"), (6.5, "token")]),
-                    ("0.7.0 told of the outage", old, (9, (0, down)), [(6.5, "park")])):
-                with self.subTest(state=name):
                     self.assertEqual(self.play(c, *args, mark=mark), want)
+
+
+class UnreadAgentToken(harness.Admit):
+    """An agent token file that is empty, gone or not readable makes loops wait, as a refused token does."""
+    REFUSED, DOWN, BAD, TOLD = (getattr(Issue535TwoCauses, k) for k in ("REFUSED", "DOWN", "BAD", "TOLD"))
+    told, play, check = Issue535TwoCauses.told, Issue535TwoCauses.play, Issue535TwoCauses.check
+
+    def test_the_loop_waits_for_days_and_goes_on_with_a_good_file(self):
+        self.set_clock(NOON)
+        self.scenario("distill", [{"out": harness.result(harness.DISTILL)}])
+        self.start(1, "distill")
+        good, moved = harness.read_file(self.token), self.token + ".old"
+
+        def empty():
+            with open(self.token, "w") as f:
+                f.write("\n")
+
+        for seq, (hours, spoil) in enumerate(((0, empty), (30, lambda: os.rename(self.token, moved)),
+                                             (60, lambda: os.mkdir(self.token))), 1):
+            spoil()
+            self.set_clock(NOON + hours * 3600)
+            os.makedirs(os.path.join(self.env["ORK_STATE"], "loops"), exist_ok=True)
+            with open(os.path.join(self.env["ORK_STATE"], "loops", "runner-tick"), "w") as f:
+                f.write(str(NOON + hours * 3600 - 1))
+            self.tick()
+            self.assertEqual(self.loop_row(1)[1], "running", seq)
+            self.round(1, seq)
+            if seq == 1:
+                self.enqueue(2)
+            self.assertEqual((self.loop_row(1)[1], self.loop_row(2)[1]), ("waiting:provider", "queued"), seq)
+        self.assertEqual(self.sql("SELECT DISTINCT outcome, error FROM loop_units WHERE loop=1"),
+                         [("provider-limit", "loop.auth_token_file is empty or cannot be read")])
+        self.assertEqual(self.calls("claude"), [])
+        [text] = [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
+        self.assertRegex(text, r"^L1 provider wait over 2 h .*: loop.auth_token_file is empty or cannot be read$")
+        os.rmdir(self.token)
+        with open(self.token, "w") as f:
+            f.write(good)
+        self.set_clock(NOON + 62 * 3600)
+        self.tick()
+        self.round(1, 4)
+        self.assertEqual(self.loop_row(1)[:2], ("done", "done"))
+
+    def test_the_tries_back_off_to_an_hour_and_count_no_round(self):
+        self.set_clock(NOON)
+        self.start(1, "distill")
+        with open(self.token, "w"):
+            pass
+        self.tick()
+        now = NOON
+        for seq, delay in enumerate((60, 120, 240, 480, 960, 1920, 3600, 3600), 1):
+            self.round(1, seq)
+            self.set_clock(now + delay - 1)
+            self.tick()
+            self.assertEqual((self.loop_row(1)[1], len(self.units(1))), ("waiting:provider", seq), delay)
+            now += delay
+            self.set_clock(now)
+            self.tick()
+            self.assertEqual((self.loop_row(1)[1], len(self.units(1))), ("running", seq + 1), delay)
+        self.assertEqual(self.sql("SELECT total_rounds FROM loops WHERE id=1"), [(0,)])
+
+    def test_the_start_script_names_a_file_that_it_cannot_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            good, locked, ran = (os.path.join(d, n) for n in ("good", "locked", "ran"))
+            for path in (good, locked):
+                with open(path, "w") as f:
+                    f.write("secret\n")
+            os.chmod(locked, 0)
+
+            def start(path, posix, command):
+                env = dict(os.environ)
+                env.pop("POSIXLY_CORRECT", None)
+                if posix:
+                    env["POSIXLY_CORRECT"] = "1"
+                return subprocess.run(["sh", "-c", launch.ROUND_TOKEN_FD, "sh", path, "sh", "-c", command, "sh", ran],
+                                      env=env, capture_output=True, text=True)
+
+            bad = [os.path.join(d, "gone"), d] + ([] if os.access(locked, os.R_OK) else [locked])
+            for path in bad:
+                for posix in (False, True):
+                    with self.subTest(path=path, posix=posix):
+                        r = start(path, posix, ': >"$1"')
+                        self.assertEqual((r.returncode, r.stderr), (125, "ork: cannot open the agent token file\n"))
+                        self.assertFalse(os.path.exists(ran))
+            r = start(good, False, "cat <&3")
+            self.assertEqual((r.returncode, r.stdout), (0, "secret\n"))
+
+    def test_a_claim_round_is_not_started(self):
+        with mock.patch.dict(os.environ, HOME=self.env["HOME"]), self.assertRaisesRegex(core.Refused, "is not readable"):
+            launch.loop_round_command([], c=None, loop=None, cfg={"loop.auth_token_file": self.token + ".gone"},
+                                      role="claim_verify", wt=None, tmp=None, C=None, env=None)
+
+    def test_only_a_round_without_output_is_read_so(self):
+        said = "ork: the agent token file is empty\n"
+        for out, err, rc, want in (("", said, 125, "provider-limit"), ("", "bwrap: x\n" + said, 125, "provider-limit"),
+                                   ("", said, 1, "failed"), ('{"type": "result"}', said, 125, "failed"),
+                                   ("", "timeout: failed to run command", 125, "failed"), ("", "cat: " + said, 125, "failed")):
+            with self.subTest(out=out, err=err, rc=rc):
+                self.assertEqual(collect.classify_round(out, err, rc)[0], want)
+
+    def test_the_orders_of_a_bad_file_a_refused_token_and_an_outage(self):
+        self.start(1, "distill")
+        bad, token, down = self.BAD, self.REFUSED, self.DOWN
+        limit = dict(harness.PROVIDER, result=f"resets {self.ts(NOON + 15 * 3600)}")
+        self.check({
+            "file, token": ((14, (0, bad), (4, token)), [(2.5, "file"), (6.5, "token")]),
+            "token, file, token": ((14, (0, token), (4, bad), (8, token)), [(2.5, "token"), (6.5, "file")]),
+            "file, outage without end": ((20, (0, bad), (9, down)), [(2.5, "file"), (11.5, "outage"), (15.5, "park")]),
+            "outage, file, outage": ((20, (0, down), (3, bad), (9, down)), [(2.5, "outage"), (5.5, "file"), (15.5, "park")]),
+            "file, short outage, file": ((60, (0, bad), (4, down), (5, bad)), [(2.5, "file")]),
+            "file and outage in turn": ((30, *((h, (bad, down)[h % 2]) for h in range(30))), [(2.5, "file"), (3.5, "outage")]),
+            "file and token in turn": ((30, *((h, (bad, token)[h % 2]) for h in range(30))), [(2.5, "file"), (3.5, "token")]),
+            "a limit, resumed by a person, file": ((14, (0, limit), (1, bad)), [(3.5, "file")]),
+        })
 
 
 if __name__ == "__main__":
