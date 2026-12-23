@@ -81,12 +81,12 @@ def recorded(c, loop, u, result, ev, st):
 
 def applied(c, loop, new, detail=None):
     """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
-    ci-missing park with the detail that names the checks; a loop entering land has its attempt approved at
-    verified_head (design §14: review pass and acceptance pass or off)."""
+    ci-missing or failed-ci park with the detail that names the checks; a loop entering land has its attempt approved
+    at verified_head (design §14: review pass and acceptance pass or off)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
-        if new.get("park_reason") == "ci-missing" and detail:
+        if new.get("park_reason") in ("ci-missing", "failed-ci") and detail:
             text += f": {detail}"
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
@@ -107,10 +107,14 @@ def _last_step(c, lid, kind):
 
 
 def last_verify(c, lid):
-    """The last verify report (VERIFY_FILE) with its step's dir under "dir", or None."""
-    u = _last_step(c, lid, "verify")
-    rep = u and collect.loop_json(store.loop_read(u["dir"], VERIFY_FILE) or "")
-    return dict(rep, dir=u["dir"]) if rep else None
+    """The last verify report (VERIFY_FILE) with its step's dir under "dir", or None. A verify-unchanged step (#463)
+    writes none, so the report before it holds."""
+    for u in c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role='verify' AND outcome='ok'"
+                       " ORDER BY seq DESC", (lid,)):
+        rep = collect.loop_json(store.loop_read(u["dir"], VERIFY_FILE) or "")
+        if rep:
+            return dict(rep, dir=u["dir"])
+    return None
 
 
 def prompt_inputs(c, loop):

@@ -17,6 +17,7 @@ PHASE_EDGES = {
     ("green", "question"): ((None, "park:question"),),
     ("verify", "verify-pass"): ((None, "review"),),
     ("verify", "verify-fail"): ((None, "B"),),
+    ("verify", "verify-unchanged"): ((None, "land"),),
     ("review", "review-pass"): (("acceptance", "acceptance"), (None, "land")),
     ("review", "review-block"): ((None, "B"),),
     ("acceptance", "acceptance-met"): ((None, "land"),),
@@ -31,6 +32,7 @@ PHASE_EDGES = {
     ("land", "land-suite-red"): (("below-max-syncs", "sync"), (None, "park:red-suite")),
     ("sync", "synced"): ((None, "verify"),),
     ("sync", "sync-conflict"): ((None, "green"),),
+    ("land", "land-ci-red"): (("round-left", "B"), (None, "park:failed-ci")),
     ("land", "land-ci-failed"): ((None, "park:failed-ci"),),
     ("land", "land-ci-missing"): ((None, "park:ci-missing"),),
     ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
@@ -71,6 +73,7 @@ LOOP_GUARDS = {
     "acceptance": lambda loop, cfg: cfg.get("loop.acceptance", LOOP_KEYS["loop.acceptance"][0]) == "on",
     "no-blockers": lambda loop, cfg: not loop.get("open_blockers"),
     "below-max": lambda loop, cfg: loop.get("blocked_rounds", 0) < _loop_max(cfg),
+    "round-left": lambda loop, cfg: loop.get("blocked_rounds", 0) + 1 < _loop_max(cfg),
     "below-max-syncs": _below_max_syncs,
     "judge-due": lambda loop, cfg: bool(loop.get("open_blockers")) and not loop.get("judged_at_max"),
 }

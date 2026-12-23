@@ -90,8 +90,8 @@ def _loop_keys():
                              "before the push of a new head to a GitHub PR, and there the checks named in "
                              "loop.ci.expect must run the suite on the PR's merge commit (what actions/checkout takes "
                              "by default); ci does as moved, and verify leaves the suite to the PR's checks too, until "
-                             "they stay red and the loop syncs; every name in loop.ci.expect counts as proof, so that "
-                             "list must hold the checks that run the whole suite"),
+                             "they stay red without a log and the loop syncs; every name in loop.ci.expect counts as "
+                             "proof, so that list must hold the checks that run the whole suite"),
         "loop.context_budget": ("60000", "PJTS", False, "prompt size budget"),
         "loop.claim_budget": ("5", "PJ", False, "claims per loop"),
         "loop.claim_depth": ("2", "PJ", False, "max depth of loops started from claims"),

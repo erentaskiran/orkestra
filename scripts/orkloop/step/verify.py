@@ -14,6 +14,7 @@ from . import mutation, proofrun, redphase, start, steps
 from ..attempt import states, verify
 from ..guards import gaming, t12
 from ..loop import store
+from ..loop.phase import LOOP_PHASES
 from ..round import collect, inputs
 from ..state import briefs, core
 from ..guards.guards import changed_protected, parse_junit
@@ -92,6 +93,19 @@ def no_baseline_problems(visible, new=()):
     return out
 
 
+def _only_green_since_log(c, lid, head):
+    """Whether green is all that ran since a land step read the log of the red checks of head (#463). After any other
+    phase, such as a contract or a verify a person resumed the loop in, head is verified and reviewed again."""
+    marks = ",".join("?" * len(LOOP_PHASES))
+    rows = c.execute(f"SELECT role, dir FROM loop_units WHERE loop=? AND outcome='ok' AND role IN ({marks}) ORDER BY seq"
+                     " DESC", (lid, *LOOP_PHASES)).fetchall()
+    last = next((i for i, r in enumerate(rows) if r["role"] != "green"), 0)
+    if not last or rows[last]["role"] != "land":
+        return False
+    old = collect.loop_json(store.loop_read(rows[last]["dir"], "out.json") or "") or {}
+    return bool(old.get("log")) and old.get("head") == head
+
+
 def step_verify(c, ctx):
     """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
@@ -105,15 +119,25 @@ def step_verify(c, ctx):
     reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
     wrong canary, a changed environment or a T12 hit is also a tampered event.
     With loop.trial_suite=ci (#344) the SUITE is left to the PR's checks while suite_waits is true; all other checks
-    run here as before. After a sync, such as the one that follows checks that stay red, the SUITE runs here."""
+    run here as before. After a sync, such as the one that follows red checks without a log, the SUITE runs here.
+    A head that passed before and is unchanged after the green round that got the log of its red checks (#463) runs
+    nothing (_only_green_since_log): verify-unchanged leads back to land, without another review."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
         return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
     at = core.get_attempt(c, loop["attempt"])
     repo = core.get_job(c, loop["job"])["repo"]
-    proofs = proofrun.proofs_red(c, ctx, repo, at)
     head = steps.step_git(wt, "rev-parse", "HEAD").strip()
+    if at["state"] in ("live", "verified") and head == at["head"] == loop["verified_head"] \
+            and _only_green_since_log(c, lid, head):
+        with core.locked():
+            states.move(c, core.get_attempt(c, at["id"]), "verified",
+                        f"head {head[:12]} is unchanged (L{lid} u{u['seq']})")
+            c.commit()
+        return {"event": "verify-unchanged", "detail": f"head {head} passed before; the green round after its red "
+                                                       "checks changed nothing"}
+    proofs = proofrun.proofs_red(c, ctx, repo, at)
     problems = verify.tree_problems(_git_run(wt), at, head)
     recorded = {r["sha"] for r in c.execute("SELECT sha FROM loop_commits WHERE loop=?", (lid,))}
     foreign = [s for s in steps.step_git(wt, "rev-list", f"{at['base_sha']}..{head}").split() if s not in recorded]

@@ -3,18 +3,21 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 
-from . import proofrun, trial
+from . import failure, proofrun, trial
 from ..attempt import landing, mergeproof, settle, tree
+from ..claims import claims
 from ..forge import pull
 from ..loop import alive, post, store
-from ..round import collect
+from ..round import collect, launch
 from ..state import core
 from ..state.config import LOOP_KEYS, expected_checks, not_posted
 
 
 REFUSALS = 5
+LOGS = 3
 NETWORK = (
     "Could not resolve host", "Failed to connect", "Connection timed out", "Connection reset",
     "Connection refused", "Operation timed out", "The requested URL returned error: 5", "TLS handshake",
@@ -137,11 +140,58 @@ def _ci_failed(c, ctx, err):
     return {"event": event, "detail": str(err)}
 
 
+def log_given(c, lid, head):
+    """Whether a green round of the loop ran after a land step had read the log of the red checks of head (#463)."""
+    for r in c.execute("SELECT dir FROM loop_units AS land WHERE loop=? AND role='land' AND outcome='ok' AND EXISTS("
+                       "SELECT 1 FROM loop_units WHERE loop=land.loop AND role='green' AND outcome='ok'"
+                       " AND seq>land.seq)", (lid,)):
+        old = collect.loop_json(store.loop_read(r["dir"], "out.json") or "") or {}
+        if old.get("event") == "land-ci-red" and old.get("head") == head:
+            return True
+    return False
+
+
+def _redacted(cfg, text):
+    """text without the agent token, token-shaped strings and home paths, as claims.redact removes them."""
+    try:
+        token = launch.loop_auth_token(cfg)
+    except (core.Refused, OSError):
+        token = None
+    return claims.redact(text, home=os.path.expanduser("~"), memory_root=None, secrets=[token], user_note_lines=())
+
+
+def _ci_red(c, ctx, job, at, failed, verdict):
+    """The verdict for a head whose checks are red again after the rerun (#463): land-ci-red with the excerpt of the
+    logs of the first LOGS failed jobs, redacted, under "log", which leads to a green round; land-ci-failed when a
+    green round had the log of this head already; merge-pending while gh cannot be reached or the run has not ended;
+    verdict itself when none of these jobs has a log."""
+    jobs = [(x.get("name"), _ids(r"/job/(\d+)", x.get("link"))) for x in failed if x.get("bucket") == "fail"]
+    heads, parts = [], []
+    for name, jid in [x for x in jobs if x[1]][:LOGS]:
+        log, error = pull.failed_log(job["repo"], jid)
+        if "still in progress" in error:
+            return {"event": "merge-pending", "detail": f"PR #{at['pr']} CI failed; {core.tail(error, 1)}"}
+        if _network(error):
+            return _network_verdict(error)
+        text = _redacted(ctx["cfg"], failure.log_text(log))
+        if text.strip():
+            headline, excerpt = failure.log_excerpt(text)
+            heads.append(f"{name}: {headline}")
+            parts.append(f"{name}:\n{excerpt}")
+    if not parts:
+        return verdict
+    given = log_given(c, ctx["loop"]["id"], at["head"])
+    why = "; the green round that had this log changed nothing" if given else ""
+    return {"event": "land-ci-failed" if given else "land-ci-red", "head": at["head"], "log": "\n\n".join(parts),
+            "detail": f"{verdict['detail']}{why}: " + " | ".join(heads)}
+
+
 def _ci_rerun(c, ctx, job, at, verdict):
     """One rerun of the failed jobs per head: the verdict is one of _ci_failed, the result is that verdict, or
     merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). The same head red again
-    gives the verdict: land-ci-failed parks failed-ci, land-suite-red (loop.trial_suite=ci) leads to a sync and a
-    verify that runs the SUITE. No gh call runs under a lock."""
+    gives _ci_red's verdict: a green round gets the log. Without a log it is the verdict: land-ci-failed parks
+    failed-ci, land-suite-red (loop.trial_suite=ci) leads to a sync and a verify that runs the SUITE. No gh call runs
+    under a lock."""
     loop, n, head = ctx["loop"], at["pr"], at["head"]
     ref = f"L{loop['id']}"
     code, out = pull.gh("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
@@ -167,7 +217,8 @@ def _ci_rerun(c, ctx, job, at, verdict):
                           for x in failed)
         if seen_before:
             return {"event": "merge-pending", "detail": f"PR #{n} rerun not visible yet"}
-        return {**verdict, "detail": verdict["detail"] + " (red again after one rerun)"}
+        again = {**verdict, "detail": verdict["detail"] + " (red again after one rerun)"}
+        return _ci_red(c, ctx, job, at, failed, again)
     waiting = [x for x in checks if x.get("bucket") == "pending" and run_of[id(x)] in runs]
     if waiting:
         return {"event": "merge-pending", "detail": f"PR #{n} CI failed ({', '.join(names)}); waiting for run "
@@ -191,9 +242,8 @@ def _ci_rerun(c, ctx, job, at, verdict):
         core.event(c, loop["job"], ref, "ci-rerun",
                    f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
         c.commit()
-    then = "runs the suite itself" if verdict["event"] == "land-suite-red" else "parks failed-ci"
     text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
-            f"If they pass, this was a flaky failure; if they fail again, the loop {then}.")
+            "If they pass, this was a flaky failure; if they fail again, the loop reads their log.")
     pull.gh("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
     return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
                                                  f"reran runs {ids} once"}

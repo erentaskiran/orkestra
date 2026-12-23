@@ -17,12 +17,15 @@ a backoff (waits.merge_wait). A merge refusal ork cannot classify is a merge-pen
 text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
 left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
-(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci, except
-while proofrun.suite_waits is true (below).
+(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again gives land-ci-red with the
+excerpt of the failed jobs' logs (#463): the attempt is live again and a green round gets it, as a blocked round; with
+none left the loop parks failed-ci. A head that this green round left unchanged comes back without a review and parks
+failed-ci while its checks are red. When no failed job has a log, the head parks failed-ci, except while
+proofrun.suite_waits is true (below).
 
 With loop.trial_suite=ci (#344) the trials are as with moved (below), and verify leaves the suite to the PR's checks
-too (proofrun.suite_waits). While it does, checks that stay red after the one rerun give land-suite-red: the loop syncs,
-and from then on its verify runs the suite here, and checks that are red again park failed-ci.
+too (proofrun.suite_waits). While it does, checks that stay red after the one rerun and have no log give land-suite-red:
+the loop syncs, and from then on its verify runs the suite here, and checks that are red again park failed-ci.
 
 With loop.trial_suite=moved (#342) the trial before the push of a new head to a GitHub PR makes the trial merge and
 runs the promise proofs, but neither SETUP nor the suite, and its probe holds `"ci": true`. The land step then only

@@ -1,5 +1,6 @@
 """GitHub pull requests through gh: checks and merge."""
 import json
+import subprocess
 
 from ..attempt import settle
 from ..state import core
@@ -9,6 +10,14 @@ from ..state.core import Failed, get_attempt, git, sh, tail
 
 def gh(*args, repo=None, check=True):
     return sh([core.GH, *args], cwd=repo, check=check)
+
+
+def failed_log(repo, jid):
+    """(log, error) of the failed steps of the Actions job jid: error is what gh said and log "" when it gave none.
+    Bytes that are not UTF-8 are replaced: a job may print anything."""
+    p = subprocess.run([core.GH, "run", "view", "--job", jid, "--log-failed"], cwd=repo, stdin=subprocess.DEVNULL,
+                       capture_output=True, encoding="utf-8", errors="replace")
+    return ("", p.stderr or p.stdout) if p.returncode else (p.stdout, "")
 
 
 def pr_checks(job, at, expect=()):
