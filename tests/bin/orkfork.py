@@ -41,7 +41,8 @@ STOP_WAIT = 5
 LAST_LAUNCH_WAIT = 1
 WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
            '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
-           'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
+           'C={cgroup}"$(cut -d: -f3 /proc/self/cgroup)"; cat "$C/memory.peak" >"$D/peak" 2>/dev/null; '
+           'cat "$C/memory.max" "$C/memory.events" >"$D/memory" 2>/dev/null; '
            'echo $r >"$D/rc"')
 COERCION = {"LC_CTYPE": "C.UTF-8"}
 UTF8 = ({}, COERCION, {"LANG": "C.UTF-8"})
@@ -415,11 +416,13 @@ def wrapper(cgroup, d, cwd, timeout_bin, limit, *argv):
                 code = 127 if isinstance(e, FileNotFoundError) else 126
     except OSError as e:
         os.write(2, f"sh: {e.filename}: {e.strerror}\n".encode(errors="surrogateescape"))
-    with open(f"{d}/peak", "wb") as peak, contextlib.suppress(OSError):
-        with open("/proc/self/cgroup") as f:
-            own = "\n".join(line.split(":")[2] for line in f.read().splitlines())
-        with open(f"{cgroup}{own}/memory.peak", "rb") as f:
-            peak.write(f.read())
+    with open("/proc/self/cgroup") as f:
+        cgroup += "\n".join(line.split(":")[2] for line in f.read().splitlines())
+    for name, sources in (("peak", ("memory.peak",)), ("memory", ("memory.max", "memory.events"))):
+        with open(f"{d}/{name}", "wb") as out:
+            for source in sources:
+                with contextlib.suppress(OSError), open(f"{cgroup}/{source}", "rb") as f:
+                    out.write(f.read())
     with open(f"{d}/rc", "w") as f:
         f.write(f"{code if code >= 0 else 128 - code}\n")
     return 0

@@ -11,6 +11,7 @@ $HOME/.fake/log/systemctl.jsonl. State: $HOME/.fake/units.json and $HOME/.fake/s
                                           time span span() gives, and CPUQuota= as infinity
   stop <unit>...                          marks Result=signal, ActiveState=inactive, kills its pgid
   reset-failed [unit]                     removes failed units
+  --version                               the version line of a systemd that knows OOMPolicy on scopes
   list-jobs [flags]                       one `<id> <unit> <type> <state>` line per job in
                                           $HOME/.fake/jobs.json (missing file = no jobs)"""
 import os, sys, time
@@ -127,6 +128,9 @@ def list_jobs():
 def main(a):
     props, flags, words = parse(a)
     fakelib.log("systemctl", command=words[:1], args=words[1:], props=props)
+    if "--version" in flags:
+        print("systemd 259 (fake)")
+        return 0
     if not words:
         return 1
     cmd, rest = words[0], words[1:]

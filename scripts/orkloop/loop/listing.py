@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from . import admission, queue, store
+from . import admission, queue, store, systemd
 from ..round import dirs, launch
 from ..state import core, schema
 from ..round.dossier import memory_paths
@@ -196,6 +196,7 @@ def cmd_loop_show(a):
         return time.strftime(SHOW_TIME, time.localtime(store.loop_epoch(ts))) if ts else "-"
     if loop["heavy_since"]:
         print(f"  waits for a place since {local(loop['heavy_since'])}")
+    dirs_by_seq = dict(c.execute("SELECT seq, dir FROM loop_units WHERE loop=?", (lid,)).fetchall())
     for u in units:
         head = f"  u{u['seq']} {u['kind']} {u['role']}"
         if u["kind"] == "round":
@@ -206,6 +207,8 @@ def cmd_loop_show(a):
         print(f"{head}  {local(u['started'])} -> {local(u['ended'])}  build {u['runner_build'] or '-'}")
         if u["kind"] == "round":
             print(f"      config dir {u['config_dir']}")
+        for line in systemd.memory_kills(dirs_by_seq[u["seq"]]):
+            print(f"      {line}")
     for r in claim_rounds:
         print(f"  claim{r['claim']}-{r['try']} claim_verify {r['model']} {r['outcome'] or 'running'}  session "
               f"{r['session']}  {local(r['started'])} -> {local(r['ended'])}\n      config dir {r['config_dir']}")

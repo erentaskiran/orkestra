@@ -56,6 +56,9 @@ def _loop_keys():
         "loop.max_total_rounds": ("12", "PJTS", False, "agent rounds before the loop parks"),
         "loop.round_timeout_min": ("120", "PJTS", False, "minutes per agent round"),
         "loop.step_timeout_min": ("60", "PJTS", False, "minutes per step"),
+        "loop.unit_memory_max": ("25%", "PJTS", False,
+                                 "MemoryMax of each round, step and step command: a share of the machine's memory "
+                                 "(25%), a size (8G, 900M) or none"),
         "loop.provider_wait_max_h": ("6", "PJT", False, "hours of provider limits before parking"),
         "loop.merge_wait_max_h": ("24", "PJT", False, "hours waiting on a merge before parking"),
         "loop.ci.expect": ("unset", "PJTS", False,
@@ -159,6 +162,10 @@ def _heavy_ok(value):
     return value == "none" or _count_ok(value)
 
 
+def _memory_ok(value):
+    return value == "none" or re.fullmatch(r"([1-9][0-9]?|100)%|[1-9][0-9]{0,5}[MG]", value) is not None
+
+
 def _trial_suite_ok(value):
     return value in ("always", "moved", "ci")
 
@@ -180,6 +187,7 @@ def not_posted(name):
 VALUE_CHECKS = {
     "loop.ci.missing_min": ("a whole number from 1 to 9999", _count_ok),
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
+    "loop.unit_memory_max": ("none, a share from 1% to 100% or a size such as 8G or 900M", _memory_ok),
     "loop.trial_suite": ("always, moved or ci", _trial_suite_ok),
     "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
     "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),

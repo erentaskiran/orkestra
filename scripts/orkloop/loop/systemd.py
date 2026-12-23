@@ -1,9 +1,16 @@
 """Systemctl calls and the state of a unit's scope."""
+import glob
 import os
+import re
 import subprocess
 
 from . import store
 from ..state import core
+from ..state.config import LOOP_KEYS
+
+
+MEMORY_KEY = "loop.unit_memory_max"
+MEMORY_RAISE = f"raise {MEMORY_KEY} (ork loop resume L<id> --set {MEMORY_KEY}=<size>)"
 
 
 def loop_systemctl(*args):
@@ -54,3 +61,63 @@ def loop_scope(unit):
     lines = set(out.split())
     active = bool(lines & {f"ActiveState={s}" for s in ("active", "activating", "deactivating", "reloading")})
     return active, "Result=timeout" in lines
+
+
+def memory_args(cfg):
+    """The systemd-run properties of loop.unit_memory_max (#455); a loop frozen before the key has its default. No
+    swap, so a unit is stopped and does not thrash. OOMPolicy=continue: only the process the kernel picked ends, and
+    an agent sees its command killed and goes on; scopes know the property from systemd 253 on."""
+    value = cfg.get(MEMORY_KEY, LOOP_KEYS[MEMORY_KEY][0])
+    if value == "none":
+        return []
+    try:
+        rc, out = loop_systemctl("--version")
+    except (OSError, subprocess.SubprocessError):
+        rc, out = 1, ""
+    found = re.match(r"systemd (\d+)", out) if rc == 0 else None
+    policy = ["-p", "OOMPolicy=continue"] if found and int(found.group(1)) >= 253 else []
+    return ["-p", f"MemoryMax={value}", "-p", "MemorySwapMax=0", *policy]
+
+
+def memory_kill(D):
+    """What D/memory (memory.max, then memory.events) says about processes the kernel killed for memory, or None.
+    `oom` counts only the unit's own limit; a kill without it came from the slice or the machine."""
+    limit, *rest = (store.loop_read(D, "memory") or "").split() or [""]
+    if limit == "oom-kill":
+        return ("out of memory: systemd ended the whole unit (Result=oom-kill), at its own limit or because the slice "
+                f"(admission.slice_max) or the machine was full; {MEMORY_RAISE}")
+    seen = dict(zip(rest[::2], rest[1::2]))
+    if seen.get("oom_kill", "0") == "0":
+        return None
+    text = f"out of memory: the kernel killed {seen['oom_kill']} process(es) of this unit"
+    if seen.get("oom", "0") == "0" or not limit.isdigit():
+        return f"{text}, not at its own limit: the slice (admission.slice_max) or the machine was full"
+    return f"{text} at its limit of {int(limit) / 2 ** 30:.1f} GB; {MEMORY_RAISE}"
+
+
+def memory_kills(D):
+    """memory_kill of a unit and of each command c<k> of a step, as a list of lines."""
+    found = [("", memory_kill(D))] + [(f"{os.path.basename(d)}: ", memory_kill(d))
+                                      for d in sorted(glob.glob(os.path.join(glob.escape(D), "c[0-9]*")))]
+    return [name + text for name, text in found if text]
+
+
+def memory_gone(unit, D):
+    """systemd before 253 ends a whole scope when the kernel kills one process of it, so the wrapper writes nothing:
+    note that in D/memory for memory_kill."""
+    rc, out = loop_systemctl("show", "-p", "Result", f"{unit}.scope")
+    if rc == 0 and "Result=oom-kill" in out.split():
+        with open(os.path.join(D, "memory"), "w") as f:
+            f.write("oom-kill\n")
+        loop_systemctl("reset-failed", f"{unit}.scope")
+
+
+def memory_outcome(D, outcome, err):
+    """(outcome, error) of a collected unit with memory_kill in the error when it did not end well. A lost unit has
+    failed then, and exit 137 is the kernel's kill and not timeout(1)."""
+    text = memory_kill(D) if outcome != "ok" else None
+    if text is None:
+        return outcome, err
+    if err == "timeout(1) exit 137":
+        outcome, err = "failed", "exit 137"
+    return "failed" if outcome == "lost" else outcome, f"{err}\n{text}"

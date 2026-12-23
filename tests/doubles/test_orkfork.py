@@ -928,8 +928,9 @@ def launch(*argv):
             self.env["ORK_CGROUP_ROOT"] = os.path.join(self.d, root)
             os.makedirs(self.env["ORK_CGROUP_ROOT"] + own, exist_ok=True)
             if peak:
-                with open(os.path.join(self.env["ORK_CGROUP_ROOT"] + own, "memory.peak"), "w") as f:
-                    f.write(peak)
+                for name, text in (("peak", peak), ("max", "99\n"), ("events", "oom 1\noom_kill 1\n")):
+                    with open(os.path.join(self.env["ORK_CGROUP_ROOT"] + own, f"memory.{name}"), "w") as f:
+                        f.write(text)
             for rc, command in commands:
                 with self.subTest(root=root, command=command):
                     got = []
@@ -944,6 +945,7 @@ def launch(*argv):
                     self.assertEqual(got[1], got[0])
                     self.assertEqual(got[1][0], "0\n")
                     self.assertEqual((got[1][1]["rc"], got[1][1]["peak"]), (f"{rc}\n", peak))
+                    self.assertEqual(got[1][1]["memory"], "99\noom 1\noom_kill 1\n" if peak else "")
                     if rc == 3:
                         self.assertEqual((got[1][1]["out.json"], got[1][1]["err.log"]), (f"asked{self.repo}\n0\n", "err\n"))
 

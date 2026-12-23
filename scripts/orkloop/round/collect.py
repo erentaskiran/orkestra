@@ -221,7 +221,8 @@ def loop_unit_gone(u, prof):
     if (systemd.loop_waiting_job(u["unit"]) or systemd.loop_scope(u["unit"])[0] is not False
             or (store.loop_read(u["dir"], "rc") or "").strip()):
         return None
-    return "lost", systemd.loop_lost_error(u)
+    systemd.memory_gone(u["unit"], u["dir"])
+    return systemd.memory_outcome(u["dir"], "lost", systemd.loop_lost_error(u))
 
 
 def loop_collect(c, lid, prof):
@@ -241,6 +242,7 @@ def loop_collect(c, lid, prof):
         else:
             code = int(rc) if rc.strip().lstrip("-").isdigit() else None
             outcome, r, err = classify_round(store.loop_read(D, "out.json"), store.loop_read(D, "err.log"), code)
+            outcome, err = systemd.memory_outcome(D, outcome, err)
             usd, tokens = loop_usage(r)
             if outcome == "ok":
                 loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
