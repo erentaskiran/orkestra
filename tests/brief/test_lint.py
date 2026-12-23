@@ -501,5 +501,16 @@ class Issue241BriefContradiction(BriefCheck):
                 self.assertEqual(lint.land_text_part(cmd), want)
 
 
+class Issue450AllowLine(BriefCheck):
+    def test_an_unknown_id_is_a_problem(self):
+        brief = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nALLOW: {} src/m.txt\nACCEPT: x\n"
+        self.add(brief.format("unittest-skip"))
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("- `ALLOW: unittest-skip src/m.txt` allows nothing: write `ALLOW: <id> <path>` with one path "
+                      "a line; the ids are TW1, TW2, TW3, TW4, TW5, TW6, TW7, skip, suppression", out)
+        self.add(brief.format("skip"))
+        self.assertIn("BRIEF OK", self.ork("brief-check", "j", "1"))
+
+
 if __name__ == "__main__":
     unittest.main()

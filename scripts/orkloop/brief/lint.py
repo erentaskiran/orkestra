@@ -5,7 +5,7 @@ import re
 import shlex
 
 from ..attempt import tree as tree_mod
-from ..guards import proof
+from ..guards import gaming, proof
 from ..loop import queue
 from ..plan import spec
 from ..state import core, schema
@@ -147,10 +147,11 @@ def cmd_brief_check(a):
     exist on the base and CREATE paths that do not, every --uses decision present in the plan
     and named in the brief, test files beside EDIT paths that are out of scope (warning), tests
     outside the scope that pin the EDIT files' names or the CHANGES: tokens (warning), and
-    ACCEPT failing on the newest base (a passing ACCEPT proves nothing). EDIT/CREATE paths that
-    match loop.protected_globs are a problem unless the brief has an ALLOW-PROTECTED: <reason>
-    line, an ACCEPT or SUITE that matches the round Bash deny is a warning, and an ACCEPT that
-    reads commit or PR text is a problem. The brief carries the PROOF line of every promise the task
+    ACCEPT failing on the newest base (a passing ACCEPT proves nothing). An ALLOW: line that
+    allows nothing is a problem. EDIT/CREATE paths that match loop.protected_globs are a problem
+    unless the brief has an ALLOW-PROTECTED: <reason> line, an ACCEPT or SUITE that matches the round
+    Bash deny is a warning, and an ACCEPT that reads commit or PR text is a problem. The brief
+    carries the PROOF line of every promise the task
     covers and no other PROOF line of a promise, and each proof command runs alone on the base and
     must not pass or only skip there (recorded as proof-red)."""
     c = schema.db()
@@ -168,6 +169,7 @@ def cmd_brief_check(a):
             problems.append(f"the brief has no {k}: line")
     if re.search(r"co-authored-by|generated with", text, re.I):
         problems.append("the brief asks for an attribution line; worker-rules rule 11 forbids it")
+    problems += gaming.unread_allows(text)
     base = tree_mod.fresh_base(job) if job["repo"] else ""
     if base:
         tree = set(git(job["repo"], "ls-tree", "-r", "--name-only", base).splitlines())

@@ -42,7 +42,7 @@ def _check(c, ctx, seen):
 
 
 def _cmd_land(c, ctx, at, seen):
-    """ork.py's cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
+    """landing.cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
     and opens the PR when the trial left the suite to the PR's checks (#342)."""
     no_merge = trial._left_to_ci(c, ctx)
     c.commit()

@@ -1,9 +1,9 @@
 """The red round's tests: staging, setup step, redcheck step.
 
 ork loop: tests first (design §3, §6, §7.3, §8; T1-T4, T7, T8, T10, T11). The red commit's staging, cleanup
-and marker scan, the setup and redcheck steps (registered by flow.py in kinds.STEP_KINDS), verify's SETUP,
-environment hash, canaries, hidden run and mutation run, the per-loop T11 marker set and the leak filter on
-collected results. Hidden test sources, ids and paths never enter a text this module hands to a dossier row, a
+and marker scan, the setup and redcheck steps (registered in kinds.STEP_KINDS), the SETUP of a trial and the
+per-loop T11 marker set. The environment hash, canaries, hidden run, mutation run and leak filter are in
+step/mutation. Hidden test sources, ids and paths never enter a text this module hands to a dossier row, a
 verify problem or a validation error: those carry field paths, indexes and counts only."""
 import glob
 import hashlib

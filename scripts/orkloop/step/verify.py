@@ -49,7 +49,7 @@ def trial(repo, lid, sha, name=""):
 
 
 def _git_run(wt):
-    """run(*git args) -> (exit code, output) in wt with hooks and fsmonitor off, for ork.py's tree_problems."""
+    """run(*git args) -> (exit code, output) in wt with hooks and fsmonitor off, for attempt/verify's tree_problems."""
     def run(*args):
         p = subprocess.run(["git", *git_safe_args(), "-C", wt, *args], capture_output=True, encoding="utf-8",
                            errors="replace")
