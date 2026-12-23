@@ -22,7 +22,7 @@ from .units import (JOB_KEYS, LOOP_PHASE_ROLE, LOOP_TRANSIENT_TICKS, job_stored,
                     loop_epoch, loop_live, loop_park, loop_park_due, loop_profile, loop_read, loop_sess, loop_start_next,
                     loop_cache_root, loop_hidden_root, loop_state, loop_systemctl, loop_ts, loop_waiting_job,
                     take_command)
-from . import alive, places
+from . import alive, places, resume
 
 RUNNER_UNIT = "ork-loop-runner.service"
 MERGE_BACKOFF_MAX = 60
@@ -669,8 +669,9 @@ def loop_tick():
     start jobs (start_jobs_notice); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
-    daily budget is hit or a loop waits on a provider (B1). Over-limit round loops are parked before admission
-    and before the start caps are applied. A started loop's first unit is its start step.
+    daily budget is hit or a loop waits on a provider (B1). With the gate open and neither of those two, the
+    parked loops that are due resume by themselves (resume.run, #119). Over-limit round loops are parked before
+    admission and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts."""
     c = core.db()
@@ -700,6 +701,8 @@ def loop_tick():
             tick_guard(c, "gate-notice", gate_notice, mark)
             print(line, file=sys.stderr)
             return
+        for lid in [] if stop_new else resume.due(c):
+            tick_guard(c, "resume", resume.run, lid)
         for lid in tick_guard(c, "park", park_candidates, default=[]):
             loop_guard(c, lid, loop_park_check)
         cap = loop_live(prof, "loop.parallel")

@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Tests for the automatic resume of a loop parked by an outage (scripts/orkloop/resume.py, #119).
+Run: python3 -I tests/test_loop_resume.py -v"""
+import json, os, shlex, sqlite3, sys, unittest
+from unittest import mock
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+import test_loop
+from orkloop import phase, queue, resume, runner, units
+
+T = 1_000_000
+NETWORK = "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com"
+SYSTEMCTL = "TimeoutExpired: Command '['systemctl', '--user', 'show']' timed out after 10 seconds"
+LOCKED = "OperationalError: database is locked"
+
+
+class Issue119Rule(unittest.TestCase):
+    def test_waits(self):
+        for reason, role, error, want in (("provider-wait-max", "green", "", 3600),
+                                          ("lost-twice", "green", "", 600),
+                                          ("loop-error", None, SYSTEMCTL, 600),
+                                          ("loop-error", None, LOCKED, 600),
+                                          ("loop-error", None, "OperationalError: database is busy", 600),
+                                          ("failed-twice", "start", NETWORK, 600),
+                                          ("failed-twice", "sync", NETWORK, 600)):
+            with self.subTest(reason=reason, role=role, error=error):
+                self.assertEqual(resume.wait_s(reason, role, error, 0), want)
+        self.assertEqual(resume.wait_s("provider-wait-max", "green", "", 4), 57600)
+        self.assertEqual(resume.MAX, 5)
+        self.assertEqual([resume.wait_s("lost-twice", "green", "", n) for n in range(7)],
+                         [600, 1200, 2400, 4800, 9600, None, None])
+
+    def test_other_errors_and_roles_wait_for_a_person(self):
+        for error in ("ValueError: x", "OperationalError: no such table: loops",
+                      "TimeoutExpired: Command '['git', 'fetch']' timed out after 10 seconds", None):
+            with self.subTest(error=error):
+                self.assertIsNone(resume.wait_s("loop-error", None, error, 0))
+        for role in ("verify", "green", "land", "review"):
+            with self.subTest(role=role):
+                self.assertIsNone(resume.wait_s("failed-twice", role, NETWORK, 0))
+        for role in ("start", "sync"):
+            with self.subTest(role=role):
+                self.assertIsNone(resume.wait_s("failed-twice", role, "exit 1; boom", 0))
+
+    def test_every_other_park_waits_for_a_person(self):
+        reasons = {t[5:] for edges in (*phase.PHASE_EDGES.values(), phase.BLOCKED_EDGES) for _, t in edges
+                   if t.startswith("park:")} | set(phase.LOOP_PARK_ANYWHERE)
+        rest = reasons - {"provider-wait-max", "lost-twice", "loop-error", "failed-twice"}
+        self.assertLessEqual({"failed-ci", "max-rounds", "timeout-twice", "worktree-missing"}, rest)
+        for reason in sorted(rest):
+            with self.subTest(reason=reason):
+                self.assertIsNone(resume.wait_s(reason, "start", NETWORK, 0))
+
+    def test_outage_rounds_are_provider_limit(self):
+        def outcome(status, error):
+            out = {"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+                   "api_error_status": status, "api_error": error, "total_cost_usd": 0}
+            return units.classify_round(json.dumps(out), "", 1)[0]
+        for status, error in ((None, "connection_failed"), (500, None), (503, None), (599, None), (429, None),
+                              (529, None)):
+            with self.subTest(status=status, error=error):
+                self.assertEqual(outcome(status, error), "provider-limit")
+        for status, error in ((401, None), (499, None), (600, None), (None, "other")):
+            with self.subTest(status=status, error=error):
+                self.assertEqual(outcome(status, error), "failed")
+
+
+class Issue119AutoResume(test_loop.Rounds):
+    def in_process(self):
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        test_loop.load_ork()
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        c.row_factory = sqlite3.Row
+        self.addCleanup(c.close)
+        return c
+
+    def ts(self, t):
+        return units.loop_ts(t)
+
+    def unit(self, lid, seq, started, ended, outcome, role="green", kind="round"):
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, ended, outcome)"
+                 " VALUES(?,?,?,?,?,?,?,?,?,?)", lid, seq, kind, role, role, f"ork-L{lid or 0}-u{seq}",
+                 self.udir(lid or 0, seq), self.ts(started), None if ended is None else self.ts(ended), outcome)
+
+    def proof(self, started, outcome="ok", seq=1):
+        self.unit(None, seq, started, started, outcome, role="post", kind="step")
+
+    def parked(self, reason="lost-twice"):
+        lid = self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', park_reason=? WHERE id=?", reason, lid)
+        self.unit(lid, 1, T - 60, T - 30, "lost")
+        self.unit(lid, 2, T - 30, T, "lost")
+        return lid
+
+    def event(self, ref, kind, detail=""):
+        self.sql("INSERT INTO events VALUES(?,?,?,?,?)", self.ts(T), "j", ref, kind, detail)
+
+    def due_at(self, c, t):
+        self.set_clock(t)
+        return resume.due(c)
+
+    def notify_rows(self):
+        return [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+
+    def test_due_needs_the_wait_and_a_later_ok_unit(self):
+        lid = self.parked()
+        c = self.in_process()
+        self.assertEqual(self.due_at(c, T + 600), [])
+        self.proof(T, outcome="lost", seq=1)
+        self.proof(T - 1, seq=2)
+        self.assertEqual(self.due_at(c, T + 600), [])
+        self.proof(T, seq=3)
+        self.assertEqual(self.due_at(c, T + 599), [])
+        self.assertEqual(self.due_at(c, T + 600), [lid])
+
+    def test_drain_pause_and_open_units_hold_it(self):
+        lid = self.parked()
+        self.proof(T)
+        c = self.in_process()
+        self.assertEqual(self.due_at(c, T + 600), [lid])
+        os.makedirs(os.path.dirname(queue.drain_flag()), exist_ok=True)
+        with open(queue.drain_flag(), "w"):
+            pass
+        self.assertEqual(resume.due(c), [])
+        os.remove(queue.drain_flag())
+        self.assertEqual(resume.due(c), [lid])
+        self.event(f"L{lid}", "paused")
+        self.assertEqual(resume.due(c), [])
+        self.event(f"L{lid}", "resumed")
+        self.assertEqual(resume.due(c), [lid])
+        self.sql("UPDATE loops SET state='running'")
+        self.assertEqual(resume.due(c), [])
+        self.sql("UPDATE loops SET state='parked'")
+        self.sql("UPDATE loop_units SET ended=NULL WHERE loop=? AND seq=2", lid)
+        self.assertEqual(resume.due(c), [])
+        self.sql("DELETE FROM loop_units WHERE loop=?", lid)
+        self.assertEqual(resume.due(c), [])
+
+    def test_loop_error_waits_from_the_park(self):
+        lid = self.parked("loop-error")
+        parked = T + 6 * 3600
+        self.event(f"L{lid}", "loop-error", LOCKED)
+        self.sql("INSERT INTO outbox(kind, loop, payload, state) VALUES('notify',?,?,'done')", lid,
+                 json.dumps({"loop": lid, "reason": "loop-error", "at": self.ts(parked)}))
+        self.proof(parked - 1, seq=1)
+        c = self.in_process()
+        self.assertEqual(self.due_at(c, parked + 599), [])
+        self.assertEqual(self.due_at(c, parked + 600), [])
+        self.proof(parked, seq=2)
+        self.assertEqual(self.due_at(c, parked + 599), [])
+        self.assertEqual(self.due_at(c, parked + 600), [lid])
+        self.sql("DELETE FROM outbox")
+        self.assertEqual(resume.due(c), [])
+
+    def test_at_most_five_times(self):
+        lid = self.parked()
+        self.proof(T)
+        for _ in range(4):
+            self.event(f"L{lid}", "auto-resumed")
+        self.event("L99", "auto-resumed")
+        c = self.in_process()
+        self.assertEqual(self.due_at(c, T + 9599), [])
+        self.assertEqual(self.due_at(c, T + 9600), [lid])
+        self.event(f"L{lid}", "auto-resumed")
+        self.assertEqual(self.due_at(c, T + 30 * 86400), [])
+
+    def test_run_resumes_in_the_parked_phase(self):
+        lid = self.parked()
+        self.proof(T)
+        c = self.in_process()
+        row = "SELECT phase, state, park_reason, config FROM loops"
+        [(_, _, _, config)] = before = self.sql(row)
+        self.set_clock(T + 599)
+        resume.run(c, lid)
+        c.commit()
+        self.event(f"L{lid}", "paused")
+        self.set_clock(T + 600)
+        resume.run(c, lid)
+        c.commit()
+        self.assertEqual(self.sql(row), before)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='auto-resumed'"), [(0,)])
+        self.assertEqual(self.notify_rows(), [])
+        self.event(f"L{lid}", "resumed")
+        resume.run(c, lid)
+        c.commit()
+        self.assertEqual(self.sql(row), [("green", "running", None, config)])
+        detail = "in green after lost-twice: 1 of 5, waited 10 min"
+        self.assertEqual(self.sql("SELECT ref, detail FROM events WHERE kind='auto-resumed'"), [("L1", detail)])
+        self.assertEqual([p["text"] for p in self.notify_rows()], [f"L1 j T1 resumed by itself {detail}"])
+
+    def test_loop_error_park_notifies(self):
+        lid = self.start(1)
+        c = self.in_process()
+        units.loop_park(c, lid, "loop-error", "ValueError: first\nlast line")
+        c.commit()
+        self.assertEqual(self.notify_rows(), [{"loop": lid, "reason": "loop-error", "at": self.ts(T),
+                                               "text": "L1 j T1 parked: loop-error: last line"}])
+        self.assertEqual(self.sql("SELECT kind FROM events WHERE kind IN ('loop-error', 'parked') ORDER BY rowid"),
+                         [("loop-error",), ("parked",)])
+
+    def test_loop_error_park_notifies_once_while_the_loop_stays_parked(self):
+        lid = self.start(1)
+        c = self.in_process()
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        self.set_clock(T + 10)
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        c.commit()
+        self.assertEqual([p["at"] for p in self.notify_rows()], [self.ts(T)])
+        self.sql("UPDATE loops SET state='running', park_reason=NULL")
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        c.commit()
+        self.assertEqual([p["at"] for p in self.notify_rows()], [self.ts(T), self.ts(T + 10)])
+
+    def test_tick_resumes_only_while_new_work_may_start(self):
+        lid = self.parked()
+        self.in_process()
+        self.seed_check()
+        calls = []
+
+        def patched(target, name, **kw):
+            return mock.patch.object(target, name, **kw)
+        with patched(resume, "due", return_value=[lid]):
+            with patched(resume, "run", side_effect=lambda c, i: calls.append(i)):
+                runner.loop_tick()
+                self.assertEqual(calls, [lid])
+                for name in ("budget_check", "provider_waiting"):
+                    with self.subTest(name=name), patched(runner, name, return_value=True):
+                        runner.loop_tick()
+                        self.assertEqual(calls, [lid])
+            with patched(resume, "run", side_effect=ValueError("boom")) as run:
+                runner.loop_tick()
+                run.assert_called_once()
+            self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='loop-error'"), [(0,)])
+            path = os.path.join(self.env["ORK_STATE"], "runner-check.json")
+            with open(path) as f:
+                check = json.load(f)
+            with open(path, "w") as f:
+                json.dump(dict(check, ok=False), f)
+            with patched(resume, "run", side_effect=lambda c, i: calls.append(i)):
+                runner.loop_tick()
+            self.assertEqual(calls, [lid])
+
+    def test_whole_loop_lost_twice_resumes_by_itself(self):
+        log = os.path.join(self.d, "notify.log")
+        self.sql("INSERT INTO config VALUES('notify.cmd',?,'sim')",
+                 f'echo "$ORK_NOTIFY_REASON" >> {shlex.quote(log)}')
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.scenario("green", [{"hang": True}, {"hang": True}, {"hang": True}])
+        self.tick()
+        for unit in ("ork-L1-u1", "ork-L1-u2"):
+            self.active(unit)
+            self.assertEqual(self.sh(self.bin("fake_systemctl.py"), "--user", "stop", unit).returncode, 0)
+            self.advance(16)
+            self.tick()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "lost-twice"))
+        [(ended,)] = self.sql("SELECT ended FROM loop_units WHERE loop=1 AND seq=2")
+        lost = units.loop_epoch(ended)
+        config = self.sql("SELECT config FROM loops")
+        self.wait_rc(0, 1)
+        self.set_clock(lost + 599)
+        self.tick()
+        self.assertEqual(self.loop_row()[:3], ("green", "parked", "lost-twice"))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=1"), [(2,)])
+        self.set_clock(lost + 600)
+        self.tick()
+        self.assertEqual(self.loop_row()[:3], ("green", "running", None))
+        self.assertEqual(self.sql("SELECT seq, phase, outcome FROM loop_units WHERE loop=1 AND seq>2"),
+                         [(3, "green", None)])
+        self.assertEqual(self.sql("SELECT config FROM loops"), config)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='auto-resumed'"), [(1,)])
+        self.active("ork-L1-u3")
+        self.tick()
+        [(seq,)] = self.sql("SELECT MAX(seq) FROM loop_units WHERE loop IS NULL")
+        self.wait_rc(0, seq)
+        self.assertEqual(test_loop.read_file(log).splitlines(),
+                         ["L1 j T1 parked in green: lost-twice",
+                          "L1 j T1 resumed by itself in green after lost-twice: 1 of 5, waited 10 min"])
+
+
+if __name__ == "__main__":
+    unittest.main()
