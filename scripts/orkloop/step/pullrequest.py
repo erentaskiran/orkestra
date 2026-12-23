@@ -27,6 +27,13 @@ NETWORK = (
     "HTTP 500", "Bad credentials", "gh auth login", "Authentication failed for", "could not read Username",
     "could not read Password",
 )
+CUT = (
+    "RPC failed", "Empty reply from server", "unexpected disconnect", "hung up unexpectedly", "Operation too slow",
+    "unexpected eof while reading", "unexpected eof\n", "unexpected eof)", '": EOF', "Send failure", "Recv failure", "Connection closed by",
+    "end of response with", "Remote end closed connection", "IncompleteRead", ": timed out",
+    "unexpected_eof_while_reading", "urlopen error timed out", "broken pipe",
+)
+REFUSED = re.compile(r"returned error: 4(?!08|29)|HTTP 4(?!08|29)\d\d|remote rejected|(?<=\s)denied(?![-/\w])|No space left", re.I)
 
 
 def _check(c, ctx, seen):
@@ -63,10 +70,11 @@ def _cmd_land(c, ctx, at, seen):
 
 def _network(text):
     """The first line of text that holds a transient network or forge error pattern or says that the login at the forge
-    ended (NETWORK), else None."""
-    patterns = [p.lower() for p in NETWORK]
+    ended (NETWORK), else None. The words of a connection that ended early (CUT) count only while no line names a refusal
+    (REFUSED): git says "RPC failed" and "hung up" after a 403 or a 413 too, and a local full disk also cuts a fetch."""
+    patterns = [p.lower() for p in (NETWORK if REFUSED.search(text) else NETWORK + CUT)]
     for line in text.splitlines():
-        low = line.lower()
+        low = line.lower() + "\n"
         if any(p in low for p in patterns):
             return line
     return None

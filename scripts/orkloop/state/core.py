@@ -209,6 +209,15 @@ def keep_new_worktrees():
                            "GIT_CONFIG_COUNT": str(n + 1)})
 
 
+def end_silent_transfers():
+    """Tell every git this process starts to give up a transfer over HTTP that moved no byte for 5 minutes: git has no
+    limit of its own, and a fetch that waits for a silent server holds the repo lock, which stops every loop of the
+    repository. A slow transfer moves bytes, and git's server sends a few every 5 seconds while it packs or runs the hooks
+    of a push; they are so few that a limit of 2 minutes cut such a push, so do not lower this one."""
+    os.environ.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+    os.environ.setdefault("GIT_HTTP_LOW_SPEED_TIME", "300")
+
+
 def load_env(script):
     """Read the ORK_* environment, and drop the git variables that a git hook or `git rebase --exec` sets for its own
     repository: they win over `git -C`, so every git call of ork would go there (#376). ork.py calls it each time it is
@@ -217,7 +226,8 @@ def load_env(script):
     for name in OTHER_REPOSITORY:
         os.environ.pop(name, None)
     keep_new_worktrees()
-    STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
+    end_silent_transfers()
+    STATE =os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
     WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
     BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS") or (os.path.join(STATE, "briefs") if "ORK_STATE" in os.environ
                                                                    else "~/.local/share/orkestra/briefs"))
