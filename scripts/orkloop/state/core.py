@@ -72,12 +72,14 @@ def _named(cmd):
 
 def _within(cmd, cwd, env, limit):
     """(code, output) of cmd, or None when it was ended at the limit. It stays in ork's process group, so that ssh and
-    git can ask for a password at a terminal; what it started is found by a mark in the environment."""
-    mark = f"ORK_CALL_{os.urandom(8).hex()}"
+    git can ask for a password at a terminal; what it started is found by a mark in the environment. Without /proc only
+    the command itself is ended, and nothing waits for what it started."""
+    mark, pipe = f"ORK_CALL_{os.urandom(8).hex()}", None
     p = subprocess.Popen(cmd, cwd=cwd, shell=isinstance(cmd, str), env={**(os.environ if env is None else env), mark: "1"},
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    pipe = os.readlink(f"/proc/self/fd/{p.stdout.fileno()}")
     try:
+        with contextlib.suppress(OSError):
+            pipe = os.readlink(f"/proc/self/fd/{p.stdout.fileno()}")
         out = p.communicate(timeout=limit)[0]
         return p.returncode, out
     except subprocess.TimeoutExpired:
@@ -92,9 +94,11 @@ def _within(cmd, cwd, env, limit):
 
 
 def _started(pipe, mark):
-    """The pids of the other processes that have mark in their environment or hold pipe open."""
-    found = set()
-    for name in os.listdir("/proc"):
+    """The pids of the other processes that have mark in their environment or hold pipe open; none without /proc."""
+    found, names = set(), []
+    with contextlib.suppress(OSError):
+        names = os.listdir("/proc")
+    for name in names:
         if not name.isdigit() or int(name) == os.getpid():
             continue
         with contextlib.suppress(OSError):

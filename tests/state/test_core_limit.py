@@ -172,7 +172,7 @@ class TimeLimit(unittest.TestCase):
                 mock.patch.object(clean, "removable", return_value=(True, "merged")):
             seen = self.recorded(lambda: clean.clean_one(None, at, False))
         self.assertEqual({cmd[3]: limit for cmd, limit in seen if cmd[3] in VERBS}, {"ls-remote": 1200, "push": 3000})
-        self.assertEqual((core.REMOTE_LIMIT_S, core.PUSH_LIMIT_S, watch.WAKE_LIMIT_S), (1200, 3000, 60))
+        self.assertEqual((core.REMOTE_LIMIT_S, core.PUSH_LIMIT_S, watch.WAKE_LIMIT_S), (1200, 3000, 21600))
 
     def watchdog(self):
         conn = mock.MagicMock()
