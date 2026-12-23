@@ -1,487 +1,100 @@
-<div align="center">
-
 # orkestra
 
-**Autonomous coding-agent loops with rules enforced in code — fresh sandboxed rounds per phase, hidden-test TDD, isolated git worktrees, and safe PR landing.**
+[![tests](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml/badge.svg)](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml) [![release](https://img.shields.io/github/v/release/erentaskiran/orkestra)](https://github.com/erentaskiran/orkestra/releases) [![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
-[![tests](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml/badge.svg)](https://github.com/erentaskiran/orkestra/actions/workflows/test.yml)
-[![release](https://img.shields.io/github/v/release/erentaskiran/orkestra)](https://github.com/erentaskiran/orkestra/releases)
-[![license: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
-![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
+**An autonomous development loop for coding agents.** Give it a task. Get back a tested, reviewed and merged pull request.
 
-[Why](#why) · [How `ork loop` Works](#how-ork-loop-works) · [Security & TDD](#security-tdd-and-guardrails) · [Quick Start](#quick-start) · [Managing Loops](#managing-loops) · [Landing](#landing-prs-and-merges) · [Specs & Promises](#specs-and-promises) · [CLI Reference](#the-ork-cli) · [Interactive Skill](#interactive-skill-orkestra)
+## About
 
-</div>
+Coding agents make you choose: watch every step, or take their word for it. orkestra removes that choice. It runs the `claude` CLI on Linux in a loop where no agent approves its own work. The loop merges a change only after it passes the tests, a review and the pull request's own checks.
 
----
+## Why orkestra?
 
-## Why
+**Independent.** The agent that writes the code never reviews it. Every agent step starts in a fresh session.
 
-Autonomous coding agents break down for structural reasons, not just prompt quality:
+**Enforced.** Rules live in code, not in prompts. Protected files, known secret formats and files outside a task's stated scope stop the change.
 
-- **Context rot:** long `--resume` sessions accumulate stale diffs and compacted summaries until the model forgets decisions and repeats mistakes.
-- **Test gaming & scope drift:** an implementer that sees all tests and holds write access to the repo edits unrelated files, weakens assertions, or fits code to known inputs.
-- **Unbounded & unsandboxed runs:** agents run with full access to host credentials, sibling repos, and unlimited spend—then merge red or unreviewed branches.
+**Verified.** orkestra runs the tests itself, tries the change on the latest version of the base branch, and merges the exact commit it checked.
 
-**orkestra** moves the execution loop *outside* the LLM into **`ork`**—a zero-dependency Python 3.10+ CLI (`scripts/ork.py` + `scripts/orkloop/`) backed by a single local SQLite database (`ork.db`) and supervised by `systemd --user`:
+**Unattended.** It waits through rate limits and most outages. When it needs a decision, it stops, keeps the work and tells you why.
 
-- **Fresh session per phase:** every round starts clean with only its role prompt, structured contract, dossier, and worktree—zero conversation carryover.
-- **Hard rules in code, not prompts:** scope boundaries, protected files, anti-tamper checks, spend caps, and PR merge gates are enforced deterministically. Violations fail (`exit 1`) or are refused (`exit 3`).
-- **Isolated by construction:** every task runs in its own git worktree (`ork/<job>/T<n>.<attempt>`); every agent round and untrusted test/setup command runs inside a `bwrap` sandbox with `env -i`, private tmpfs, `--unshare-net` on proofs/tests, and FD-3 token delivery.
-
----
-
-## How `ork loop` works
-
-A `systemd --user` runner (`ork-loop-runner.service`) advances each planned task through a table-driven phase machine in `ork.db`:
-
-```mermaid
-flowchart TD
-    Start["start"] --> Contract["contract"]
-    Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
-    Red --> Green
-    Contract -- "TDD off" --> Green
-
-    subgraph Cycle["Implement & verify cycle"]
-        direction LR
-        Green["green"] --> Verify["verify"]
-        Verify -- "pass" --> Review["review"]
-        Review -- "pass (acceptance on)" --> Accept["acceptance"]
-        Verify -- "fail" --> Green
-        Review -- "blocked" --> Green
-        Accept -- "not met" --> Green
-    end
-
-    Green -. "dispute" .-> Judge["judge"]
-    Cycle -. "blocked = max_rounds" .-> Judge
-    Judge -. "all overruled" .-> Verify
-    Judge -. "upheld (below max)" .-> Green
-    Judge -. "upheld (at max)" .-> Parked["parked (max-rounds)"]
-
-    Review -- "pass (acceptance off)" --> Land["land"]
-    Accept -- "met" --> Land
-    Land -. "checks stay red" .-> Green
-    Land --> Distill["distill"] --> Done["done"]
-```
-
-*(Questions from `contract`/`green`, `cannot tell` or a gap in the request from `acceptance`, budget/round caps, or guard violations park the loop for human review. When the trial merge conflicts or its suite is red, a `sync` step merges the new base into the branch and the loop goes back to `verify`, or to `green` for conflicts.)*
-
-| Phase | Role / Step | What it does |
-|---|---|---|
-| `start` | Step | Creates an isolated git worktree (`ork/<job>/T<n>.<attempt>`); with `loop.suite_junit_cmd` set, also runs `SETUP` (a failure fails the step) and records the baseline suite results |
-| `contract` | Read-only round | Turns the user request and brief into numbered, verifiable criteria (`K1`, `K2`, …) and manifest `deps[]` |
-| `red` *(optional TDD)* | Test-only round | Writes failing visible + hidden tests (plus property tests) and applies contract `deps[]` before any implementation exists |
-| `green` | Implementer round | Implements the change in the worktree; never sees hidden tests and cannot edit test or protected files |
-| `verify` | Step | Checks clean tree, `EDIT`/`CREATE` scope, protected files, anti-tamper guards, diff secret scan, visible + hidden tests, optional mutation score, and each promise proof, alone in a fresh worktree; with `loop.trial_suite=ci` the job's suite is left to the PR's checks |
-| `review` | Read-only round | Independent reviewer checks the diff against the contract and looks for test gaming; it must also judge a suite failure that went away on the next run |
-| `judge` | Read-only round | Settles disputes raised by `green` or blockers once `blocked_rounds` reaches `loop.max_rounds` |
-| `acceptance` *(default on)* | Read-only round | Checks end-to-end observable criteria against the user request; a criterion it cannot judge gets one more round, with the brief; when every criterion is met but the request is not, the loop parks as `request-gap` |
-| `trial` *(in phase `land`)* | Step | Trial-merges onto the newest base and runs `SETUP` + suite + promise proofs there; runs again when the base moves before the merge. With `loop.trial_suite=moved` or `ci`, the trial before the push leaves `SETUP` and the suite to the PR's checks |
-| `land` | Step | Runs no suite: lands what the trial passed via GitHub PR, Gitea PR, or local merge, and waits for the PR's checks and those named in `loop.ci.expect`. Failed GitHub checks are rerun once; when they stay red, a `green` round gets an excerpt of their logs |
-| `distill` | Read-only round | Extracts durable lessons into `lessons.md` and `reviewer.md` for future tasks |
-
-What it looks like in practice:
-
-```console
-$ ork loops
-L1 rate-limit T1  review/running  rounds 4 (blocked 0)  sonnet/opus  12 min  $1.84  94210 tokens  last unit-start 2026-12-22 16:48  [mutation:off tdd:off]
-unmanaged claude processes: 0
-
-$ ork verify rate-limit/T2.1
-VERIFY FAILED
-- files outside EDIT/CREATE: src/billing/invoice.py
-# exit 1
-
-$ ork loop start rate-limit 1
-REFUSED: rate-limit T1 already has a live loop L1
-# exit 3
-```
-
----
-
-## Security, TDD, and guardrails
-
-- **Detached sandboxes & FD-3 secret isolation:** step supervisors run in `orksteps.slice` with `env -i` outside `bwrap` (for `ork.db`, git, and forge access), while every agent round and untrusted step command (`setup`, `suite`, `hidden`, `mutation`, `proofs`) executes inside a `bwrap` scope under `ork.slice` with private tmpfs `$HOME`/`/tmp`/`/run` and `--unshare-net` on non-setup steps. Active units survive runner restarts and cannot read host credentials, sibling worktrees, or `ork.db`. The agent OAuth token is handed over file descriptor 3—never appearing in `argv`, systemd unit properties, or the journal—while `ORK_ROUND` blocks mutating `ork` calls, git-config tamper detection watches `.git/config`, and diff scanning blocks secret leaks.
-- **Test-first TDD with hidden tests:** when JUnit output is configured (or TDD is forced on), `red` writes visible and hidden tests (`loop.hidden_ratio=0.3`) plus optional property tests before any implementation exists. `green` never sees hidden tests and cannot touch test files (`loop.test_globs`) or protected configs, manifests, lockfiles, CI, and agent instruction files (`loop.protected_globs`). Round outputs are filtered before entering dossiers or later prompts (and rounds leaking hidden-test markers are invalidated), anti-tamper checks catch test-framework imports and frame introspection (`sys._getframe`, `inspect`, `sys.settrace`) in production code, and optional mutation testing (`loop.mutation.*`) verifies test strength.
-- **Admission control, spend caps, and backoff:** new units wait when available RAM (below `6 GB`), free disk (below `20 GB`), or Linux memory pressure (PSI above `10`) crosses its limit. `ork loops` shows that limit and the measured value after `waiting:admission`. Slice `MemoryMax` caps the memory of all units together, and `loop.unit_memory_max` (`25%` of the machine) that of each round, step, and step command. Disk is measured where the state lives (a small `/tmp` can be below the limit). Per-round (`$5`), per-loop (`$20`), and optional daily USD/token limits cap spend; a round that was cancelled before it reported its cost counts with the full per-round cap toward the daily limit. Pending PR checks (`waiting:merge`) and provider rate limits (`waiting:provider`) back off and retry automatically; when the limit message names a reset time, no loop starts an agent round before it.
-- **Dossiers, distilled memory, and follow-up claims:** every loop maintains a structured Markdown log (**dossier**) you can steer mid-run with `ork loop say`. Out-of-scope **issue claims** are verified by a read-only `claim_verify` round (private-repo issues can post automatically after the loop; public targets await `ork claim approve`), while **task claims** queue in `proposed` for `ork claim approve`. Finished loops propose distilled entries for `lessons.md` and `reviewer.md` (`ork memory`).
-- **Four-level frozen configuration:** settings resolve across **Profile** (`ork config-set`) → **Job** (`ork plan-set --loop`) → **Task** (`ork task-set --loop`) → **Start** (`ork loop start|enqueue --set`) and freeze once a loop begins. The job's `SUITE` and `SETUP` freeze too (`ork loop resume <L-id> --take-job-suite` takes the new ones). A task with a brief enters a loop only with the values its last passing `ork brief-check` saw, so set the settings that decide which checks run with `ork task-set --loop` or `ork plan-set --loop` before the brief-check, not with `--set`.
-
-<details>
-<summary>Common <code>ork loop</code> configuration keys and defaults</summary>
-
-Inspect every key and its effective level for a task with `ork loop config <job> <n>`:
-
-| Key | Default | Levels | Purpose |
-|---|---|---|---|
-| `loop.auth_token_file` | unset *(required)* | Profile | Mode-`600` OAuth token file under `~/.config/` |
-| `loop.implementer.model` / `loop.reviewer.model` | `sonnet` / `opus` | P / J / T / S | Default models. When no level sets the implementer model, `green` uses the model of the task (`ork task-add --model`). `acceptance`, `judge`, and `distill` have their own keys, such as `loop.acceptance.model`, and default to `opus`; `effort` defaults to `high`; `green` moves up to `opus` after `loop.escalate_after=2` blocked rounds |
-| `loop.tdd` / `loop.suite_junit_cmd` | `auto` / unset | P / J / T / S · P / J | Enables `red` phase with visible + hidden tests (`loop.hidden_ratio=0.3`) |
-| `loop.test_globs` / `loop.protected_globs` | repo test & config globs | P / J | Files `green` is forbidden from editing |
-| `loop.canary_template` | `pytest` | P / J | Canary test verifying the runner catches failures (`unittest` for `unittest`-only repos) |
-| `loop.max_rounds` / `loop.max_total_rounds` | `3` / `12` | P / J / T / S | Blocked rounds before `judge`/park, and total round cap |
-| `loop.ci.expect` / `loop.ci.missing_min` | unset / `60` | P / J / T / S | Names of checks that must appear on the PR, joined with `;`; a loop that misses one for `missing_min` minutes parks as `ci-missing` |
-| `loop.trial_suite` | `always` | P / J | Where the suite runs before a merge to GitHub: `always` in every trial merge; `moved` leaves it to the checks in `loop.ci.expect` before the push; `ci` also leaves it out of `verify` (not when `loop.suite_junit_cmd` is set or the task has no `ACCEPT`). `moved` and `ci` need checks that run the whole suite on the merge commit of a `pull_request` event; ork cannot see whether they do. `moved` and `ci` also need a base branch that is never force-pushed; with any other base branch keep `always`. When a named check was skipped, the base moved, the PR changes `.github/`, or its branch also has a PR into another base, the suite runs locally before the merge; when a named check never appears, the loop parks as `ci-missing` |
-| `loop.unit_memory_max` | `25%` | P / J / T / S | Memory limit of each round, step, and step command: a share of the machine, a size (`8G`, `900M`), or `none` |
-| `budget.round_usd` / `budget.loop_usd` / `budget.daily_usd` | `$5` / `$20` / unset | P / J / T / S · P | Spend caps |
-| `admission.min_mem_gb` / `admission.min_disk_gb` / `admission.max_psi` | `6` / `20` / `10` | Profile | Resource admission gates (`admission.slice_max=60%`) |
-| `loop.max_heavy` | `1` | Profile | Max suite-running steps at once across all loops (or `none`); steps that only run promise proofs do not count |
-| `admission.cpu_weight` / `admission.cpus` | `20` / unset | Profile | `ork.slice` `CPUWeight` (`1`–`10000`) and optional CPU cap in cores (`none` removes it) |
-| `loop.provider_wait_max_h` / `loop.merge_wait_max_h` | `6` / `24` | P / J / T | Max automatic wait hours before parking (time while the runner is off does not count) |
-| `memory.root` / `notify.cmd` | unset | Profile | Custom dossier/memory root and alert command |
-
-</details>
-
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/loop-dark.svg">
+    <img src="docs/images/loop-light.svg" width="520" alt="Log of one real loop: an agent writes the change, ork runs the tests, a second agent finds a bug the tests missed, a fresh agent fixes it, and pull request 459 is merged after 46 minutes and 4.98 dollars.">
+  </picture>
+</p>
+<p align="center"><em>One real run on this repository: the reviewing agent found a bug that all tests had missed (<a href="https://github.com/erentaskiran/orkestra/pull/459">PR #459</a>).</em></p>
 
 ## Quick start
 
-### Requirements
-
-| Requirement | Details |
-|---|---|
-| **OS & supervisor** | Linux with `systemd --user` and user lingering (`loginctl enable-linger "$USER"`) for `ork loop` *(core `ork` CLI also runs on macOS)* |
-| **Sandboxing** | `bwrap` (bubblewrap) with user namespaces enabled, `socat` on `loop.step_path` (the `claude` Bash sandbox does not start without it), and GNU `timeout` (`/usr/bin/timeout`) |
-| **Python & git** | Python 3.10+ (standard library + `sqlite3` only), git 2.17+ (`git worktree remove`) |
-| **Agent CLI** | `claude` CLI on `loop.step_path` and an OAuth token from `claude setup-token` |
-| **Forge CLI** | Optional [`gh`](https://cli.github.com/) for GitHub PRs; Gitea uses Python's stdlib; otherwise merges locally |
-
-### 1. Install
+Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the `claude` CLI with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
 
 ```bash
 git clone https://github.com/erentaskiran/orkestra ~/.local/share/orkestra-src
-cd ~/.local/share/orkestra-src
-./install.sh --check
-./install.sh
-
-# Add an alias to ~/.bashrc or ~/.zshrc (or place a small wrapper in ~/.local/bin/ork)
-alias ork='python3 ~/.claude/skills/orkestra/scripts/ork.py'
-
-# Optional: run the test suite
-python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py
+cd ~/.local/share/orkestra-src && ./install.sh
+alias ork='python3 ~/.claude/skills/orkestra/scripts/ork.py'   # put this line into ~/.bashrc too
 ```
 
-`install.sh` symlinks `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup` instead of copying, so `git pull` updates in place. With the loop service installed, stop the runner before you update and start it again afterwards; when the output of `ork loop runner --units` has changed, install the units again (step 3). Upgrading from 0.5.0 or 0.6.0 takes a few more steps, starting with pausing the running loops and a copy of `ork.db`: see **Upgrading** under each newer version in [CHANGELOG.md](CHANGELOG.md).
-
-### 2. Register the token and validate sandboxes
-
-Generate an OAuth token with `claude setup-token`, store it in a mode-`600` file under `~/.config/` (paths outside `~/.config/` are refused), enable user lingering, and run the built-in sandbox probe:
+Give it a token and test the sandbox (this runs 8 short sessions on Claude Haiku and takes a couple of minutes):
 
 ```bash
-install -d -m 700 ~/.config/orkestra
-# Save the token from `claude setup-token` into ~/.config/orkestra/claude.token
-chmod 600 ~/.config/orkestra/claude.token
+mkdir -p ~/.config/orkestra
+claude setup-token                      # prints a token
+(umask 077; cat > ~/.config/orkestra/claude.token)   # paste it, Enter, Ctrl-D
 ork config-set loop.auth_token_file ~/.config/orkestra/claude.token
-
-# If `claude` lives outside ~/.local/bin:/usr/local/bin:/usr/bin:/bin (e.g. nvm/npm):
-# ork config-set loop.step_path "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/path/to/claude/dir"
-
-loginctl enable-linger "$USER"
+loginctl enable-linger "$USER"          # the check needs it; work goes on while you are logged out
 ork loop runner --check
 ```
 
-`--check` probes lingering, `bwrap`, nested user namespaces, `socat`, the length of the round `TMPDIR`, token isolation, both step sandboxes (`proofs` without network, `setup` with network), and runs 8 real Claude Haiku probe rounds on a scratch repo (one per role; takes a couple of minutes and minimal tokens). It writes short-lived `.ork-probe-*` files into `~/.claude`, `~/.config`, `~/.config/orkestra`, `/tmp`, and the ork directories. If any probe fails, the runner starts no unit until a new `--check` passes. If the `claude` binary changes later, the runner runs a detached `--check` itself and holds new units until it passes; when that check does not finish, or a provider limit stops it, the runner repeats it every hour.
-
-### 3. Enable the runner service
+Start your first task in a repository with at least one commit and a passing test suite:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-ork loop runner --units
-# Prints BOTH ork-loop-runner.service and ork-notify@.service concatenated to stdout.
-# Save each unit into its own file under ~/.config/systemd/user/, then:
-systemctl --user daemon-reload
-systemctl --user enable --now ork-loop-runner.service
-```
-
-*(Note: `notify.cmd` is baked into `ork-notify@.service` when `--units` runs; regenerate if you change `notify.cmd` later. Units from 0.5.0 lack `RestartPreventExitStatus=65`: run `ork loop runner --units` again, replace both files, run `systemctl --user daemon-reload`, and restart `ork-loop-runner.service`.)*
-
-### 4. Plan a task and start a loop
-
-A job needs `--repo`, `--done-cond`, and `--suite`, must be moved to `next`, and must pass `ork preflight` (which fetches origin, checks git identity and landing access, and runs `SETUP` + suite on the newest base) before its first loop starts. The repository needs at least one commit, a suite that passes and runs at least one test, and a `.gitignore` for files the suite leaves behind (such as `__pycache__/`):
-
-```bash
-# Create a job and task
-ork plan-new "Add login rate limiting" --id rate-limit
-ork plan-set rate-limit --repo /path/to/repo \
-  --done-cond "Login endpoint returns 429 after 5 failed attempts" \
-  --suite "pytest -q"
-
-# Optional: enable JUnit-backed TDD (for unittest-only repos also set loop.canary_template=unittest)
-ork plan-set rate-limit --loop 'loop.suite_junit_cmd=pytest -q --junitxml={junit}'
-
+ork plan-new "Login rate limit" --id rate-limit --repo ~/code/myapp --suite "pytest -q"
+ork plan-set rate-limit --done-cond "Login returns 429 after 5 failed attempts"
 ork plan-move rate-limit next
-ork task-add rate-limit 1 --title "Add limiter middleware" --accept "pytest -q tests/test_rate_limit.py"
-# With --brief <file>, run `ork brief-check rate-limit 1` before starting a loop;
-# --covers '<ID>=<proof>' ties the task to an approved promise (see Specs and promises).
-ork preflight rate-limit
-
-# Inspect effective settings and start immediately (prints L<id>) or enqueue
-ork loop config rate-limit 1
-ork loop start rate-limit 1
-# Or: ork loop enqueue rate-limit 1 --prio 10 --set budget.loop_usd=10
-
-# Optional: run one runner tick manually without the systemd daemon
-# (from a timer slower than every 5 minutes, set loop.tick_s to its interval in seconds,
-# or the time between two ticks counts as downtime and not toward the wait limits)
-ork loop runner --once
+ork preflight rate-limit                # runs your suite once on the newest base
+ork task-add rate-limit 1 --title "Return 429 after 5 failed logins, with a test" \
+  --accept "pytest -q tests/test_rate_limit.py"   # the agent writes this file
+ork loop start rate-limit 1             # the runner picks it up
+# The next command ends with a real merge into your base branch.
+ork loop runner                         # does the work; Ctrl-C stops it, the next start goes on
 ```
 
----
+Tests run in fresh copies of the repository, without untracked folders such as `node_modules` or `.venv`. If yours need them, set a setup command before `ork preflight`: `ork plan-set rate-limit --setup "npm ci"`.
 
-## Managing loops
+Run `ork loops` in a second terminal to see what the loop is doing. To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 
-| Command | Action |
-|---|---|
-| `ork loops [--json]` | Lists every loop: phase, state, rounds, models, elapsed time, spend, last event |
-| `ork loop show <L-id> [--json]` | Shows units (sessions, config dirs, outcomes, spend), claims, dossier path, and frozen config |
-| `ork loop say <L-id> "<note>" [--by user]` | Appends a note to the dossier for subsequent rounds (recorded as the orchestrator's by default; `--by user` marks it as the user's) |
-| `ork loop pause <L-id>` | Lets the active unit finish and collect, then starts no new units until resumed |
-| `ork loop resume <L-id> [--phase <p>] [--add-rounds <n>] [--set <k>=<v>] [--take-job-suite]` | Resumes a paused or parked loop (on a parked loop, raises a reached round cap enough for one more round by default, or by `<n>`; `--phase` re-enters an earlier reached phase). `--set` updates `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect`, or `loop.ci.missing_min` (also while running or waiting); `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`, which the last passing `ork brief-check` must have seen when the task has a brief (also while queued, running, or waiting) |
-| `ork loop cancel <L-id>` | Stops any running unit, keeps the attempt and worktree, and marks the loop `cancelled` |
-| `ork loop drain [--off]` | Stops starting queued loops while active loops finish to `done` or `parked` |
-| `ork claim list\|approve\|refuse` | Reviews agent-proposed follow-up issues and tasks |
-| `ork memory list\|accept\|reject` | Reviews distilled `lessons.md` and `reviewer.md` entries |
+## How it works
 
-**Waiting vs. parked:** waits end by themselves, except `waiting:brief-check`. `ork loops` shows them as the state or in the brackets at the end of the line:
-
-| Shown | The loop waits for |
-|---|---|
-| `waiting:admission` | RAM, disk, memory pressure, or its turn to start; the limit and the measured value follow in brackets |
-| `waiting:provider` | the end of a provider limit or outage; parks after `loop.provider_wait_max_h` |
-| `waiting:merge` | the PR's checks or the merge; parks after `loop.merge_wait_max_h` |
-| `waiting:deps` | the tasks named with `--after` to merge |
-| `waiting:brief-check` | you: the brief or `ACCEPT` of a queued loop changed after its last passing check, so run `ork brief-check <job> <n>` |
-| `heavy-wait <n> min` | a place under `loop.max_heavy`, or the merge of another loop that would make its trial useless |
-| `budget-stop` | the next day, because a daily limit is reached |
-
-When a loop needs human judgment (an open question, a gap in the request (`request-gap`), budget/round cap, repeated error, guard violation, an expected check that never appeared (`ci-missing`), or landing failure), it stops in `parked` with a `park_reason`. Inspect `ork loop show <L-id>` and the dossier, add guidance with `ork loop say`, and continue with `ork loop resume <L-id>`. A loop that parked because units were lost, a provider limit lasted too long, the network failed in a `start` or `sync` step, or `ork.db` was locked for a moment (`loop-error`) resumes by itself, at most five times; `ork loop cancel` or `ork loop drain` stops that.
-
----
-
-## Landing (PRs and merges)
-
-`ork` supports three landing modes per job, auto-detected by `ork plan-set <job> --repo <path>` (override with `--landing pr|gitea|local`):
-
-| Mode | Auto-detected when | How `ork land <attempt>` lands |
-|---|---|---|
-| `pr` | `origin` is `github.com` and `gh` is authenticated | Trial-merges onto newest base with `SETUP` + suite + promise proofs in a throwaway worktree, pushes branch, opens PR, and checks CI once: refuses red checks (exit `1`), leaves the PR `pr_open` if checks or any `loop.ci.expect` check are pending (retried by `ork loop`'s `waiting:merge` or settled via `ork reconcile`), and merges with `--match-head-commit` once all checks pass (falling back to `--auto` only if GitHub queues it) |
-| `gitea` | Non-GitHub host answers `/api/v1/version` as Gitea | Uses Python's stdlib REST client; runs trial merge + suite + promise proofs, opens PR, verifies commit statuses (including `loop.ci.expect`) and required reviews on the verified head directly, and merges only that commit (no Gitea auto-merge, rejects `--squash`) |
-| `local` | Neither GitHub (`gh`) nor Gitea is configured | Runs trial merge + suite + promise proofs, then merges directly with `git merge --no-ff` into the local base branch; it does not push |
-
-`ork land` lands only an approved attempt, or on Gitea one whose PR is already open (exit `3` otherwise), and `ork reconcile` merges only an open PR whose attempt is still approved. When a later review or acceptance of the loop does not pass, the attempt loses its approval: the PR stays open, both commands say why, and the next pass approves it again. See [Limitations](#limitations) for `ork loop resume --phase land`.
-
-The table describes `ork land` by hand. Loops run the same checks as separate `trial` and `land` steps, and `loop.trial_suite` applies only to them.
-
-<details>
-<summary>Gitea setup and merge gates</summary>
-
-Create `~/.config/orkestra/gitea.env` (override with `ORK_GITEA_ENV`) owned by your user with mode `0600` (otherwise `ork` refuses to read it with exit `3`):
-
-```dotenv
-GITEA_URL=https://git.example.com
-GITEA_USER=your-username
-GITEA_TOKEN=your-personal-access-token
-# Optional comma-separated lists (both empty by default):
-# GITEA_IGNORE_CHECKS=optional-check
-# GITEA_REVIEWERS=reviewer1,reviewer2
+```mermaid
+flowchart LR
+  W["Write"] --> C["Check"] --> R["Review"] --> M["Merge"]
+  R -->|fail| W
 ```
 
-```bash
-chmod 600 ~/.config/orkestra/gitea.env
-```
+Before writing, an agent turns the task into criteria. After the review, another agent checks the result against your request. Work that fails a check or a review goes back to writing.
 
-- `ork` never logs `GITEA_TOKEN`, never passes it in command arguments, and never writes it to git config. The token is sent only when `GITEA_URL` matches `origin`'s host.
-- `ork plan-set` configures `ork.py git-credential` as a host-scoped credential helper in that repository's local git config for prompt-free HTTPS fetch/push.
-- **Merge gates:** at least one non-ignored status must be posted on the verified head, every non-ignored status must be `success`, every name in `loop.ci.expect` must have a status, and every user in `GITEA_REVIEWERS` must have reviewed that exact commit.
-- Run `ork pr <attempt> [--wait]` to inspect or poll Gitea PR statuses and reviews (`ORK_POLL_SECONDS`, default `30`s; `--timeout`, default `3600`s). Re-run `ork land <attempt>` once gates hold to trial-merge on the newest base and merge without opening a duplicate PR. `ork reconcile` records externally merged or closed Gitea PRs.
+Agents run in a bubblewrap sandbox without your home directory. By default, spending is capped at $5 per session and $20 per task, counted at API prices. A loop that keeps failing, reaches a limit or has a question stops instead of merging.
 
-</details>
+## Limits
 
----
+- Linux with systemd and the `claude` CLI only.
+- Used almost only on this repository: 199 of its first 261 merged pull requests came from its own loops, and only 3 loops have finished on another repository ([how counted](docs/numbers.md)).
+- Only as good as your tests: without a suite you trust, its judgment has little to stand on.
+- Does not recover from every failure, and has known gaps; see [docs/limits.md](docs/limits.md).
 
-## Specs and promises
+## Documentation
 
-A **promise** is one user-facing outcome a repository owes—something a user would miss if it stopped holding. A **spec** holds the promises of one repository.
+- [How it works](docs/how-it-works.md): stages, sandboxing and review checks.
+- [Configuration](docs/configuration.md): models, spend caps and runner settings.
+- [Operations](docs/operations.md): waiting, stopping and what needs your input.
+- [Landing](docs/landing.md): GitHub, Gitea and local merges.
+- [CLI reference](docs/cli.md): commands and flags.
+- [Interactive skill](docs/interactive-skill.md): optional `/orkestra` chat skill for planning tasks with an agent.
 
-Use a spec when several tasks or jobs build one outcome, when an outcome must still hold after later changes (as long as `SUITE` runs its proof), or when you want to see what is still owed. Skip it for a single fix or small feature: `ACCEPT` is enough, and tasks without promises are normal.
-
-With the job from the [quick start](#4-plan-a-task-and-start-a-loop):
-
-```bash
-ork spec new LOGIN --repo /path/to/repo --title "Login protection"
-ork spec add LOGIN "Login returns 429 after 5 failed attempts" --why "Blocks brute-force attempts"
-ork spec show LOGIN            # prints the approval code on its last line
-ork spec approve LOGIN CODE    # put that code here; a promise counts only after approval
-ork spec gaps /path/to/repo    # LOGIN-1 has no task yet, so this exits 1
-
-# The brief carries the promise and its proof word for word
-cat > login-limit.md <<'EOF'
-ROLE: implement
-TASK: The login endpoint returns 429 after 5 failed attempts.
-PROMISES:
-- LOGIN-1 Login returns 429 after 5 failed attempts PROOF: pytest -q tests/test_login_limit.py
-EDIT: src/login.py
-CREATE: tests/test_login_counter.py, tests/test_login_limit.py
-ACCEPT: pytest -q tests/test_login_counter.py
-EOF
-ork task-add rate-limit 2 --title "Limit failed logins" --brief login-limit.md \
-  --accept "pytest -q tests/test_login_counter.py" \
-  --covers "LOGIN-1=pytest -q tests/test_login_limit.py"
-ork brief-check rate-limit 2   # ACCEPT and the proof must fail on the base
-ork spec show LOGIN            # LOGIN-1 is now "queued: rate-limit T2"
-```
-
-`EDIT` names a file that exists in your repository (`src/login.py` here); a task that only creates files still needs the line `EDIT: none`. When an earlier task creates that file, `ork brief-check` passes only after that task has merged. Instead of a command, `--covers` also takes `LOGIN-1=part` (the task only prepares the promise) or `LOGIN-1=manual` (only a person can judge it). `ork spec gaps` lists every promise that is not done, queued, or in work, and exits `1` when there is one.
-
-A promise is marked `built` only after its task merged and its proof command—run alone in a fresh worktree after `SETUP`—failed on the base (`ork brief-check`), passed on the head (`ork verify`), and passed on the merge result (the trial merge of `ork land`, or `ork reconcile` at the merge commit).
-
-**`built` is a record of that merge, not a live check.** ork does not run the proof again for later tasks, and `built` stays when a later task breaks the promise. So put every proof test in the `SUITE` of every job of the repository, and do not list proof tests under `EDIT` of other tasks.
-
-See [references/protocol.md](references/protocol.md#8-specs-and-promises) for the full lifecycle, `drop`/`accept`/`keep`, and `PROMISES` lines in briefs.
-
----
-
-## The `ork` CLI
-
-Run `ork --help` or `ork <command> --help` for full usage and flags.
-
-| Area | Commands |
-|---|---|
-| **Loop lifecycle** | `loops` `loop` (`start` `enqueue` `show` `config` `pause` `resume` `cancel` `drain` `say`) |
-| **Loop runtime, claims & memory** | `loop` (`runner` `step` `event`) `claim` `memory` |
-| **Plans & programs** | `plan-new` `plan-set` `plan-move` `plans` `plan-show` `decide` `note` `note-close` `program-new` `program-show` `followups` |
-| **Tasks & preflight** | `task-add` `task-set` `ready` `uses` `preflight` `brief-check` |
-| **Specs & promises** | `spec` (`new` `add` `drop` `accept` `keep` `approve` `show` `gaps`) `task-add --covers` |
-| **Attempts & gates** | `attempt-new` `attempt-set` `attempt-show` `dispatch` `verify` `review` |
-| **Landing & cleanup** | `land` `pr` `reconcile` `clean` `close` `discard` `cleanup` `git-credential` |
-| **Runs, profile & ops** | `run-start` `run-note` `run-show` `run-end` `config-set` `config-show` `status` `log` `handoff` `watchdog` |
-
-### Paths and environment variables
-
-| Purpose | Default path / value | Override |
-|---|---|---|
-| State database | `~/.local/state/orkestra/ork.db` | `ORK_STATE` (directory) |
-| Daily database backups | `~/.local/state/orkestra/backup/ork-<date>.db` *(newest 14, made by the runner)* | `ORK_STATE` |
-| Worktrees | `~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<attempt>` | `ORK_WORKTREES` |
-| Stored briefs | `~/.local/share/orkestra/briefs/<job>/T<n>.md` *(or `$ORK_STATE/briefs` when `ORK_STATE` is set)* | `ORK_BRIEFS` |
-| Loop sessions & config dirs | `~/.local/share/orkestra-sessions` | `ORK_SESSIONS` |
-| Ephemeral round caches | `~/.cache/orkestra/agent` *(or `$ORK_STATE-cache/agent` when `ORK_STATE` is set)* | `ORK_AGENT_CACHE` (not inside the state, sessions, or hidden-test directory) |
-| Loop dossiers & memory | `~/.local/share/orkestra/memory/<repo>/ork` | `memory.root` / `memory.project.<repo>` |
-| Loop hidden tests | `~/.local/share/orkestra-hidden/L<id>` *(or `$ORK_STATE-hidden/L<id>` when `ORK_STATE` is set)* | `ORK_HIDDEN` (under `$HOME`; must not overlap the state, sessions, or cache directory) |
-| GitHub CLI binary | `gh` | `ORK_GH` |
-| Gitea credentials | `~/.config/orkestra/gitea.env` | `ORK_GITEA_ENV` |
-| Gitea PR poll interval | `30` seconds (`ork pr --wait`) | `ORK_POLL_SECONDS` |
-
-### Exit codes
-
-- `0` — command succeeded.
-- `1` — a check failed (output explains why).
-- `2` — invalid arguments or unknown job, task, note, attempt, or loop.
-- `3` — refused by an enforced invariant (live loop, review cap, unsafe delete, unmerged tasks, invalid config level, etc.). Never work around an exit `3`.
-- `65` — `ork.db` is damaged (`ork loop runner` only; prints the restore steps and is not restarted). Other commands end with `database disk image is malformed` or `file is not a database` (exit `1`), or still work. To restore: stop the runner, then in the state directory run `mkdir damaged-1 && mv ork.db* damaged-1/ && cp backup/ork-<date>.db ork.db`, check with `ork loops`, cancel again what you had cancelled after the copy, run `ork reconcile`, and start the runner. It drains the queue and pauses the loops of the copy: run `ork loop resume <L-id>` for each loop that is to go on, then `ork loop drain --off`. (Copies made by 0.6.0 or by hand lack the mark for this: run `ork loop drain` and pause their loops yourself before you start the runner.) Everything after the copy is lost. See [references/protocol.md](references/protocol.md#9-loops).
-
----
-
-## Interactive skill (`/orkestra`)
-
-In addition to `ork loop`, this repository ships two optional agent skills built on the same `ork.db` state engine:
-
-- **`/orkestra`** ([SKILL.md](SKILL.md)) — an interactive orchestrator skill for chat harnesses (tested end to end on T3 Code; Claude Code, Codex, and others documented in [references/harnesses.md](references/harnesses.md)). It plans jobs interactively, dispatches parallel background workers in disjoint worktrees (`scripts/overlap.sh`), enforces `ork verify` and a 2-round review gate, and supports `cowork`, `plan`, `full send`, and `night` modes ([references/modes.md](references/modes.md), [references/protocol.md](references/protocol.md)).
-- **`/orkestra-setup`** ([orkestra-setup/SKILL.md](orkestra-setup/SKILL.md)) — detects your harness, providers, landing access, and Linux `ork loop` readiness, then saves your profile into `ork.db` (`ork config-set`) without editing skill files.
-
-<details>
-<summary>Installer options and agent-assisted skill install</summary>
-
-`install.sh` flags:
-- `./install.sh` — links into `~/.claude/skills`.
-- `./install.sh --all` — also links into `~/.agents/skills` and `~/.codex/skills` when they exist.
-- `./install.sh --dir <path>` — links only into `<path>` instead of `~/.claude/skills` (repeatable).
-- `./install.sh --uninstall` — removes symlinks created by `install.sh` (pass the same flags used at install).
-
-To have a coding agent install the skills and run `/orkestra-setup` for you:
-
-```text
-Install the orkestra skill from https://github.com/erentaskiran/orkestra:
-1. Clone it to ~/.local/share/orkestra-src (or run git pull if it is already cloned there).
-2. Run ./install.sh --check and show me the output. If a required item is missing, stop and tell me how to install it on this OS.
-3. Run ./install.sh (add --all if I also use Codex or ~/.agents/skills).
-4. Run python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py (it takes a few minutes) and show me the summary line.
-5. Read ~/.local/share/orkestra-src/orkestra-setup/SKILL.md and follow it to configure my models, provider, and optional ork loop setup.
-```
-
-</details>
-
----
-
-## Repository layout
-
-```text
-orkestra/
-├── scripts/
-│   ├── ork.py                the entry: starts orkloop/cli.py (stdlib)
-│   ├── orkloop/              all code of ork and ork loop; __init__.py says what each module owns
-│   │   ├── cli.py            the ork command: parsers and exit codes
-│   │   ├── attempt/          one try at a task: worktree, verify, review, land, reconcile, cleanup
-│   │   ├── brief/            brief-check and dispatch
-│   │   ├── claims/           issues and tasks that rounds propose
-│   │   ├── forge/            GitHub and Gitea
-│   │   ├── guards/           checks of diffs, test reports, and proofs
-│   │   ├── loop/             queue, phases, runner tick, waits, admission, daily copy
-│   │   ├── plan/             jobs, tasks, notes, specs, status
-│   │   ├── round/            one agent round: prompt, settings, launch, result
-│   │   ├── sandbox/          bwrap isolation and the runner --check probes
-│   │   ├── state/            ork.db, settings, integrity check
-│   │   └── step/             work between rounds: start, commit, verify, trial, sync, land
-│   ├── junit_unittest.py     test runner: one process per file or class, shards, JUnit report
-│   ├── ratchet.py            compares a ruff report with .ruff-baseline.json (run by hand)
-│   ├── check_comments.py     fails on comment lines in the code
-│   ├── overlap.sh            verifies parallel briefs declare disjoint files
-│   ├── snap.sh               working-tree snapshot helper
-│   └── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
-├── references/
-│   ├── loop-roles.md         role instructions for ork loop rounds (orkestra-loop-v1)
-│   ├── loop-schemas/         JSON schemas for loop round results and CLI JSON output
-│   ├── protocol.md           plans, model routing, briefs, message formats, specs, loops (orkestra-v4)
-│   ├── modes.md              interactive modes (cowork, plan, full send, night) and short commands
-│   ├── worker-rules.md       contract every interactive worker reads first
-│   └── harnesses.md          harness integration for the interactive skill
-├── SKILL.md                  optional interactive orchestrator skill (/orkestra)
-├── orkestra-setup/
-│   └── SKILL.md              interactive setup skill (/orkestra-setup)
-├── tests/                    stdlib test suite: tests/<folder>/test_<module>.py for scripts/orkloop/<folder>/<module>.py
-│   ├── harness.py            what the test files share; cost.json limits ork calls and new processes per class
-│   ├── bin/ & doubles/       fakes of claude, systemd, and bwrap, and the tests of these fakes
-│   ├── repo/ & scripts/      rules about the tree and the docs, tests of the helper scripts
-│   └── live/                 release scenarios on a real host (run.sh)
-├── install.sh                requirement checker and symlink installer
-├── ruff.toml                 lint rules for ruff
-├── VERSION & CHANGELOG.md    semantic version and release notes
-└── .github/                  CI (Python 3.10–3.14), version check on pull requests, automatic releases
-```
-
----
-
-## Limitations
-
-- **Linux & Claude CLI for `ork loop`.** `ork loop` requires Linux (`systemd --user` + `bwrap`) and currently invokes the `claude` CLI for rounds. Validate every host with `ork loop runner --check` before unattended runs.
-- **GitHub and Gitea PRs only.** Other git remotes land via local merge into the base branch.
-- **`built` is not checked again.** A later task can break a promise that is already `built` when its job's `SUITE` does not run the proof, or when its brief may edit the proof test ([#432](https://github.com/erentaskiran/orkestra/issues/432)).
-- **Resuming past a blocked review.** `ork loop resume <L-id> --phase acceptance` or `--phase land` can merge a head whose latest review blocked. Use `--phase review` or `--phase green` instead ([#494](https://github.com/erentaskiran/orkestra/issues/494)).
-- **Changing a base while a PR is open.** When a person runs `ork plan-set <job> --base <other>` or moves ork's PR to another base, the PR can merge without a trial on the base it lands on. An auto-merge that a hand `ork land` queued on GitHub stays queued when a later review blocks. Change bases only while no PR is open ([#507](https://github.com/erentaskiran/orkestra/issues/507)).
-- **A CI failure that passes on the rerun is merged** without a review of the failure ([#484](https://github.com/erentaskiran/orkestra/issues/484)).
-- **`ork loop cancel` can miss a unit that is just being started.** It prints `stopped`, and the unit still runs to its end ([#483](https://github.com/erentaskiran/orkestra/issues/483)).
-- **Local state.** All orchestration state lives in one local SQLite database and does not sync across machines.
-- **Interactive skill harness coverage.** `/orkestra` is verified end to end on T3 Code; other harnesses are documented in [references/harnesses.md](references/harnesses.md) but not yet verified end to end.
-
----
-
-## Contributing & roadmap
-
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test commands, design constraints, and the automated release process. Rules that must always hold belong in `scripts/orkloop/` with tests—never only in prose.
-
-Upcoming `ork loop` improvements and next-version work are tracked under the [`v5`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av5), [`v6`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av6), and [`v7`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av7) issue labels.
+See [docs/README.md](docs/README.md) for all pages and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 ## License
 
-[PolyForm Noncommercial License 1.0.0](LICENSE). Personal use, research, education and use by noncommercial organizations are allowed; commercial use is not. Releases up to and including v0.4.1 were published under the MIT License and stay available under it.
+Licensed under the [PolyForm Noncommercial License](LICENSE) (no commercial use). Releases up to and including v0.4.1 were published under the MIT License and remain available under it.

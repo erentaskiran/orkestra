@@ -69,7 +69,7 @@ def classify_round(out, err, rc):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
     if status == "401" or (status == "403" and d.get("api_error") == "token_revoked"):
         return "provider-limit", r, f"{TOKEN_REFUSED} ({status}): {core.tail(str(d.get('result') or term), 1)[:300]}"
-    m =(LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
+    m = (LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
          or LOOP_NO_SANDBOX_RESULT.search(str(d.get("result") or "")))
     if m:
         return "no-sandbox", r, m.group(0).strip()

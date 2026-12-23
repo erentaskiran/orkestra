@@ -38,7 +38,7 @@ PHASE_EDGES = {
     ("land", "land-ci-red"): (("round-left", "B"), (None, "park:failed-ci")),
     ("land", "land-ci-failed"): ((None, "park:failed-ci"),),
     ("land", "land-ci-went-away"): ((None, "review"),),
-    ("land", "land-ci-missing"):((None, "park:ci-missing"),),
+    ("land", "land-ci-missing"): ((None, "park:ci-missing"),),
     ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
     ("land", "land-refused"): ((None, "park:refused-5-times"),),
     ("distill", "distilled"): ((None, "done"),),

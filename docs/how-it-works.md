@@ -1,0 +1,133 @@
+# How it works
+
+## Why the loop is outside the agent
+
+Agents that run alone break down for reasons that a better prompt does not fix:
+
+- **Old context.** A long session that is resumed again and again collects old diffs and summaries, until the model forgets decisions and repeats mistakes.
+- **Fitted tests and wandering edits.** An agent that sees all tests and may write everywhere edits unrelated files, weakens assertions, or fits the code to known inputs.
+- **No limits.** It runs with your credentials, your other repositories and no spending limit, and may merge a branch that is red or not reviewed.
+
+So `ork` keeps the loop outside the model. It is a Python program with one SQLite database (`ork.db`), and a `systemd --user` service can run it.
+
+- Every round starts with only its role text, the numbered criteria, the loop's log and the worktree. Nothing of an earlier conversation comes along.
+- Scope, protected files, spending limits and merge conditions are checked in code. A violation fails (exit `1`) or is refused (exit `3`).
+- Every try at a task has its own git worktree and branch, `ork/<job>/T<n>.<attempt>`.
+
+```console
+$ ork verify rate-limit/T2.1
+VERIFY FAILED
+- files outside EDIT/CREATE: src/billing/invoice.py
+# exit 1
+
+$ ork loop start rate-limit 1
+REFUSED: rate-limit T1 already has a live loop L1
+# exit 3
+```
+
+## The phases
+
+```mermaid
+flowchart TD
+    Start["start"] --> Contract["contract"]
+    Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
+    Red --> Green
+    Contract -- "TDD off" --> Green
+
+    subgraph Cycle["Implement and verify"]
+        direction LR
+        Green["green"] --> Verify["verify"]
+        Verify -- "pass" --> Review["review"]
+        Review -- "pass (acceptance on)" --> Accept["acceptance"]
+        Verify -- "fail" --> Green
+        Verify -. "same findings, no change" .-> Verify
+        Review -- "blocked" --> Green
+        Accept -- "not met" --> Green
+    end
+
+    Green -. "dispute" .-> Judge["judge"]
+    Cycle -. "blocked = max_rounds" .-> Judge
+    Judge -. "all overruled" .-> Verify
+    Judge -. "upheld (below max)" .-> Green
+    Judge -. "upheld (at max)" .-> Parked["parked (max-rounds)"]
+
+    Review -- "pass (acceptance off)" --> Land["land"]
+    Accept -- "met" --> Land
+    Land -. "checks stay red" .-> Green
+    Land --> Distill["distill"] --> Done["done"]
+```
+
+**`start`** (step). Makes the worktree. With `loop.suite_junit_cmd` set, it also runs the job's setup command, where a failure fails the step, and records which tests pass before the change.
+
+**`contract`** (read-only round). Turns your request and the brief into numbered criteria that can be checked (`K1`, `K2`, …), and lists the packages the change needs.
+
+**`red`** (round, only with TDD). Writes failing tests before any code exists, some visible and some hidden, and property tests where they fit. It also adds the packages from the contract.
+
+**`green`** (round). Writes the change. It never sees hidden tests, and cannot edit test files or protected files.
+
+**`verify`** (step). Checks, in the worktree and in fresh copies:
+
+- a clean tree, and only files that the brief names under `EDIT` and `CREATE`;
+- protected files, signs of tampering, and secrets in the diff;
+- the visible and hidden tests, and the mutation score when it is set up;
+- the proof of each [promise](specs.md), alone in a fresh worktree.
+
+When `green` changed nothing and `verify` finds the same again, ork repeats `verify` instead of `green`, unless the next `green` would run on a stronger model, or somebody wrote a note or changed a setting or the task in between, or a judge ruled. A repeated `verify` counts as a blocked round.
+
+With `loop.trial_suite=ci` the job's suite is left to the checks of the pull request.
+
+**`review`** (read-only round). Checks the diff against the criteria and looks for tests that were gamed. It must also judge a suite failure that went away on the next run, and failed GitHub checks that passed after the rerun.
+
+**`judge`** (read-only round). Decides when `green` disputes a finding, or when the number of blocked rounds reaches `loop.max_rounds`.
+
+**`acceptance`** (read-only round, on by default). Checks from the outside whether your request is met. A criterion that it cannot judge gets one more round, with the brief. When every criterion is met but the request is not, the loop parks as `request-gap`.
+
+**`trial`** (step in the phase `land`). Merges the change onto the newest base in a throwaway worktree, and runs the setup command, the suite and the promise proofs there. It runs again when the base moves before the merge. With `loop.trial_suite=moved` or `ci`, the trial before the push leaves the setup command and the suite to the checks of the pull request.
+
+**`land`** (step). Runs no suite. It lands what the trial passed as a GitHub or Gitea pull request or as a local merge, and waits for the pull request's checks and those named in `loop.ci.expect`. Failed GitHub checks are run again once. When they then pass, a `review` reads their log before the merge. When they stay red, a `green` round gets an excerpt of the log.
+
+**`distill`** (read-only round). Writes down what later tasks should know, for `lessons.md` and `reviewer.md`.
+
+Two more ways through:
+
+- When the trial merge conflicts or its suite is red, a `sync` step merges the new base into the branch. The loop then goes back to `verify`, or to `green` for conflicts.
+- A question from `contract` or `green`, a "cannot tell" from `acceptance`, a reached limit or a broken rule [parks the loop](operations.md#what-needs-you).
+
+## The sandbox
+
+- Every round, and every command from your repository (setup, suite, hidden tests, mutation, proofs), runs in a `bwrap` sandbox with a clean environment. Its home directory, `/tmp` and `/run` are private and empty. It cannot read your credentials, other worktrees or `ork.db`.
+- Commands from your repository have no network, except the setup command. Rounds do have network.
+- The part of a step that needs `ork.db`, git and the forge runs outside `bwrap`, also with a clean environment.
+- Rounds and commands run in the systemd slice `ork.slice`, the steps around them in `orksteps.slice`. What is running survives a restart of the runner.
+- A round gets the agent token through a file descriptor. It never stands in a command line, a systemd property or the journal.
+- `ork` refuses every command that changes state when a round calls it. ork also notices when a round changes `.git/config`, and stops a diff that holds the agent token or a known format of a GitHub, Anthropic or AWS key or a private key. Other secrets it does not recognise.
+
+## Test-first mode
+
+With TDD on, the tests are written by another round than the code. It is on when `loop.suite_junit_cmd` is set, so that ork can read test results, or when you force it with `loop.tdd=on`:
+
+```bash
+ork plan-set rate-limit --loop 'loop.suite_junit_cmd=pytest -q --junitxml={junit}'
+```
+
+If your suite runs only `unittest`, also set `loop.canary_template=unittest`.
+
+- At least `loop.hidden_ratio` of the tests are hidden from `green`.
+- What a round prints is filtered before it reaches the loop's log or a later prompt. A round that leaks a marker of a hidden test does not count.
+- Production code that imports a test framework or inspects its caller (`sys._getframe`, `inspect`, `sys.settrace`) fails `verify`.
+- `loop.mutation.cmd` can measure how strong the tests are.
+
+## Limits on money and memory
+
+- **Money.** There is a limit per round, per loop and, if you want, per day in dollars or tokens. A round that was cancelled before it reported its cost counts with the full limit of a round toward the day.
+- **Memory of a unit.** `loop.unit_memory_max` limits each round, step and step command. A limit on the slice holds all of them together.
+- **Room to start.** New work waits when free memory or disk is too low, or memory pressure too high. ork measures the disk that holds its state; a small `/tmp` can be below the limit.
+
+[Configuration](configuration.md) has the names and defaults.
+
+## Log, memory and follow-ups
+
+- **Dossier.** Every loop keeps a Markdown log. You can steer a running loop with a note: `ork loop say`.
+- **Memory.** Finished loops propose entries for `lessons.md` and `reviewer.md`. Those that you accept with `ork memory` go into the prompts of later rounds.
+- **Issues found on the way.** When a round finds a problem outside its task, a read-only round checks the claim first. For a private repository the issue can be posted after the loop. For a public one it waits for `ork claim approve`.
+- **Tasks found on the way** wait as `proposed` for `ork claim approve`.

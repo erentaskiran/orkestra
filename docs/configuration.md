@@ -1,0 +1,127 @@
+# Configuration
+
+## Levels
+
+A setting can come from four levels. A later one wins:
+
+| Level | Set with |
+|---|---|
+| **P**rofile | `ork config-set <key> <value>` |
+| **J**ob | `ork plan-set <job> --loop <key>=<value>` |
+| **T**ask | `ork task-set <job> <n> --loop <key>=<value>` |
+| **S**tart | `ork loop start <job> <n> --set <key>=<value>`, or `ork loop enqueue` |
+
+`ork loop config <job> <n>` shows every setting of a task, its value and its level.
+
+- When a loop starts, its settings are frozen. So are the job's `SUITE` and `SETUP`; `ork loop resume <L-id> --take-job-suite` takes the new ones.
+- A task with a brief enters a loop only with the values that its last passing `ork brief-check` saw. So set what decides which checks run on the task or the job before that check, and not with `--set`.
+
+## Common settings
+
+### Agent and models
+
+| Key | Default | Levels |
+|---|---|---|
+| `loop.auth_token_file` | unset, required | P |
+| `loop.implementer.model` | `sonnet` | P J T S |
+| `loop.reviewer.model` | `opus` | P J T S |
+| `loop.escalate_after` | `2` | P J T S |
+
+- `loop.auth_token_file` is the [token file](setup.md#the-token).
+- When no level sets the implementer model, `green` uses the model of the task (`ork task-add --model`).
+- `acceptance`, `judge` and `distill` have keys of their own, such as `loop.acceptance.model`, and default to `opus`.
+- The effort of every role defaults to `high`.
+- After `loop.escalate_after` blocked rounds, `green` moves up to the model in `loop.escalate_model` (`opus`).
+
+### Tests
+
+| Key | Default | Levels |
+|---|---|---|
+| `loop.tdd` | `auto` | P J T S |
+| `loop.suite_junit_cmd` | unset | P J |
+| `loop.hidden_ratio` | `0.3` | P J T S |
+| `loop.canary_template` | `pytest` | P J |
+| `loop.test_globs` | common test paths | P J |
+| `loop.protected_globs` | common config files | P J |
+
+- The first three belong to the [test-first mode](how-it-works.md#test-first-mode).
+- `loop.canary_template` is the test that proves that your test runner notices a failure: `pytest` or `unittest`.
+- `green` may not edit files under `loop.test_globs` when TDD is on, and never those under `loop.protected_globs`: build and test configuration, manifests, lockfiles, CI, and instruction files for agents.
+
+### Rounds and waits
+
+| Key | Default | Levels |
+|---|---|---|
+| `loop.max_rounds` | `3` | P J T S |
+| `loop.max_total_rounds` | `12` | P J T S |
+| `loop.provider_wait_max_h` | `6` | P J T |
+| `loop.merge_wait_max_h` | `24` | P J T |
+| `loop.ci.expect` | unset | P J T S |
+| `loop.ci.missing_min` | `60` | P J T S |
+
+- `loop.max_rounds` counts blocked rounds before `judge` or a park. `loop.max_total_rounds` counts all rounds.
+- The two wait limits are hours before a loop parks. Time while the runner is off does not count.
+- `loop.ci.expect` names checks that must appear on the pull request, joined with `;`. A loop that misses one for `loop.ci.missing_min` minutes parks as `ci-missing`.
+
+### Where the suite runs before a merge
+
+`loop.trial_suite` (default `always`, levels P J) counts only for loops that merge to GitHub:
+
+| Value | Effect |
+|---|---|
+| `always` | The suite runs in every trial merge on this machine. |
+| `moved` | The suite is left to the checks in `loop.ci.expect` before the push. |
+| `ci` | Like `moved`, and `verify` leaves the suite out too. Not when `loop.suite_junit_cmd` is set or the task has no `ACCEPT`. |
+
+`moved` and `ci` have two conditions:
+
+- The named checks run the whole suite on the merge commit of a `pull_request` event. ork cannot see whether they do.
+- The base branch is never force-pushed. With any other base branch keep `always`, and read [the limit about a rewritten base](limits.md#merging).
+
+With `moved` and `ci` the suite still runs on this machine before the merge when a named check was skipped, the base moved, the pull request changes `.github/`, or its branch also has a pull request into another base.
+
+### Money and machine
+
+| Key | Default | Levels |
+|---|---|---|
+| `budget.round_usd` | `5` | P J T S |
+| `budget.loop_usd` | `20` | P J T S |
+| `budget.daily_usd` | unset | P |
+| `loop.unit_memory_max` | `25%` | P J T S |
+| `loop.max_heavy` | `1` | P |
+| `admission.min_mem_gb` | `6` | P |
+| `admission.min_disk_gb` | `20` | P |
+| `admission.max_psi` | `10` | P |
+| `admission.slice_max` | `60%` | P |
+| `admission.cpu_weight` | `20` | P |
+| `admission.cpus` | unset | P |
+
+- `loop.unit_memory_max` is a share of the machine, a size (`8G`, `900M`) or `none`.
+- `loop.max_heavy` is how many steps may run a suite at once, over all loops. Steps that only run promise proofs do not count. `none` also ends the wait for the next loop to merge: every loop with an open pull request then runs its trial at once.
+- `admission.max_psi` is the Linux memory pressure above which nothing new starts.
+- `admission.cpu_weight` is the `CPUWeight` of `ork.slice`, from `1` to `10000`. `admission.cpus` caps its CPU in cores; `none` removes the cap.
+
+### Memory and alerts
+
+`memory.root` and `notify.cmd` are unset by default (level P): another place for dossiers and memory, and the command that ork calls to alert you.
+
+## Paths and environment variables
+
+| What | Default | Override |
+|---|---|---|
+| State database | `~/.local/state/orkestra/ork.db` | `ORK_STATE` (directory) |
+| Daily copies of it | `~/.local/state/orkestra/backup/ork-<date>.db` | `ORK_STATE` |
+| Worktrees | `~/.local/share/orkestra/worktrees/<repo>/<job>/T<n>.<attempt>` | `ORK_WORKTREES` |
+| Stored briefs | `~/.local/share/orkestra/briefs/<job>/T<n>.md` | `ORK_BRIEFS` |
+| Loop sessions | `~/.local/share/orkestra-sessions` | `ORK_SESSIONS` |
+| Round caches | `~/.cache/orkestra/agent` | `ORK_AGENT_CACHE` |
+| Dossiers and memory | `~/.local/share/orkestra/memory/<repo>/ork` | `memory.root`, `memory.project.<repo>` |
+| Hidden tests | `~/.local/share/orkestra-hidden/L<id>` | `ORK_HIDDEN` |
+| GitHub CLI | `gh` | `ORK_GH` |
+| Gitea credentials | `~/.config/orkestra/gitea.env` | `ORK_GITEA_ENV` |
+| Seconds between polls of `ork pr --wait` | `30` | `ORK_POLL_SECONDS` |
+
+- The runner makes the daily copies and keeps the newest 14.
+- With `ORK_STATE` set, three defaults move with it: briefs to `$ORK_STATE/briefs`, round caches to `$ORK_STATE-cache/agent`, hidden tests to `$ORK_STATE-hidden/L<id>`.
+- `ORK_AGENT_CACHE` may not lie inside the state, sessions or hidden-test directory.
+- `ORK_HIDDEN` must be under `$HOME` and may not overlap the state, sessions or cache directory.

@@ -7,6 +7,51 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+A refused agent token, or a login of `gh` or git that ends while a loop lands, no longer parks the loop within minutes: it waits, tells you why, and goes on when you have fixed it. Built promises are checked again after later merges, and one that no longer holds is shown as `broken`. A GitHub check that failed and passed on the rerun now gets a review before the merge.
+
+### Upgrading
+
+From 0.7.0: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database and the systemd units stay as they are. From an older version, do the steps under 0.7.0 as well.
+
+What you will notice:
+
+- **Specs:** the runner now runs the proofs of built promises that had a later merge, one at a time, and starts one only while no loop needs the place. A loop that needs it later waits until that check has ended. This costs machine time but no tokens. A promise that broke long ago can show up as `broken`. (#432)
+- **Memory:** entries of `lessons.md` and `reviewer.md` that you accepted now reach the round prompts. Look at them with `ork memory list`, and take back what should not count with `ork memory reject <id>`. (#168)
+- **Briefs:** `ork brief-check` refuses a `NOT IN THIS TASK:` line below a title that closes its issue (`#<n>: ...`). (#503)
+- **Scripts:** `ork decide --by` takes only `user`, `orkestra` or `orkestra (<mode>)`. Any command can now end with exit 65 when `ork.db` is damaged, not only the runner. (#405, #434)
+
+### Added
+
+- `ork spec recheck [<repo>]` runs the proofs of built promises that had a later merge again at the newest base, and exits 1 when one is broken. The runner does this by itself. A promise is `broken` when its proof fails twice there and still passes at the commit where it last passed. `ork spec show` and `ork spec gaps` name that range, and you get one notification per repository and commit. When a proof cannot run, the promise stays `built` and `ork spec show` gives the reason. No merge is held back. (#432)
+- `ork land` and `ork reconcile` say how many built promises are not checked since the last merge, and `ork brief-check` warns when `EDIT` matches a file that the proof of a built promise names. (#432)
+- `NOT IN THIS TASK: <what>` lines in a brief tell every round, also acceptance, what the task leaves out on purpose. A line added after the contract counts only after a new contract round. (#503)
+- Accepted memory entries go into the prompts of later rounds, newest first, at most about 3000 tokens per file. `ork memory reject` now also takes an accepted entry back. (#168)
+
+### Changed
+
+- When failed GitHub checks pass on the loop's one rerun, a review reads their log before the merge, and a pass leads back to landing without another acceptance. When GitHub has no log of the failed job, the loop merges as before. (#484)
+- When the provider refuses the agent token as expired or revoked, the loop waits in `waiting:provider` without a time limit, and goes on within an hour after you put a new token into `loop.auth_token_file`. (#522)
+- When the login of `gh` or git has ended, or GitHub answers with HTTP 500, a loop that lands waits in `waiting:merge` and tries again, as it did for other outages and rate limits. It still parks after `loop.merge_wait_max_h`. A `start` or `sync` step that fails because the login ended still parks the loop, which now resumes by itself like after a network failure, at most five times. (#524)
+- The notification of a long provider or merge wait says what the loop waits for. A refused token and an outage have a notification each. (#522, #524, #535)
+- A command that meets a damaged `ork.db` prints the restore steps and ends with exit 65. (#434)
+- A promise proof that runs longer than 10 minutes in `ork brief-check` is stopped and counts as failing there. (#432)
+- When a `green` round changed nothing and `verify` finds the same again, the loop repeats `verify` instead of paying for another `green` round, unless the next `green` round would run on the stronger model (`loop.escalate_model`), or someone wrote a note or changed a setting or the task in between or a judge ruled. It parks at `loop.max_rounds` as before, and the notification now names the findings. (#526)
+- Rounds know that a process they start ends with its Bash call, and contracts no longer ask for a whole test file when a class or a test is enough. (#356)
+
+### Fixed
+
+- ork refuses to merge a GitHub pull request that goes into another base than that of its job, and names both. Before, it could merge without a trial there. Gitea is not covered yet. (#507)
+- New names in `loop.ci.expect` (`ork loop resume --set`) also hold for a land step that is already running. On Gitea, an unreadable pull request no longer starts the time of `loop.ci.missing_min` anew. (#424)
+- One very long line in a failed test run no longer hides the failure from the next `green` round: the output of `ACCEPT`, the suite and proofs is cut to 20000 characters each, and this cut keeps the name and the end of each failure shown. A traceback is still cut after 40 lines. (#529)
+- A round that uses the Write tool in its own temporary directory no longer loses its result. Writes to the worktree in a read-only round are still refused. (#527)
+- `ork spec keep` and `ork spec accept` no longer leave two promises in force that replace each other over several steps. (#376)
+- ork works on the right repository when a git hook or `git rebase --exec` starts it. (#376)
+- Git's background maintenance no longer removes a worktree that ork is just creating. (#518)
+- Two runner checks at the same time no longer disturb each other. (#502)
+- `ork preflight` names a base branch that does not exist, and `install.sh` checks the version of git instead of its help text. (#434)
+
 ## [0.7.0] - 2026-12-23
 
 Loops merge sooner and stop less often. The checks of the pull request can take the place of the test suite on your machine, a green round gets the log when those checks stay red, and a loop that parked because of an outage goes on by itself. This release also gives every round and step a memory limit, starts no loop by itself after you restore a copy of `ork.db`, and does not merge a head that the loop's latest review has blocked. The code now lies in folders by topic.
@@ -425,7 +470,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/erentaskiran/orkestra/compare/v0.4.2...v0.5.0

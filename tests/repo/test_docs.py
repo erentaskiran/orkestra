@@ -350,6 +350,78 @@ class DocsRestoreSteps(unittest.TestCase):
         self.assertNotIn("auto-merge", step)
 
 
+class Pages(unittest.TestCase):
+    """README.md is the front page, docs/ the manual: what they name exists, and every link leads somewhere."""
+    NAMES = ["README.md", *sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "docs", "*.md")))]
+    LINKING = [*NAMES, "CONTRIBUTING.md"]
+    MAX = 130
+    ROW = re.compile(r"^\| `([a-z]+\.[a-z_.]+)` \| (.+?) \| ([PJTS ]+) \|$", re.M)
+
+    def anchors(self, name):
+        text = re.sub(r"^```.*?^```", "", read(name), flags=re.M | re.S)
+        heads = re.findall(r"^#+ (.*)$", text, re.M)
+        return {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-") for h in heads}
+
+    def test_readme_stays_short(self):
+        n = len(read("README.md").splitlines())
+        self.assertLessEqual(n, self.MAX, "the details belong to a page of docs/")
+
+    def test_commands_and_flags_exist(self):
+        parser = real_parser()
+        found = [(name, words, flags) for name in self.NAMES
+                 for words, flags in calls(re.sub(r"^```text\n.*?^```", "", read(name), flags=re.M | re.S))]
+        self.assertGreater(len(found), 60)
+        for name, words, flags in found:
+            leaf = parser
+            for word in words:
+                leaf = subcommands(leaf).get(word)
+                self.assertIsNotNone(leaf, f"{name}: no command {' '.join(words)}")
+            for flag in flags:
+                self.assertIn(flag, every_flag(leaf), f"{name}: {' '.join(words)}")
+
+    def test_every_command_is_listed(self):
+        parser = real_parser()
+        want = {" ".join((name, sub)) for name, leaf in subcommands(parser).items() for sub in subcommands(leaf)}
+        want |= {name for name, leaf in subcommands(parser).items() if not subcommands(leaf)}
+        rows = re.findall(r"^\| [A-Z][^|]* \| (`.*) \|$", section(read("docs/cli.md"), "The `ork` CLI", "#"), re.M)
+        listed = [word for row in rows for word in re.findall(r"`([^`]+)`", row) if not word.isdigit()]
+        self.assertEqual(sorted(listed), sorted(want))
+
+    def test_settings_have_their_defaults_and_levels(self):
+        rows = self.ROW.findall(read("docs/configuration.md"))
+        self.assertGreater(len(rows), 20)
+        for key, default, levels in rows:
+            with self.subTest(key=key):
+                value, allowed = config.LOOP_KEYS[key][:2]
+                self.assertEqual(levels.replace(" ", ""), allowed)
+                if default.startswith("`"):
+                    self.assertEqual(default.strip("`"), value)
+                elif default.startswith("unset"):
+                    self.assertEqual(value, "unset")
+
+    def test_links_lead_somewhere(self):
+        for name in self.LINKING:
+            for link in re.findall(r"(?:\]\(|src(?:set)?=\")([^)\s\"]+)[)\"]", read(name)):
+                if re.match(r"[a-z]+:", link):
+                    continue
+                path, _, anchor = link.partition("#")
+                target = os.path.normpath(os.path.join(os.path.dirname(name), path)) if path else name
+                with self.subTest(name=name, link=link):
+                    self.assertTrue(os.path.exists(os.path.join(ROOT, target)))
+                    if anchor:
+                        self.assertIn(anchor, self.anchors(target))
+
+    def test_every_page_is_in_the_list(self):
+        index = read("docs/README.md")
+        for name in self.NAMES:
+            if name.startswith("docs/") and name != "docs/README.md":
+                self.assertIn(f"]({name[5:]})", index)
+
+    def test_the_protocol_leads_to_the_runner_service(self):
+        self.assertIn("(`<skill dir>/docs/setup.md`)", section(read(PROTOCOL), "9. Loops"))
+        self.assertIn("ork-loop-runner.service", section(read("docs/setup.md"), "Run it as a service"))
+
+
 class Issue344LazyParser(unittest.TestCase):
     """ork makes only the parsers of the chosen subcommand, and answers like a parser made of plain argparse."""
     LINES = ("--help", "", "bad", "-x loops", "loops --nope", "loops --json", "loop", "loop bad", "loop --help",

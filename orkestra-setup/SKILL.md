@@ -107,12 +107,12 @@ prints the optional systemd user timer to enable stall checks.
 Run this section only if the user chose yes to question 13.
 
 1. **Ask loop preferences in one short message:**
-   - Implementer and reviewer models (`loop.implementer.model` default `sonnet`,
-     `loop.reviewer.model` default `opus`; effort defaults to `high`).
+   - Implementer and reviewer models (`loop.implementer.model`: when unset, the model of
+     the task, else `sonnet`; `loop.reviewer.model` default `opus`; effort defaults to `high`).
    - Spend caps (`budget.loop_usd` default `20`, `budget.round_usd` default `5`,
      optional `budget.daily_usd`).
    - Optional `memory.root` (directory for distilled `lessons.md` / `reviewer.md`
-     and loop dossiers) and `notify.cmd` (command run on runner failure or long waits).
+     and loop dossiers) and `notify.cmd` (command run on parks, long waits or runner failure).
    - Path for `loop.auth_token_file` (must be under `~/.config/` and mode `600`,
      default `~/.config/orkestra/claude.token`).
 2. **Never ask the user to paste an OAuth token into chat.** If the token file
