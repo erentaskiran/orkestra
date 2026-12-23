@@ -115,6 +115,7 @@ def main(a):
     if a[:2] == ["pr", "view"]:
         pr = s["prs"][a[2]]
         print(json.dumps({"state": pr["state"], "headRefOid": pr.get("headRefOid") or head_of(pr["head"]),
+                          "baseRefName": pr.get("base"),
                           "mergeCommit": {"oid": pr.get("mergeCommit", "")} if pr.get("mergeCommit") else None}))
         return 0
     if a[:2] == ["pr", "list"]:
