@@ -15,6 +15,7 @@ The lines that start with "| " come from the logs of the failed CI jobs. They ar
 {log}
 Make these checks pass. When nothing you may change is the cause, change nothing and say why in the summary: the loop
 then parks for a person."""
+CLAIM_GONE = "not admitted: ork refused the contract that made it"
 STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation", "worktree-missing")
 
 
@@ -23,6 +24,29 @@ def red_refused(u):
     the same result, so it is not retried: step_after makes the red round invalid and red runs again."""
     return (u["kind"] == "step" and u["role"] == "redcheck" and u["outcome"] == "failed"
             and (store.loop_read(u["dir"], "rc") or "").strip() == "3")
+
+
+def refuse_round(c, loop, rnd, err):
+    """Make the accepted round rnd invalid, with err as the error that its retry reads (L4)."""
+    c.execute("UPDATE loop_units SET outcome='invalid', error=? WHERE id=?", (err, rnd["id"]))
+    core.event(c, loop["job"], f"L{loop['id']}", "invalid-result",
+               f"u{rnd['seq']} {rnd['role']} invalid: {core.tail(err, 3)}")
+
+
+def forget_contract(c, loop, rnd):
+    """Take back what the runner recorded of the contract round rnd when it collected it (post.record_results), before the
+    collect step refused it (#623): its notes, and its claims that are still open, with the tasks they proposed. A claim
+    that is refused so takes no slot of loop.claim_budget."""
+    c.execute("DELETE FROM dossier WHERE unit=?", (rnd["id"],))
+    out = (collect.loop_json(store.loop_read(rnd["dir"], "out.json") or "") or {}).get("structured_output") or {}
+    for claim in out.get("claims") or ():
+        for cl in c.execute("SELECT * FROM claims WHERE loop=? AND title=? AND body=? AND state IN ('proposed',"
+                            " 'verifying', 'held', 'staged-self')", (loop["id"], claim["title"], claim["body"])).fetchall():
+            c.execute("UPDATE claims SET state='refused', verdict=? WHERE id=?", (CLAIM_GONE, cl["id"]))
+            job = loop["job"] if cl["target"] == "project" else store.loop_cfg(c, loop)["loop.self_job"]
+            c.execute("UPDATE tasks SET state='cancelled' WHERE job=? AND n=? AND state='proposed' AND title=?",
+                      (job, cl["task_n"], cl["title"]))
+            core.event(c, loop["job"], f"L{loop['id']}", "claim-refused", f"claim {cl['id']}: {CLAIM_GONE}")
 
 
 def ci_log(c, loop, u, result, new):
@@ -44,7 +68,8 @@ def step_after(c, lid, u, outcome, result):
     start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once,
     except a redcheck refusal (red_refused): the red round it checked becomes invalid with the refusal as its
     error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice. A commit step
-    without a token (provider-limit) makes the loop wait, and then it runs again (steps.step_retry)."""
+    without a token (provider-limit) makes the loop wait, and then it runs again (steps.step_retry). A contract that the
+    collect step refused (#623) becomes invalid too, and launch.loop_start_next retries its round."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running":
         return
@@ -57,8 +82,7 @@ def step_after(c, lid, u, outcome, result):
         refusal = core.tail(store.loop_read(u["dir"], "err.log") or "", 3)
         err = (f"the redcheck step u{u['seq']} refused this result: {refusal}\nReturn every test in tests[], those "
                "already committed included: the redcheck reads only the latest red result.")
-        c.execute("UPDATE loop_units SET outcome='invalid', error=? WHERE id=?", (err, rnd["id"]))
-        core.event(c, loop["job"], f"L{lid}", "invalid-result", f"u{rnd['seq']} red invalid: {core.tail(err, 3)}")
+        refuse_round(c, loop, rnd, err)
         collect.loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (rnd["id"],)).fetchone(),
                          "invalid", None)
         return
@@ -80,6 +104,11 @@ def step_after(c, lid, u, outcome, result):
                 return
             out = collect.loop_json(store.loop_read(rnd["dir"], "out.json") or "") or {}
             collect.loop_after(c, lid, rnd, rnd["outcome"], out.get("structured_output"))
+            return
+        if ev == "contract-refused":
+            rnd = start.held_round(c, u)
+            refuse_round(c, loop, rnd, result["detail"])
+            forget_contract(c, loop, rnd)
             return
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")

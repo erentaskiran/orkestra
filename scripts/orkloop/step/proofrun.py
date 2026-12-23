@@ -1,8 +1,10 @@
 """Promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)."""
 import os
 import re
+import shlex
 
 from . import commit, mutation, redphase, start, steps, verify
+from ..attempt import prepare
 from ..guards import proof as proof_mod
 from ..loop import store, systemd
 from ..round import collect, inputs
@@ -16,6 +18,11 @@ CHECKS_FILE = "checks.json"
 PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
 BWRAP_LINE = re.compile(r"bwrap: .*")
 NOT_STARTED = re.compile(r"^(?:sh|bwrap): .*", re.M)
+PYTHON_M = re.compile(r"\s*(python(?:3(?:\.\d+)?)?(?:\s+-(?:[WX]\s*[\w.:=,]+|[bBdEiIOPqsSuvx]+))*)\s+-m\s+([^\W\d]\w*)(?=[\s;|&<>]|\Z)")
+MISSING = 93
+FIND = f"import importlib.util, sys; sys.exit({MISSING} if importlib.util.find_spec(sys.argv[1]) is None else 0)"
+CANNOT_START = """The commands of these criteria cannot start in this loop, so no round could judge them. Start a test runner the way the SUITE does: {suite}
+{lines}"""
 
 
 def run_proof(c, ctx, repo, sha, cmd, limit_min=None):
@@ -134,12 +141,84 @@ def _quote_check(wt, proof):
     return None
 
 
+def contract_commands(c, ctx):
+    """What the proofs step runs of the loop's contract for acceptance (A1): ([(id, command)], [id without one]). The
+    command of a `cmd` criterion is the first backticked span of its `how` (D10), with {base} replaced by the attempt's
+    base commit (#221). Both are empty when loop.acceptance is not on."""
+    commands, bare = [], []
+    if ctx["cfg"]["loop.acceptance"] == "on":
+        base = core.get_attempt(c, ctx["loop"]["attempt"])["base_sha"] or "{base}"
+        for k in (collect.loop_contract(c, ctx["loop"]["id"]) or {}).get("criteria", ()):
+            m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
+            if m:
+                commands.append((k["id"], m.group(1).replace("{base}", base)))
+            elif k["proof"] == "cmd":
+                bare.append(k["id"])
+    return commands, bare
+
+
+def suite_tools(suite):
+    """The words of the SUITE that stand in the place of a program: the first of each command (the last part of its
+    path), and the one after `-m` or `run`. The SUITE passes on the base, so these are there before the work begins."""
+    lex = shlex.shlex(suite, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace, lex.whitespace_split = " \t\r", True
+    tools, before = set(), None
+    try:
+        for word in lex:
+            if word and set(word) <= set("();|&\n"):
+                before = None
+            elif before is None and not re.match(r"\w+=", word):
+                tools.add(os.path.basename(word))
+                before = word
+            elif before is not None:
+                if before in ("-m", "run"):
+                    tools.add(word)
+                before = word
+    except ValueError:
+        return set()
+    return tools
+
+
+def _module_missing(ctx, python, module):
+    """Whether this Python, with its options, does not find module in the sandbox of the proofs step (#623). Nothing of
+    the module runs. Only the exit code MISSING says so; whatever else goes wrong counts as found. A folder of
+    loop.step_path in the worktree can hold a Python that SETUP has yet to make, so then nothing is asked."""
+    if not all(os.path.isabs(os.path.expanduser(p)) for p in ctx["cfg"]["loop.step_path"].split(":")):
+        return False
+    try:
+        return redphase.step_cmd(ctx, "proofs", ctx["wt"], f"{python} -c {shlex.quote(FIND)} {module}")[1] == MISSING
+    except core.Failed:
+        return False
+
+
+def cannot_start(c, ctx):
+    """Why the commands of an accepted contract cannot start (#623), as the error of its round, or None: the program is
+    not on loop.step_path, or `python -m` starts a tool of the SUITE that this Python does not have."""
+    if (collect.loop_contract(c, ctx["loop"]["id"]) or {}).get("status") != "done":
+        return None
+    suite, lines = ctx["cfg"]["job.suite"], []
+    tools = suite_tools(suite)
+    for kid, cmd in contract_commands(c, ctx)[0]:
+        program, m = prepare.not_on_path(cmd, ctx["cfg"]["loop.step_path"]), PYTHON_M.match(cmd)
+        if program:
+            lines.append(f"{kid}: `{cmd}`: the program {program} is not on the PATH of a loop")
+        elif m and m.group(2) in tools and _module_missing(ctx, *m.groups()):
+            lines.append(f"{kid}: `{cmd}`: this Python has no module {m.group(2)}")
+    return CANNOT_START.format(suite=suite, lines="\n".join(lines)) if lines else None
+
+
 def step_collect(c, ctx):
-    """commit.step_collect (R7, S4), then for an accepted review the R3 quote checks of its blockers, recorded
-    as dismissals in the round's CHECKS_FILE."""
+    """commit.step_collect (R7, S4), then for an accepted contract that is no retry the look whether its commands can
+    start (#623), and for an accepted review the R3 quote checks of its blockers, recorded as dismissals in the round's
+    CHECKS_FILE."""
     v = commit.step_collect(c, ctx)
     rnd = start.held_round(c, ctx["unit"])
-    if v["event"] != "pass" or rnd["role"] != "review" or rnd["outcome"] != "ok":
+    if v["event"] != "pass" or rnd["outcome"] != "ok":
+        return v
+    if rnd["role"] == "contract" and rnd["retry_of"] is None:
+        why = cannot_start(c, ctx)
+        return {"event": "contract-refused", "detail": why} if why else v
+    if rnd["role"] != "review":
         return v
     dismissed = {}
     for f in verify._blockers(verify._structured(rnd)):
@@ -187,12 +266,11 @@ def _rerun_findings(ctx, trial, findings, dismissed):
 def step_proofs(c, ctx):
     """After an accepted review's collect: re-run each command proof of a blocker in the step sandbox with the
     trial bound read-only (R3; a run whose output lacks `expect` dismisses it) and, when the review passed and
-    acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1), with
-    {base} replaced by the attempt's base commit (#221); a `cmd`
+    acceptance is on, run the contract_commands for acceptance (A1); a `cmd`
     criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event. SETUP runs before
     the first command (#626); when it fails, no command of a finding runs, each of these findings stands, and the
     acceptance round is told."""
-    loop, u, cfg = ctx["loop"], ctx["unit"], ctx["cfg"]
+    loop, u = ctx["loop"], ctx["unit"]
     lid = loop["id"]
     rnd = start.held_round(c, u)
     result, dismissed = verify._structured(rnd), verify._checks(rnd)
@@ -203,15 +281,7 @@ def step_proofs(c, ctx):
 
     rerun_ids = {f["id"] for f in reruns}
     could_pass = review_verdict(result, set(dismissed) | rerun_ids) == "pass"
-    criteria, bare = [], []
-    base = core.get_attempt(c, loop["attempt"])["base_sha"] or "{base}"
-    if cfg["loop.acceptance"] == "on" and could_pass:
-        for k in (collect.loop_contract(c, lid) or {}).get("criteria", ()):
-            m = re.search(r"`([^`]+)`", k["how"]) if k["proof"] == "cmd" else None
-            if m:
-                criteria.append((k["id"], m.group(1).replace("{base}", base)))
-            elif k["proof"] == "cmd":
-                bare.append(k["id"])
+    criteria, bare = contract_commands(c, ctx) if could_pass else ([], [])
     outputs, stands, no_setup = [], [], None
     if reruns or criteria:
         head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()
