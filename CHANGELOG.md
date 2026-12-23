@@ -7,6 +7,8 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-23
+
 Every way of merging now ends in one check that reads the facts again directly before the merge, and a test tries each way with each fact out of date. A head that no review has seen no longer merges in silence.
 
 ### Upgrading
@@ -530,7 +532,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...v0.7.0
