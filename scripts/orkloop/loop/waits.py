@@ -1,4 +1,5 @@
 """How long a loop waits for a merge, a provider, admission or the budget."""
+import itertools
 import os
 
 from . import admission, alive, provider, tick as tick_mod
@@ -80,12 +81,15 @@ def merge_why(c, lid):
 def wait_long(c, loop, kind, since, prof, why=""):
     """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event). A wait for admission
     names the limit (queue.refusal), a merge wait the last step's detail (merge_why), any other the caller's why;
-    without a loop it is the wait of the queued loops."""
+    without a loop it is the wait of the queued loops. The mark of a refused token differs: before #535 the
+    notification of an outage could carry the time of the first refusal."""
     hours = float(loop_live(prof, "notify.wait_hours"))
     if loop_clock() - since <= hours * 3600:
         return
     lid, job = (loop["id"], loop["job"]) if loop else (None, None)
     ref, mark = f"L{lid}" if loop else "loops", f"{kind} wait since {loop_ts(since)}"
+    if why.startswith(TOKEN_REFUSED):
+        mark += " (token)"
     if c.execute("SELECT 1 FROM events WHERE ref=? AND kind='wait-long' AND detail=?", (ref, mark)).fetchone():
         return
     if kind == "admission" and refusal():
@@ -165,10 +169,12 @@ def loop_wait(c, lid, prof):
 
 def provider_wait(c, loop, prof):
     """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
-    backoff). Otherwise parked past loop.provider_wait_max_h, counted from the first provider-limit round that
-    began at or after the reset and without the time in which the runner made no tick (alive.waited), else back to
-    running once the backoff of 1, 2, 4 ... 60 min has passed. While the provider refuses the agent token the loop never
-    parks: only a person can end that, and each next loop would wait and park the same way."""
+    backoff). Otherwise parked past loop.provider_wait_max_h, counted without the time in which the runner made no tick
+    (alive.waited), else back to running once the backoff of 1, 2, 4 ... 60 min has passed. While the provider refuses
+    the agent token the loop never parks: only a person can end that, and each next loop would wait and park the same
+    way. A refused token and an outage are two causes, and each has its own start and its own notification. The token
+    counts from its first refusal in this wait, because an error in between does not say that it is good. An outage
+    counts from the first error after the last refusal, because a provider that refuses a token has answered."""
     lid, now = loop["id"], loop_clock()
     rounds, reset = provider.streak(c, lid)
     if reset is not None and reset > now:
@@ -179,11 +185,10 @@ def provider_wait(c, loop, prof):
             c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=0, updated=?"
                       " WHERE id=?", (core.now(), lid))
         return
-    first, last = rounds[0][1], rounds[-1][1]
+    _, last, why, refused = rounds[-1]
+    outage = list(itertools.takewhile(lambda r: not r[3], reversed(rounds)))
+    first = next(r[1] for r in rounds if r[3]) if refused else outage[-1][1]
     cfg = loop_cfg(c, loop)
-    [why] = c.execute("SELECT error FROM loop_units WHERE loop=? AND outcome='provider-limit' ORDER BY seq DESC LIMIT 1",
-                      (lid,)).fetchone()
-    refused = (why or "").startswith(TOKEN_REFUSED)
     if not refused and alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
         return
