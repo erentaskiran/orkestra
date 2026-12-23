@@ -175,15 +175,16 @@ def claim(c, ids):
         c.execute("UPDATE outbox SET attempts=?, next_at=? WHERE id=?", (n, store.loop_ts(t + 60 * 2 ** (n - 1)), i))
 
 
-def post_start(c, prof, closed=False):
+def post_start(c, prof, closed=False, restored=None):
     """Design §15: start a post step when an outbox row is due and none is open. Run under core.locked(); it
     commits before the launch, as steps.step_launch does. With the runner gate closed only due notify rows are
-    handed over and the step runs no sync rows."""
+    handed over and the step runs no sync rows; with restored (queue.restored) too, and only rows after that id."""
     if post_open(c):
         return
+    closed = closed or restored is not None
     only = " AND kind='notify'" if closed else ""
-    due = [r["id"] for r in c.execute(f"SELECT id FROM outbox WHERE state='pending' AND next_at<=?{only}"
-                                      " ORDER BY id", (clock(),))]
+    due = [r["id"] for r in c.execute(f"SELECT id FROM outbox WHERE state='pending' AND next_at<=? AND id>?{only}"
+                                      " ORDER BY id", (clock(), restored or 0))]
     if not due:
         return
     cfg = profile_cfg(c)

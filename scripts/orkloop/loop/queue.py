@@ -61,6 +61,17 @@ def draining():
     return os.path.exists(drain_flag())
 
 
+def restored():
+    """The newest outbox id of a daily copy that was put back as ork.db, while the drain that backup.hold_restored
+    turned on lasts; else None."""
+    try:
+        with open(drain_flag()) as f:
+            m = re.search(r" restored ([0-9]+)$", f.read())
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
 def refused_flag():
     """STATE/loops/admission-refused: present while the last tick's admission refused a start (Q5); the runner
     writes it on a refusal and removes it on a tick without one."""

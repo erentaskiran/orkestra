@@ -471,9 +471,9 @@ that task yourself. Before the job's first attempt it needs a passed
   decide which checks run. ork names what changed; run `ORK brief-check <job> <n>` again.
   Set such a setting before the brief-check, on the task (`ORK task-set <job> <n> --loop
   <key>=<value>`) or, when ork refuses that level, on the job (`ORK plan-set <job>
-  --loop <key>=<value>`), not with `ORK loop enqueue --set`. ork does not check again
-  after that: before you change the brief of a queued task, cancel its loop; then
-  brief-check and enqueue again.
+  --loop <key>=<value>`), not with `ORK loop enqueue --set`. When the
+  brief or ACCEPT of a queued task changes after that, its loop waits
+  (`waiting:brief-check`) and starts after the next passing `ORK brief-check <job> <n>`.
 - **A loop keeps its SUITE and SETUP** when the job's change. To give it the new ones:
   `ORK plan-set`, `ORK brief-check`, then `ORK loop resume <L-id> --take-job-suite`. This
   also resumes a paused or parked loop; a queued, running or waiting one keeps its

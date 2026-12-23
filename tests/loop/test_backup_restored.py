@@ -4,16 +4,19 @@ Run: python3 -I tests/loop/test_backup_restored.py -v"""
 import argparse
 import contextlib
 import glob
+import inspect
 import io
 import json
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.claims import claimflow
 from orkloop.loop import backup, control, post, queue, resume, service
 from orkloop.state import core, schema
 
@@ -154,6 +157,145 @@ class Issue413Hold(harness.Queue):
         self.assertIn(f"paused: L{lid}.", self.hold())
         self.assertEqual(self.sql("PRAGMA user_version"), [(0,)])
         self.assertEqual(len(self.sql("SELECT 1 FROM outbox WHERE kind='notify'")), 1)
+
+    def pending(self, *kinds):
+        for kind in kinds:
+            self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                     " VALUES(?, NULL, '{}', 'pending', 0, '', 'x')", kind)
+
+    def test_the_drain_file_names_the_last_row_of_the_copy(self):
+        for rows in (0, 3):
+            with self.subTest(rows=rows):
+                self.sql("DELETE FROM outbox")
+                self.pending(*["render"] * rows)
+                last = self.sql("SELECT COALESCE(MAX(id), 0) FROM outbox")[0][0]
+                self.sql("PRAGMA user_version=1")
+                with mock.patch.object(post, "outbox_add", side_effect=OSError("stop")), self.assertRaises(OSError):
+                    backup.hold_restored()
+                for _ in range(2):
+                    self.assertTrue(harness.read_file(queue.drain_flag()).endswith(f" restored {last}"))
+                    self.assertEqual(queue.restored(), last)
+                    self.hold()
+
+    def test_only_a_drain_file_with_the_ending_names_a_row(self):
+        self.assertIsNone(queue.restored())
+        os.makedirs(os.path.dirname(queue.drain_flag()))
+        stamp = "2026-01-01T00:00:00Z"
+        for text, last in ((stamp, None), ("", None), (f"{stamp} restored 0", 0), (f"{stamp} restored 7", 7),
+                           (f"{stamp} restored 1234", 1234)):
+            with self.subTest(text=text):
+                with open(queue.drain_flag(), "w") as f:
+                    f.write(text)
+                self.assertEqual(queue.restored(), last)
+
+    def test_another_drain_keeps_the_drain_file(self):
+        self.sql("PRAGMA user_version=1")
+        self.hold()
+        before = harness.read_file(queue.drain_flag())
+        self.ork("loop", "drain")
+        self.assertEqual(harness.read_file(queue.drain_flag()), before)
+
+    def test_the_notice_says_what_waits(self):
+        lid = self.loop("running")
+        self.sql("PRAGMA user_version=1")
+        self.hold()
+        [(payload,)] = self.sql("SELECT payload FROM outbox WHERE kind='notify'")
+        text = json.loads(payload)["reason"]
+        for part in ("its unsent rows and claim checks wait", f"paused: L{lid}.", "ork loop cancel L<id>",
+                     "ork loop resume L<id>"):
+            self.assertIn(part, text)
+        self.assertTrue(text.endswith("ork loop drain --off"))
+        self.assertEqual(self.events("restored-copy"), [("runner", text)])
+
+    def test_post_start_holds_the_rows_of_the_copy(self):
+        self.assertEqual(str(inspect.signature(post.post_start)), "(c, prof, closed=False, restored=None)")
+        self.pending(*["notify", "render", "sync"] * 2)
+        dirs = []
+
+        def launch(cfg, loop, seq, role, record):
+            dirs.append(tempfile.mkdtemp(dir=self.d))
+            record(dirs[-1], role)
+
+        for closed, restored, ids in ((False, 3, [4]), (False, 0, [1, 4]), (True, 3, [4]),
+                                      (False, None, [1, 2, 3, 4, 5, 6]), (True, None, [1, 4])):
+            with self.subTest(closed=closed, restored=restored):
+                self.sql("DELETE FROM loop_units")
+                self.sql("UPDATE outbox SET next_at=''")
+                with mock.patch.object(post.steps, "unit_launch", launch), core.locked(), \
+                        contextlib.closing(schema.db()) as c:
+                    post.post_start(c, None, closed, restored)
+                self.assertEqual(json.loads(harness.read_file(os.path.join(dirs[-1], "rows.json"))), ids)
+                self.assertEqual(os.path.exists(os.path.join(dirs[-1], "gate_closed")),
+                                 closed or restored is not None)
+
+
+class RestoredCopyActsOnNothing(harness.Claims):
+    """What a copy still had to send or to verify may be done already: it waits until the user ends the drain."""
+
+    def handed(self):
+        """The outbox ids that each post step was handed, once none is open."""
+        self.tick()
+        while seqs := self.sql("SELECT seq FROM loop_units WHERE role='post' AND outcome IS NULL"):
+            self.round(0, seqs[0][0])
+        return [json.loads(harness.read_file(os.path.join(d, "rows.json")))
+                for (d,) in self.sql("SELECT dir FROM loop_units WHERE role='post' ORDER BY seq")]
+
+    def verifies(self):
+        return self.sql("SELECT COUNT(*) FROM loop_units WHERE role='claim_verify'")[0][0]
+
+    def claim_to_verify(self):
+        lid = self.start(1)
+        self.sql("INSERT INTO claims(loop, kind, target, title, body, evidence, state, ts)"
+                 " VALUES(?, 'issue', 'project', 't', 'b', 'src/m.txt:1', 'verifying', 'x')", lid)
+        with mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
+            claimflow._write_json(1, claimflow.CONTEXT, {"forge": "github", "repo": "o/r", "visibility": "PRIVATE",
+                                                         "issues": [], "files": []})
+        return lid
+
+    def old_rows(self, lid):
+        for kind, payload in (("notify", {"reason": "old"}), ("render", {"loop": lid})):
+            self.sql("INSERT INTO outbox(kind, loop, payload, state, attempts, next_at, ts)"
+                     " VALUES(?, ?, ?, 'pending', 0, '', 'x')", kind, lid, json.dumps(payload))
+
+    def held(self):
+        return (self.sql("SELECT state, attempts FROM outbox WHERE id<3 ORDER BY id"),
+                self.sql("SELECT state FROM claims"))
+
+    def test_old_rows_and_claims_wait_for_the_end_of_the_drain(self):
+        self.old_rows(self.claim_to_verify())
+        self.scenario("claim-verify", [{"hang": True}])
+        self.sql("PRAGMA user_version=1")
+        self.assertEqual(self.handed(), [[3]])
+        self.assertIn("ork.db is a restored copy", self.sql("SELECT payload FROM outbox WHERE id=3")[0][0])
+        self.ork("loop", "drain")
+        self.assertEqual((self.handed(), self.verifies()), ([[3]], 0))
+        self.assertEqual(self.held(), ([("pending", 0), ("pending", 0)], [("verifying",)]))
+        self.ork("loop", "drain", "--off")
+        self.assertEqual((self.handed()[1], self.verifies()), ([1, 2], 1))
+        self.ork("loop", "drain")
+        with mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
+            self.assertEqual((queue.draining(), queue.restored()), (True, None))
+
+    def test_a_normal_drain_holds_no_row_and_no_claim(self):
+        self.old_rows(self.claim_to_verify())
+        self.scenario("claim-verify", [{"hang": True}])
+        self.ork("loop", "drain")
+        self.assertEqual((self.handed(), self.verifies()), ([[1, 2]], 1))
+
+    def test_an_open_claim_verify_round_is_collected_during_the_hold(self):
+        self.claim_to_verify()
+        self.scenario("claim-verify", [harness.verdict("confirmed")])
+        self.tick(post=False)
+        [(d,)] = self.sql("SELECT dir FROM loop_units WHERE role='claim_verify' AND outcome IS NULL")
+        self.sql("PRAGMA user_version=1")
+        self.until(lambda: harness.read_file(os.path.join(d, "rc")).endswith("\n"), f"rc in {d}")
+        self.tick(post=False)
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='claim_verify'"), [("ok",)])
+        [(state, verdict)] = self.sql("SELECT state, verdict FROM claims")
+        self.assertNotEqual(state, "verifying")
+        self.assertEqual(verdict, "confirmed")
+        with mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
+            self.assertIsNotNone(queue.restored())
 
 
 class Issue413RunnerStart(unittest.TestCase):
