@@ -6,7 +6,7 @@ import os
 import shutil
 import sys
 
-from . import places, queue, start as start_mod, store, tick
+from . import places, post, queue,start as start_mod, store, tick
 from .admission import step_peak
 from ..plan import recheck as rule
 from ..round import collect as collect_mod, dirs
@@ -69,10 +69,26 @@ def collect_unit(c, prof):
             json.dump(dict(away(), **{item["repo"]: store.loop_clock()}), f)
         print(f"recheck: {item['promise']}: {found.get('detail')}", file=sys.stderr)
     elif item and (outcome != "lost" or again):
-        rule.store(c, item, found["result"] if outcome == "ok" else unclear(item, err))
+        result = found["result"] if outcome == "ok" else unclear(item, err)
+        tell(c, item, result, rule.store(c, item, result))
     for r in old:
         shutil.rmtree(r["dir"], ignore_errors=True)
         c.execute("DELETE FROM loop_units WHERE id=?", (r["id"],))
+
+
+def tell(c, item, result, change):
+    """One notify row per repository and checked commit for broken promises, and one per repository and merge for
+    promises that begin to be unclear: a broken SETUP or a lost network makes many of them unclear at once."""
+    row = result["row"]
+    if change == "promise-broken":
+        mark, reason = [item["repo"], row["sha"]], f"{item['promise']} {result['range']}; see ork spec gaps"
+    elif change == "promise-unclear":
+        at = f" at {row['sha'][:12]}" if row["sha"] else ""
+        mark, reason = [item["repo"], row["merge"]], f"{item['promise']} cannot be checked{at}: {row['why']}"
+    else:
+        return
+    if not any(json.loads(p).get("recheck") == mark for (p,) in c.execute("SELECT payload FROM outbox WHERE kind='notify'")):
+        post.outbox_add(c, "notify", None, {"reason": f"{change}: {reason}", "recheck": mark})
 
 
 def unclear(item, err):

@@ -4,6 +4,7 @@ import re
 from . import mergeproof, settle, states, trial as trial_mod, verify
 from ..forge import gitea, pull
 from ..loop import store
+from ..plan import recheck
 from ..state import core, schema
 from .tree import snap
 from ..forge.gitea import gate_problem, gitea_gates, message
@@ -36,7 +37,11 @@ def cmd_land(a):
         return
     c = schema.db()
     at = get_attempt(c, a.id)
-    mergeproof.print_proven(c, get_job(c, at["job"]), at["n"])
+    job = get_job(c, at["job"])
+    mergeproof.print_proven(c, job, at["n"])
+    line = recheck.reminder(c, job["repo"])
+    if line:
+        print(line)
 
 
 def try_land(a):

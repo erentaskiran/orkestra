@@ -5,6 +5,7 @@ import sys
 
 from . import clean, landing, mergeproof, states, trial, verify
 from ..forge import gitea, gitea_pr, pull
+from ..plan import recheck
 from ..state import core, schema
 from ..forge.gitea import install_credential_helper
 from ..state.core import Failed, Refused, get_attempt, get_job, repo_locks
@@ -57,6 +58,9 @@ def cmd_reconcile(a):
         error = e
     for job in jobs:
         mergeproof.print_proven(c, get_job(c, job["id"]))
+    for line in dict.fromkeys(recheck.reminder(c, path) for path in dict.fromkeys(job["repo"] for job in jobs)):
+        if line:
+            print(line)
     if error:
         raise error
 

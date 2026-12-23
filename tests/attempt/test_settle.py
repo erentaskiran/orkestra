@@ -3,17 +3,22 @@
 Run: python3 -I tests/attempt/test_settle.py -v"""
 import contextlib
 import io
+import json
 import os
 import shlex
 import sqlite3
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.attempt import states
+from orkloop.attempt import landing, states
 from orkloop.forge import gitea_pr
+from orkloop.plan import recheck
 from orkloop.round import inputs
+from orkloop.state import core
 
 
 class Issue86ReconcileTrial(harness.ReconcileSteps):
@@ -174,6 +179,39 @@ class Issue487BlockedHead(harness.RepairRedCI):
                     now, note = c.execute("SELECT state, note FROM attempts").fetchone()
                     taken = state in ("approved", "pr_open") and ev in back
                     self.assertEqual((now, note != "before"), ("verified" if taken else state, taken))
+
+
+class Issue432Reminder(harness.Issue365Base):
+    LINE = "1 built promises are not checked since the last merge: ork spec recheck "
+
+    def test_land_and_reconcile(self):
+        self.assertNotIn("not checked", self.ork("reconcile"))
+        c = self.connect()
+        self.addCleanup(c.close)
+        with mock.patch.object(core, "sh", side_effect=AssertionError), mock.patch.object(core, "git", side_effect=AssertionError):
+            self.assertIsNone(recheck.reminder(c, None))
+            self.assertIsNone(recheck.reminder(c, ""))
+            self.assertIsNone(recheck.reminder(c, self.repo))
+        self.approved(("S-1", self.red_proof))
+        self.assertNotIn("not checked", self.ork("land", self.aid))
+        self.assertNotIn("not checked", self.ork("reconcile"))
+        self.approved(n=2)
+        out = self.ork("land", "j/T2.1")
+        self.assertEqual(out.count(self.LINE), 1, out)
+        self.ork("plan-new", "Other job", "--id", "k")
+        self.ork("plan-set", "k", "--repo", self.repo, "--landing", "local", "--suite", "true", "--done", "true", "--done-cond", "d")
+        self.ork("plan-move", "k", "next")
+        self.assertEqual(self.ork("reconcile").count(self.LINE), 1)
+        self.assertIn("not checked since the last merge", self.ork("spec", "show", "S"))
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
+                mock.patch.object(landing, "try_land"), contextlib.redirect_stdout(printed):
+            landing.cmd_land(SimpleNamespace(id="j/T2.1", trial=True))
+        self.assertNotIn("not checked since the last merge", printed.getvalue())
+        [(job, n, key)] = self.q("SELECT job, n, key FROM checks WHERE kind='proof-merged'")
+        row = {"sha": "a" * 40, "good": "b" * 40, "word": "broken", "broken": "a" * 40, "why": "", "merge": 0}
+        self.q("INSERT INTO checks VALUES(?, ?, 'proof-again', ?, 0, ?, '')", job, n, key, json.dumps(row))
+        self.assertNotIn("not checked", self.ork("reconcile"))
 
 
 if __name__ == "__main__":

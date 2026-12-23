@@ -11,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.guards import proof
-from orkloop.loop import places, start, store, tick
+from orkloop.loop import places, recheck, start, store, tick
 from orkloop.state import core, schema
 
 LOCKS = """import fcntl, glob, os, sys
@@ -249,6 +249,86 @@ class Issue432Units(Checks):
         self.advance(601)
         self.assertEqual(self.check(), 1)
         self.assertEqual(self.word(), "built: j T2")
+
+
+class Issue432Notice(Checks):
+    def notices(self):
+        return self.sql("SELECT COUNT(*) FROM outbox WHERE kind='notify'")[0][0]
+
+    def test_one_notification(self):
+        log = os.path.join(self.d, "notify.log")
+        self.ork("config-set", "notify.cmd", f'echo "$ORK_NOTIFY_REASON" >> {shlex.quote(log)}')
+        good = self.tip()
+        for n in (2, 3):
+            self.built(f"S-{n}", f"test {n} -gt 0 -a ! -e src/bad.txt", n)
+        self.push_other("src/out.txt", "x\n")
+        self.push_other("src/bad.txt", "x\n")
+        self.merged(4)
+        bad = self.tip()
+        self.assertEqual(self.check(), 2)
+        self.posts()
+        self.assertEqual(harness.read_file(log), f"promise-broken: S-2 last passed at {good[:12]}, broken at {bad[:12]}, merged between: "
+                                                 "j T4 later 4; other src/out.txt; see ork spec gaps\n")
+        for pid in ("S-2", "S-3"):
+            self.assertTrue(self.word(pid).startswith("broken: "))
+        self.push_other("src/next.txt", "x\n")
+        self.merged(5)
+        self.assertEqual(self.check(), 2)
+        self.posts()
+        self.assertEqual(len(harness.read_file(log).splitlines()), 1)
+        other = os.path.join(self.d, "other")
+        harness.run("git", "-C", other, "rm", "-q", "src/bad.txt")
+        self.push_other("src/next.txt", "y\n")
+        self.merged(6)
+        self.assertEqual(self.check(), 2)
+        self.assertEqual((self.word(), self.notices()), ("built: j T2", 1))
+
+    def test_unclear_begins(self):
+        for n in (2, 3):
+            self.built(f"S-{n}", f"test {n} -gt 0", n)
+        for k, (setup, want) in enumerate((("false", 1), ("false", 1), ("true", 1), ("false", 2)), 4):
+            self.sql("UPDATE jobs SET setup=?", setup)
+            self.push_other(f"src/n{k}.txt", "x\n")
+            self.merged(k)
+            self.assertEqual(self.check(), 2)
+            self.assertEqual(self.notices(), want, k)
+
+    def test_by_hand(self):
+        self.built("S-2", "test ! -e src/bad.txt", 2)
+        self.push_other("src/bad.txt", "x\n")
+        self.merged(3)
+        self.ork("spec", "recheck", os.path.realpath(self.repo), code=1)
+        self.assertTrue(self.word().startswith("broken: "))
+        self.assertEqual(self.notices(), 0)
+
+    def test_the_rows(self):
+        def tell(change, repo, sha, merge, pid="S-2"):
+            result = {"row": {"sha": sha, "merge": merge, "why": "no network"}, "range": "the range"}
+            recheck.tell(c, {"repo": repo, "promise": pid}, result, change)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(core, "STATE", self.state_dir):
+            c = schema.db()
+            self.addCleanup(c.close)
+            sha = "a" * 40
+            tell("promise-unclear", "/r", sha, 7)
+            tell("promise-unclear", "/r", "", 7, "S-3")
+            tell("promise-broken", "/r", sha, 7)
+            tell("promise-broken", "/r", sha, 8, "S-3")
+            c.execute("UPDATE outbox SET state='done'")
+            tell("promise-broken", "/r", sha, 9, "S-3")
+            tell("promise-unclear", "/r", "b" * 40, 7, "S-3")
+            tell("promise-unclear", "/q", "", 7)
+            tell("promise-broken", "/q", sha, 7)
+            for change in ("", None, "promise-restored"):
+                tell(change, "/s", sha, 7)
+            rows = c.execute("SELECT loop, payload FROM outbox WHERE kind='notify' ORDER BY id").fetchall()
+            c.commit()
+        self.assertEqual([r["loop"] for r in rows], [None] * 4)
+        self.assertEqual([json.loads(r["payload"]) for r in rows], [
+            {"reason": f"promise-unclear: S-2 cannot be checked at {sha[:12]}: no network", "recheck": ["/r", 7]},
+            {"reason": "promise-broken: S-2 the range; see ork spec gaps", "recheck": ["/r", sha]},
+            {"reason": "promise-unclear: S-2 cannot be checked: no network", "recheck": ["/q", 7]},
+            {"reason": "promise-broken: S-2 the range; see ork spec gaps", "recheck": ["/q", sha]}])
 
 
 if __name__ == "__main__":
