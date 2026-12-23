@@ -26,7 +26,8 @@ LOOP_NO_SANDBOX_RESULT = re.compile(r"^[ \t]*(?:error:[ \t]*)?(?:" + LOOP_NO_SAN
 
 def loop_json(text):
     """The CLI's result object in out.json: the whole text, else the last line or the outermost {...} that
-    parses as a JSON object (output wrapped in noise); None when nothing does."""
+    parses as a JSON object (output wrapped in noise); None when nothing does. An escaped surrogate without its
+    pair (\\ud800) becomes "?": SQLite and UTF-8 files take no text that holds one (#258)."""
     cands = [text, *reversed(text.splitlines())]
     i, j = text.find("{"), text.rfind("}")
     if 0 <= i < j:
@@ -37,6 +38,8 @@ def loop_json(text):
         except ValueError:
             continue
         if isinstance(v, dict):
+            if "\\ud" in t.lower():
+                v = json.loads(json.dumps(v, ensure_ascii=False).encode("utf-8", "replace"))
             return v
     return None
 

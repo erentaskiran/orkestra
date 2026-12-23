@@ -375,5 +375,27 @@ class Issue468OwnOutput(unittest.TestCase):
                 self.assertEqual(self.collected(("Read", self.OWN), session_id=session)[0], "failed")
 
 
+class Issue258LoneSurrogate(harness.Claims):
+    """#258: a surrogate without its pair in a round's result is replaced where the result is read, so storing it
+    cannot raise and park the loop with loop-error."""
+
+    def test_only_a_surrogate_without_its_pair_is_replaced(self):
+        for escaped, want in ((r"a\ud800b", "a?b"), (r"\uDC00", "?"), (r"\ud83d\ude00", "\U0001f600"),
+                              (r"\ud83d\ud83d\ude00", "?\U0001f600"), (r"\\ud800 \u00fc", r"\ud800 ü")):
+            with self.subTest(escaped=escaped):
+                self.assertEqual(collect.loop_json(f'{{"k\\ud800": ["{escaped}", 1, null, 0.5]}}'),
+                                 {"k?": [want, 1, None, 0.5]})
+        self.assertEqual(collect.loop_json(r'noise {"a": "\ud800"} noise'), {"a": "?"})
+
+    def test_a_claim_with_one_is_stored_and_the_loop_goes_on(self):
+        self.start()
+        self.proposed(harness.claim(title="a\ud800", body="b\udc00", evidence="src/m.txt:1 \ud800"))
+        self.assertEqual(self.sql("SELECT title, body, evidence, state FROM claims"),
+                         [("a?", "b?", "src/m.txt:1 ?", "proposed")])
+        self.assertEqual(self.loop_row()[1:3], ("paused", None))
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE loop=1"), [("ok",)])
+        self.assertEqual(self.events("loop-error"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
