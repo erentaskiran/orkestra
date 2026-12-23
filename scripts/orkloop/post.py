@@ -372,7 +372,8 @@ def step_post(c, ctx):
         if notify_cmd in ("", "unset"):
             _finish(c, u, [r])
             continue
-        reason = json.loads(r["payload"] or "{}").get("reason", "")
+        payload = json.loads(r["payload"] or "{}")
+        reason = payload.get("text") or payload.get("reason", "")
         rc, out = run_shell(notify_cmd, dict(os.environ, ORK_NOTIFY_REASON=reason))
         _finish(c, u, [r], err=None if rc == 0 else f"notify.cmd exit {rc}; {core.tail(out, 3)}")
         done.append(f"notify {r['id']}" + ("" if rc == 0 else f" exit {rc}"))

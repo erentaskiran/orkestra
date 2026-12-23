@@ -370,6 +370,9 @@ def loop_park(c, lid, reason, detail):
     end_merge_wait(c, lid)
     if reason == "loop-error":
         core.event(c, job, f"L{lid}", "loop-error", detail)
+        last = (detail.strip().splitlines() or [""])[-1]
+        flow.post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "at": loop_ts(loop_clock()),
+                                                "text": f"L{lid} {job} T{row['n']} parked: {reason}: {last}"})
     core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")
 
 
@@ -456,7 +459,9 @@ def classify_round(out, err, rc):
         return "ok", r, ""
     if d.get("subtype") == "error_max_budget_usd":
         return "budget-hit", r, "error_max_budget_usd"
-    if str(d.get("api_error_status")) in ("429", "529") or LOOP_RATE.search(term):
+    status = str(d.get("api_error_status"))
+    if (status == "429" or re.fullmatch(r"5[0-9]{2}", status) or d.get("api_error") == "connection_failed"
+            or LOOP_RATE.search(term)):
         return "provider-limit", r, f"api_error_status {d.get('api_error_status')}; {term}".strip()
     if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})

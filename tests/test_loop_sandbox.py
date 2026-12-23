@@ -205,7 +205,7 @@ class AgentFiles(test_loop.Rounds):
                 self.put_file(rel)
                 lid = self.start(i + 1)
                 self.tick()
-                self.assertEqual(self.calls("systemd_run"), [])
+                self.assertEqual([c for c in self.calls("systemd_run") if "-L0-" not in c["unit"]], [])
                 self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
                 [(detail,)] = self.sql("SELECT detail FROM events WHERE ref=? AND kind='parked'", f"L{lid}")
                 self.assertIn(rel, detail)
@@ -1861,7 +1861,7 @@ class Issue302StoreGuards(CheckRounds):
         self.assertIn(var, detail)
         self.assertIn(os.path.realpath(where), detail)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop=?", lid), [(0,)])
-        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual([c for c in self.calls("systemd_run") if "-L0-" not in c["unit"]], [])
 
     def new_loop(self, n, role):
         if n > 1:
@@ -2281,14 +2281,14 @@ class Issue299RoundTmpTooLong(CheckRounds):
         self.start(1)
         self.tick()
         self.assertEqual(self.loop_row()[1:3], ("parked", "loop-error"))
-        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual([c for c in self.calls("systemd_run") if "-L0-" not in c["unit"]], [])
         self.env["ORK_TEST_TMPDIR_MAX"] = str(fit)
         self.scenario("contract", [{"out": result(CONTRACT)}])
         self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
         lid = self.start(2)
         self.tick()
         self.wait_rc(lid, 1)
-        self.assertEqual(len(self.calls("systemd_run")), 1)
+        self.assertEqual(len([c for c in self.calls("systemd_run") if "-L0-" not in c["unit"]]), 1)
         self.assertTrue(os.path.exists(self.udir(lid, 1)))
 
     def test_e_pure_functions(self):

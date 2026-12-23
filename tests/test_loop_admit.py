@@ -193,7 +193,7 @@ class Gate(Admit):
         self.assertEqual(json.loads(payload)["reason"], "wait-long")
         self.wait_rc(0, seq)
         self.tick()
-        self.assertEqual(read_file(log).splitlines(), ["wait-long"])
+        self.assertEqual(read_file(log).splitlines(), [f"L1 admission wait over 2 h (since {self.ts(T0)})"])
         self.advance(3600)
         self.tick()
         self.assertEqual(len(self.events("wait-long")), 1)
