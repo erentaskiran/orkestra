@@ -170,12 +170,13 @@ class TimeLimit(unittest.TestCase):
 
     def watchdog(self):
         conn = mock.MagicMock()
-        conn.execute.return_value.fetchone.side_effect = [{"value": "echo $$ > pids; exec sleep 15"}, [None]]
+        wake = f"echo $$ > {shlex.quote(os.path.join(self.d, 'pids'))}; exec sleep 15"
+        conn.execute.return_value.fetchone.side_effect = [{"value": wake}, [None]]
         out = io.StringIO()
         with mock.patch.object(watch.schema, "db", return_value=conn), \
                 mock.patch.object(core, "locked", contextlib.nullcontext), \
                 mock.patch.object(watch, "stall_report", return_value=(["STALLED: x"], True)), \
-                mock.patch.object(core, "event"), contextlib.chdir(self.d), contextlib.redirect_stdout(out):
+                mock.patch.object(core, "event"), contextlib.redirect_stdout(out):
             with self.assertRaisesRegex(core.Failed, "orkestra run stalled"):
                 watch.cmd_watchdog(mock.Mock(units=False, stale=15))
         return out.getvalue()
