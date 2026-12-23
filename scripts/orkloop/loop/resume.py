@@ -1,6 +1,7 @@
 """ork loop: a loop that parked because the machine, the network or the provider failed resumes by itself (#119),
 at most MAX times in its life, with one event and one notification each time. Every other park waits for a person.
-The resume changes no limit: a loop that is at one parks again."""
+The resume changes no limit: a loop that is at one parks again. When nothing else runs, probe starts the unit that shows
+whether systemd works again, so the length of an outage does not matter."""
 import json
 import re
 
@@ -11,6 +12,7 @@ from .phase import loop_transition
 
 
 MAX = 5
+PROBE_S = 1800
 WAIT_S = {"provider-wait-max": 3600, "lost-twice": 600, "loop-error": 600, "failed-twice": 600}
 TRANSIENT = re.compile(r"TimeoutExpired: .*systemctl|OperationalError: .*(locked|busy)")
 
@@ -29,10 +31,10 @@ def wait_s(reason, role, error, used):
     return WAIT_S[reason] * 2 ** used
 
 
-def ready(c, loop):
-    """(used, since) when the parked loop is to resume now, else None. since is the epoch the wait counts from: the
-    end of the loop's last unit, or for loop-error the park itself when that is later. A unit of any loop, or a post
-    step, that began at or after since and ended ok must show that systemd starts units again. The error of the last
+def waited(c, loop):
+    """(used, since, id of the loop's last unit) when the parked loop has waited long enough to resume, else None. since is
+    the epoch the wait counts from: the end of the loop's last unit, or for loop-error the park itself when that is
+    later. The error of the last
     unit is its whole err.log, else the row's: the last 3 lines that the row keeps are only advice when git speaks
     ssh (#198). Writes nothing."""
     if loop["state"] != "parked" or queue.draining():
@@ -60,10 +62,35 @@ def ready(c, loop):
     wait = wait_s(reason, last["role"], error, used)
     if wait is None or store.loop_clock() - since < wait:
         return None
-    if c.execute("SELECT 1 FROM loop_units WHERE id>? AND started>=? AND outcome='ok'",
-                 (last["id"], store.loop_ts(since))).fetchone() is None:
-        return None
-    return used, since
+    return used, since, last["id"]
+
+
+def proven(c, since, unit):
+    """Whether a unit of any loop, or a post step, that began at or after since and after that unit ended ok: systemd
+    starts units again."""
+    return c.execute("SELECT 1 FROM loop_units WHERE id>? AND started>=? AND outcome='ok'",
+                     (unit, store.loop_ts(since))).fetchone() is not None
+
+
+def ready(c, loop):
+    """(used, since) of waited when the parked loop is to resume now, else None. Writes nothing."""
+    found = waited(c, loop)
+    return found[:2] if found and proven(c, *found[1:]) else None
+
+
+def probe(c, prof):
+    """Start a post step without a row when a parked loop waits for nothing but proven and no post step began in the last
+    PROBE_S. The outbox gives up after 5 tries, so in a longer outage nothing else starts a unit; a resume as the try
+    would use up one of the loop's MAX."""
+    late = store.loop_ts(store.loop_clock() - PROBE_S)
+    if post.post_open(c) or c.execute("SELECT 1 FROM loop_units WHERE loop IS NULL AND role='post' AND started>?",
+                                      (late,)).fetchone():
+        return
+    for loop in c.execute("SELECT * FROM loops WHERE state='parked' ORDER BY id").fetchall():
+        found = waited(c, loop)
+        if found and not proven(c, *found[1:]):
+            post.post_launch(c, [])
+            return
 
 
 def due(c):

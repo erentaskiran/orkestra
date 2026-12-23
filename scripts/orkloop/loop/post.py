@@ -185,8 +185,13 @@ def post_start(c, prof, closed=False, restored=None):
     only = " AND kind='notify'" if closed else ""
     due = [r["id"] for r in c.execute(f"SELECT id FROM outbox WHERE state='pending' AND next_at<=? AND id>?{only}"
                                       " ORDER BY id", (clock(), restored or 0))]
-    if not due:
-        return
+    if due:
+        post_launch(c, due, closed)
+
+
+def post_launch(c, due, closed=False):
+    """Start a post step for the outbox rows due. It may have none (resume.probe): its end still shows that systemd starts
+    units."""
     cfg = profile_cfg(c)
     seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM loop_units WHERE loop IS NULL AND role='post'"
                     ).fetchone()[0]
@@ -199,7 +204,7 @@ def post_start(c, prof, closed=False, restored=None):
         claim(c, due)
         c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, runner_build)"
                   " VALUES(NULL,?,'step','post',?,?,?,?)", (seq, unit, D, clock(), core.runner_build()))
-        core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due))}")
+        core.event(c, None, "post", "unit-start", f"u{seq} step post: outbox {', '.join(map(str, due)) or '-'}")
         c.commit()
     steps.unit_launch(cfg, 0, seq, "post", record)
 

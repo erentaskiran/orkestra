@@ -303,6 +303,66 @@ class Issue119AutoResume(harness.Rounds):
                           "L1 j T1 resumed by itself in green after lost-twice: 1 of 5, waited 10 min"])
 
 
+class LongOutage(harness.Rounds):
+    """systemd starts nothing for two days and every loop is parked: only a try shows that it works again."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', park_reason='lost-twice'")
+        for seq in (1, 2):
+            self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, ended, outcome)"
+                     " VALUES(1,?,'round','green','green',?,?,?,?,'lost')", seq, f"ork-L1-u{seq}", self.udir(1, seq),
+                     store.loop_ts(T - 1), store.loop_ts(T))
+        self.seed_check()
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        harness.load_ork()
+
+    def tick_at(self, t):
+        self.set_clock(t)
+        tick.loop_tick()
+
+    def posts(self):
+        return self.sql("SELECT seq, outcome FROM loop_units WHERE loop IS NULL ORDER BY seq")
+
+    def resumed(self):
+        return self.sql("SELECT phase, state FROM loops"), self.sql("SELECT COUNT(*) FROM events WHERE kind='auto-resumed'")
+
+    def test_the_loop_resumes_after_two_days(self):
+        end = T + 48 * 3600
+        with mock.patch.dict(os.environ, ORK_SYSTEMD_RUN="/bin/false"):
+            for t, tries in ((T + 599, 0), (T + 600, 1), (T + 620, 1), (T + 2399, 1), (T + 2400, 2), (T + 9000, 3),
+                             (T + 20000, 4), (T + 40000, 5), (T + 80000, 6), (T + 160000, 7), (end - 1800, 8), (end - 1, 8)):
+                self.tick_at(t)
+                self.assertEqual(len(self.posts()), tries, t - T)
+        self.assertEqual({outcome for _, outcome in self.posts()}, {"lost"})
+        self.assertEqual(self.resumed(), ([("green", "parked")], [(0,)]))
+        self.tick_at(end)
+        [*_, (seq, outcome)] = self.posts()
+        self.assertIsNone(outcome)
+        self.wait_rc(0, seq)
+        self.scenario("green", [{"hang": True}])
+        self.tick_at(end + 10)
+        self.assertEqual(self.posts()[-1], (seq, "ok"))
+        self.assertEqual(self.resumed(), ([("green", "running")], [(1,)]))
+
+    def test_no_try_for_a_loop_that_waits_for_a_person_or_while_nothing_may_start(self):
+        with mock.patch.object(waits, "budget_check", return_value=True):
+            self.tick_at(T + 600)
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started) VALUES(NULL,1,'step','post','p',?,?)",
+                 self.udir(0, 1), store.loop_ts(T - 7200))
+        with mock.patch("orkloop.round.collect.loop_unit_gone", return_value=None):
+            self.tick_at(T + 600)
+        self.assertEqual(self.posts(), [(1, None)])
+        self.sql("DELETE FROM loop_units WHERE loop IS NULL")
+        for reason in ("max-rounds", "question", "failed-twice"):
+            self.sql("UPDATE loops SET park_reason=?", reason)
+            self.tick_at(T + 7200)
+        self.assertEqual(self.posts(), [])
+
+
 class Issue119StuckNotice(harness.Rounds):
     """#119: the runner sends the start-jobs-waiting notification itself, because a post step may not start."""
 
