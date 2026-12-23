@@ -94,7 +94,7 @@ def try_land(a):
             c.commit()
             print(f"MERGED {a.id} into {job['base']}")
             return
-        git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}")
+        git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}", limit=core.PUSH_LIMIT_S)
         at = get_attempt(c, a.id)
         body = a.body or land_body(job, at, t)
         if job["landing"] == "gitea":

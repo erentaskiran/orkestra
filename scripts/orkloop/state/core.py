@@ -10,6 +10,7 @@ import fcntl
 import os
 import re
 import shlex
+import signal
 import subprocess
 import time
 
@@ -18,6 +19,10 @@ from ..sandbox.isolation import git_safe_args
 
 TIME = "%Y-%m-%d %H:%M"
 LIMIT_DEFAULTS = {"limit.collapse_lines": 40, "limit.fix_lines": 10, "watchdog.stale_minutes": 15}
+NO_ANSWER = 124
+REMOTE_LIMIT_S = 1200
+PUSH_LIMIT_S = 3000
+KILL_AFTER_S = 10
 
 
 def now():
@@ -29,18 +34,95 @@ def minutes_between(a, b):
     return int((time.mktime(time.strptime(b, TIME)) - time.mktime(time.strptime(a, TIME))) // 60)
 
 
-def sh(cmd, cwd=None, check=True, env=None):
-    """Run a command (list or shell string). Returns (code, stdout+stderr); a byte that is no text becomes U+FFFD."""
-    p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), env=env,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    if check and p.returncode != 0:
+def sh(cmd, cwd=None, check=True, env=None, limit=None):
+    """Run a command (list or shell string). Returns (code, stdout+stderr); a byte that is no text becomes U+FFFD.
+    A command that is not finished after limit seconds is ended with all that it started: the code is then NO_ANSWER and
+    the text says only that it gave no answer. It may still have done its work."""
+    if limit is None:
+        p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        code, out = p.returncode, p.stdout
+    else:
+        done = _within(cmd, cwd, env, limit)
+        if done is None:
+            text = f"{_named(cmd)} gave no answer in {limit:g} s"
+            if check:
+                raise Failed(text)
+            return NO_ANSWER, text
+        code, out = done
+    if check and code != 0:
         shown = cmd if isinstance(cmd, str) else " ".join(shlex.quote(c) for c in cmd)
-        raise Failed(f"command failed ({p.returncode}): {shown}\n{tail(p.stdout)}")
-    return p.returncode, p.stdout
+        raise Failed(f"command failed ({code}): {shown}\n{tail(out)}")
+    return code, out
 
 
-def git(repo, *args, check=True):
-    return sh(["git", "-C", repo, *args], check=check)[1].strip()
+def _named(cmd):
+    """The program and subcommand of cmd, without an option, folder or title: this goes into events and messages."""
+    if isinstance(cmd, str):
+        return "the shell command"
+    program = "gh" if cmd[0] == GH else os.path.basename(cmd[0])
+    words, rest = [], iter(cmd[1:])
+    for word in rest:
+        if word in ("-C", "-c"):
+            next(rest, None)
+        elif not word.startswith("-"):
+            words.append(word)
+    return " ".join([program, *words[:{"git": 1, "gh": 2}.get(program, 0)]])
+
+
+def _within(cmd, cwd, env, limit):
+    """(code, output) of cmd, or None when it was ended at the limit. It stays in ork's process group, so that ssh and
+    git can ask for a password at a terminal; what it started is found by a mark in the environment."""
+    mark = f"ORK_CALL_{os.urandom(8).hex()}"
+    p = subprocess.Popen(cmd, cwd=cwd, shell=isinstance(cmd, str), env={**(os.environ if env is None else env), mark: "1"},
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    try:
+        out = p.communicate(timeout=limit)[0]
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        _end(p, mark)
+        return None
+    except BaseException:
+        _end(p, mark)
+        raise
+    finally:
+        p.stdout.close()
+        p.wait()
+
+
+def _started(pipe, mark):
+    """The pids of the other processes that have mark in their environment or hold pipe open."""
+    found = set()
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        with contextlib.suppress(OSError):
+            with open(f"/proc/{name}/environ", "rb") as f:
+                marked = mark.encode() in f.read()
+            if marked or any(os.readlink(f"/proc/{name}/fd/{fd}") == pipe for fd in os.listdir(f"/proc/{name}/fd")):
+                found.add(int(name))
+    return found
+
+
+def _end(p, mark):
+    """SIGTERM to the command and all that it started, then SIGKILL after KILL_AFTER_S to what is still there."""
+    pipe = os.readlink(f"/proc/self/fd/{p.stdout.fileno()}")
+    kill_at = time.monotonic() + KILL_AFTER_S
+    asked = set()
+    while time.monotonic() < kill_at + KILL_AFTER_S:
+        left = _started(pipe, mark) | ({p.pid} if p.poll() is None else set())
+        if not left:
+            return
+        late = time.monotonic() >= kill_at
+        for pid in left if late else left - asked:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL if late else signal.SIGTERM)
+        asked |= left
+        time.sleep(0.05)
+
+
+def git(repo, *args, check=True, limit=None):
+    return sh(["git", "-C", repo, *args], check=check, limit=limit)[1].strip()
 
 
 def tail(text, n=15):

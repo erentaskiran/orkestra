@@ -22,8 +22,7 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 A loop does not go on by itself, even after the cause is gone, when
 
 - the sandbox check that the runner repeats after an update of `claude` keeps failing;
-- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`;
-- the git server is reached over SSH, accepts the connection and does not answer for an hour. Over HTTP the wait ends after 5 minutes;
+- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`. A git server that is reached over SSH, accepts the connection and does not answer counts as away: ork ends a git command that talks to it after 20 minutes, a push after 50. Over HTTP the wait ends after 5 minutes of silence;
 - systemd starts nothing for a while, and the loop had used its five automatic resumes before;
 - a git process that was killed left a lock file behind.
 

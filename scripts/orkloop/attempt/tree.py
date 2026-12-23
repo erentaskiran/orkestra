@@ -104,7 +104,7 @@ def base_ref(job):
 
 def fresh_base(job):
     if job["landing"] in ("pr", "gitea"):
-        git(job["repo"], "fetch", "-q", "origin", job["base"])
+        git(job["repo"], "fetch", "-q", "origin", job["base"], limit=core.REMOTE_LIMIT_S)
     return git(job["repo"], "rev-parse", base_ref(job))
 
 

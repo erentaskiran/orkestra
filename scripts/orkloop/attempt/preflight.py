@@ -28,7 +28,7 @@ def cmd_preflight(a):
     repo, problems, warnings, info = job["repo"], [], [], []
     has_origin = sh(["git", "-C", repo, "remote", "get-url", "origin"], check=False)[0] == 0
     if has_origin:
-        code, out = sh(["git", "-C", repo, "fetch", "-q", "origin"], check=False)
+        code, out = sh(["git", "-C", repo, "fetch", "-q", "origin"], check=False, limit=core.REMOTE_LIMIT_S)
         if code:
             problems.append("git fetch origin failed: " + tail(out, 3))
     if job["landing"] in ("pr", "gitea") or has_origin:
@@ -69,8 +69,11 @@ def cmd_preflight(a):
                 problems.append(f"Gitea API answered HTTP {st} for the repository")
         except (Usage, Refused, Failed) as e:
             problems.append(f"Gitea access: {e}")
-    elif job["landing"] == "pr" and pull.gh("auth", "status", check=False)[0] != 0:
-        problems.append("gh auth status fails: PR landing needs it")
+    elif job["landing"] == "pr":
+        code, out = pull.gh("auth", "status", check=False)
+        if code:
+            why = f" ({out})" if code == core.NO_ANSWER else ""
+            problems.append(f"gh auth status fails: PR landing needs it{why}")
     if base and not problems and not a.no_run:
         def go(wt):
             err = run_setup(job, wt)

@@ -142,7 +142,9 @@ def _ci_can_prove(ctx, job, at, base):
     repo, head = job["repo"], at["head"]
     if steps.step_git(repo, "diff", "--no-renames", "--name-only", f"{base}...{head}", "--", ".github").strip():
         return False
-    if head in steps.step_git(repo, "ls-remote", "origin", f"refs/heads/{at['branch']}").split():
+    remote = core.sh(["git", *git_safe_args(), "-C", repo, "ls-remote", "origin", f"refs/heads/{at['branch']}"],
+                     limit=core.REMOTE_LIMIT_S)[1]
+    if head in remote.split():
         return False
     return _gh_list(job, "run", "list", "--commit", head, "--limit", "1", "--json", "databaseId") == []
 
