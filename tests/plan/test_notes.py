@@ -86,6 +86,17 @@ class Issue249DecisionAuthor(harness.Base):
         self.ork("decide", "j", "picked at night", "--by", "orkestra (full send)")
         self.assertEqual(self.author("D1"), "orkestra (full send)")
         self.assertEqual(self.decided(), ["Decided for you: j D1 picked at night"])
+        self.assertIn("decided for the user: D1 picked at night", self.ork("handoff"))
+
+    def test_an_author_nobody_is_told_about_is_refused(self):
+        self.ork("decide", "j", "use sqlite")
+        for by in ("orchestrator", "User", "Orkestra", "orkestrator", "orkestra ()", "user (night)", ""):
+            for args in (("new",), ("use sqlite", "--replace", "1")):
+                with self.subTest(by=by, args=args):
+                    self.assertIn("user when the user decided it, else orkestra", self.ork("decide", "j", *args, "--by", by, code=2))
+        self.assertIn("--by 'orchestrator': user when the user decided it, else orkestra or \"orkestra (<mode>)\"",
+                      self.ork("decide", "j", "new", "--by", "orchestrator", code=2))
+        self.assertEqual(self.rows(), [(1, "use sqlite", "orkestra")])
 
     def test_plain_repeat_changes_nothing(self):
         self.ork("decide", "j", "use sqlite", "--by", "user")
