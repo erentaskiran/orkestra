@@ -478,14 +478,14 @@ that task yourself. Before the job's first attempt it needs a passed
   `ORK plan-set`, `ORK brief-check`, then `ORK loop resume <L-id> --take-job-suite`. This
   also resumes a paused or parked loop; a queued, running or waiting one keeps its
   state.
-- **Checks that must appear on the PR.** ork merges when the posted checks pass, also when
-  another one never appeared. Name the ones it must wait for, before the loop is queued,
-  exactly as `gh pr checks` prints them (Gitea: the context of the status):
-  `ORK plan-set <job> --loop 'loop.ci.expect=<name>;<name>'`. A loop that misses one for
-  `loop.ci.missing_min` minutes (60) parks as `ci-missing`. Repair CI and resume it, or
-  correct the names on the job and with
-  `ORK loop resume <L-id> --set 'loop.ci.expect=<name>'`; a queued loop is cancelled and
-  enqueued again.
+- **Checks that must appear on the PR.** ork merges when the posted checks pass, even if
+  one never appeared. Before queueing, name those to wait for as `gh pr checks` prints
+  them (Gitea: the status context): `ORK plan-set <job> --loop 'loop.ci.expect=<a>;<b>'`.
+  A loop that misses one for `loop.ci.missing_min` (60) minutes parks as `ci-missing`.
+  Repair CI and resume it, or correct the names on the job and with `ORK loop resume
+  <L-id> --set 'loop.ci.expect=<name>'`; cancel and re-enqueue a queued one.
+- **`loop.trial_suite=moved` or `ci` needs a base branch that is never force-pushed:** ork
+  does not see when the PR's checks tested a base that is gone. Else keep `always`.
 - **Damaged `ork.db`.** The runner stops with exit 65 when it finds the damage; other
   commands end with `database disk image is malformed` or `file is not a database`
   (exit 1), or still work. Start no ork command. Tell the user, and ask before you
