@@ -56,9 +56,10 @@ loop/control: ork loop resume, cancel and drain
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure
 loop/places: the places for heavy steps: who holds one, who waits
-loop/post: the outbox and its post steps: dossier, memory, notifications (ork loop say, event, ork memory)
+loop/post: the outbox and its post steps: dossier, memory (ork loop say, event, ork memory)
 loop/provider: provider limits with a reset time
 loop/queue: the loop queue: create, entry gate, enqueue, pause
 loop/recheck: which built promise the runner checks next: starts and collects its unit
