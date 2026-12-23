@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for gh, enough for ork's tests. PRs (title, body) live in $FAKE_GH_STATE (json);
-merges really happen in the bare repo $FAKE_ORIGIN.
+merges really happen in the bare repo $FAKE_ORIGIN. Without these variables they are gh.json and origin.git beside the
+path this was started as, so a test links `gh` to this file in its directory.
+A file `broken-<a>-<b>` there makes every `gh <a> <b>` print oops to stderr and exit 1.
 FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 `fake_gh.py complete <n>` finishes a queued auto-merge.
 Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
@@ -21,8 +23,9 @@ filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" mak
 `pr comment <n> --body <text>` appends the text to that PR's "comments"."""
 import json, os, subprocess, sys, tempfile, time
 
-STATE = os.environ["FAKE_GH_STATE"]
-ORIGIN = os.environ["FAKE_ORIGIN"]
+HOME = os.path.dirname(os.path.abspath(sys.argv[0]))
+STATE = os.environ.get("FAKE_GH_STATE", os.path.join(HOME, "gh.json"))
+ORIGIN = os.environ.get("FAKE_ORIGIN", os.path.join(HOME, "origin.git"))
 
 
 def load():
@@ -60,6 +63,9 @@ def opt(args, name):
 
 
 def main(a):
+    if os.path.exists(os.path.join(HOME, "broken-" + "-".join(a[:2]))):
+        print("oops", file=sys.stderr)
+        return 1
     s = load()
     if a[:2] == ["auth", "status"]:
         return 0

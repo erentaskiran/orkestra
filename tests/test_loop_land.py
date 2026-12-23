@@ -35,10 +35,7 @@ class Land(Steps):
         super().setUp()
         self.gh_state = os.path.join(self.d, "gh.json")
         gh = os.path.join(self.d, "gh")
-        with open(gh, "w") as f:
-            f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
-                    f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
-        os.chmod(gh, 0o755)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), gh)
         self.env["ORK_GH"] = gh
         self.mem = os.path.join(self.memory_root(), "repo", "ork")
         self.trial = os.path.join(self.state_dir, "trial", "L1")

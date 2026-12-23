@@ -4,7 +4,7 @@ fetch and the claim-verify side round, held claims filed or commented on after t
 targets with redacted text, task claims and `ork claim approve|refuse`, Gitea labels and forge retries
 (V-I1, V-I2, V-I3, V-I4, V-I4b, V-I5 without auto_approve, V-I6, V-I7, V-I7b).
 Run: python3 -I tests/test_loop_claimflow.py -v"""
-import json, os, shlex, sys, unittest
+import json, os, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,10 +29,7 @@ class Claims(Rounds):
         super().setUp()
         self.gh_state = os.path.join(self.d, "gh.json")
         gh = os.path.join(self.d, "gh")
-        with open(gh, "w") as f:
-            f.write(f"#!/bin/sh\nFAKE_GH_STATE={shlex.quote(self.gh_state)} FAKE_ORIGIN={shlex.quote(self.origin)} "
-                    f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'fake_gh.py'))} \"$@\"\n")
-        os.chmod(gh, 0o755)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), gh)
         self.env["ORK_GH"] = gh
         run("git", "-C", self.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
         self.ork("config-set", "loop.claim_verify.cmd", self.bin("claude"))

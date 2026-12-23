@@ -18,6 +18,7 @@ sys.path.insert(0, TESTS)
 import test_loop
 import test_loop_flow
 import test_loop_tdd
+from test_loop import orkfork
 
 SCENARIOS = ("S1", "S2", "S3")
 USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|all]"
@@ -282,7 +283,10 @@ class Ctx:
             write_text(os.path.join(self.fake, "clock"), repr(time.time()))
 
     def ork(self, *a, code=0, timeout=300):
-        p = run([sys.executable, ORK, *a], env=self.env, timeout=timeout)
+        if self.dry:
+            p = orkfork.run(a, self.env, timeout)
+        else:
+            p = run([sys.executable, ORK, *a], env=self.env, timeout=timeout)
         if code is not None and p.returncode != code:
             raise Fail(f"ork {' '.join(a[:4])} exited {p.returncode}: {one_line(p.stdout + p.stderr)}")
         return p

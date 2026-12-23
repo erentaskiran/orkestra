@@ -34,9 +34,7 @@ class Base(unittest.TestCase):
         g("add", "."); g("commit", "-qm", "init")
         g("remote", "add", "origin", self.origin); g("push", "-q", "origin", "main")
         fake = os.path.join(self.d, "gh")
-        with open(fake, "w") as f:
-            f.write(f"#!/bin/sh\nexec {sys.executable} {os.path.join(HERE, 'fake_gh.py')} \"$@\"\n")
-        os.chmod(fake, 0o755)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), fake)
         self.env = dict(os.environ, ORK_STATE=os.path.join(self.d, "state"),
                         ORK_WORKTREES=os.path.join(self.d, "wts"), ORK_GH=fake,
                         FAKE_GH_STATE=os.path.join(self.d, "gh.json"), FAKE_ORIGIN=self.origin,
