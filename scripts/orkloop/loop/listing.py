@@ -4,7 +4,7 @@ import os
 import time
 
 from . import admission, queue, store, systemd
-from ..round import dirs, launch
+from ..round import collect, dirs, launch
 from ..state import core, schema
 from ..round.dossier import memory_paths
 
@@ -124,16 +124,44 @@ def dossier_path(c, loop, done=None):
     return os.path.join(paths["archive"], f"{loop['job']} T{loop['n']} L{loop['id']} {title}.md".replace("/", "-"))
 
 
+def merge_why(c, lid):
+    """What the loop's last land or trial step says it waits for: the last line of its detail, or ""."""
+    last = c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
+                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    verdict = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") if last else None
+    return core.tail(str((verdict or {}).get("detail") or ""), 1)
+
+
+def park_why(text):
+    """A parked event's `<reason>: <detail>` for a person's eyes. WHY_CHARS limits the detail alone, as when it was stored."""
+    reason, sep, detail = (text or "").partition(": ")
+    return f"{reason}: {store.why_line(detail)}" if sep else store.why_line(reason)
+
+
+def why_lines(c, loop):
+    """What keeps a loop that is parked or waits for its merge, as the lines of `ork loop show`: the reason with its
+    detail, as the last parked event has it."""
+    lid = loop["id"]
+    if loop["state"] == "parked":
+        last = c.execute("SELECT detail FROM events WHERE ref=? AND kind='parked' ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
+        why = park_why(last["detail"]) if last else ""
+        return [f"  parked: {why}"] if why and why != loop["park_reason"] else []
+    why = store.why_line(merge_why(c, lid)) if loop["state"] == "waiting:merge" else ""
+    return [f"  waits: {why}"] if why else []
+
+
 def cmd_loops(a):
     c = schema.db()
-    loops = [loop_summary(c, r) for r in c.execute("SELECT * FROM loops ORDER BY id")]
+    rows = c.execute("SELECT * FROM loops ORDER BY id").fetchall()
+    loops = [loop_summary(c, r) for r in rows]
     out = {"unmanaged_claude": unmanaged_claude(c), "loops": loops}
     if a.json:
         print(json.dumps(out, indent=1))
         return
-    for x in loops:
+    for x, row in zip(loops, rows):
         flags = f"  [{' '.join(x['flags'])}]" if x["flags"] else ""
-        print(f"L{x['id']} {x['job']} T{x['n']}  {x['phase']}/{x['state']}  rounds {x['total_rounds']} "
+        park = f" ({row['park_reason']})" if row["state"] == "parked" else ""
+        print(f"L{x['id']} {x['job']} T{x['n']}  {x['phase']}/{x['state']}{park}  rounds {x['total_rounds']} "
               f"(blocked {x['blocked_rounds']})  {x['models'].get('green')}/{x['models'].get('review')}  "
               f"{int(x['elapsed_s'] // 60)} min  ${x['usd']:.2f}  {x['tokens']} tokens  last "
               f"{x['last_event']['kind']} {x['last_event']['ts']}{flags}")
@@ -194,7 +222,7 @@ def cmd_loop_show(a):
     print(f"L{lid} {out['job']} T{out['n']}  {out['phase']}/{out['state']}{park}  rounds {out['total_rounds']} "
           f"(blocked {out['blocked_rounds']})  ${out['usd']:.2f}  {out['tokens']} tokens  started {out['started']}  "
           f"updated {loop['updated']}{flags}\n  dossier {out['dossier_path']}")
-    for line in job_lines(c, loop, out["config"]):
+    for line in why_lines(c, loop) + job_lines(c, loop, out["config"]):
         print(line)
     def local(ts):
         return time.strftime(SHOW_TIME, time.localtime(store.loop_epoch(ts))) if ts else "-"

@@ -5,12 +5,12 @@ import os
 from . import admission, alive, provider, tick as tick_mod
 from ..state import core
 from .control import LIVE_STATES
-from .listing import budget_today, spend_day
+from .listing import budget_today, merge_why, spend_day
 from .phase import loop_transition
 from .queue import frozen, refusal
-from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_read, loop_state, loop_ts
+from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
 from .systemd import loop_systemctl
-from ..round.collect import TOKEN_REFUSED, loop_json
+from ..round.collect import TOKEN_REFUSED
 
 
 MERGE_BACKOFF_MAX = 60
@@ -68,14 +68,6 @@ def slice_ensure(c, prof):
             failed.append(f"systemctl --user {' '.join(call)} exit {rc}")
     if failed:
         raise RuntimeError("; ".join(failed))
-
-
-def merge_why(c, lid):
-    """What the loop's last land or trial step says it waits for: the last line of its detail, or ""."""
-    last = c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
-                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
-    verdict = loop_json(loop_read(last["dir"], "out.json") or "") if last else None
-    return core.tail(str((verdict or {}).get("detail") or ""), 1)
 
 
 def wait_long(c, loop, kind, since, prof, why=""):
