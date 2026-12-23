@@ -101,11 +101,11 @@ def try_land(a):
             gitea_land(c, job, at, api, title, body, a.no_merge, before_merge=lambda: tried, expect=expect)
             return
         if not at["pr"]:
-            out = pull.gh("pr", "create", "--base", job["base"], "--head", at["branch"],
-                     "--title", title, "--body", body, repo=job["repo"])[1]
-            m = re.search(r"/pull/(\d+)", out)
-            if not m:
-                raise Failed("gh pr create gave no PR url:\n" + out)
+            code, out = pull.gh("pr", "create", "--base", job["base"], "--head", at["branch"],
+                                "--title", title, "--body", body, repo=job["repo"], check=False)
+            m = re.search(r"^https?://\S+/pull/(\d+)\s*$", out, re.M)
+            if not m or code and "already exists" not in out:
+                raise Failed(f"gh pr create gave no PR url (exit {code}):\n{out}")
             c.execute("UPDATE attempts SET pr=? WHERE id=?", (int(m.group(1)), a.id))
             c.commit()
             at = get_attempt(c, a.id)
