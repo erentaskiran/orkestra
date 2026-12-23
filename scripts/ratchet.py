@@ -4,7 +4,7 @@ Usage: python3 scripts/ratchet.py BASE [TREE]   (at the top of the repository; w
 A finding belongs to the innermost function around it. A function that moved to another file keeps what it had there.
 The size of a function (SIZE lines) is only reported: no study and no replay shows that a limit on it prevents defects.
 ruff.toml comes from the base commit; take this file from it too, then a change cannot weaken its own check.
-Exit 0: no FAILED line. Exit 1: a FAILED line for each function with a new finding. Exit 2: the check itself did not work."""
+Exit 0: no FAILED line. Exit 1: a FAILED line for each function with a new finding, or for a syntax error. Exit 2: the check itself did not work."""
 import ast
 import json
 import os
@@ -21,6 +21,7 @@ INSTALL = (f"ruff {VERSION} is not on PATH. Install it: uv tool install ruff=={V
            "The sandbox of ork loop follows no link into another folder, so its machine also needs a copy: "
            f'cp "$(readlink -f "$(command -v ruff)")" ~/.local/bin/ruff-{VERSION}')
 MAX_LINES = 20
+SYNTAX = "syntax"
 MEASURE = re.compile(r"\((\d+) > (\d+)\)")
 LINE = re.compile(r"\bline \d+")
 WORDS = {"C901": "complexity", "PLR0912": "branches", "PLR0915": "statements"}
@@ -53,12 +54,20 @@ def program():
 
 
 def ruff(root, config):
-    """ruff's findings for the code under root as (path from root, code, message, line)."""
+    """ruff's findings for the code under root as (path from root, code, message, line). A syntax error has no code of its own,
+    and neither has a crash of ruff. E902 is a file that ruff did not read: bytes that are not UTF-8 are a syntax error too."""
     top = os.path.realpath(root)
     out = run([program(), "check", "--config", config, "--no-cache", "--no-respect-gitignore", "--ignore-noqa", "--exit-zero",
-               "--output-format", "json", CODE], cwd=top)
-    return [(os.path.relpath(os.path.realpath(os.path.join(top, x["filename"])), top), x["code"] or "syntax", x["message"], x["location"]["row"])
-            for x in json.loads(out)]
+               "--extend-select", "E902", "--output-format", "json", CODE], cwd=top)
+    found = []
+    for x in json.loads(out):
+        path, code, message = os.path.relpath(os.path.realpath(os.path.join(top, x["filename"])), top), x["code"], x["message"]
+        if code is None and x["name"] == "invalid-syntax" or code == "E902" and "UTF-8" in message:
+            code = SYNTAX
+        elif code in (None, "E902"):
+            raise Broken(f"ruff did not check {path}: {message}")
+        found.append((path, code, message, x["location"]["row"]))
+    return found
 
 
 def scopes_of(path):
@@ -78,10 +87,12 @@ def scopes_of(path):
 
 class Tree:
     """The findings of one tree under the key (file, function, code, message): how many, and the measured value of a
-    message such as "`f` is too complex (12 > 10)", whose key has the measure's name instead. No key holds a line number."""
+    message such as "`f` is too complex (12 > 10)", whose key has the measure's name instead. No key holds a line number.
+    A file with a syntax error has no functions: its findings stand outside of them."""
 
     def __init__(self, root, findings):
-        self.root, self.scopes = root, {}
+        self.root = root
+        self.scopes = {path: [] for path, code, _, _ in findings if code == SYNTAX}
         self.counts, self.values, self.rows, self.limits = Counter(), {}, {}, {}
         for path, code, message, row in findings:
             measure = MEASURE.search(message)
@@ -121,7 +132,7 @@ def origin(key, base, head, used):
 
 
 def worse(base, head):
-    """(whether it stops the change, place, what) of each finding that head has beyond base."""
+    """(whether it stops the change, place, what) of each finding that head has beyond base, and of each syntax error."""
     used, out = set(), []
     for key in sorted(head.counts):
         path, name, code, message = key
@@ -134,7 +145,7 @@ def worse(base, head):
             if now > max(before, limit):
                 was = before if old in base.values else f"at most {limit}" if known else "new function"
                 out.append((code not in WORDS, place, f"{message} {was} -> {now} (limit {limit})"))
-        elif head.counts[key] > base.counts[old]:
+        elif code == SYNTAX or head.counts[key] > base.counts[old]:
             out.append((True, place, f"{code} {message}, {base.counts[old]} -> {head.counts[key]}"))
     return out
 

@@ -30,7 +30,8 @@ def fun(name, branches, *body):
 
 
 def fake_ruff(argv, **kw):
-    """ratchet.run with a small ruff: C901 above the number in the --config file, F821 for each use of `nope`."""
+    """ratchet.run with a small ruff: C901 above the number in the --config file, F821 for each use of `nope`, and no code for
+    a syntax error, as ruff 0.17.8 prints it."""
     if argv[0] != "ruff":
         return RUN(argv, **kw)
     if argv[1] == "--version":
@@ -41,8 +42,16 @@ def fake_ruff(argv, **kw):
     for top, _, names in os.walk(os.path.join(kw["cwd"], argv[-1])):
         for name in names:
             path = os.path.join(top, name)
-            with open(path) as f:
-                tree = ast.parse(f.read())
+            with open(path, "rb") as f:
+                text = f.read()
+            try:
+                tree = ast.parse(text.decode())
+            except UnicodeDecodeError:
+                out += [(path, "E902", "stream did not contain valid UTF-8", 1)] * ("E902" in argv)
+                continue
+            except SyntaxError as e:
+                out.append((path, None, "Expected `)`, found newline", e.lineno))
+                continue
             for n in ast.walk(tree):
                 if isinstance(n, ast.FunctionDef):
                     value = 1 + sum(isinstance(x, ast.If) for x in ast.walk(n))
@@ -52,7 +61,7 @@ def fake_ruff(argv, **kw):
                     out.append((path, "F811", f"Redefinition of `x` from line {n.lineno - 1}", n.lineno))
                 if isinstance(n, ast.Name) and n.id == "nope":
                     out.append((path, "F821", "Undefined name `nope`", n.lineno))
-    return json.dumps([{"filename": p, "code": c, "message": m, "location": {"row": r}} for p, c, m, r in out]).encode()
+    return json.dumps([{"filename": p, "code": c, "name": "x" if c else "invalid-syntax", "message": m, "location": {"row": r}} for p, c, m, r in out]).encode()
 
 
 class RatchetAgainstCommit(unittest.TestCase):
@@ -73,8 +82,8 @@ class RatchetAgainstCommit(unittest.TestCase):
         for name, text in {"ruff.toml": "3", **files}.items():
             path = name if name == "ruff.toml" else os.path.join("scripts", name)
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            with open(path, "w") as f:
-                f.write(text)
+            with open(path, "wb") as f:
+                f.write(text if isinstance(text, bytes) else text.encode())
 
     def base(self, files):
         self.tree(files)
@@ -153,6 +162,29 @@ class RatchetAgainstCommit(unittest.TestCase):
         for option in ("--ignore-noqa", "--no-respect-gitignore"):
             self.assertEqual(seen.count(option), 2)
 
+    def test_a_syntax_error_is_a_finding(self):
+        """#561: exit 2 would say that the check itself is broken, and a loop would park instead of repairing the file."""
+        broken = "x = 1\ndef g(:\n    pass\n"
+        self.base({"a.py": fun("f", 6), "b.py": broken})
+        failed = "FAILED scripts/{}:2 outside a function: syntax Expected `)`, found newline, {} -> 1\n"
+        for files, said in (({"a.py": broken}, failed.format("a.py", 0)), ({"a.py": fun("f", 6), "b.py": "", "new/c.py": broken}, failed.format("new/c.py", 0)),
+                            ({"a.py": fun("f", 6), "b.py": broken}, failed.format("b.py", 1))):
+            with self.subTest(files=files):
+                self.assertEqual(self.check(files), (1, said + ratchet.FIX + "\n", ""))
+        self.assertEqual(self.check({"a.py": fun("f", 6), "b.py": "x = 1\n"}), (0, "", ""))
+        self.assertEqual(self.check({"a.py": fun("f", 6), "b.py": b'x = "\xff"\n'}), (
+            1, f"FAILED scripts/b.py:1 outside a function: syntax stream did not contain valid UTF-8, 0 -> 1\n{ratchet.FIX}\n", ""))
+
+    def test_a_file_that_only_python_cannot_read_is_no_finding(self):
+        self.base({"a.py": ""})
+
+        def run(argv, **kw):
+            row = {"filename": "scripts/a.py", "code": "F821", "name": "undefined-name", "message": "m", "location": {"row": 1}}
+            return json.dumps([row]).encode() if argv[:2] == ["ruff", "check"] else fake_ruff(argv, **kw)
+        code, out, err = self.check({"a.py": "def (:\n"}, run)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("SyntaxError", err)
+
     def test_a_long_list_is_cut(self):
         self.base({"a.py": ""})
         code, out, _ = self.check({"a.py": "".join(fun(f"f{i}", 4, "    nope") for i in range(12))})
@@ -168,7 +200,11 @@ class RatchetAgainstCommit(unittest.TestCase):
 
         def broken(result):
             return lambda argv, **kw: result(argv) if argv[:2] == ["ruff", "check"] else fake_ruff(argv, **kw)
+        crash, unread = ({"filename": "scripts/a.py", "code": code, "name": name, "message": message, "location": {"row": 1}} for code, name, message in (
+            (None, "panic", "Fatal error while linting"), ("E902", "io-error", "Too many open files")))
         for run, said in ((broken(lambda _: b"no json"), "JSONDecodeError"),
+                          (broken(lambda _: json.dumps([crash]).encode()), "ruff did not check scripts/a.py: Fatal error"),
+                          (broken(lambda _: json.dumps([unread]).encode()), "ruff did not check scripts/a.py: Too many"),
                           (broken(lambda _: RUN(["no-such-ruff"])), "cannot run no-such-ruff"),
                           (broken(lambda _: RUN(["sh", "-c", "echo bad config >&2; exit 2"])), "exit 2: bad config")):
             code, out, err = self.check(run=run)
@@ -176,7 +212,6 @@ class RatchetAgainstCommit(unittest.TestCase):
             self.assertIn(said, err)
         with mock.patch.object(ratchet, "VERSION", "9.9.9"):
             self.assertIn("uv tool install ruff==", self.check(run=lambda argv, **kw: b"ruff 1.0" if argv[0] == "ruff" else RUN(argv, **kw))[2])
-        self.assertEqual(self.check({"a.py": "def (:\n"})[:2], (2, ""))
         with contextlib.redirect_stderr(io.StringIO()):
             for args in ([], ["a", "b", "c"], ["--help"], ["no-such-commit"]):
                 self.assertEqual(ratchet.main(["ratchet.py", *args]), 2)
