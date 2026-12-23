@@ -197,6 +197,17 @@ def runner_build() -> str:
 OTHER_REPOSITORY = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 
+NO_BACKGROUND_PRUNE = "maintenance.worktree-prune.auto"
+
+
+def keep_new_worktrees():
+    """Tell every git this process starts not to prune worktrees in its background maintenance. A commit, fetch or merge
+    starts one that holds no lock of ork and removes the entry of a worktree that `git worktree add` is still making."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    if NO_BACKGROUND_PRUNE not in [os.environ.get(f"GIT_CONFIG_KEY_{i}") for i in range(n)]:
+        os.environ.update({f"GIT_CONFIG_KEY_{n}": NO_BACKGROUND_PRUNE, f"GIT_CONFIG_VALUE_{n}": "0",
+                           "GIT_CONFIG_COUNT": str(n + 1)})
+
 
 def load_env(script):
     """Read the ORK_* environment, and drop the git variables that a git hook or `git rebase --exec` sets for its own
@@ -205,6 +216,7 @@ def load_env(script):
     global STATE, WT_ROOT, BRIEFS, GH, GITEA_ENV, ORK_SCRIPT
     for name in OTHER_REPOSITORY:
         os.environ.pop(name, None)
+    keep_new_worktrees()
     STATE = os.path.expanduser(os.environ.get("ORK_STATE", "~/.local/state/orkestra"))
     WT_ROOT = os.path.expanduser(os.environ.get("ORK_WORKTREES", "~/.local/share/orkestra/worktrees"))
     BRIEFS = os.path.expanduser(os.environ.get("ORK_BRIEFS") or (os.path.join(STATE, "briefs") if "ORK_STATE" in os.environ
