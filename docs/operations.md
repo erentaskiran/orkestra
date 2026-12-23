@@ -1,0 +1,75 @@
+# Operations
+
+## Watching a loop
+
+```console
+$ ork loops
+L1 rate-limit T1  review/running  rounds 4 (blocked 0)  sonnet/opus  12 min  $1.84  94210 tokens  last unit-start 2026-12-22 16:48  [mutation:off tdd:off]
+unmanaged claude processes: 0
+```
+
+`ork loops` lists every loop: phase and state, rounds, models, time, spending and the last event. `ork loop show <L-id>` goes deeper: its rounds and steps with their sessions, folders, results and spending, its claims, the path of its log (the dossier) and its frozen settings. Both take `--json`.
+
+## Steering a loop
+
+**Leave a note.** `ork loop say <L-id> "<note>"` adds a note to the log, and the next rounds read it. It counts as the orchestrator's note; `--by user` marks it as yours.
+
+**Pause.** `ork loop pause <L-id>` lets the running round or step finish and starts nothing new until you resume.
+
+**Resume.** `ork loop resume <L-id>` continues a paused or parked loop.
+
+- `--phase <phase>` goes back to an earlier phase that the loop had reached.
+- `--add-rounds <n>` raises a round limit that a parked loop has reached. Without it, resuming gives one more round.
+- `--set <key>=<value>` changes `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect` or `loop.ci.missing_min`. This also works while the loop runs or waits.
+- `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`. This also works while it is queued, runs or waits. When the task has a brief, the last passing `ork brief-check` must have seen them.
+
+**Cancel.** `ork loop cancel <L-id>` stops what is running, keeps the attempt and its worktree, and marks the loop `cancelled`.
+
+**Drain.** `ork loop drain` starts no queued loop while the active ones go on to `done` or `parked`. `ork loop drain --off` ends that.
+
+**Follow-ups.** `ork claim list`, `ork claim approve` and `ork claim refuse` handle the issues and tasks that agents propose. `ork memory list`, `ork memory accept` and `ork memory reject` handle the proposed entries of `lessons.md` and `reviewer.md`; `reject` also takes back an accepted one.
+
+## What a loop waits for
+
+A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait for a new token or login. `ork loops` shows a wait as the state, or in brackets at the end of the line.
+
+| Shown | It waits for |
+|---|---|
+| `waiting:admission` | memory, disk, memory pressure, or its turn |
+| `waiting:provider` | the end of a provider limit or outage |
+| `waiting:merge` | the checks, the merge, or GitHub |
+| `waiting:deps` | the tasks named with `--after` to merge |
+| `waiting:brief-check` | you |
+| `heavy-wait <n> min` | a place to run its suite |
+| `budget-stop` | the next day: a daily limit is reached |
+
+- **`waiting:admission`** is followed in brackets by the limit and the measured value.
+- **`waiting:provider`** tries again by itself, less and less often. When the message of the limit names a reset time, no loop starts a round before it. The loop parks after `loop.provider_wait_max_h`. When the provider refuses the agent token, the loop waits for a new one in `loop.auth_token_file`, without a time limit. That wait and an outage count apart: each has its own notification, and only an outage can park the loop.
+- **`waiting:merge`** also covers GitHub being down and an ended login of `gh` or git. The loop parks after `loop.merge_wait_max_h`.
+- **`waiting:brief-check`** means that the brief or `ACCEPT` of a queued loop changed after its last passing check. Run `ork brief-check <job> <n>`.
+- **`heavy-wait`** is the wait for a place under `loop.max_heavy`, or for the merge of another loop that would make this loop's trial useless.
+
+## What needs you
+
+A loop parks, with a `park_reason`, when it meets
+
+- an open question;
+- a gap in the request (`request-gap`);
+- a spending limit or a round limit;
+- an error that repeats;
+- a broken rule;
+- an expected check that never appeared (`ci-missing`);
+- a landing that failed.
+
+Read `ork loop show <L-id>` and the dossier, answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
+
+**Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, and an `ork.db` that was locked for a moment (`loop-error`). `ork loop cancel` or `ork loop drain` stops that. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
+
+These also need you:
+
+- a new agent token, or a new login of `gh` or git;
+- the approval of claims, promises and memory entries;
+- a task for a promise that is `broken`;
+- a damaged `ork.db`, see [exit code 65](cli.md#exit-code-65).
+
+Set `notify.cmd` to hear of parks, broken promises, and waits longer than `notify.wait_hours` (default `2`).

@@ -2,6 +2,8 @@
 
 Contributions are welcome. orkestra stays small and predictable by keeping hard rules in code and avoiding unnecessary dependencies.
 
+The [repository layout](docs/repository.md) shows where the code is.
+
 ## Development setup and checks
 
 Clone the repository and verify the baseline checks before making changes:
@@ -49,6 +51,10 @@ Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG
 2. Before that pull request is merged, the newest commit of `main` has a green `tests` run: `gh run list --workflow test.yml --event push --commit "$(git ls-remote origin refs/heads/main | cut -f1)"`. A failed run gets an issue and a fix first; a cancelled one is run again.
 3. The `version` workflow (`.github/workflows/version.yml`) runs `python3 scripts/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
 4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 scripts/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
+
+## Roadmap
+
+Planned work on `ork loop` and the next versions has the issue labels [`v5`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av5), [`v6`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av6) and [`v7`](https://github.com/erentaskiran/orkestra/issues?q=is%3Aissue+is%3Aopen+label%3Av7).
 
 ## Reporting bugs
 

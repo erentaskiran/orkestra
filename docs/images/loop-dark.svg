@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 489" width="520" height="489" role="img">
+<title>One real ork loop, from the task to the merged pull request #459</title>
+<rect x=".5" y=".5" width="519" height="488" rx="8" fill="#161b22" stroke="#30363d"/>
+<path d="M.5 34V8.5a8 8 0 0 1 8-8h503a8 8 0 0 1 8 8V34z" fill="#21262d" stroke="#30363d"/>
+<circle cx="20" cy="17" r="5" fill="#30363d"/><circle cx="36" cy="17" r="5" fill="#30363d"/><circle cx="52" cy="17" r="5" fill="#30363d"/>
+<text x="18" y="58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" font-weight="700" fill="#e6edf3" xml:space="preserve">$ ork log spec-db</text>
+<text x="18" y="88" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#79c0ff" xml:space="preserve">One agent writes the change</text>
+<text x="18" y="109" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">02:58</text>
+<text x="75" y="109" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#e6edf3" xml:space="preserve">loop-started T65</text>
+<text x="18" y="130" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:05</text>
+<text x="75" y="130" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#e6edf3" xml:space="preserve">committed u4 green 2df2310ea6a2…</text>
+<text x="18" y="160" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#79c0ff" xml:space="preserve">ork runs the tests itself</text>
+<text x="18" y="181" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:16</text>
+<text x="75" y="181" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#3fb950" xml:space="preserve">… verify ok … ACCEPT and SUITE passed</text>
+<text x="18" y="211" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#79c0ff" xml:space="preserve">A second agent finds a bug the tests missed</text>
+<text x="18" y="232" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:19</text>
+<text x="75" y="232" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#ff7b72" xml:space="preserve">phase review -&gt; green</text>
+<text x="75" y="253" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="14" fill="#9198a1" xml:space="preserve">“One loop-error park can send a notification</text>
+<text x="75" y="274" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="14" fill="#9198a1" xml:space="preserve">on every tick, without end.”</text>
+<text x="18" y="304" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#79c0ff" xml:space="preserve">A fresh agent fixes it, and all checks run again</text>
+<text x="18" y="325" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:21</text>
+<text x="75" y="325" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#e6edf3" xml:space="preserve">committed u10 green 4fce583f7502…</text>
+<text x="18" y="346" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:29</text>
+<text x="75" y="346" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#3fb950" xml:space="preserve">… verify ok … ACCEPT and SUITE passed</text>
+<text x="18" y="367" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:35</text>
+<text x="75" y="367" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#3fb950" xml:space="preserve">phase review -&gt; acceptance</text>
+<text x="18" y="397" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#79c0ff" xml:space="preserve">GitHub’s checks pass, and it is merged</text>
+<text x="18" y="418" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#9198a1" xml:space="preserve">03:44</text>
+<text x="75" y="418" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#3fb950" xml:space="preserve">landed … PR #459 merged; its checks ran …</text>
+<text x="18" y="447" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" font-weight="700" fill="#e6edf3" xml:space="preserve">$ ork loops</text>
+<text x="18" y="468" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15" fill="#e6edf3" xml:space="preserve">L213 spec-db T65  done/done … 46 min  $4.98 …</text>
+</svg>

@@ -476,7 +476,7 @@ normal. Offer a spec, do not start one unasked.
 ## 9. Loops
 
 `ORK loop enqueue <job> <n>` hands a task to the loop runner, which implements, reviews
-and lands it. It needs the runner service (`<skill dir>/README.md`). Do not dispatch
+and lands it. It needs the runner service (`<skill dir>/docs/setup.md`). Do not dispatch
 that task yourself. Before the job's first attempt it needs a passed
 `ORK preflight <job>`, or the loop parks as `start-refused`.
 

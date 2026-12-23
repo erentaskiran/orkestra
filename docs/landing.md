@@ -1,0 +1,68 @@
+# Landing
+
+`ork plan-set <job> --repo <path>` finds out how a job lands its work. `--landing pr`, `--landing gitea` or `--landing local` overrides that.
+
+| Mode | Chosen when |
+|---|---|
+| `pr` | `origin` is on `github.com` and `gh` is logged in |
+| `gitea` | another host answers `/api/v1/version` as Gitea |
+| `local` | neither |
+
+Every mode begins with a trial: ork merges the change onto the newest base in a throwaway worktree, and runs the setup command, the suite and the promise proofs there.
+
+This page describes `ork land <attempt>`, the command you run by hand. Loops do the same checks in two steps, `trial` and `land`. `loop.trial_suite` counts only for loops.
+
+## GitHub (`pr`)
+
+After the trial, `ork land` pushes the branch, opens the pull request and looks at its checks once.
+
+- **A check is red, or the pull request goes into another base than the job's:** it refuses (exit `1`).
+- **Checks are pending, or one from `loop.ci.expect` is missing:** the pull request stays open (`pr_open`). A loop tries again from `waiting:merge`; by hand, `ork reconcile` finishes it.
+- **All checks passed:** it merges exactly the commit it checked. When GitHub refuses the direct merge, it asks GitHub to merge as soon as it can (auto-merge).
+
+## Gitea
+
+`ork` talks to Gitea with Python's standard library. It opens the pull request, checks statuses and reviews itself, and merges only the commit it checked. It never uses Gitea's auto-merge and refuses `--squash`.
+
+### Set it up
+
+Create `~/.config/orkestra/gitea.env`. It must belong to you and have mode `0600`, otherwise `ork` refuses to read it (exit `3`).
+
+```dotenv
+GITEA_URL=https://git.example.com
+GITEA_USER=your-username
+GITEA_TOKEN=your-personal-access-token
+# Optional lists, separated by commas, both empty by default:
+# GITEA_IGNORE_CHECKS=optional-check
+# GITEA_REVIEWERS=reviewer1,reviewer2
+```
+
+```bash
+chmod 600 ~/.config/orkestra/gitea.env
+```
+
+- `ork` never logs the token, never passes it in a command line and never writes it to a git config. It sends it only when the host of `GITEA_URL` is the host of `origin`.
+- `ork plan-set` makes `ork.py git-credential` the credential helper for that host in the repository's local git config, so that fetch and push over HTTPS do not ask.
+
+### When it merges
+
+All of these must hold for the exact commit:
+
+- at least one status that is not ignored is there;
+- every status that is not ignored is `success`;
+- every name in `loop.ci.expect` has a status;
+- every user in `GITEA_REVIEWERS` has reviewed it.
+
+`ork pr <attempt>` shows statuses and reviews. With `--wait` it polls until they are settled, for at most `--timeout` seconds (default `3600`). Then run `ork land <attempt>` again: it repeats the trial on the newest base and merges, without a second pull request. `ork reconcile` records Gitea pull requests that someone merged or closed elsewhere.
+
+## Local (`local`)
+
+After the trial, `ork` merges with `git merge --no-ff` into the local base branch. It does not push.
+
+## What may land
+
+`ork land` lands only an approved attempt, or on Gitea also one whose pull request is already open. Anything else is refused (exit `3`). `ork reconcile` merges an open pull request only while its attempt is approved.
+
+When a later review or acceptance of the loop does not pass, the attempt loses its approval. The pull request stays open, both commands say why, and the next pass approves it again.
+
+[Limits](limits.md#merging) lists the known ways around these rules.

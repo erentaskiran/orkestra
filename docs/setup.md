@@ -1,0 +1,107 @@
+# Setup
+
+The [quick start](../README.md#quick-start) gets a first task running. This page has what it leaves out.
+
+## Requirements
+
+**System.** `ork loop` needs Linux with `systemd --user` and user lingering (`loginctl enable-linger "$USER"`). The rest of the `ork` CLI also runs on macOS.
+
+**Sandbox.**
+
+- `bwrap` (bubblewrap), with user namespaces enabled.
+- `socat` on `loop.step_path`. The Bash sandbox of `claude` does not start without it.
+- GNU `timeout` at `/usr/bin/timeout`.
+
+**Python and git.** Python 3.10 or newer, standard library with `sqlite3` only. git 2.17 or newer, for `git worktree remove`.
+
+**Agent.** The `claude` CLI on `loop.step_path`, and an OAuth token from `claude setup-token`.
+
+**Forge.** Optional: [`gh`](https://cli.github.com/) for GitHub pull requests. Gitea needs nothing more than Python. With neither, ork merges locally.
+
+**Your repository.**
+
+- At least one commit.
+- A test suite that passes and runs at least one test.
+- A `.gitignore` for the files that the suite leaves behind, such as `__pycache__/`.
+
+## Install, update, uninstall
+
+`install.sh` checks the requirements of the `ork` CLI (`./install.sh --check` does only that) and makes two links: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
+
+Instead of the alias you can put a small wrapper into `~/.local/bin/ork`.
+
+To update while the runner is a service:
+
+1. Stop the runner.
+2. Update the code.
+3. When the output of `ork loop runner --units` has changed, [install the units](#run-it-as-a-service) again.
+4. Start the runner.
+
+Some versions need more steps. See **Upgrading** under each newer version in the [changelog](../CHANGELOG.md).
+
+Flags of the installer:
+
+- `./install.sh` links into `~/.claude/skills`.
+- `./install.sh --all` also links into `~/.agents/skills` and `~/.codex/skills`, when they exist.
+- `./install.sh --dir <path>` links into `<path>` and not into `~/.claude/skills`. You can repeat it.
+- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install.
+
+## The token
+
+The token file must be under `~/.config/`; no round starts with a file elsewhere. Give it mode `600`, so that only you can read it.
+
+If `claude` is not in one of the default folders (`~/.local/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`), as with nvm or npm, add its folder:
+
+```bash
+ork config-set loop.step_path "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/path/to/claude/dir"
+```
+
+## The sandbox check
+
+`ork loop runner --check` tests this machine. It looks at:
+
+- lingering, `bwrap`, nested user namespaces and `socat`;
+- the length of the temporary path of a round;
+- whether a round can reach the token;
+- both step sandboxes: `proofs` without network, `setup` with network.
+
+It then runs 8 real rounds with Claude Haiku on a scratch repository, one per role. That takes a couple of minutes and few tokens. While it runs, it writes short-lived `.ork-probe-*` files into your home directory, `~/.claude`, `~/.config`, `~/.config/orkestra`, `/tmp` and ork's own directories.
+
+If a probe fails, the runner starts nothing until a new `--check` passes.
+
+When the `claude` binary changes later, the runner checks again by itself and holds new work until that check passes. When it does not finish, or a provider limit stops it, the runner tries again every hour.
+
+## Run it as a service
+
+`ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash. `ork loop runner --units` prints two systemd units one after the other, each under a line with its path. This writes them to their files:
+
+```bash
+mkdir -p ~/.config/systemd/user
+ork loop runner --units | awk '/^# ~\/.config/ {f = ENVIRON["HOME"] substr($2, 2)} f {print > f}'
+systemctl --user daemon-reload
+systemctl --user enable --now ork-loop-runner.service
+```
+
+The unit `ork-notify@.service` holds the value of `notify.cmd` from the moment you printed it. After you change `notify.cmd`, write the units again.
+
+Without a service and without a terminal, a timer can run single ticks with `ork loop runner --once`. If it is slower than every 5 minutes, set `loop.tick_s` to its interval in seconds. Otherwise the time between two ticks counts as downtime, and not toward the wait limits.
+
+## Before the first loop of a job
+
+A **job** is one goal in one repository, with one or more tasks. Before its first loop starts, a job
+
+- has `--repo`, `--suite` and `--done-cond`;
+- is moved to `next` with `ork plan-move`;
+- has passed `ork preflight`. That fetches origin, checks the git identity and the access for landing, and runs the job's setup command and suite on the newest base.
+
+`ork loop start` starts a task at once. `ork loop enqueue` puts it into the queue, where a higher `--prio` goes first:
+
+```bash
+ork loop enqueue rate-limit 1 --prio 10 --set budget.loop_usd=10
+```
+
+ork tests in fresh worktrees, so folders that git does not track, such as `.venv` or `node_modules`, are missing there. The job's setup command makes them (`ork plan-set <job> --setup '<command>'`). It runs before the suite, and in a loop it has network while the suite has none. In a loop, both see only the folders of `loop.step_path` as `PATH`, and your home directory is hidden except for the paths in `loop.step_ro_paths`. The suite of a loop cannot write into the worktree; it can write to `$TMPDIR` and `.pytest_cache`.
+
+A longer task gets a text file, the **brief**: `ork task-add <job> <n> --brief <file>`. Run `ork brief-check <job> <n>` before you start its loop. [Specs and promises](specs.md#example) shows one.
+
+To run the tests of ork itself, see [CONTRIBUTING.md](../CONTRIBUTING.md).
