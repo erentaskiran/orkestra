@@ -407,8 +407,10 @@ class Verify(harness.Flow):
         self.started()
         self.sql("UPDATE tasks SET brief_text=? WHERE job='j' AND n=1", "EDIT: src/x.py\nCREATE: none\n")
         self.scenario("green", [dict(harness.green(1), write={"src/x.py": "x\n", "a.txt": "b\n"}), {"hang": True}])
+        self.sql("UPDATE attempts SET branch='ork/other'")
         self.drive(7)
         self.assertIn("files outside EDIT/CREATE: a.txt", self.rounds()[0])
+        self.assertIn("worktree is not on ork/other", self.rounds()[0], "the loop does not ask attempt/verify.tree_problems")
 
     def test_visible_report_against_baseline(self):
         suite = (f"if [ -e src/x.py ] && grep -q drop src/x.py; then printf '<testsuite><testcase classname=\"t\" "
