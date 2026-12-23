@@ -166,11 +166,12 @@ def settle_jobs(c, jobs):
                     core.event(c, job["id"], aid, "review-skipped", skipped)
                     c.commit()
                 print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, how, pending))
-        with repo_locks(c, job["id"]), core.locked():
-            for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
-                                "('merged','superseded','discarded')", (job["id"],)).fetchall():
-                print(clean.clean_one(c, at, False))
-            c.commit()
+        with repo_locks(c, job["id"]):
+            with core.locked():
+                rows = c.execute("SELECT * FROM attempts WHERE job=? AND state IN ('merged','superseded','discarded')",
+                                 (job["id"],)).fetchall()
+            for at in rows:
+                print(clean.clean_now(c, at))
 
 
 def args_reconcile(s):

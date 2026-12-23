@@ -142,11 +142,10 @@ def locked(key="state"):
     """"state" guards short database updates; a repo path guards git changes in that
     repo (worktrees, merges, pushes, cleanup). Lock order: a repo lock before the state lock,
     never a repo lock while the state lock is held. Most long checks (ACCEPT, suite) run unlocked;
-    cmd_land and cmd_close hold locks across them. The state lock stops every loop and command, and a
+    cmd_land and cmd_close hold the repo lock across them. The state lock stops every loop and command, and a
     second flock on it in the same process waits for ever. So ask no forge and no remote while it is held: ask first,
     then take it, compare what decided again, and write. The one exception on purpose is `gh pr merge` with the
-    reading of its result (forge/pull.pr_merge). Not changed yet: the cleaning at the end of ork reconcile, and
-    ork clean, cleanup, discard, job-close and plan-set can still ask under it."""
+    reading of its result (forge/pull.pr_merge)."""
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, lock_name(key)), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
