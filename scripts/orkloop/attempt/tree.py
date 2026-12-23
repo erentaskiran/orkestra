@@ -1,0 +1,76 @@
+"""Git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count."""
+import os
+import tempfile
+
+from ..state import core
+from ..state.core import git, sh, task_merged
+
+
+def changed_lines(wt, old, new):
+    """Lines added plus removed between two commits (binary files count 0)."""
+    total = 0
+    for line in git(wt, "diff", "--numstat", old, new).splitlines():
+        a, d = line.split("\t")[:2]
+        total += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+    return total
+
+
+def snap(repo):
+    """Tree id of the working tree as it is (tracked + untracked, .gitignore respected)."""
+    with tempfile.TemporaryDirectory() as d:
+        idx = git(repo, "rev-parse", "--git-path", "index")
+        if not os.path.isabs(idx):
+            idx = os.path.join(repo, idx)
+        tmp = os.path.join(d, "index")
+        if os.path.exists(idx):
+            with open(idx, "rb") as s, open(tmp, "wb") as t:
+                t.write(s.read())
+        env = dict(os.environ, GIT_INDEX_FILE=tmp)
+        sh(["git", "-C", repo, "add", "-A"], env=env)
+        return sh(["git", "-C", repo, "write-tree"], env=env)[1].strip()
+
+
+def parent_dirty(repo):
+    """Uncommitted changes of the parent checkout as {path: blob}. A worker that writes
+    into the parent shows up here; merges and pulls (new commits) do not."""
+    head = git(repo, "rev-parse", "-q", "--verify", "HEAD^{tree}", check=False)
+    if not head:
+        head = git(repo, "hash-object", "-t", "tree", "/dev/null")
+    out = {}
+    for line in git(repo, "diff", "--raw", "--no-renames", head, snap(repo)).splitlines():
+        meta, path = line.split("\t", 1)
+        out[path] = meta.split()[3]
+    return out
+
+
+def base_ref(job):
+    return f"origin/{job['base']}" if job["landing"] in ("pr", "gitea") else job["base"]
+
+
+def fresh_base(job):
+    if job["landing"] in ("pr", "gitea"):
+        git(job["repo"], "fetch", "-q", "origin", job["base"])
+    return git(job["repo"], "rev-parse", base_ref(job))
+
+
+def record_tip(c, job, at):
+    """Write the branch tip as the attempt's head before it is superseded or discarded,
+    so the Log holds what is thrown away. Returns the tip."""
+    tip = git(job["repo"], "rev-parse", "--verify", "-q", f"refs/heads/{at['branch']}", check=False) \
+        if at["branch"] else ""
+    if tip and tip != at["head"]:
+        c.execute("UPDATE attempts SET head=? WHERE id=?", (tip, at["id"]))
+        core.event(c, at["job"], at["id"], "tip", f"recorded head {tip} (was {at['head']})")
+    return tip or at["head"]
+
+
+def merge_count(c, job):
+    """(merged, total) for progress lines. A cancelled task that never merged is out of
+    scope, so it counts in neither number (close treats it the same way)."""
+    merged = total = 0
+    for t in c.execute("SELECT n, state FROM tasks WHERE job=?", (job,)).fetchall():
+        done = task_merged(c, job, t["n"])
+        if done or t["state"] != "cancelled":
+            total += 1
+            merged += done
+    return merged, total

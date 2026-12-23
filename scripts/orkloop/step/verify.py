@@ -1,0 +1,253 @@
+"""The verify step.
+
+ork loop: the flow after green (design §3, §5, §14). The verify and proofs steps and the review collect's
+quote checks (R3), registered in kinds.STEP_KINDS; what a collected round writes (dossier and outbox rows, D9;
+follow-up notes, R6; reviews and dispatches rows, §14); approval on the way into land; the prompt inputs that
+later rounds read from the steps' files (design §5.1)."""
+import json
+import os
+import re
+import shlex
+import subprocess
+
+from . import mutation, proofrun, redphase, start, steps
+from ..attempt import states, verify
+from ..guards import gaming, t12
+from ..loop import store
+from ..round import collect, inputs
+from ..state import briefs, core
+from ..guards.guards import changed_protected, parse_junit
+from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
+from .failure import failure_text
+
+
+def _globs(value):
+    return [g.strip() for g in value.split(",") if g.strip()]
+
+
+def _structured(u):
+    return (collect.loop_json(store.loop_read(u["dir"], "out.json") or "") or {}).get("structured_output") or {}
+
+
+def _checks(rnd):
+    return (collect.loop_json(store.loop_read(rnd["dir"], proofrun.CHECKS_FILE) or "") or {}).get("dismissed") or {}
+
+
+def _write_json(path, data):
+    with open(path, "w") as f:
+        json.dump(data, f, indent=1)
+
+
+def _blockers(result):
+    return [f for f in result.get("findings") or () if f.get("blocks")]
+
+
+def trial(repo, lid, sha, name=""):
+    """start.trial_worktree, for tdd's hidden and mutation runs."""
+    return start.trial_worktree(repo, lid, sha, name)
+
+
+def _git_run(wt):
+    """run(*git args) -> (exit code, output) in wt with hooks and fsmonitor off, for ork.py's tree_problems."""
+    def run(*args):
+        p = subprocess.run(["git", *git_safe_args(), "-C", wt, *args], capture_output=True, encoding="utf-8",
+                           errors="replace")
+        return p.returncode, p.stdout + p.stderr
+    return run
+
+
+def visible_problems(visible, base, new=()):
+    """T7's visible part against the baseline and red's new visible tests (new: their ids): every base and new
+    test id present, at least the base count plus the new tests collected, and every test passed unless it did
+    not pass on the base; red's tests are never excused."""
+    if base is None:
+        return no_baseline_problems(visible, new)
+    ids, failing = json.loads(base["test_ids"]), set(json.loads(base["failing"]))
+    ids += [t for t in new if t not in ids]
+    failing -= set(new)
+    out = []
+    missing = [t for t in ids if t not in visible]
+    if missing:
+        out.append(f"{len(missing)} expected test id(s) missing from the report: " + ", ".join(missing[:10]))
+    if len(visible) < len(ids):
+        out.append(f"the report collects {len(visible)} tests, fewer than the baseline's {base['count']}"
+                   + (f" plus {len(ids) - base['count']} new" if len(ids) > base["count"] else ""))
+    bad = sorted(f"{t} {o}" for t, o in visible.items() if o != "passed" and t not in failing)
+    if bad:
+        out.append(f"{len(bad)} test(s) not passed: " + ", ".join(bad[:10]))
+    return out
+
+
+def no_baseline_problems(visible, new=()):
+    """The visible-test problems when the loop has no baseline row: every failed or errored test fails, nothing
+    is excused as already failing on the base; every id of red's new tests (new) must be in the report and
+    must have passed; a skipped test that is not one of red's tests does not fail."""
+    out = []
+    missing = [t for t in new if t not in visible]
+    if missing:
+        out.append(f"{len(missing)} expected test id(s) missing from the report: " + ", ".join(missing[:10]))
+    bad = sorted(f"{t} {o}" for t, o in visible.items() if o != "passed" and (o != "skipped" or t in new))
+    if bad:
+        out.append(f"{len(bad)} test(s) not passed (no baseline, so none is excused): " + ", ".join(bad[:10]))
+    return out
+
+
+def step_verify(c, ctx):
+    """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
+    attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
+    clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
+    protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
+    trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
+    pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
+    trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
+    (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
+    reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
+    wrong canary, a changed environment or a T12 hit is also a tampered event.
+    With loop.trial_suite=ci (#344) the SUITE is left to the PR's checks while suite_waits is true; all other checks
+    run here as before. After a sync, such as the one that follows checks that stay red, the SUITE runs here."""
+    loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
+    lid = loop["id"]
+    if not worktree_pointer_ok(wt, ctx["common"]):
+        return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
+    at = core.get_attempt(c, loop["attempt"])
+    repo = core.get_job(c, loop["job"])["repo"]
+    proofs = proofrun.proofs_red(c, ctx, repo, at)
+    head = steps.step_git(wt, "rev-parse", "HEAD").strip()
+    problems = verify.tree_problems(_git_run(wt), at, head)
+    recorded = {r["sha"] for r in c.execute("SELECT sha FROM loop_commits WHERE loop=?", (lid,))}
+    foreign = [s for s in steps.step_git(wt, "rev-list", f"{at['base_sha']}..{head}").split() if s not in recorded]
+    if foreign:
+        problems.append("commit(s) in base..HEAD not made by ork (L8): " + ", ".join(foreign))
+    since = loop["red_head"] or at["base_sha"]
+    drop = gaming.base_only_files(wt, since, at["base_sha"], head)
+    changed = sorted(gaming.diff_names(wt, since, head) - drop)
+    task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
+                     (loop["job"], loop["n"])).fetchone()
+    text = task["brief_text"]
+    if not text and task["brief"] and os.path.exists(task["brief"]):
+        with open(task["brief"]) as f:
+            text = f.read()
+    tests = changed_protected(changed, _globs(cfg["loop.test_globs"]))
+    if not store.loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None):
+        listed = briefs.brief_paths(text or "")
+        tests = [p for p in tests if not briefs.in_scope(p, listed)]
+    bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
+    if bad:
+        problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
+    if text:
+        problems += verify.scope_problems(changed, text)
+    problems += [p for p in t12.t12_problems(c, ctx, since, head)
+                 if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]
+    marked = gaming.conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
+    if marked:
+        problems.append("conflict markers left in: " + ", ".join(marked))
+    advisory = []
+    problems += gaming.gaming_problems(wt, since, head, _globs(cfg["loop.test_globs"]), text, drop, advisory)
+    visible, cmd = {}, cfg["loop.suite_junit_cmd"]
+    red = redphase.red_result(c, lid) if loop["red_head"] else None
+    shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
+    ran = []
+    if not problems and cmd in ("", "unset"):
+        problems += _suite_accept(c, ctx, repo, head, task["accept"], ran)
+    elif not problems:
+        junit_dir = os.path.join(u["dir"], "junit")
+        junit = os.path.join(junit_dir, "visible.xml")
+        if os.path.exists(junit):
+            os.remove(junit)
+        with trial(repo, lid, head) as t:
+            err = redphase.setup_trial(c, ctx, t)
+            if not err:
+                before = mutation.env_hash(t)
+                can = mutation.canaries(cfg, t, mutation.canary_dir(cfg, lid, red.get("tests") or ())) if red else None
+                rc = redphase.step_cmd(ctx, "suite", t, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
+                if mutation.env_hash(t) != before:
+                    problems.append(mutation.TAMPERED + "the environment (.venv, node_modules, target) changed during "
+                                                   "the visible suite")
+        if err:
+            problems.append(err)
+        else:
+            try:
+                with open(junit) as f:
+                    visible = parse_junit(f.read())
+            except (OSError, ValueError, SyntaxError) as e:
+                problems.append(f"loop.suite_junit_cmd gave no JUnit report (exit {rc}; {type(e).__name__})")
+            else:
+                if not visible:
+                    problems.append("nothing ran: the loop.suite_junit_cmd report has no test case")
+                if red:
+                    visible, bad = mutation.canary_check(visible, can)
+                    problems += [bad] if bad else []
+                problems += visible_problems(visible, c.execute("SELECT * FROM baseline WHERE loop=?",
+                                                                (lid,)).fetchone(), [t["id"] for t in shown])
+    if not problems and red:
+        problems += mutation.hidden_run(c, ctx, repo, head, red)
+    if not problems:
+        problems += mutation.mutation_run(c, ctx, repo, head) or proofrun.proofs_head(c, ctx, repo, head, proofs)
+    rng = f"{at['base_sha']}..{head}"
+    with open(os.path.join(u["dir"], inputs.DIFF_FILE), "w") as f:
+        f.write(steps.step_git(wt, "diff", "--no-color", rng))
+    _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE),
+                {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems,
+                 "advisory": advisory,
+                 "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
+                 "stat": steps.step_git(wt, "diff", "--stat", rng)})
+    with core.locked():
+        if core.get_attempt(c, at["id"])["state"] == "merged":
+            raise core.Refused(f"{at['id']} is merged already; ork loop resume L{lid} --phase land ends the loop")
+        c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
+        tampered = [p for p in problems if p.startswith((mutation.TAMPERED, t12.TAMPERED_T12))]
+        if tampered:
+            core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
+        if problems:
+            inputs.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} verify failed at {head}:\n"
+                        + "\n".join(f"- {p}" for p in problems), u["id"])
+            states.unverify(c, at["id"], head)
+        else:
+            c.execute("UPDATE loops SET verified_head=?, updated=? WHERE id=?", (head, core.now(), lid))
+            proofrun.record_green(c, loop, proofs, head)
+            states.move(c, core.get_attempt(c, at["id"]), "verified", f"head {head[:12]} (L{lid} u{u['seq']})")
+        c.commit()
+    if problems:
+        return {"event": "verify-fail", "detail": "; ".join(p.splitlines()[0] for p in problems)}
+    proved = f"; {len(proofs)} proof(s) passed" if proofs else ""
+    if cmd in ("", "unset"):
+        return {"event": "verify-pass", "detail": f"head {head}; "
+                + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run") + proved}
+    return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed{proved}"}
+
+
+RAN_ZERO = re.compile(r"^Ran 0 tests\b.*$", re.M)
+
+
+def _suite_accept(c, ctx, repo, head, accept, ran):
+    """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the loop's SUITE, as cmd_verify runs them, each a
+    suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
+    problems, a failed command's with its output. Appends each command's name to ran. While suite_waits is true
+    (loop.trial_suite=ci) the SUITE is left out, as the PR's checks run it."""
+    lid, out = ctx["loop"]["id"], []
+    suite = "" if proofrun.suite_waits(c, ctx["loop"], ctx["cfg"]) else ctx["cfg"]["job.suite"]
+    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", suite)) if (v or "").strip()]
+    if not cmds:
+        return ["nothing ran: the task has no ACCEPT and the loop no SUITE"]
+    with trial(repo, lid, head) as t:
+        err = redphase.setup_trial(c, ctx, t)
+        if err:
+            return [err]
+        before = mutation.env_hash(t)
+        for name, cmd in cmds:
+            k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
+            ran.append(name)
+            d = os.path.join(ctx["unit"]["dir"], f"c{k}")
+            if rc != 0:
+                out.append(failure_text(f"{name} failed", rc, cmd, (store.loop_read(d, "out.json") or "")
+                                        + (store.loop_read(d, "err.log") or "")))
+                continue
+            for fname in ("out.json", "err.log"):
+                m = RAN_ZERO.search(store.loop_read(d, fname) or "")
+                if m:
+                    out.append(f'nothing ran: {name} printed "{m.group(0).strip()}"')
+                    break
+        if mutation.env_hash(t) != before:
+            out.append(mutation.TAMPERED + "the environment (.venv, node_modules, target) changed during SUITE/ACCEPT")
+    return out

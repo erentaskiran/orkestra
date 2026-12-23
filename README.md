@@ -156,7 +156,7 @@ cd ~/.local/share/orkestra-src
 alias ork='python3 ~/.claude/skills/orkestra/scripts/ork.py'
 
 # Optional: run the test suite
-python3 -I scripts/junit_unittest.py --by class - tests/test_ork.py tests/test_version.py tests/test_loop*.py
+python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py
 ```
 
 `install.sh` symlinks `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup` instead of copying, so `git pull` updates in place. After an update with the loop service installed, print and install the units again (step 3) and restart the runner. Upgrading from 0.5.0 takes a few more steps, starting with stopping the runner and a copy of `ork.db`: see **Upgrading** under 0.6.0 in [CHANGELOG.md](CHANGELOG.md).
@@ -387,7 +387,7 @@ Install the orkestra skill from https://github.com/erentaskiran/orkestra:
 1. Clone it to ~/.local/share/orkestra-src (or run git pull if it is already cloned there).
 2. Run ./install.sh --check and show me the output. If a required item is missing, stop and tell me how to install it on this OS.
 3. Run ./install.sh (add --all if I also use Codex or ~/.agents/skills).
-4. Run python3 -I scripts/junit_unittest.py --by class - tests/test_ork.py tests/test_version.py tests/test_loop*.py (it takes a few minutes) and show me the summary line.
+4. Run python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py (it takes a few minutes) and show me the summary line.
 5. Read ~/.local/share/orkestra-src/orkestra-setup/SKILL.md and follow it to configure my models, provider, and optional ork loop setup.
 ```
 
@@ -400,8 +400,8 @@ Install the orkestra skill from https://github.com/erentaskiran/orkestra:
 ```text
 orkestra/
 ├── scripts/
-│   ├── ork.py                core state, git, PR/Gitea landing, and CLI wiring (stdlib)
-│   ├── orkloop/              ork loop package: runner, phase machine, bwrap, TDD, dossiers, claims, specs
+│   ├── ork.py                the entry: starts orkloop/cli.py (stdlib)
+│   ├── orkloop/              all code of ork and ork loop in folders; __init__.py says what each module owns
 │   ├── junit_unittest.py     test runner: one process per file or class, shards, JUnit report
 │   ├── ratchet.py            compares a ruff report with .ruff-baseline.json (run by hand)
 │   ├── check_comments.py     fails on comment lines in the code
@@ -418,7 +418,7 @@ orkestra/
 ├── SKILL.md                  optional interactive orchestrator skill (/orkestra)
 ├── orkestra-setup/
 │   └── SKILL.md              interactive setup skill (/orkestra-setup)
-├── tests/                    stdlib test suite (test_ork, test_loop*, test_version) + fakes (tests/bin/)
+├── tests/                    stdlib test suite (tests/<folder>/test_<module>.py, tests/harness.py) + fakes (tests/bin/)
 ├── install.sh                requirement checker and symlink installer
 ├── ruff.toml                 lint rules for ruff
 ├── VERSION & CHANGELOG.md    semantic version and release notes

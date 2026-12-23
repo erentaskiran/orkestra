@@ -1,0 +1,220 @@
+"""The loop queue: create, entry gate, enqueue, pause.
+
+ork loop: the loop queue and lifecycle (Q1, Q6, Q9, O1): enqueue, pause, resume, cancel, drain, `ork loops`,
+and the loop summary that `ork loops --json` and `ork loop show --json` share (design §12)."""
+import json
+import os
+import re
+
+from . import control, store
+from ..guards import proof
+from ..state import briefs, core, schema
+from ..round.prompt import loop_brief_check
+from ..state.config import GATE_KEYS, loop_config, loop_sets
+from ..state.core import Refused, Usage
+
+
+def args_loop_enqueue(ls):
+    y = ls.add_parser("enqueue", help="queue a loop on a task (started by the runner by --prio, then queue order);"
+                      " prints L<id> (exit 3 if the task has a live loop)")
+    y.add_argument("job"); y.add_argument("n", type=int)
+    y.add_argument("--prio", type=int, default=0, help="higher starts first (default 0)")
+    y.add_argument("--set", action="append", metavar="K=V", help="start-level value (repeatable)")
+    y.set_defaults(f=cmd_loop_enqueue)
+
+
+def args_loop_pause(ls):
+    y = ls.add_parser("pause", help="start no new unit of a loop; its running unit finishes")
+    y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_pause)
+
+
+def loop_id(text):
+    m = re.fullmatch(r"L?([0-9]+)", text)
+    if not m:
+        raise Usage(f"expected a loop id like L3, got {text!r}")
+    return int(m.group(1))
+
+
+def get_loop(c, text):
+    lid = loop_id(text)
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if not loop:
+        raise Usage(f"no loop L{lid}")
+    return loop
+
+
+def frozen(loop, levels=False):
+    """The loop's frozen config as key -> value (levels: key -> {value, level}); None when the column is corrupt
+    (a loop the runner parked with loop-error must still list)."""
+    try:
+        cfg = json.loads(loop["config"])
+        return cfg if levels else {k: v["value"] for k, v in cfg.items()}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def drain_flag():
+    return os.path.join(core.STATE, "loops", "drain")
+
+
+def draining():
+    return os.path.exists(drain_flag())
+
+
+def refused_flag():
+    """STATE/loops/admission-refused: present while the last tick's admission refused a start (Q5); the runner
+    writes it on a refusal and removes it on a tick without one."""
+    return os.path.join(core.STATE, "loops", "admission-refused")
+
+
+def loop_create(c, job, n, start, state):
+    """Q1: a loops row for task <job> T<n> with its configuration and the job's SUITE and SETUP (#368) frozen now
+    (C3; start holds the S values); exit 3 while the task has a live loop (Q9: parked counts as live). Returns
+    (id, config)."""
+    jrow = core.get_job(c, job)
+    if not c.execute("SELECT 1 FROM tasks WHERE job=? AND n=?", (job, n)).fetchone():
+        raise Usage(f"no task T{n} in {job}")
+    live = c.execute("SELECT id FROM loops WHERE job=? AND n=? AND state NOT IN ('done', 'cancelled')",
+                     (job, n)).fetchone()
+    if live:
+        raise Refused(f"{job} T{n} already has a live loop L{live['id']}")
+    cfg = loop_config(c, job, n, start)
+    config = dict({k: {"value": v, "level": lv} for k, (v, lv) in cfg.items()}, **store.job_values(jrow))
+    lid = c.execute("INSERT INTO loops(job, n, phase, state, seq, blocked_rounds, total_rounds, usd, tokens, depth,"
+                    " config, open_blockers, judged_at_max, created, updated) VALUES(?,?,'start',?,0,0,0,0,0,0,?,'[]',0,"
+                    "?,?)", (job, n, state, json.dumps(config), core.now(), core.now())).lastrowid
+    return lid, cfg
+
+
+def loop_begin(c, lid):
+    """Start a loop in phase start (from the queue, or `ork loop start`): it runs, and the runner's next start
+    pass launches its start step (attempt-new + baseline, steps.step_due), whose verdict moves it on."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+    c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
+    core.event(c, loop["job"], f"L{lid}", "loop-started", f"T{loop['n']}")
+
+
+def loop_promote(c, lid):
+    """The tick's start of a queued loop (design §15: new loops by queue priority)."""
+    loop = c.execute("SELECT state FROM loops WHERE id=?", (lid,)).fetchone()
+    if loop and loop["state"] == "queued":
+        loop_begin(c, lid)
+
+
+def queued_loops(c):
+    """Queued loops in start order: higher prio first, then the order they were enqueued."""
+    return [r["id"] for r in c.execute("SELECT l.id FROM loops l JOIN loop_queue q ON q.job=l.job AND q.n=l.n"
+                                       " WHERE l.state='queued' ORDER BY q.prio DESC, l.id")]
+
+
+def deps_waiting(c, job, n):
+    """The --after tasks of task <job> T<n> that are not merged yet (core.task_merged); empty when there are
+    none."""
+    row = c.execute("SELECT after FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    deps = [int(x) for x in (row["after"] or "").split(",") if x] if row else []
+    return [d for d in deps if not core.task_merged(c, job, d)]
+
+
+def gate_values(jrow, cfg):
+    """What a brief-check saw beside the brief and ACCEPT: the job's SUITE and SETUP and the effective value of
+    every GATE_KEYS setting of cfg (loop_config)."""
+    values = {"SUITE": (jrow["suite"] or "").strip(), "SETUP": (jrow["setup"] or "").strip()}
+    values.update((key, cfg[key][0]) for key in GATE_KEYS)
+    return values
+
+
+def record_seen(c, job, n, digest, values):
+    """The brief-seen row of a passed brief-check: key the brief_key, detail the gate_values. No event."""
+    c.execute("INSERT INTO checks VALUES(?,?,'brief-seen',?,1,?,?)",
+              (job, n, digest, json.dumps(values), core.now()))
+
+
+def seen_problems(c, job, n, digest, values, start):
+    """What differs from the newest brief-seen row of task <job> T<n>: at most one problem line. start holds the
+    --set values, which brief-check does not see."""
+    row = c.execute("SELECT key, detail FROM checks WHERE job=? AND n=? AND kind='brief-seen'"
+                    " ORDER BY rowid DESC LIMIT 1", (job, n)).fetchone()
+    if not row:
+        return [f"the last passing brief-check did not record SUITE, SETUP and the gate settings: run ork "
+                f"brief-check {job} {n}"]
+    seen = json.loads(row["detail"])
+    changed = [name for name, value in values.items() if seen.get(name) != value]
+    names = (["the brief or ACCEPT"] if row["key"] != digest else []) + changed
+    if not names:
+        return []
+    line = f"changed since the last passing brief-check: {', '.join(names)}; run ork brief-check {job} {n}"
+    given = ", ".join(name for name in changed if name in start)
+    if given:
+        line += (f" (brief-check does not see --set: leave out {given} or set it with ork task-set {job} {n} "
+                 "--loop first)")
+    return [line]
+
+
+def entry_problems(c, job, n, start):
+    """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, over
+    half of loop.context_budget or without a passing brief-check, a brief, ACCEPT, SUITE, SETUP or gate setting
+    that is not what the last passing brief-check saw, covers that the brief or the promises do not match, a proof
+    not seen failing on the base, and nothing to verify. Empty when the task enters, and when the job or task is
+    missing (loop_create then raises Usage)."""
+    jrow = c.execute("SELECT suite, setup FROM jobs WHERE id=?", (job,)).fetchone()
+    task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    if not jrow or not task:
+        return []
+    cfg = loop_config(c, job, n, start)
+    problems = []
+    text = task["brief_text"]
+    if text:
+        if not briefs.brief_paths(text):
+            problems.append("the brief has no EDIT: or CREATE: path")
+        budget = cfg["loop.context_budget"][0]
+        try:
+            loop_brief_check(text, int(budget))
+        except ValueError:
+            problems.append(f"loop.context_budget is not an integer: {budget}")
+        except Refused as e:
+            problems.append(str(e))
+        digest = briefs.brief_key(text, task["accept"])
+        if not core.check_passed(c, job, n, "brief", digest):
+            problems.append(f"the brief and ACCEPT ({digest}) has no passing brief-check: run ork brief-check "
+                            f"{job} {n}")
+        else:
+            problems += seen_problems(c, job, n, digest, gate_values(jrow, cfg), start or {})
+    problems += proof.problems(c, job, n, text) + proof.unseen(c, job, n)
+    if (cfg["loop.suite_junit_cmd"][0] in ("", "unset") and not (task["accept"] or "").strip()
+            and not (jrow["suite"] or "").strip()):
+        problems.append("nothing to verify: the task has no ACCEPT and the job no SUITE")
+    return problems
+
+
+def entry_gate(c, job, n, start):
+    """Refuse, with every problem in one message, a task that entry_problems finds unfit to enter."""
+    problems = entry_problems(c, job, n, start)
+    if problems:
+        raise Refused(f"{job} T{n} cannot enter the loop:\n- " + "\n- ".join(problems))
+
+
+def cmd_loop_enqueue(a):
+    start = loop_sets(a.set, "S")
+    with core.locked():
+        c = schema.db()
+        entry_gate(c, a.job, a.n, start)
+        lid, _ = loop_create(c, a.job, a.n, start, "queued")
+        c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,?,?)", (a.job, a.n, a.prio, core.now()))
+        core.event(c, a.job, f"L{lid}", "loop-enqueued", f"T{a.n} prio {a.prio}")
+        c.commit()
+    print(f"L{lid}")
+
+
+def cmd_loop_pause(a):
+    """Q6: no new unit of the loop starts; its running unit finishes and is collected (tick.loop_tick)."""
+    with core.locked():
+        c = schema.db()
+        loop = get_loop(c, a.loop)
+        if loop["state"] not in control.LIVE_STATES:
+            raise Refused(f"L{loop['id']} is {loop['state']}; only a running or waiting loop can be paused")
+        c.execute("UPDATE loops SET state='paused', heavy_since=NULL, updated=? WHERE id=?",
+                  (core.now(), loop["id"]))
+        core.event(c, loop["job"], f"L{loop['id']}", "paused", f"was {loop['state']}")
+        c.commit()
+    print(f"L{loop['id']} paused")

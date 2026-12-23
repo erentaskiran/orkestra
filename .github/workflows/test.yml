@@ -35,7 +35,7 @@ jobs:
           ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
-          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.shard }}/6 --jobs 4 --timeout 480 .test-logs/junit.xml tests/test_ork.py tests/test_version.py tests/test_loop*.py
+          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.shard }}/6 --jobs 4 --timeout 480 .test-logs/junit.xml tests/*/test_*.py
       - name: Upload test logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: ${{ fromJSON(github.event_name == 'pull_request' && '[{"id":"pr","name":"test-spawn","shard":"1/1","files":"tests/test_ork.py"}]' || '[{"id":"1","name":"test-spawn 1/3","shard":"1/3","files":"tests/test_ork.py tests/test_version.py tests/test_loop*.py"},{"id":"2","name":"test-spawn 2/3","shard":"2/3","files":"tests/test_ork.py tests/test_version.py tests/test_loop*.py"},{"id":"3","name":"test-spawn 3/3","shard":"3/3","files":"tests/test_ork.py tests/test_version.py tests/test_loop*.py"}]') }}
+        run: ${{ fromJSON(github.event_name == 'pull_request' && '[{"id":"pr","name":"test-spawn","shard":"1/1","files":"tests/attempt/test_create.py tests/attempt/test_landing.py tests/attempt/test_preflight.py tests/attempt/test_review.py tests/attempt/test_settle.py tests/attempt/test_setup.py tests/brief/test_dispatch.py tests/brief/test_lint.py tests/forge/test_gitea.py tests/forge/test_pull.py tests/plan/test_close.py tests/plan/test_jobs.py tests/plan/test_notes.py tests/plan/test_watch.py tests/repo/test_comments.py tests/state/test_briefs.py tests/state/test_profile.py"}]' || '[{"id":"1","name":"test-spawn 1/3","shard":"1/3","files":"tests/*/test_*.py"},{"id":"2","name":"test-spawn 2/3","shard":"2/3","files":"tests/*/test_*.py"},{"id":"3","name":"test-spawn 3/3","shard":"3/3","files":"tests/*/test_*.py"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

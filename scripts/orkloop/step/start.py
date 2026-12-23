@@ -1,0 +1,140 @@
+"""The start step and the trial worktree."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import shlex
+import shutil
+
+from . import redphase, steps
+from ..attempt import create
+from ..loop import store
+from ..state import core
+from ..guards.guards import parse_junit
+from ..sandbox.isolation import git_config_hash, worktree_pointer_ok
+from ..state.core import Refused, Usage
+
+
+def held_round(c, u):
+    """The round a commit or collect step follows: the last round before it."""
+    r = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND seq<? ORDER BY seq DESC LIMIT 1",
+                  (u["loop"], u["seq"])).fetchone()
+    if r is None:
+        raise Usage(f"L{u['loop']} u{u['seq']}: no round before this step")
+    return r
+
+
+def git_tamper(ctx, rnd):
+    """Design §7.2, S4: the loop worktree's .git must point into the repo's common dir (checked before any git
+    call on it), and the hooks and code-executing config must hash as they did when round rnd started. A worktree
+    directory that no longer exists is not tampering: it returns worktree-missing."""
+    wt, common = ctx["wt"], ctx["common"]
+    if not wt or not os.path.isdir(wt):
+        return {"event": "worktree-missing", "detail": f"the attempt worktree {wt} is gone (removed by ork clean, "
+                                                       f"cleanup or reconcile, or by hand)"}
+    if not worktree_pointer_ok(wt, common):
+        return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {common}/worktrees/<name>"}
+    want = (store.loop_read(rnd["dir"], "githash") or "").strip()
+    if not want:
+        return {"event": "git-tamper", "detail": f"no git hash was taken when u{rnd['seq']} started"}
+    if git_config_hash(common) != want:
+        return {"event": "git-tamper", "detail": f"git hooks or core/include/filter/diff/merge config changed "
+                                                 f"during u{rnd['seq']}"}
+    return None
+
+
+@contextlib.contextmanager
+def trial_worktree(repo, lid, sha, name=""):
+    """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
+    after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
+    ends."""
+    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
+
+    def drop():
+        with core.locked(repo):
+            if os.path.exists(path):
+                steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
+                shutil.rmtree(path, ignore_errors=True)
+            steps.step_git(repo, "worktree", "prune", check=False)
+
+    drop()
+    with core.locked(repo):
+        steps.step_git(repo, "worktree", "add", "-q", "--detach", path, sha)
+    try:
+        for p in (".ork-tmp", ".pytest_cache"):
+            os.makedirs(os.path.join(path, p), exist_ok=True)
+        yield path
+    finally:
+        drop()
+
+
+def step_start(c, ctx):
+    """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
+    commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
+    ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
+    attempt's base, after the loop's SETUP when it has one (a SETUP failure fails the step). The baseline's failing
+    list holds every test that did not pass on the base, skipped included. No baseline with
+    loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
+    loop, u = ctx["loop"], ctx["unit"]
+    lid, aid = loop["id"], loop["attempt"]
+    if aid and core.get_attempt(c, aid)["state"] == "planned":
+        aid = None
+    if not aid:
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                create.cmd_attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop", loop=lid))
+        except Refused as e:
+            return {"event": "start-refused", "detail": str(e)}
+        aid = json.loads(out.getvalue())["attempt"]
+    at = core.get_attempt(c, aid)
+    cmd = ctx["cfg"]["loop.suite_junit_cmd"]
+    if cmd in ("", "unset"):
+        _tdd_off(c, loop, ctx["cfg"], "loop.suite_junit_cmd is unset")
+        return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd unset: no baseline, TDD auto off"}
+    have = c.execute("SELECT count FROM baseline WHERE loop=?", (lid,)).fetchone()
+    if have:
+        return {"event": "started", "detail": f"attempt {aid}; baseline already recorded ({have['count']} tests)"}
+    repo = core.get_job(c, loop["job"])["repo"]
+    junit_dir = os.path.join(u["dir"], "junit")
+    junit = os.path.join(junit_dir, "baseline.xml")
+    with trial_worktree(repo, lid, at["base_sha"]) as trial:
+        if os.path.exists(junit):
+            os.remove(junit)
+        err = redphase.setup_trial(c, ctx, trial)
+        if not err:
+            rc = redphase.step_cmd(ctx, "suite", trial, cmd.replace("{junit}", shlex.quote(junit)), junit_dir)[1]
+    if err:
+        raise core.Failed(f"{err} before the baseline; see {u['dir']}/c{ctx['k']}")
+    try:
+        with open(junit) as f:
+            ids = parse_junit(f.read())
+    except (OSError, ValueError, SyntaxError) as e:
+        _tdd_off(c, loop, ctx["cfg"], f"loop.suite_junit_cmd gave no JUnit report on the base (exit {rc})")
+        return {"event": "started", "detail": f"attempt {aid}; loop.suite_junit_cmd gave no JUnit report on the "
+                                              f"base (exit {rc}; {type(e).__name__}): TDD auto off"}
+    failing = sorted(t for t, o in ids.items() if o != "passed")
+    with core.locked():
+        c.execute("INSERT OR REPLACE INTO baseline(loop, base, test_ids, failing, count) VALUES(?,?,?,?,?)",
+                  (lid, at["base_sha"], json.dumps(sorted(ids)), json.dumps(failing), len(ids)))
+        c.commit()
+    return {"event": "started", "detail": f"attempt {aid}; baseline {len(ids)} tests, {len(failing)} not passed"}
+
+
+def _tdd_off(c, loop, cfg, why):
+    """T1: with loop.tdd auto and no baseline TDD is off; one tdd-off event per loop says so and why."""
+    if cfg["loop.tdd"] != "auto" or c.execute("SELECT 1 FROM events WHERE ref=? AND kind='tdd-off'",
+                                              (f"L{loop['id']}",)).fetchone():
+        return
+    with core.locked():
+        core.event(c, loop["job"], f"L{loop['id']}", "tdd-off", f"loop.tdd auto is off: {why} (T1); no red round, "
+                                                                "no hidden tests, no canaries")
+        c.commit()
+
+
+def commit_text(c, loop, tail):
+    """A loop commit message: the task's title on one line, an empty line and tail; only tail without a title."""
+    row = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
+    title = " ".join((row[0] or "").split()) if row else ""
+    return f"{title}\n\n{tail}" if title else tail

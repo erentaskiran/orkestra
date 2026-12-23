@@ -1,0 +1,196 @@
+"""How long a loop waits for a merge, a provider, admission or the budget."""
+import os
+
+from . import admission, alive, provider, tick as tick_mod
+from ..state import core
+from .control import LIVE_STATES
+from .listing import budget_today, spend_day
+from .phase import loop_transition
+from .queue import frozen
+from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
+from .systemd import loop_systemctl
+
+
+MERGE_BACKOFF_MAX = 60
+
+
+def charging(collect):
+    """collect(c, lid, prof) followed, in the same transaction, by the day's spend for the rounds it collected
+    (B1): the usage each one reported, or budget.round_usd for a lost or timed-out round without a report."""
+    def run(c, lid, prof):
+        open_ = [r["id"] for r in c.execute("SELECT id FROM loop_units WHERE loop=? AND kind='round'"
+                                            " AND outcome IS NULL", (lid,))]
+        collect(c, lid, prof)
+        for i in open_:
+            u = c.execute("SELECT * FROM loop_units WHERE id=?", (i,)).fetchone()
+            if u["outcome"] is None:
+                continue
+            usage = None if u["outcome"] in ("lost", "timeout") and not u["usd"] and not u["tokens"] else \
+                {"usd": u["usd"], "tokens": u["tokens"]}
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+            usd, tokens = admission.charge(usage, frozen(loop) or {})
+            c.execute("INSERT INTO spend(day, usd, tokens) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET"
+                      " usd=COALESCE(usd, 0)+excluded.usd, tokens=COALESCE(tokens, 0)+excluded.tokens",
+                      (spend_day(loop_clock()), usd, tokens))
+    return run
+
+
+def proc_root():
+    return os.environ.get("ORK_PROC_ROOT", "/proc")
+
+
+def slice_ensure(c, prof):
+    """Design §15, B3: give admission.slice its MemoryMax and MemoryHigh when it has no MemoryMax, and keep its
+    CPUWeight and optional CPU cap at admission.cpu_weight and admission.cpus. Nothing is set when `show` fails;
+    a failed set-property does not hold back the other, and one error names every failed call."""
+    name = loop_live(prof, "admission.slice")
+    args = ["show", "-p", "MemoryMax", "-p", "CPUWeight", "-p", "CPUQuotaPerSecUSec", name]
+    rc, out = loop_systemctl(*args)
+    if rc:
+        raise RuntimeError(f"systemctl --user {' '.join(args)} exit {rc}")
+    shown = {}
+    for line in out.splitlines():
+        key, eq, value = line.partition("=")
+        if eq:
+            shown[key.strip()] = value.strip()
+    calls = []
+    if shown.get("MemoryMax", "") in ("", "infinity"):
+        calls.append(admission.slice_limits(admission.read_meminfo(proc_root())["MemTotal"], prof))
+    cpu = admission.slice_cpu(shown, prof)
+    if cpu:
+        calls.append(["set-property", name, *cpu])
+    failed = []
+    for call in calls:
+        rc, _ = loop_systemctl(*call)
+        if rc:
+            failed.append(f"systemctl --user {' '.join(call)} exit {rc}")
+    if failed:
+        raise RuntimeError("; ".join(failed))
+
+
+def wait_long(c, loop, kind, since, prof):
+    """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event)."""
+    hours = float(loop_live(prof, "notify.wait_hours"))
+    if loop_clock() - since <= hours * 3600:
+        return
+    ref, mark = f"L{loop['id']}", f"{kind} wait since {loop_ts(since)}"
+    if c.execute("SELECT 1 FROM events WHERE ref=? AND kind='wait-long' AND detail=?", (ref, mark)).fetchone():
+        return
+    core.event(c, loop["job"], ref, "wait-long", mark)
+    tick_mod.notify(c, loop["id"], "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})")
+
+
+def merge_expired(c, loop):
+    """S1: past loop.merge_wait_max_h since the loop's wait_since the loop parks merge-wait-max (which ends the
+    merge wait) and this returns True. The limit counts without the time in which the runner made no tick
+    (alive.waited)."""
+    cfg = loop_cfg(c, loop)
+    if alive.waited(c, loop_epoch(loop["wait_since"])) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
+        return False
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+    return True
+
+
+def merge_wait(c, loop, prof):
+    """S1, Q7: waiting:merge. The merge wait starts at the first trial-due verdict of a land step, or else at the
+    end of the land step that first reported merge-pending (wait_kind merge, backoff loop.tick_s), and runs on over
+    the trial steps; any other verdict of a land step, every park and every resume end it. Past
+    loop.merge_wait_max_h it parks; otherwise the loop runs again, so its land step is due (steps.step_due), once
+    the backoff after the last land or trial step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX."""
+    lid, now = loop["id"], loop_clock()
+    last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
+                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    ended = loop_epoch(last["ended"]) if last else now
+    if loop["wait_kind"] != "merge":
+        tick = int(float(loop_live(prof, "loop.tick_s")))
+        c.execute("UPDATE loops SET wait_since=?, wait_kind='merge', backoff_s=? WHERE id=?",
+                  (loop_ts(ended), tick, lid))
+        core.event(c, loop["job"], f"L{lid}", "merge-wait", f"land step re-run after {tick} s")
+        loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    if merge_expired(c, loop):
+        return
+    wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
+    if now >= ended + loop["backoff_s"]:
+        c.execute("UPDATE loops SET state='running', backoff_s=?, updated=? WHERE id=?",
+                  (min(loop["backoff_s"] * 2, MERGE_BACKOFF_MAX), core.now(), lid))
+
+
+def loop_wait(c, lid, prof):
+    """Design §15 waits for one loop. waiting:provider: parked past loop.provider_wait_max_h, else back to
+    running (its next round starts through admission) once the backoff of 1, 2, 4 ... 60 min after its last
+    provider-limit round has passed (B1, Q7). waiting:admission: the wait-long notification. waiting:merge:
+    merge_wait. A running loop in phase land with a merge wait and no open unit (the trial step is due, or one
+    just ended) is parked by merge_expired past the limit, else gets the wait-long notification."""
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    now = loop_clock()
+    if loop["state"] == "waiting:merge":
+        merge_wait(c, loop, prof)
+        return
+    if loop["state"] == "running":
+        if loop["phase"] == "land" and loop["wait_kind"] == "merge" and not merge_expired(c, loop):
+            wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
+        return
+    if loop["state"] == "waiting:admission":
+        try:
+            since = loop_epoch(loop["wait_since"])
+        except (TypeError, ValueError):
+            since = now
+            c.execute("UPDATE loops SET wait_since=? WHERE id=?", (loop_ts(now), lid))
+            loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+        merging = loop["wait_kind"] == "merge"
+        if merging and merge_expired(c, loop):
+            return
+        wait_long(c, loop, "merge" if merging else "admission", since, prof)
+        return
+    if loop["state"] == "waiting:provider":
+        provider_wait(c, loop, prof)
+
+
+def provider_wait(c, loop, prof):
+    """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
+    backoff). Otherwise parked past loop.provider_wait_max_h, counted from the first provider-limit round that
+    began at or after the reset and without the time in which the runner made no tick (alive.waited), else back to
+    running once the backoff of 1, 2, 4 ... 60 min has passed."""
+    lid, now = loop["id"], loop_clock()
+    rounds, reset = provider.streak(c, lid)
+    if reset is not None and reset > now:
+        provider.hold_event(c, loop, reset)
+        return
+    if not rounds:
+        if reset is not None:
+            c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=0, updated=?"
+                      " WHERE id=?", (core.now(), lid))
+        return
+    first, last = rounds[0][1], rounds[-1][1]
+    cfg = loop_cfg(c, loop)
+    if alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
+        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
+        return
+    wait_long(c, loop, "provider", first, prof)
+    backoff = min(60 * 2 ** (len(rounds) - 1), 3600)
+    if now >= last + backoff:
+        c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=?, updated=?"
+                  " WHERE id=?", (backoff, core.now(), lid))
+    else:
+        c.execute("UPDATE loops SET backoff_s=? WHERE id=?", (backoff, lid))
+
+
+def provider_waiting(c):
+    """B1: a started loop is in a provider wait, from its provider-limit round until a later round of it ends
+    otherwise (a retry in flight still counts)."""
+    marks = ",".join("?" * len(LIVE_STATES))
+    return c.execute(f"SELECT 1 FROM loops l WHERE l.state IN ({marks}) AND (SELECT u.outcome FROM loop_units u"
+                     " WHERE u.loop=l.id AND u.kind='round' AND u.outcome IS NOT NULL ORDER BY u.seq DESC LIMIT 1)"
+                     "='provider-limit'", LIVE_STATES).fetchone() is not None
+
+
+def budget_check(c):
+    """B1: True when a daily budget is hit today; the first time each day writes budget-stop and notifies."""
+    b = budget_today(c)
+    if not b["hit"]:
+        return False
+    if not c.execute("SELECT 1 FROM events WHERE kind='budget-stop' AND detail LIKE ?", (b["day"] + ":%",)).fetchone():
+        text = f"{b['day']}: ${b['usd']:.2f}, {b['tokens']} tokens; no new loop starts today"
+        core.event(c, None, "loops", "budget-stop", text)
+        tick_mod.notify(c, None, "budget-stop", text)
+    return True
