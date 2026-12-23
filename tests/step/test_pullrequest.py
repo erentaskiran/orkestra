@@ -1044,7 +1044,7 @@ PATTERNS = (
     "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
     "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
     "HTTP 500", "Bad credentials", "gh auth login", "Authentication failed for", "could not read Username",
-    "could not read Password",
+    "could not read Password", "HTTP 429", "The requested URL returned error: 429",
 )
 SHIM = """#!/bin/sh
 D=%s
