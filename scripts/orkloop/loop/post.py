@@ -60,7 +60,7 @@ def args_memory_accept(ms):
 
 
 def args_memory_reject(ms):
-    y = ms.add_parser("reject", help="reject proposed entries")
+    y = ms.add_parser("reject", help="reject proposed entries, or take accepted ones back")
     y.add_argument("ids", nargs="+", type=int); y.set_defaults(f=cmd_memory_reject)
 
 
@@ -488,7 +488,8 @@ def cmd_memory_list(a):
 
 
 def memory_move(a, state):
-    """M7: move proposed entries to accepted or rejected (all or none) and queue their projects' renders."""
+    """M7: move proposed entries to accepted or rejected, or accepted ones to rejected (all or none), and queue their
+    projects' renders. A rejected entry stays rejected."""
     with core.locked():
         c = schema.db()
         rows = []
@@ -496,14 +497,15 @@ def memory_move(a, state):
             r = c.execute("SELECT * FROM memory_entries WHERE id=?", (i,)).fetchone()
             if r is None:
                 raise Usage(f"no memory entry {i}")
-            if r["state"] != "proposed":
-                raise Refused(f"memory entry {i} is {r['state']}; only a proposed entry is accepted or rejected")
+            if r["state"] != "proposed" and (r["state"], state) != ("accepted", "rejected"):
+                raise Refused(f"memory entry {i} is {r['state']}; only a proposed entry is accepted, and only a proposed "
+                              "or accepted one is rejected")
             rows.append(r)
         for r in rows:
             c.execute("UPDATE memory_entries SET state=? WHERE id=?", (state, r["id"]))
-            if state == "accepted":
+            if "accepted" in (state, r["state"]):
                 job = c.execute("SELECT job FROM loops WHERE id=?", (r["loop"],)).fetchone()
-                core.event(c, job and job["job"], f"L{r['loop']}", "memory-accepted",
+                core.event(c, job and job["job"], f"L{r['loop']}", f"memory-{state}",
                            f"{r['id']} {r['project']} {r['file']}")
         for p in sorted({r["project"] for r in rows}):
             outbox_add(c, "render", None, {"what": "memory", "project": p})

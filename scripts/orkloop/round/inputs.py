@@ -4,16 +4,18 @@ import re
 
 from . import collect
 from ..attempt import states
-from ..loop import post, store
+from ..loop import listing, post, store
 from ..state import core
 from ..step import failure, mutation, verify
-from .prompt import render_findings, review_verdict
+from .dossier import entry_line
+from .prompt import loop_tokens, render_findings, review_verdict
 
 
 VERIFY_FILE = "verify.json"
 DIFF_FILE = "diff.txt"
 OUTPUT_FILE = "contract.txt"
 NOT_MET = ("acceptance-not-met", "acceptance-request-gap", "acceptance-look-again", "acceptance-cannot-tell")
+MEMORY_TOKENS = 3000
 NOT_PASSED = ("review-block", *NOT_MET)
 SUITE_RED = re.compile(r"(?:ACCEPT|SUITE) failed \(|\d+ test\(s\) not passed")
 WENT_AWAY = """Each run below failed, and a later run passed although nobody changed the code for it. The lines that start
@@ -192,10 +194,29 @@ def last_verify(c, lid):
     return None
 
 
+def memory(c, job):
+    """The accepted lessons and reviewer entries of the job's project as prompt inputs (#168), newest first, each on
+    one line. A file gets at most MEMORY_TOKENS; what does not fit is left out and counted in a last line."""
+    project, out = listing.project_name(c, job)[0], {}
+    for file in post.MEMORY_FILES:
+        rows = c.execute("SELECT loop, text FROM memory_entries WHERE project=? AND file=? AND state='accepted'"
+                         " ORDER BY id DESC", (project, file)).fetchall()
+        shown, size = [], 0
+        for r in rows:
+            line = entry_line(r["loop"], r["text"])
+            if size + loop_tokens(line + "\n") <= MEMORY_TOKENS:
+                shown.append(line[2:])
+                size += loop_tokens(line + "\n")
+        if len(shown) < len(rows):
+            shown.append(f"({len(rows) - len(shown)} more accepted entries left out by ork: no room)")
+        out[file] = [{"text": x, "state": "accepted"} for x in shown]
+    return out
+
+
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
     the user's and the orchestrator's notes (post.USER_SECTION rows by author post.USER and post.ORCHESTRATOR,
-    with their external flag; #90, D11),
+    with their external flag; #90, D11), the project's accepted memory (memory),
     the last verify report's visible results, its hidden results per test (review) and the count failed per
     criterion (green, acceptance; T11), its diff and changed files, the last proofs step's contract
     command output, and for the judge the disputes of the last green round with the findings they name, or,
@@ -213,7 +234,7 @@ def prompt_inputs(c, loop):
                            and not (s == post.USER_SECTION and r["author"] in post.NOTE_AUTHORS)]
                        for s in ("Decisions", "Ruled out", "Open questions")},
            "user_notes": notes(post.USER),
-           "orchestrator_notes": notes(post.ORCHESTRATOR)}
+           "orchestrator_notes": notes(post.ORCHESTRATOR), **memory(c, loop["job"])}
     v = last_verify(c, lid)
     if v:
         out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]
