@@ -35,9 +35,13 @@ class LiveCompat(harness.SettingsOf):
                 self.assertIn("Bash", perms["allow"])
                 for rule in ("Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)", *settings_mod.ORK_BASH_DENY):
                     self.assertIn(rule, perms["deny"])
+                if role not in ("red", "green"):
+                    self.assertLessEqual({f"Edit(/{self.repo}/**)", f"Write(/{self.repo}/**)"}, set(perms["deny"]))
                 edits = sorted(r for r in perms["allow"] if r.startswith("Edit("))
-                want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)"],
-                        "green": [f"Edit(/{self.repo}/**)"]}.get(role, [])
+                cache = f"Edit(/{self.cache_root()}/L{lid}/u1/**)"
+                want = {"red": [f"Edit(/{self.repo}/**)", f"Edit(/{hidden}/L{lid}/**)",
+                                f"Edit(/{hidden}/L{lid}/.tmp/**)"],
+                        "green": [f"Edit(/{self.repo}/**)", cache]}.get(role, [cache])
                 self.assertEqual(edits, sorted(want))
                 self.ork("loop", "cancel", f"L{lid}")
 
@@ -104,6 +108,26 @@ class LiveCompat(harness.SettingsOf):
             self.assertTrue(os.path.exists(os.path.join(self.repo, rel)), rel)
         self.wait_rc(lid, 2)
         self.assertEqual(self.loop_row(lid)[1], "running")
+
+
+class Issue527OwnTemporaryFiles(harness.CheckRounds):
+    """#527: a read-only round may write to its own cache with the Write tool; a write to the worktree fails it."""
+
+    def test_a_write_to_the_cache_keeps_the_result_and_one_to_the_worktree_does_not(self):
+        cfg = self.state("claude.json")
+        cfg["scrub"] = True
+        self.put("claude.json", cfg)
+        outside = os.path.join(self.repo, "src", "probe.py")
+        own = os.path.join(self.cache_root(), "L1", "u2", "tmp", "probe.py")
+        out = harness.result(harness.FLOW_CONTRACT)
+        self.scenario("contract", [{"write": {outside: "x"}, "out": out}, {"write": {own: "x"}, "out": out}])
+        self.start()
+        self.tick()
+        self.round(1, 1)
+        self.round(1, 2)
+        self.assertEqual(self.sql("SELECT outcome, error FROM loop_units WHERE role='contract' ORDER BY seq"),
+                         [("failed", f"permission_denials: Write {outside}"), ("ok", None)])
+        self.assertFalse(os.path.exists(outside))
 
 
 class Issue238ProtectedConfig(harness.Flow):

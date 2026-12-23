@@ -48,8 +48,9 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     """C/settings.json of design §7.1 with its role variants. tmp is the round's CACHE (red: HIDDEN/L<id>/.tmp).
     Permission rules mark an absolute path with `//`. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes Claude Code 2.1.335
     ignore --permission-mode (default mode) and autoAllowBashIfSandboxed, so the allow rules say what a round may
-    do: sandboxed Bash in every role (the deny rules still win), edits in the worktree for red and green (red: also
-    its hidden dir). The PreCompact hook touches tmp/COMPACTED first (D13: inside
+    do: sandboxed Bash in every role (the deny rules still win), Edit and Write where the sandbox lets Bash write: tmp,
+    the worktree for red and green, its hidden dir for red (#527: a refused Write fails the round, and a review writes
+    its probes to tmp). The PreCompact hook touches tmp/COMPACTED first (D13: inside
     the round sandbox STATE does not exist, so `loop event` fails there; loop_collect reads the marker). weaker:
     set sandbox.enableWeakerNestedSandbox (design §7.6); None takes it from the last `runner --check`."""
     lid, state, sess = loop["id"], os.path.abspath(core.STATE), store.loop_sess()
@@ -74,12 +75,11 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
             f"Edit(/{wt}/CLAUDE.local.md)", f"Write(/{wt}/CLAUDE.local.md)", f"Edit(/{wt}/.mcp.json)",
             f"Write(/{wt}/.mcp.json)", *ORK_BASH_DENY, "Bash(git commit:*)", "Bash(git push:*)", "Bash(git config:*)",
             "WebFetch", "WebSearch"]
-    allow_read, allow_write, edit = [wt, common, tmp, C, *ro], [wt, tmp], [wt]
+    allow_read, allow_write = [wt, common, tmp, C, *ro], [wt, tmp]
     deny_write = [f"{wt}/.git", f"{wt}/.claude", f"{wt}/CLAUDE.local.md", f"{wt}/.mcp.json"]
     if role == "red":
         allow_read.append(own_hidden)
         allow_write.append(own_hidden)
-        edit.append(own_hidden)
     elif role == "green":
         globs = [x.strip() for x in cfg["loop.protected_globs"].split(",")]
         for g in globs:
@@ -88,9 +88,9 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
         deny_write = deny_write + protected_dirs(wt, globs, deny_write)
     elif role not in launch.LOOP_WRITE_ROLES:
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
-        allow_write, edit = [tmp], []
+        allow_write = [tmp]
     deny += tmp_denies(allow_read)
-    allow = ["Bash", *(f"Edit(/{p}/**)" for p in edit)]
+    allow = ["Bash", *(f"Edit(/{p}/**)" for p in allow_write)]
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, collect.COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")
