@@ -9,7 +9,7 @@ section for the tagged version as the GitHub release notes.
 
 ## [0.7.1] - 2026-12-23
 
-A refused agent token or an ended login of `gh` or git no longer parks a loop within minutes: it waits, tells you why, and goes on when you have fixed it. Built promises are checked again after later merges, and one that no longer holds is shown as `broken`. A GitHub check that failed and passed on the rerun now gets a review before the merge.
+A refused agent token, or a login of `gh` or git that ends while a loop lands, no longer parks the loop within minutes: it waits, tells you why, and goes on when you have fixed it. Built promises are checked again after later merges, and one that no longer holds is shown as `broken`. A GitHub check that failed and passed on the rerun now gets a review before the merge.
 
 ### Upgrading
 
@@ -17,7 +17,7 @@ From 0.7.0: stop the runner (`systemctl --user stop ork-loop-runner.service`), u
 
 What you will notice:
 
-- **Specs:** the runner now runs the proofs of built promises that had a later merge, one at a time while no loop needs the place. This costs machine time but no tokens. A promise that broke long ago can show up as `broken`. (#432)
+- **Specs:** the runner now runs the proofs of built promises that had a later merge, one at a time, and starts one only while no loop needs the place. A loop that needs it later waits until that check has ended. This costs machine time but no tokens. A promise that broke long ago can show up as `broken`. (#432)
 - **Memory:** entries of `lessons.md` and `reviewer.md` that you accepted now reach the round prompts. Look at them with `ork memory list`, and take back what should not count with `ork memory reject <id>`. (#168)
 - **Briefs:** `ork brief-check` refuses a `NOT IN THIS TASK:` line below a title that closes its issue (`#<n>: ...`). (#503)
 - **Scripts:** `ork decide --by` takes only `user`, `orkestra` or `orkestra (<mode>)`. Any command can now end with exit 65 when `ork.db` is damaged, not only the runner. (#405, #434)
@@ -33,7 +33,7 @@ What you will notice:
 
 - When failed GitHub checks pass on the loop's one rerun, a review reads their log before the merge, and a pass leads back to landing without another acceptance. When GitHub has no log of the failed job, the loop merges as before. (#484)
 - When the provider refuses the agent token as expired or revoked, the loop waits in `waiting:provider` without a time limit, and goes on within an hour after you put a new token into `loop.auth_token_file`. (#522)
-- When the login of `gh` or git has ended, or GitHub answers with HTTP 500, a loop that lands waits in `waiting:merge` and tries again, as it did for other outages and rate limits. It still parks after `loop.merge_wait_max_h`. (#524)
+- When the login of `gh` or git has ended, or GitHub answers with HTTP 500, a loop that lands waits in `waiting:merge` and tries again, as it did for other outages and rate limits. It still parks after `loop.merge_wait_max_h`. A `start` or `sync` step that fails because the login ended still parks the loop, which now resumes by itself like after a network failure, at most five times. (#524)
 - The notification of a long provider or merge wait says what the loop waits for. (#522, #524)
 - A command that meets a damaged `ork.db` prints the restore steps and ends with exit 65. (#434)
 - A promise proof that runs longer than 10 minutes in `ork brief-check` is stopped and counts as failing there. (#432)
@@ -44,7 +44,7 @@ What you will notice:
 
 - ork refuses to merge a GitHub pull request that goes into another base than that of its job, and names both. Before, it could merge without a trial there. Gitea is not covered yet. (#507)
 - New names in `loop.ci.expect` (`ork loop resume --set`) also hold for a land step that is already running. On Gitea, an unreadable pull request no longer starts the time of `loop.ci.missing_min` anew. (#424)
-- One very long line in a failed test run no longer hides the failure from the next `green` round: the output of `ACCEPT`, the suite and proofs is cut to 20000 characters each, and every failure shown keeps its name and error. (#529)
+- One very long line in a failed test run no longer hides the failure from the next `green` round: the output of `ACCEPT`, the suite and proofs is cut to 20000 characters each, and this cut keeps the name and the end of each failure shown. A traceback is still cut after 40 lines. (#529)
 - A round that uses the Write tool in its own temporary directory no longer loses its result. Writes to the worktree in a read-only round are still refused. (#527)
 - `ork spec keep` and `ork spec accept` no longer leave two promises in force that replace each other over several steps. (#376)
 - ork works on the right repository when a git hook or `git rebase --exec` starts it. (#376)
