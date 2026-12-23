@@ -25,7 +25,15 @@ def program_of(c, job):
     return j["program"] if j and j["program"] else None
 
 
+def check_author(by):
+    """--by takes the user or the orchestrator, with its mode behind it ("orkestra (night)"): ork status and ork handoff
+    tell the user only about decisions whose author begins with post.ORCHESTRATOR."""
+    if by is not None and by != "user" and not re.fullmatch(rf"{post.ORCHESTRATOR}( \(.+\))?", by):
+        raise Usage(f"--by {by!r}: user when the user decided it, else {post.ORCHESTRATOR} or \"{post.ORCHESTRATOR} (<mode>)\"")
+
+
 def cmd_decide(a):
+    check_author(a.by)
     with core.locked():
         c = schema.db()
         p = "P" if scope_of(c, a.job) == "program" else "D"
