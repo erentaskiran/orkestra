@@ -91,7 +91,9 @@ def read_log(name):
 
 def exec_env():
     """The environment this process was started with, before Python's locale coercion
-    (PEP 538) added LC_CTYPE to os.environ."""
+    (PEP 538) added LC_CTYPE to os.environ. A double forked by orkfork has it in sys.start_env."""
+    if hasattr(sys, "start_env"):
+        return dict(sys.start_env)
     try:
         with open("/proc/self/environ", "rb") as f:
             raw = f.read()

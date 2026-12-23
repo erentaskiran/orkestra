@@ -2,7 +2,7 @@
 """Tests for loop.ci.expect and loop.ci.missing_min (#245): a PR is not merged while a named check is not on it, and
 a loop that misses one for too long parks as ci-missing.
 Run: python3 -I tests/test_loop_ciexpect.py -v"""
-import json, os, shlex, sys, unittest
+import json, os, sys, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,12 +79,6 @@ class Issue245GitHub(Loop, land.Land):
     def setUp(self):
         super().setUp()
         self.flag = os.path.join(self.d, "broken")
-        gh = self.env["ORK_GH"]
-        os.rename(gh, gh + ".real")
-        with open(gh, "w") as f:
-            f.write(f'#!/bin/sh\nif [ -e {shlex.quote(self.flag)}-"$1-$2" ]; then echo oops >&2; exit 1; fi\n'
-                    f'exec {shlex.quote(gh + ".real")} "$@"\n')
-        os.chmod(gh, 0o755)
 
     def broken(self, what):
         path = f"{self.flag}-pr-{what}"

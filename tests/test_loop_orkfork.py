@@ -7,7 +7,9 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import test_loop, test_loop_admit, test_loop_steps, test_ork
+sys.path.insert(0, os.path.join(HERE, "live"))
+import scenarios
+import test_loop, test_loop_admit, test_loop_claimflow, test_loop_land, test_loop_steps, test_ork
 from test_loop import ORK, Sim, orkfork
 
 PRELUDE = f"""import json, os, signal, subprocess, sys, threading, time
@@ -557,7 +559,10 @@ print(json.dumps(check.cli_identity(check.profile_cfg(ork.db()))))
 
     def test_refresh_loads_only_what_is_new_or_changed(self):
         part, seen = os.path.join(self.scripts, "orkloop", "part.py"), {}
-        files = {self.probe, part, os.path.join(self.scripts, "orkloop", "__init__.py")}
+        tests = os.path.realpath(HERE)
+        doubles = {*glob.glob(os.path.join(tests, "bin", "fake*.py")), os.path.join(tests, "fake_gh.py")}
+        self.assertIn(os.path.join(tests, "bin", "fakelib.py"), doubles)
+        files = {self.probe, part, os.path.join(self.scripts, "orkloop", "__init__.py")} | doubles
 
         def refresh():
             """(files loaded, files compiled) by one refresh."""
@@ -656,6 +661,330 @@ print(json.dumps(check.cli_identity(check.profile_cfg(ork.db()))))
         self.assertEqual(got, json.loads(p.stdout))
         self.assertTrue(got["only-at-home"].startswith(os.path.realpath(tools)), got)
 
+
+FORKS = "see ForkPopen and its _execute_child in tests/bin/orkfork.py"
+SPY = """import json, os, subprocess, sys
+class Reached(Exception):
+    pass
+def spy(*a, **k):
+    raise Reached
+subprocess.Popen.__mro__[1]._execute_child = spy
+def way(args, **k):
+    try:
+        return "fork", subprocess.run(args, capture_output=True, **k).returncode
+    except Reached:
+        return "start", None
+"""
+
+
+@unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
+class Issue344ForkedDoubles(Sim):
+    """#344: a double that a forked ork call starts is a fork that looks like an exec."""
+    TEXT = """import json, os, signal, subprocess, sys
+rows, seen = [], []
+held = open("held", "w"); held.write("mine")
+signal.signal(signal.SIGTERM, lambda *a: None)
+for argv in json.loads(sys.argv[1]):
+    for session in (False, True):
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, ONLY="here"), cwd="src", start_new_session=session, text=True)
+        group = os.getpgid(p.pid)
+        text = p.communicate()[0]
+        names = {str(os.getsid(0)): "SESSION", str(os.getpgrp()): "GROUP", str(os.getpid()): "PARENT", str(p.pid): "PID"}
+        rows.append([p.returncode, names.get(str(group)), [names.get(w, w) for w in text.split()]])
+        seen.append(text)
+held.close()
+print(json.dumps([rows, open("held").read(), "mine" in "".join(seen), os.getpgrp() == os.getsid(0)]))
+"""
+    SHOW = ('echo "$ONLY" "$PWD"; set -- /proc/$$/fd/*; echo "fds=$#"; cut -d" " -f4-6 /proc/$$/stat; '
+            'while read -r k v; do case $k in Sig[BIC]*) echo "$k" "$v";; esac; done < /proc/$$/status; exit 7')
+    SHOW_PARENT = ('echo "$ONLY" "$PWD" of-the-double; cut -d" " -f4-6 /proc/$PPID/stat; '
+                   'grep "Sig[IC]" /proc/$PPID/status; exit 7')
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ORK_TEST_SPAWN", None)
+
+    def in_dir(self, call):
+        cwd = os.getcwd()
+        os.chdir(self.d)
+        try:
+            return call()
+        finally:
+            os.chdir(cwd)
+
+    def test_a_double_looks_like_an_exec(self):
+        os.makedirs(os.path.join(self.d, "src"))
+        argvs = [[self.bin("fake_bwrap.py"), "--", "/bin/sh", "-c", self.SHOW],
+                 [self.bin("fake_timeout.py"), "60", "/bin/sh", "-c", self.SHOW_PARENT]]
+        cmd = [sys.executable, "-I", "-c", self.TEXT, json.dumps(argvs)]
+        got = []
+        for call in (lambda: subprocess.run(cmd, env=self.env, capture_output=True, text=True),
+                     lambda: orkfork.run([json.dumps(argvs)], self.env, code=self.TEXT)):
+            p = self.in_dir(call)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            got.append(json.loads(p.stdout))
+        self.assertEqual(got[1], got[0], FORKS)
+        rows, held, leaked, leader = got[1]
+        self.assertEqual((held, leaked), ("mine", False))
+        session = "GROUP" if leader else "SESSION"
+        src = os.path.join(self.d, "src")
+        for (code, group, words), own in zip(rows, (False, True) * 2, strict=True):
+            self.assertEqual((code, group), (7, "PID" if own else "GROUP"))
+            self.assertEqual(words[:2], ["here", src])
+            self.assertEqual(words[3:6], ["PARENT", "PID", "PID"] if own else ["PARENT", "GROUP", session])
+        for name in ("bwrap", "timeout"):
+            logs = [{k: v for k, v in record.items() if k != "ts"} for record in self.calls(name)]
+            self.assertEqual(len(logs), 4)
+            self.assertEqual(logs[2:], logs[:2])
+            self.assertEqual((logs[2]["env"]["ONLY"], logs[2]["cwd"]), ("here", src))
+
+    def test_no_interpreter_starts_for_a_double(self):
+        text = ("import subprocess, sys; p = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE); "
+                "print(open(f'/proc/{p.pid}/cmdline').read().replace(chr(0), ' ')); p.communicate()")
+        p = orkfork.run([self.bin("fake_timeout.py"), "5", "sleep", "0.3"], self.env, code=text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("orkfork.py --serve", p.stdout, f"a double is a new interpreter: {FORKS}")
+        self.assertNotIn("fake_timeout.py", p.stdout, f"a double is a new interpreter: {FORKS}")
+
+    def test_a_session_is_there_when_popen_returns(self):
+        text = """import json, os, subprocess, sys
+bad = 0
+for n in range(100):
+    p = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL, start_new_session=n % 2 == 0)
+    bad += os.getpgid(p.pid) != (p.pid if n % 2 == 0 else os.getpgrp())
+    p.wait()
+print(bad)
+"""
+        p = orkfork.run([self.bin("fake_loginctl.py"), "show-user"], self.env, code=text)
+        self.assertEqual((p.returncode, p.stdout), (0, "0\n"), p.stderr)
+
+    def test_a_double_starts_the_next_one_by_a_fork(self):
+        text = SPY + "print(json.dumps(way(sys.argv[1:])))"
+        p = orkfork.run([self.bin("fake_timeout.py"), "60", self.bin("fake_timeout.py"), "60"], self.env, code=text)
+        self.assertEqual((p.returncode, p.stdout), (0, '["fork", 125]\n'), p.stderr)
+        self.assertEqual(len(self.calls("timeout")), 2)
+
+    def test_what_a_fork_cannot_give_is_a_real_start(self):
+        real, plain = self.bin("fake_loginctl.py"), os.path.join(self.d, "fake_plain.py")
+        link, shut = os.path.join(self.d, "linked"), os.path.join(self.d, "shut")
+        os.symlink(real, link)
+        shutil.copy(real, plain)
+        os.mkdir(shut)
+        text = SPY + textwrap.dedent("""
+            import threading
+            real, plain, link, ork, missing = sys.argv[1:]
+            rows = {"itself": way([real]), "link": way([link]), "tuple": way((real, "x")), "root": way([real], cwd="/")}
+            for name, args in (("copy", [plain]), ("ork", [ork]), ("sh", ["/bin/sh", "-c", ":"]), ("no path", ["true"]),
+                               ("relative", [os.path.relpath(real)]), ("text", real), ("absent", [real + "x"]),
+                               ("null", [real, "a\\0b"]), ("number", [real, 1])):
+                rows[name] = way(args)
+            options = dict(shell=True, executable=real, preexec_fn=int, pass_fds=(1,), close_fds=False, umask=0o77,
+                           user=os.getuid(), group=os.getgid(), extra_groups=[os.getgid()], cwd=missing,
+                           env={"A": "a\\0b"})
+            if sys.version_info >= (3, 11):
+                options["process_group"] = 0
+            for name, value in options.items():
+                rows[name] = way([real], **{name: value})
+            gate = threading.Event()
+            thread = threading.Thread(target=gate.wait)
+            thread.start()
+            rows["thread"] = way([real])
+            gate.set()
+            thread.join()
+            rows["again"] = way([real])
+            print(json.dumps(rows))
+            """)
+        p = orkfork.run([real, plain, link, ORK, os.path.join(self.d, "none")], self.env, code=text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = json.loads(p.stdout)
+        forked = {"itself", "link", "tuple", "root", "again"}
+        self.assertEqual({n for n, (way, _) in rows.items() if way == "fork"}, forked, FORKS)
+        self.assertGreaterEqual(len(rows) - len(forked), 21)
+
+    def test_a_real_start_keeps_its_effect(self):
+        text = textwrap.dedent("""
+            import json, os, subprocess, sys
+            bwrap, missing = sys.argv[1:]
+            umask = subprocess.run([bwrap, "--", "/bin/sh", "-c", "umask"], umask=0o27, capture_output=True, text=True)
+            rows = [umask.stdout.strip()]
+            for args, cwd in (([bwrap], missing), ([missing], None)):
+                try:
+                    subprocess.run(args, cwd=cwd)
+                except OSError as e:
+                    rows.append([type(e).__name__, e.filename])
+            print(json.dumps(rows))
+            """)
+        missing = os.path.join(self.d, "none")
+        p = orkfork.run([self.bin("fake_bwrap.py"), missing], self.env, code=text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), ["0027", ["FileNotFoundError", missing], ["FileNotFoundError", missing]])
+
+    def test_a_double_sees_the_environment_an_exec_gives(self):
+        for extra in ({}, {"LC_CTYPE": "C.UTF-8"}, {"LANG": "C.UTF-8"}):
+            with self.subTest(extra=extra):
+                env = {"HOME": self.home, "PATH": self.env["PATH"], **extra}
+                text = (f"import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], env={env!r}, "
+                        "stdout=subprocess.DEVNULL).returncode)")
+                before = len(self.calls("loginctl"))
+                args = [self.bin("fake_loginctl.py"), "show-user"]
+                self.assertEqual(orkfork.run(args, self.env, code=text).returncode, 0)
+                self.assertEqual(subprocess.run(args, env=env, stdout=subprocess.DEVNULL).returncode, 0)
+                forked, cold = self.calls("loginctl")[before:]
+                self.assertEqual(forked["env"], env)
+                self.assertEqual({**forked, "ts": 0}, {**cold, "ts": 0})
+
+
+@unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
+class Issue344StartUpVariables(Forked):
+    """#344: a double is forked only when an interpreter started with its variables would come up like the caller."""
+    SETS = ({}, {"LC_CTYPE": "C.UTF-8"}, {"LANG": "C.UTF-8"}, {"LANG": "tr_TR.UTF-8"}, {"LC_ALL": "C"},
+            {"LANGUAGE": "tr"}, {"PYTHONUTF8": "1"}, {"LANG": "C.UTF-8", "LC_CTYPE": "C.UTF-8"},
+            {"LC_CTYPE": "C.UTF-8", "PYTHONUTF8": "1"})
+
+    def rows(self, **started):
+        """[which of SETS are forked, whether the caller's own environment is] for a caller started with started."""
+        for name in orkfork.startup_vars(self.env):
+            del self.env[name]
+        text = SPY + textwrap.dedent("""
+            base = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH")}
+            rows = [[way(sys.argv[2:], env=dict(base, **x))[0] == "fork" for x in json.loads(sys.argv[1])]]
+            print(json.dumps(rows + [way(sys.argv[2:])[0] == "fork"]))
+            """)
+        args = [json.dumps(self.SETS), self.bin("fake_loginctl.py"), "show-user"]
+        return self.process(f"""
+            for name in orkfork.startup_vars(os.environ):
+                del os.environ[name]
+            os.environ.update({started!r})
+            p = orkfork.run({args!r}, dict(os.environ), code={text!r})
+            print(p.stdout.strip() or json.dumps(p.stderr))
+            """)
+
+    def test_which_variables_fork(self):
+        fine = [True] * 3 + [False] * 6
+        self.assertEqual(self.rows(), [fine, True])
+        self.assertEqual(self.rows(LANG="tr_TR.UTF-8"), [[True] * 4 + [False] * 5, True])
+        self.assertEqual(self.rows(LC_ALL="C"), [[True] * 3 + [False, True] + [False] * 4, True])
+
+    def test_a_caller_started_with_a_python_variable_forks_nothing(self):
+        self.assertEqual(self.rows(PYTHONUTF8="1"), [[False] * 9, False])
+
+
+class Issue344FakeGh(unittest.TestCase):
+    """#344: `gh` is a link to fake_gh.py, which finds its state beside the link."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="ork-gh-test-")
+        self.addCleanup(shutil.rmtree, self.d)
+        self.gh = os.path.join(self.d, "gh")
+        os.symlink(os.path.join(HERE, "fake_gh.py"), self.gh)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+
+    def call(self, *a, **env):
+        p = subprocess.run([self.gh, *a], env=dict(self.env, **env), capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def save(self, name, **state):
+        path = os.path.join(self.d, name)
+        with open(path, "w") as f:
+            json.dump({"n": 0, "prs": {}, **state}, f)
+        return path
+
+    def read(self, name):
+        with open(os.path.join(self.d, name)) as f:
+            return json.load(f)
+
+    def test_state_and_origin_are_beside_the_link(self):
+        self.save("gh.json", labels=["here"])
+        self.assertEqual(self.call("label", "list"), (0, '[{"name": "here"}]\n', ""))
+        self.assertEqual(self.call("label", "create", "new")[0], 0)
+        self.assertEqual(self.read("gh.json")["labels"], ["here", "new"])
+        heads = []
+        for name in ("origin.git", "other.git"):
+            origin, work = os.path.join(self.d, name), os.path.join(self.d, f"work-{name}")
+            for a in (["init", "-q", "-b", "main", work],
+                      ["-C", work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name, "--allow-empty"],
+                      ["clone", "-q", "--bare", work, origin]):
+                subprocess.run(["git", *a], check=True, capture_output=True)
+            heads.append(test_ork.run("git", "-C", work, "rev-parse", "HEAD"))
+        self.assertNotEqual(*heads)
+        self.save("gh.json", prs={"1": {"head": "main", "state": "OPEN"}})
+        self.assertEqual(json.loads(self.call("pr", "view", "1")[1])["headRefOid"], heads[0])
+        out = self.call("pr", "view", "1", FAKE_ORIGIN=os.path.join(self.d, "other.git"))[1]
+        self.assertEqual(json.loads(out)["headRefOid"], heads[1])
+
+    def test_variables_come_first(self):
+        self.save("gh.json", labels=["here"])
+        other = self.save("other.json", labels=["there"])
+        env = {"FAKE_GH_STATE": other, "FAKE_ORIGIN": os.path.join(self.d, "other.git")}
+        self.assertEqual(self.call("label", "create", "new", **env)[0], 0)
+        self.assertEqual(self.read("other.json")["labels"], ["there", "new"])
+        self.assertEqual(self.read("gh.json"), {"n": 0, "prs": {}, "labels": ["here"]})
+
+    def test_a_broken_command(self):
+        self.save("gh.json", prs={"1": {"head": "x", "state": "OPEN"}})
+        before = self.read("gh.json")
+        broken = os.path.join(self.d, "broken-pr-close")
+        with open(broken, "w"):
+            pass
+        self.assertEqual(self.call("pr", "close", "1"), (1, "", "oops\n"))
+        self.assertEqual(self.read("gh.json"), before)
+        self.assertEqual(self.call("pr", "comment", "1", "--body", "b")[0], 0)
+        os.unlink(broken)
+        self.assertEqual(self.call("pr", "close", "1"), (0, "", ""))
+        self.assertEqual(self.read("gh.json")["prs"]["1"]["state"], "CLOSED")
+
+
+class Issue344Callers(unittest.TestCase):
+    """#344: the set-ups' gh, the claude on PATH and the dry live harness start no interpreter they can do without."""
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
+    def test_gh_of_the_set_ups_is_a_link_that_forks(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ORK_TEST_SPAWN", None)
+            for cls in (test_ork.Base, test_loop_land.Land, test_loop_claimflow.Claims):
+                with self.subTest(cls=cls.__name__):
+                    case = cls("setUp")
+                    try:
+                        case.setUp()
+                        gh = case.env["ORK_GH"]
+                        self.assertTrue(os.path.islink(gh))
+                        self.assertEqual(os.path.realpath(gh), os.path.join(os.path.realpath(HERE), "fake_gh.py"))
+                        p = orkfork.run([gh, "auth", "status"], case.env, code=SPY + "print(*way(sys.argv[1:]))")
+                        self.assertEqual((p.returncode, p.stdout), (0, "fork 0\n"), p.stderr)
+                    finally:
+                        case.tearDown()
+                        case.doCleanups()
+
+    def test_claude_runs_the_fake_in_its_own_process(self):
+        with open(os.path.join(HERE, "bin", "claude")) as f:
+            tree = ast.parse(f.read())
+        calls = [ast.unparse(x) for x in ast.walk(tree) if isinstance(x, ast.Call)]
+        self.assertIn("sys.exit(fake_claude.main(sys.argv[1:]))", calls)
+        self.assertEqual([c for c in calls if re.search(r"exec|spawn|subprocess|system|popen", c)], [])
+
+    def test_the_live_harness_forks_ork_only_when_dry(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                ctx = scenarios.Ctx.__new__(scenarios.Ctx)
+                ctx.dry, ctx.env = dry, {"A": "b"}
+                answer = subprocess.CompletedProcess([], 3, "said", "why")
+                with (mock.patch.object(scenarios.orkfork, "run", return_value=answer) as forked,
+                      mock.patch.object(scenarios, "run", return_value=answer) as cold):
+                    self.assertIs(ctx.ork("loop", "show", code=3, timeout=7), answer)
+                    self.assertIs(ctx.ork("loop", "show", code=None, timeout=7), answer)
+                    with self.assertRaisesRegex(scenarios.Fail, "ork loop show exited 3: saidwhy"):
+                        ctx.ork("loop", "show", timeout=7)
+                if dry:
+                    self.assertEqual(forked.call_args_list, [mock.call(("loop", "show"), ctx.env, 7)] * 3)
+                    self.assertEqual(cold.call_count, 0)
+                else:
+                    words = [sys.executable, scenarios.ORK, "loop", "show"]
+                    self.assertEqual(cold.call_args_list, [mock.call(words, env=ctx.env, timeout=7)] * 3)
+                    self.assertEqual(forked.call_count, 0)
 
 if __name__ == "__main__":
     unittest.main()

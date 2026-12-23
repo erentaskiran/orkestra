@@ -6,7 +6,10 @@ ork's standard library modules loaded and its code compiled; each call is a chil
 __main__ from the start. With code=TEXT the child runs that Python text instead, like `python3 -I -c TEXT ARGV`; the
 text can import ork. ORK_TEST_SPAWN=1, a call with other start-up variables than the server's, and a system without
 pidfd use a cold start. The server ends at end of file on its stdin, that is when the test process dies, and takes a
-running call with it."""
+running call with it. In a call subprocess.Popen is ForkPopen, which forks for the doubles of the tests (#344)."""
+import _locale
+import contextlib
+import fcntl
 import gc
 import json
 import os
@@ -21,7 +24,10 @@ import time
 import types
 from _frozen_importlib_external import SourceFileLoader, spec_from_file_location
 
-ORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "ork.py")
+HERE = os.path.dirname(os.path.realpath(__file__))
+GH = os.path.join(os.path.dirname(HERE), "fake_gh.py")
+LIBRARY = sys.path[1:]
+ORK =os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "ork.py")
 PRELOAD = ("argparse", "ast", "base64", "calendar", "contextlib", "datetime", "errno", "fcntl", "fnmatch", "glob",
            "hashlib", "hmac", "http.client", "io", "posixpath", "pwd", "random", "re", "secrets", "shlex", "socket",
            "sqlite3", "ssl", "stat", "string", "unicodedata", "urllib.error", "urllib.parse", "urllib.request", "uuid",
@@ -29,11 +35,28 @@ PRELOAD = ("argparse", "ast", "base64", "calendar", "contextlib", "datetime", "e
 SETUP_FAILED = 70
 FLUSH_FAILED = 120
 STOP_WAIT = 5
+COERCION = {"LC_CTYPE": "C.UTF-8"}
+UTF8 = ({}, COERCION, {"LANG": "C.UTF-8"})
+C_LOCALES = ("C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8")
 
 
 def startup_vars(env):
     """The variables that act only when an interpreter starts."""
     return {k: v for k, v in env.items() if k in ("LANG", "LANGUAGE") or k.startswith(("LC_", "PYTHON"))}
+
+
+def first_env():
+    """The environment this process was started with, before Python's locale coercion (PEP 538)."""
+    try:
+        with open("/proc/self/environ", "rb") as f:
+            return dict(x.split("=", 1) for x in os.fsdecode(f.read()).split("\0") if "=" in x)
+    except OSError:
+        return dict(os.environ)
+
+
+STARTED = startup_vars(first_env())
+COERCED = {k: v for k, v in startup_vars(os.environ).items() if k not in STARTED}
+kept = []
 
 
 class Client:
@@ -137,7 +160,7 @@ class KeptLoader(SourceFileLoader):
 
 
 class KeptFinder:
-    """Finds ork, orkloop and its modules, for the files whose code is kept."""
+    """Finds ork, orkloop and its modules and the doubles' fakelib, for the files whose code is kept."""
 
     def __init__(self, scripts):
         self.ork, self.package = os.path.join(scripts, "ork.py"), os.path.join(scripts, "orkloop")
@@ -145,6 +168,8 @@ class KeptFinder:
     def find_spec(self, name, path=None, target=None):
         if name == "ork":
             file, where = self.ork, None
+        elif name == "fakelib":
+            file, where = os.path.join(HERE, "fakelib.py"), None
         elif name == "orkloop":
             file, where = os.path.join(self.package, "__init__.py"), [self.package]
         elif name.startswith("orkloop.") and name.count(".") == 1:
@@ -156,14 +181,167 @@ class KeptFinder:
         return spec_from_file_location(name, file, loader=KeptLoader(name, file), submodule_search_locations=where)
 
 
+def exec_strings(args, env):
+    """args and env as the text an exec would hand over, or None when it would refuse them."""
+    if not isinstance(args, (list, tuple)) or not args:
+        return None
+    try:
+        args = [os.fsdecode(os.fsencode(a)) for a in args]
+        env = {os.fsdecode(os.fsencode(k)): os.fsdecode(os.fsencode(v)) for k, v in env.items()}
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if any("\0" in x for x in (*args, *env, *env.values())) or any("=" in k for k in env):
+        return None
+    return args, env
+
+
+def fork_target(path):
+    """The script when path starts a double, else None. ork.py stays a cold start: SQLite does not survive a fork of a
+    process that has had ork.db open."""
+    if not os.path.isabs(path) or not os.access(path, os.X_OK):
+        return None
+    script = os.path.realpath(path)
+    name = os.path.basename(script)
+    is_double = script == GH or os.path.dirname(script) == HERE and name.startswith("fake_") and name.endswith(".py")
+    return script if is_double else None
+
+
+def same_start(env):
+    """Whether an interpreter started with env would come up like this one."""
+    return startup_vars(env) in (STARTED, STARTED | COERCED, *UTF8) and not any(k.startswith("PYTHON") for k in STARTED)
+
+
+class ForkPopen(subprocess.Popen):
+    """subprocess.Popen that forks for a double instead of starting an interpreter for it. The child is a child of the
+    caller with the session, directory, environment and descriptors it asked for, as after an exec. What a fork cannot
+    give is a real start."""
+
+    def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags,
+                       shell, p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite, restore_signals, gid, gids, uid,
+                       umask, start_new_session, *rest):
+        plain = (close_fds and not (shell or executable or preexec_fn or pass_fds)
+                 and gid is None and gids is None and uid is None and umask == -1 and all(x == -1 for x in rest)
+                 and threading.active_count() == 1
+                 and (cwd is None or os.path.isdir(cwd) and os.access(cwd, os.X_OK)))
+        words = exec_strings(args, os.environ if env is None else env) if plain else None
+        script = fork_target(words[0][0]) if words and same_start(words[1]) else None
+        if script is None:
+            return super()._execute_child(
+                args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, p2cread,
+                p2cwrite, c2pread, c2pwrite, errread, errwrite, restore_signals, gid, gids, uid, umask,
+                start_new_session, *rest)
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                stream.flush()
+        ready, held = os.pipe()
+        try:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+            try:
+                self.pid = os.fork()
+                if self.pid == 0:
+                    forked_child(script, *words, cwd, start_new_session, (p2cread, c2pwrite, errwrite), mask)
+                self._child_created = True
+            finally:
+                os.close(held)
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            self._close_pipe_fds(p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite)
+            os.read(ready, 1)
+        finally:
+            os.close(ready)
+
+
+def forked_child(script, argv, env, cwd, new_session, fds, mask):
+    """The child of ForkPopen. It never returns. What the caller holds stays referenced, so that nothing of it is
+    finalized here; what an exec would have ended is ended. The caller waits until its descriptors are closed."""
+    code = SETUP_FAILED
+    try:
+        import atexit
+        gc.freeze()
+        if new_session:
+            os.setsid()
+        reset_signals()
+        fds = [fd if fd == -1 or fd > 2 else fcntl.fcntl(fd, fcntl.F_DUPFD, 3) for fd in fds]
+        for target, fd in enumerate(fds):
+            if fd != -1:
+                os.dup2(fd, target)
+        for fd in map(int, os.listdir("/proc/self/fd")):
+            if fd > 2:
+                os.closerange(fd, fd + 1)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        kept.append((subprocess._active, sys.excepthook))
+        subprocess._active, sys.excepthook = [], sys.__excepthook__
+        atexit._clear()
+        started = startup_vars(env)
+        added = COERCION if not started else COERCED if started == STARTED else {}
+        os.environ.clear()
+        os.environ.update({**env, **added})
+        sys.start_env = env
+        tempfile.tempdir = None
+        time.tzset()
+        with contextlib.suppress(_locale.Error):
+            _locale.setlocale(_locale.LC_CTYPE, "")
+        in_c = _locale.setlocale(_locale.LC_CTYPE) in C_LOCALES
+        encoding, errors = ("utf-8", "surrogateescape") if in_c else (sys.__stdout__.encoding, "strict")
+        if cwd is not None:
+            os.chdir(cwd)
+        kept.append({n: sys.modules.pop(n) for n in list(sys.modules)
+                     if n == "__main__" or n.startswith("fake") or of_ork(n)})
+        sys.path[:] = [os.path.dirname(script), *LIBRARY]
+        sys.dont_write_bytecode = bool(sys.flags.dont_write_bytecode)
+        code = run_child(script, argv, None, [("stdin", (encoding, errors)), ("stdout", (encoding, errors)),
+                                              ("stderr", (encoding, "backslashreplace"))])
+    except BaseException as e:
+        os.write(2, f"orkfork: {type(e).__name__}: {e}\n".encode())
+    finally:
+        os._exit(code & 0xFF)
+
+
+def reset_signals():
+    """The signal handlers of a new interpreter: what the caller ignores stays ignored, what it handles does not."""
+    signal.set_wakeup_fd(-1)
+    for number in signal.valid_signals():
+        handler = signal.getsignal(number)
+        if number in (signal.SIGPIPE, signal.SIGXFSZ):
+            new = signal.SIG_IGN
+        elif number == signal.SIGINT and handler != signal.SIG_IGN:
+            new = signal.default_int_handler
+        elif callable(handler):
+            new = signal.SIG_DFL
+        else:
+            continue
+        kept.append(handler)
+        signal.signal(number, new)
+
+
+def run_child(script, argv, text, formats):
+    """Run script, or text, as the program of this forked process, on new streams over descriptors 0 to 2; its exit
+    code."""
+    kept.append((sys.stdin, sys.stdout, sys.stderr, sys.__stdin__, sys.__stdout__, sys.__stderr__))
+    for fd, (name, (encoding, errors)) in enumerate(formats):
+        stream = open(fd, "w" if fd else "r", encoding=encoding, errors=errors, closefd=False,
+                      buffering=1 if fd == 2 else -1)
+        setattr(sys, name, stream)
+        setattr(sys, f"__{name}__", stream)
+    sys.argv = argv
+    subprocess.Popen = ForkPopen
+    code, interrupted = run_main(script, text)
+    code = finish(code)
+    if interrupted:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+    return code
+
+
 def refresh(ork, seen):
-    """Load the code of ork.py and orkloop/*.py: from __pycache__ when a file is new here, compiled when it changed or
-    was broken. Drop what is gone, unreadable or broken."""
+    """Load the code of ork.py, orkloop/*.py and the doubles: from __pycache__ when a file is new here, compiled when
+    it changed or was broken. Drop what is gone, unreadable or broken."""
     package = os.path.join(os.path.dirname(ork), "orkloop")
     try:
         files = [ork] + [os.path.join(package, n) for n in sorted(os.listdir(package)) if n.endswith(".py")]
     except OSError:
         files = [ork]
+    files += [os.path.join(HERE, n) for n in sorted(os.listdir(HERE)) if n.startswith("fake") and n.endswith(".py")]
+    files.append(GH)
     for path in set(seen) - set(files):
         del seen[path]
         KeptLoader.kept.pop(path, None)
@@ -182,18 +360,18 @@ def refresh(ork, seen):
             KeptLoader.kept.pop(path, None)
 
 
-def run_main(ork, text=None):
-    """Run ork.py, or text, as __main__; (exit code, whether to leave by SIGINT)."""
+def run_main(script, text=None):
+    """Run script, or text, as __main__; (exit code, whether to leave by SIGINT)."""
     main = types.ModuleType("__main__")
     main.__builtins__ = __builtins__
     if text is None:
-        main.__file__ = ork
+        main.__file__ = sys.argv[0]
     sys.modules["__main__"] = main
     try:
-        code = KeptLoader.kept.get(ork) if text is None else compile(text, "<string>", "exec", dont_inherit=True)
+        code = KeptLoader.kept.get(script) if text is None else compile(text, "<string>", "exec", dont_inherit=True)
         if code is None:
-            with open(ork, "rb") as f:
-                code = compile(f.read(), ork, "exec", dont_inherit=True)
+            with open(script, "rb") as f:
+                code = compile(f.read(), script, "exec", dont_inherit=True)
         exec(code, main.__dict__)
     except SystemExit as e:
         if e.code is None or isinstance(e.code, int):
@@ -245,18 +423,8 @@ def call_child(request, ork, formats):
         os.environ.update(request["env"])
         time.tzset()
         os.chdir(request["cwd"])
-        for fd, (name, (encoding, errors)) in enumerate(formats):
-            stream = open(fd, "w" if fd else "r", encoding=encoding, errors=errors, closefd=False,
-                          buffering=1 if fd == 2 else -1)
-            setattr(sys, name, stream)
-            setattr(sys, f"__{name}__", stream)
-        sys.argv = [ork if request["code"] is None else "-c", *request["argv"]]
         sys.meta_path.insert(0, KeptFinder(os.path.dirname(ork)))
-        code, interrupted = run_main(ork, request["code"])
-        code = finish(code)
-        if interrupted:
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
-            os.kill(os.getpid(), signal.SIGINT)
+        code = run_child(ork, [ork if request["code"] is None else "-c", *request["argv"]], request["code"], formats)
     except BaseException as e:
         os.write(2, f"orkfork: {type(e).__name__}: {e}\n".encode())
     finally:
