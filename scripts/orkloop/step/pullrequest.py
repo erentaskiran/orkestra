@@ -198,15 +198,30 @@ def _rerun(c, lid, head):
     return None
 
 
-def _went_away_due(c, lid, head):
-    """Whether the failed checks of head were rerun and no land step of the loop sent it back to a review for that."""
-    if _rerun(c, lid, head) is None:
-        return False
-    for r in c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='land' AND outcome='ok'", (lid,)):
+def _sent_back(c, lid, head):
+    """The seq of the land step that sent head to a review because its failed checks passed on the rerun, else None."""
+    for r in c.execute("SELECT seq, dir FROM loop_units WHERE loop=? AND role='land' AND outcome='ok'", (lid,)):
         old = collect.loop_json(store.loop_read(r["dir"], "out.json") or "") or {}
         if old.get("event") == "land-ci-went-away" and old.get("head") == head:
-            return False
-    return True
+            return r["seq"]
+    return None
+
+
+def _went_away_due(c, lid, head):
+    """Whether the failed checks of head were rerun and no land step of the loop sent it back to a review for that."""
+    return _rerun(c, lid, head) is not None and _sent_back(c, lid, head) is None
+
+
+def review_owed(c, lid, head):
+    """The names of the checks of head that loop L<lid> reran and no review has read about since, None when it owes no
+    review (#558). Unlike _went_away_due it also counts the time until the verdict of the review that a land step asked for
+    is recorded: the loop holds an ok review until its proofs ran, and only then does a block take the approval back."""
+    rerun, asked = _rerun(c, lid, head), _sent_back(c, lid, head)
+    if rerun is None or asked is not None and c.execute(
+            "SELECT 1 FROM loop_units u JOIN reviews r ON r.thread='L' || u.loop || ' u' || u.seq WHERE u.loop=? AND u.seq>?",
+            (lid, asked)).fetchone():
+        return None
+    return rerun[0] or "?"
 
 
 def _ci_went_away(c, ctx, job, at):

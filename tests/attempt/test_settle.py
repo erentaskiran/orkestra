@@ -14,7 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.attempt import landing, states
+from orkloop import cli
+from orkloop.attempt import landing, states, trial
 from orkloop.forge import gitea_pr
 from orkloop.plan import recheck
 from orkloop.round import inputs
@@ -179,6 +180,91 @@ class Issue487BlockedHead(harness.RepairRedCI):
                     now, note = c.execute("SELECT state, note FROM attempts").fetchone()
                     taken = state in ("approved", "pr_open") and ev in back
                     self.assertEqual((now, note != "before"), ("verified" if taken else state, taken))
+
+
+class Issue558OwedReview(harness.RepairRedCI):
+    """#558: ork reconcile and the review of checks that failed and passed on the loop's rerun (#484)."""
+
+    def test_who_merges(self):
+        """Per case: the state of the loop, its units after the ci-rerun event, what ork reconcile says, whether it merges."""
+        aid, _, head = self.approved()
+        [(branch,)] = self.sql("SELECT branch FROM attempts")
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", f"{head}:refs/heads/{branch}")
+        self.gh(n=1, prs={"1": {"base": "main", "head": branch, "state": "OPEN", "checks": harness.GREEN}})
+        self.sql("UPDATE attempts SET pr=1, state='pr_open', collapsed=NULL")
+        self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', ?, 'merge-asked', '--merge')", aid)
+        self.sql("DELETE FROM loop_units")
+        for name, event, sha in (("went-away", "land-ci-went-away", head), ("other", "land-ci-went-away", harness.OTHER_HEAD)):
+            os.makedirs(os.path.join(self.d, name))
+            with open(os.path.join(self.d, name, "out.json"), "w") as f:
+                json.dump({"event": event, "head": sha}, f)
+        path, core_db = os.path.join(self.state_dir, "ork.db"), self.database()
+        saved, forge = sqlite3.connect(":memory:"), harness.read_file(self.gh_state)
+        self.addCleanup(saved.close)
+        core_db.backup(saved)
+        asked, lost, done = ("land", "went-away", "ok"), ("review", "x", "lost"), ("review", "recorded", "ok")
+        held = ("review", "x", "ok")
+        left, without = "PR #1 left to L1, which is {} in review: the review of the checks", "PR #1: merging without the review"
+        for state, rerun, units, said in (
+                ("running", head, [], left), ("waiting:merge", head, [], left), ("paused", head, [], left),
+                ("running", head, [asked], left), ("running", head, [done, asked, lost], left),
+                ("running", head, [asked, held], left), ("parked", head, [asked, held], without),
+                ("parked", head, [], without), ("parked", head, [asked, lost], without),
+                ("running", head, [asked, done], ""), ("parked", head, [asked, done], ""),
+                ("running", head, [("land", "other", "ok"), done], left),
+                ("waiting:merge", None, [], ""), ("running", harness.OTHER_HEAD, [], ""),
+                ("resumed", head, [asked, lost], left)):
+            with self.subTest(state=state, rerun=rerun and rerun[:4], units=units):
+                saved.backup(core_db)
+                self.gh(**json.loads(forge))
+                self.sql("UPDATE loops SET phase='review', state=?", "parked" if state == "resumed" else state)
+                if rerun:
+                    self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', 'L1', 'ci-rerun', ?)",
+                             f"{rerun} test (3.14): runs 77 jobs 1")
+                for seq, (role, d, outcome) in enumerate(units, 1):
+                    self.sql("INSERT INTO loop_units(loop, seq, kind, role, outcome, dir) VALUES(1, ?, 'step', ?, ?, ?)",
+                             seq, role, outcome, os.path.join(self.d, d))
+                    if d == "recorded":
+                        self.sql("INSERT INTO reviews(attempt, verdict, thread, head) VALUES(?, 'pass', ?, ?)", aid, f"L1 u{seq}", head)
+                out, trials = self.reconcile(state == "resumed")
+                merged = said != left
+                self.assertEqual(self.prs()["1"]["state"], "MERGED" if merged else "OPEN", out)
+                self.assertEqual(trials, int(merged or state == "resumed"), "a trial for a merge that the loop makes")
+                self.assertIn(said.format("running" if state == "resumed" else state), out)
+                self.assertEqual("ork loop resume L1" in out, state == "paused")
+                events = self.sql("SELECT ref, detail FROM events WHERE kind='review-skipped'")
+                if said == without:
+                    self.assertEqual([ref for ref, _ in events], [aid])
+                    self.assertIn(events[0][1] + "\n", out)
+                    self.assertIn("(test (3.14)), because L1 is parked in review and has not done it", out)
+                else:
+                    self.assertEqual(events, [])
+                    self.assertNotIn("without", out)
+        with self.subTest("GitHub refuses the merge"):
+            saved.backup(core_db)
+            self.gh(**json.loads(forge), refuse="is not mergeable")
+            self.sql("UPDATE loops SET phase='review', state='parked'")
+            self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', 'L1', 'ci-rerun', ?)", f"{head} t: runs 77 jobs 1")
+            self.assertIn("PR #1 not merged", self.reconcile(False)[0])
+            self.assertEqual((self.sql("SELECT ref FROM events WHERE kind='review-skipped'"), self.prs()["1"]["state"]), ([], "OPEN"))
+
+    def reconcile(self, resumed):
+        """(what ork reconcile prints, how many trials it runs); resumed: the parked loop runs again when the trial ends."""
+        real, trials, out = trial.trial_merge, [], io.StringIO()
+
+        def trial_merge(*args, **kwargs):
+            got = real(*args, **kwargs)
+            trials.append(args)
+            if resumed:
+                self.sql("UPDATE loops SET state='running'")
+            return got
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(trial, "trial_merge", trial_merge), \
+                mock.patch.multiple(core, STATE=self.env["ORK_STATE"], GH=self.env["ORK_GH"], WT_ROOT=self.env["ORK_WORKTREES"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(cli.main(["reconcile", "j"]), 0, out.getvalue())
+        return out.getvalue(), len(trials)
+
+    database = Issue487BlockedHead.database
 
 
 class Issue432Reminder(harness.Issue365Base):

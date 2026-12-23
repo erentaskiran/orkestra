@@ -9,6 +9,7 @@ from ..plan import recheck
 from ..state import core, schema
 from ..forge.gitea import install_credential_helper
 from ..state.core import Failed, Refused, get_attempt, get_job, repo_locks
+from ..step import pullrequest
 
 
 def settle_gitea(c, job, at):
@@ -65,6 +66,21 @@ def cmd_reconcile(a):
         raise error
 
 
+def skipped_review(c, at):
+    """What ork reconcile says when it merges PR at['pr'] without the review that the parked loop of the attempt owes: that
+    of checks that failed and passed on the loop's rerun (#484), None when no review is owed. A loop that is not parked
+    does the review and the merge itself, so the merge is Refused (#558)."""
+    loop = verify.hand_loop(c, at["id"])[0]
+    names = loop and pullrequest.review_owed(c, loop["id"], at["head"])
+    if not names:
+        return None
+    ref, review = f"L{loop['id']}", f"the review of the checks that failed and passed on the rerun ({names})"
+    if loop["state"] == "parked":
+        return f"PR #{at['pr']}: merging without {review}, because {ref} is parked in {loop['phase']} and has not done it"
+    raise Refused(f"PR #{at['pr']} left to {ref}, which is {loop['state']} in {loop['phase']}: {review} has not ended"
+                  + (f"; ork loop resume {ref} lets it go on" if loop["state"] == "paused" else ""))
+
+
 def settle_jobs(c, jobs):
     """Per job: settle its PRs and crashed attempts, merge what was asked for and clean up."""
     for job in jobs:
@@ -100,14 +116,26 @@ def settle_jobs(c, jobs):
                 at = get_attempt(c, aid)
                 if at["state"] != "pr_open":
                     continue
+                skipped = None
+
+                def before_merge():
+                    nonlocal skipped
+                    skipped_review(c, at)
+                    why = gate.last_look(c, job, at, trial.trial_gate(c, verify.attempt_job(c, job, aid), at),
+                                         lambda: landing.expect_now(c, at))
+                    skipped = None if why else skipped_review(c, at)
+                    if skipped:
+                        print(skipped)
+                    return why
+
                 try:
-                    how, pending = pull.pr_merge(c, job, at, method, expect=landing.expect_now(c, at),
-                                            before_merge=lambda: gate.last_look(
-                                                c, job, at, trial.trial_gate(c, verify.attempt_job(c, job, aid), at),
-                                                lambda: landing.expect_now(c, at)))
+                    how, pending = pull.pr_merge(c, job, at, method, expect=landing.expect_now(c, at), before_merge=before_merge)
                 except (Failed, Refused) as e:
                     print(e)
                     continue
+                if skipped:
+                    core.event(c, job["id"], aid, "review-skipped", skipped)
+                    c.commit()
                 print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, pending))
         with repo_locks(c, job["id"]), core.locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
