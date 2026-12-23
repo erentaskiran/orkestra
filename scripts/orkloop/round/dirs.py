@@ -157,8 +157,13 @@ def round_store_overlap(wt, common, ro):
                           f"{os.path.realpath(other)}")
 
 
+def owner(lid):
+    """The first part of a unit's names: L<id> of its loop, or R for a recheck unit, which has no loop (#432)."""
+    return "R" if lid is None else f"L{lid}"
+
+
 def loop_unit_paths(lid, seq):
-    """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id>."""
-    return (os.path.join(os.path.abspath(core.STATE), "loops", f"L{lid}", f"u{seq}"),
-            os.path.join(store.loop_sess(), f"L{lid}", f"u{seq}"),
-            os.path.join(loop_cache_root(), f"L{lid}", f"u{seq}"))
+    """(D, C, CACHE) of design §4 for unit u<seq> of loop L<id> (owner)."""
+    return (os.path.join(os.path.abspath(core.STATE), "loops", owner(lid), f"u{seq}"),
+            os.path.join(store.loop_sess(), owner(lid), f"u{seq}"),
+            os.path.join(loop_cache_root(), owner(lid), f"u{seq}"))

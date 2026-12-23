@@ -64,7 +64,7 @@ def unit_due(c, loop):
 
 
 def recent_units(c, prof):
-    """admit()'s recent: the loop units started less than admission.settle_s ago, each with the reserve of
+    """admit()'s recent: the loop units and rechecks started less than admission.settle_s ago, each with the reserve of
     design §7.4 (the last peak of its kind and role in its repo, else admission.reserve_gb)."""
     now, settle = loop_clock(), float(loop_live(prof, "admission.settle_s"))
     default, out, history = float(loop_live(prof, "admission.reserve_gb")), [], {}
@@ -84,7 +84,11 @@ def recent_units(c, prof):
                 " ON j.id=l.job WHERE j.repo IS ? AND u.peak_bytes > 0 ORDER BY u.id", (u["repo"],))]
         out.append({"started_s_ago": ago,
                     "reserve_gb": admission.reserve_for(u["kind"], u["role"], history[u["repo"]], default)})
-    return out
+    own = [dict(r) for r in c.execute("SELECT kind, role, started, peak_bytes FROM loop_units WHERE loop IS NULL AND role=?"
+                                      " ORDER BY id", (places.RECHECK,))]
+    return out + [{"started_s_ago": now - loop_epoch(u["started"]),
+                   "reserve_gb": admission.reserve_for(u["kind"], u["role"], [r for r in own if r["peak_bytes"]], default)}
+                  for u in own if now - loop_epoch(u["started"]) < settle]
 
 
 def admit_unit(c, prof, meas, starts):

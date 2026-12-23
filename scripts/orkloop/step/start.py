@@ -10,6 +10,7 @@ import shutil
 from . import redphase, steps
 from ..attempt import create
 from ..loop import store
+from ..round import dirs
 from ..state import core
 from ..guards.guards import parse_junit
 from ..sandbox.isolation import git_config_hash, worktree_pointer_ok
@@ -49,7 +50,7 @@ def trial_worktree(repo, lid, sha, name=""):
     """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
     after a kill drops the last; verify's hidden and mutation runs take their own names), removed when the block
     ends."""
-    path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{lid}{name}")
+    path = os.path.join(os.path.abspath(core.STATE), "trial", f"{dirs.owner(lid)}{name}")
 
     def drop():
         with core.locked(repo):

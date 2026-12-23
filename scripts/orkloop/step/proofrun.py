@@ -17,19 +17,27 @@ PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no tes
 BWRAP_LINE = re.compile(r"bwrap: .*")
 
 
-def run_proof(c, ctx, repo, sha, cmd):
+def run_proof(c, ctx, repo, sha, cmd, limit_min=None):
     """One promise proof alone (#366): SETUP, then cmd as a suite step command, in a fresh trial worktree
     STATE/trial/L<id>p at sha. (error or None, k of the last step command, exit code, output, whether the environment
     dirs changed). The error covers every way in which the proof could not run, so that its exit code says nothing
     about the promise: SETUP failed, no exit code, killed (137), or the sandbox did not start (bwrap's
     line comes before all other output). An exit 124 is a result: a proof can have its own timeout. The caller holds no
-    lock."""
+    lock. limit_min limits the proof command alone; ctx["proof_s"] gets its seconds."""
     with verify.trial(repo, ctx["loop"]["id"], sha, "p") as t:
         err = redphase.setup_trial(c, ctx, t)
         if err:
             return f"{err}; see {ctx['unit']['dir']}/c{ctx['k']}", ctx["k"], None, "", False
         before = mutation.env_hash(t)
-        k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
+        own, began = ctx.get("cfg"), store.loop_clock()
+        if limit_min is not None:
+            ctx["cfg"] = dict(own, **{"loop.step_timeout_min": str(limit_min)})
+        try:
+            k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
+        finally:
+            ctx["proof_s"] = store.loop_clock() - began
+            if limit_min is not None:
+                ctx["cfg"] = own
         tampered = mutation.env_hash(t) != before
     d = os.path.join(ctx["unit"]["dir"], f"c{k}")
     printed, errors = (store.loop_read(d, name) or "" for name in ("out.json", "err.log"))

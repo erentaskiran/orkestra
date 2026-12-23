@@ -142,7 +142,7 @@ class Issue234RunnerBuild(harness.Steps):
                     if isinstance(n, ast.Constant) and isinstance(n.value, str) and "INSERT INTO loop_units(" in n.value]
             if hits:
                 found["/".join(path.split(os.sep)[-2:])] = hits
-        self.assertEqual(sorted(found), ["claims/claimflow.py", "loop/post.py", "round/launch.py", "step/steps.py"])
+        self.assertEqual(sorted(found), ["claims/claimflow.py", "loop/post.py", "loop/recheck.py", "round/launch.py", "step/steps.py"])
         for name, hits in found.items():
             self.assertEqual(len(hits), 1, name)
             self.assertIn("runner_build", hits[0].split(")")[0], name)

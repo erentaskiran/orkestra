@@ -57,6 +57,7 @@ loop/places: the places for heavy steps: who holds one, who waits
 loop/post: the outbox and its post steps: dossier, memory, notifications (ork loop say, event, ork memory)
 loop/provider: provider limits with a reset time
 loop/queue: the loop queue: create, entry gate, enqueue, pause
+loop/recheck: which built promise the runner checks next: starts and collects its unit
 loop/resume: which parks resume by themselves, and how often
 loop/service: the runner service and its systemd user units (ork loop runner)
 loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
@@ -99,6 +100,7 @@ step/land: the land step
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
 step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks
+step/recheck: the recheck step: checks one built promise at the newest base
 step/redphase: the red round's tests: staging, setup step, redcheck step
 step/start: the start step and the trial worktree
 step/steps: launches a step unit and finds the next due step
