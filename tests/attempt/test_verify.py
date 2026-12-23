@@ -138,6 +138,15 @@ class Issue361FailedVerify(harness.Base):
         self.assertEqual((row["state"], row["head"]), ("verified", checked_head))
         self.assertEqual(self.failures(aid), 0)
 
+    def test_a_moved_file_counts_with_both_names(self):
+        """git diff --name-only names the new path of a rename alone: a file out of scope was moved into scope unseen."""
+        self.task(1)
+        at = self.start(1)
+        os.makedirs(os.path.join(at["wt"], "src"), exist_ok=True)
+        for args in (("mv", "a.txt", "src/t1.txt"), ("commit", "-qm", "move")):
+            subprocess.run(["git", "-C", at["wt"], *args], check=True, env=self.env)
+        self.assertIn("files outside EDIT/CREATE: a.txt\n", self.ork("verify", at["attempt"], code=1))
+
     def test_the_stored_brief_as_a_file_is_accepted(self):
         aid = self.verified()[0]
         shown = self.ork("attempt-show", aid, "--brief")
