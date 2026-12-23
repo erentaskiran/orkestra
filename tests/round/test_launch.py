@@ -6,12 +6,15 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.round import launch, prompt
 
 
 ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
@@ -120,6 +123,58 @@ cmd = s["hooks"]["PreCompact"][0]["hooks"][0]["command"]
 state = os.environ["ORK_STATE"]
 subprocess.run(cmd.replace("ORK_STATE=" + state, "ORK_STATE=" + os.path.join(os.path.dirname(state), "not-in-the-sandbox")), shell=True)
 """
+
+
+class Issue503Limits(harness.Flow):
+    """The limits of the brief are part of the REQUEST that every round gets, when the contract had them."""
+    BRIEF = "EDIT: src/x.py\nNOT IN THIS TASK: the gate half\n"
+    LATE = BRIEF + "NOT IN THIS TASK: whatever is not done\n"
+
+    def brief(self, text):
+        self.sql("UPDATE tasks SET brief_text=?, title='build the argv once (part of #81)'", text)
+
+    def requests(self, role):
+        return [p.partition("\n## REQUEST\n")[2].partition("\n\n## ")[0] for p in self.prompts(role)]
+
+    def test_all_rounds_judge_by_the_limits_of_the_contract(self):
+        self.started()
+        self.brief(self.BRIEF)
+        self.scenario("green", [{"hang": True}])
+        self.scenario("review", [harness.review("pass")])
+        self.drive(stop_at=4)
+        given = f"build the argv once (part of #81)\n\n{launch.LIMITS}\n- the gate half"
+        self.assertEqual((self.requests("contract"), self.requests("green")), ([given], [given]))
+        self.brief(self.LATE)
+        late = f"{given}\n\n{launch.LATE_LIMITS}\n- whatever is not done"
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        task = c.execute("SELECT * FROM tasks").fetchone()
+        for role in ("red", "green", "review", "acceptance", "distill"):
+            self.assertEqual(launch.request(c, 1, role, task), late)
+        both = given + "\n- whatever is not done"
+        self.assertEqual((launch.request(c, 1, "contract", task), launch.request(c, 2, "green", task)), (both, both))
+        self.assertEqual(launch.request(c, 1, "acceptance", dict(task, brief_text=None)), task["title"])
+        dropped = f"build the argv once (part of #81)\n\n{launch.LATE_LIMITS}\n- the gate half\n- whatever is not done"
+        asked = f"\n## REQUEST\n{both}\n\n## BRIEF\n{self.LATE}"
+        noted = f"\n## USER NOTES\n- whatever is not done\n{self.LATE}\n## REQUEST\n{given}\n\n## BRIEF\n{self.BRIEF}"
+        for loop, outcome, status, text, now in ((1, "invalid", "done", asked, late), (2, "ok", "done", asked, late),
+                                                 (1, "ok", "done", noted, late), (1, "ok", "question", asked, dropped),
+                                                 (1, "ok", "done", asked, both)):
+            with self.subTest(loop=loop, outcome=outcome, status=status):
+                d = tempfile.mkdtemp(dir=self.env["ORK_STATE"])
+                for name, content in (("prompt.txt", text), ("out.json", json.dumps({"structured_output": {"status": status}}))):
+                    with open(os.path.join(d, name), "w") as f:
+                        f.write(content)
+                self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, outcome, dir) VALUES(?, 90 + (SELECT COUNT(*)"
+                         " FROM loop_units), 'round', 'contract', 'contract', ?, ?)", loop, outcome, d)
+                self.assertEqual(launch.request(c, 1, "acceptance", task), now)
+
+    def test_the_roles_know_what_a_limit_excuses(self):
+        for role in ("contract", "review", "acceptance"):
+            self.assertIn("A limit excuses only what it names", " ".join(prompt.role_text(role).split()))
+        for role in ("contract", "acceptance"):
+            self.assertIn("leave nothing of what the first line of REQUEST asks for", " ".join(prompt.role_text(role).split()))
 
 
 class Compaction(harness.Rounds):

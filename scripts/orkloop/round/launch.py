@@ -11,7 +11,7 @@ import uuid
 
 from . import collect, dirs as dirs_mod, inputs as inputs_mod, settings as settings_mod
 from ..loop import store, systemd
-from ..state import core
+from ..state import briefs, core
 from ..step import steps
 from ..loop.phase import loop_transition
 from .prompt import build_prompt, load_schema
@@ -104,11 +104,34 @@ def resolve_text(c, loop):
             "keep the task's ACCEPT passing. Do not run git; ork commits the merge.")
 
 
+LIMITS = f"{briefs.LIMIT} (left out on purpose, said in the brief before the work began):"
+LATE_LIMITS = "Added to the brief after the contract. These limits do not count, the request still includes:"
+
+
+def request(c, lid, role, task):
+    """The REQUEST of every round: the title and the limits of the brief (#503). A limit counts only when the REQUEST of
+    the loop's last accepted contract round had it and that round asked no question, so that nobody excuses missing work
+    later; one that came after it is named as such. A new contract round takes them all."""
+    limits, late = briefs.limits(task["brief_text"]), []
+    u = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='contract' AND outcome='ok' ORDER BY seq DESC"
+                  " LIMIT 1", (lid,)).fetchone()
+    if limits and u and role != "contract":
+        asked = (store.loop_read(u["dir"], "prompt.txt") or "").partition("\n## BRIEF\n")[0].rpartition("\n## REQUEST\n")[2]
+        question = (collect.loop_contract(c, lid) or {}).get("status") == "question"
+        known = [] if question else [line[2:] for line in asked.splitlines() if line.startswith("- ")]
+        limits, late = [x for x in limits if x in known], [x for x in limits if x not in known]
+    out = [task["title"]]
+    for head, items in ((LIMITS, limits), (LATE_LIMITS, late)):
+        if items:
+            out.append(head + "\n" + "\n".join(f"- {x}" for x in items))
+    return "\n\n".join(out)
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
     commit (#221); a retry of an invalid result appends its validation errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
-    inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": task["title"],
+    inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
               "hidden_dir": dirs_mod.loop_hidden(loop["id"]),
               "brief": task["brief_text"] or "", "contract": collect.loop_contract_text(collect.loop_contract(c, loop["id"])),
               "findings": loop["open_blockers"], **inputs_mod.prompt_inputs(c, loop)}
