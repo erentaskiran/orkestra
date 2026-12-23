@@ -90,5 +90,38 @@ class Issue239GlobScope(harness.Base):
         self.assertNotIn(".github/workflows/t.yml matches loop.protected_globs", out)
 
 
+class Issue503LimitLine(harness.Base):
+    def problems(self, title, *lines):
+        return briefs.limit_problems(title, "ROLE: implement\n" + "\n".join(lines) + "\nEDIT: a\n")
+
+    def test_a_title_that_closes_the_issue_has_no_limit(self):
+        with open(self.brief, "a") as f:
+            f.write("NOT IN THIS TASK: y\n")
+        self.task(1)
+        self.assertIn("BRIEF OK", self.ork("brief-check", "j", "1"))
+        self.ork("task-add", "j", "1", "--title", "#7: t", "--accept", "test -f src/t1.txt")
+        self.assertIn("- the title closes #7, but the brief leaves something out (NOT IN THIS TASK): title the task without "
+                      "`#7:` in front and with `(part of #7)` behind, or drop the line",
+                      self.ork("brief-check", "j", "1", code=1))
+
+    def test_only_the_fixed_form_is_read(self):
+        good = "NOT IN THIS TASK: the gate half"
+        for title in ("t", "t (part of #7)", "#7b: t", None):
+            self.assertEqual(self.problems(title, good), [])
+        self.assertEqual(self.problems("#7: t", "TASK: the gate half is NOT IN THIS TASK: no"), [])
+        for line in ("NOT IN THIS TASK:", "NOT IN THIS TASK the gate half", "- NOT IN THIS TASK: x", "Not in this task: x",
+                     "  NOT IN THIS TASK: x", "**NOT IN THIS TASK**: x"):
+            with self.subTest(line=line):
+                [problem] = self.problems("t", good, line)
+                self.assertTrue(problem.startswith(f"`{line}` limits nothing: write `NOT IN THIS TASK: <what is left out>`"))
+        self.assertEqual(self.problems("t", "```diff", " ```", " NOT IN THIS TASK: x", "-NOT IN THIS TASK: y", "```"), [])
+        for fence in ("```", "````", "~~~"):
+            with self.subTest(fence=fence):
+                self.assertEqual(briefs.limits(f"{fence}text\nNOT IN THIS TASK: an example\n{fence}\n{good}\n"), ["the gate half"])
+        self.assertEqual(self.problems("t", good + ",", "  and the X half"),
+                         ["`and the X half` is lost: a limit is one line, so write all of it behind `NOT IN THIS TASK:`"])
+        self.assertEqual(briefs.limits(f"{good}\n{good} 2 \nNOT IN THIS TASK:\n"), ["the gate half", "the gate half 2"])
+
+
 if __name__ == "__main__":
     unittest.main()

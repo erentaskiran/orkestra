@@ -15,7 +15,7 @@ from ..attempt.tree import base_ref
 from .impact import brief_changes, pinned_tests
 from ..guards.guards import match_globs
 from ..round.settings import ORK_BASH_DENY
-from ..state.briefs import brief_hash, brief_key, brief_paths, file_problems, in_scope
+from ..state.briefs import brief_hash, brief_key, brief_paths, file_problems, in_scope, limit_problems
 from ..state.config import loop_config
 from ..state.core import Usage, get_job, git, record_check, sh, tail
 
@@ -252,7 +252,7 @@ def cmd_brief_check(a):
     if part:
         problems.append(f"ACCEPT reads commit or PR text (`{part}`): ork writes that text when it lands, after "
                         "verify ran ACCEPT; test the code that writes it instead")
-    problems += proof.problems(c, a.job, a.n, text)
+    problems += limit_problems(t["title"], text) + proof.problems(c, a.job, a.n, text)
     proofs = proof.proofs(c, a.job, a.n)
     for pid, cmd in proofs:
         part = land_text_part(cmd)

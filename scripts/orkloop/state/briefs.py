@@ -38,6 +38,34 @@ def file_problems(job, n, path, text):
                             "delete the file to keep the stored brief"]
 
 
+LIMIT = "NOT IN THIS TASK"
+LIMIT_LINE = re.compile(rf"^{LIMIT}:[ \t]*(.*?)[ \t]*$", re.M)
+LIMIT_LIKE = re.compile(rf"^[ \t>*`-]*{LIMIT}\b.*$", re.M | re.I)
+WRAPPED = re.compile(rf"^{LIMIT}:.*\n[ \t]+(?!{LIMIT})\S.*$", re.M)
+FENCED = re.compile(r"^(`{3,}(?!`)|~{3,}(?!~)).*?^\1", re.M | re.S)
+
+
+def limits(text):
+    """What a brief leaves out on purpose: the text of each line `NOT IN THIS TASK: <what>` at column 0 (#503). A line in
+    a fenced block, such as an example or a diff, is no limit."""
+    return [what for what in LIMIT_LINE.findall(FENCED.sub("", text or "")) if what]
+
+
+def limit_problems(title, text):
+    """Limit lines outside a fenced block that no round would read, or only in part, and limits below a title that
+    closes its whole issue."""
+    plain = FENCED.sub("", text or "")
+    out = [f"`{line}` limits nothing: write `{LIMIT}: <what is left out>` on one line that starts with it"
+           for line in LIMIT_LIKE.findall(plain) if not limits(line)]
+    out += [f"`{both.splitlines()[1].strip()}` is lost: a limit is one line, so write all of it behind `{LIMIT}:`"
+            for both in WRAPPED.findall(plain)]
+    closes = re.match(r"#(\d+):", title or "")
+    if closes and limits(text):
+        out.append(f"the title closes #{closes.group(1)}, but the brief leaves something out ({LIMIT}): title the task "
+                   f"without `#{closes.group(1)}:` in front and with `(part of #{closes.group(1)})` behind, or drop the line")
+    return out
+
+
 def brief_paths(text):
     out = []
     for line in text.splitlines():

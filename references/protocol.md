@@ -205,6 +205,7 @@ PITFALLS:
 EDIT: <path[:lines]>, <...>
 CREATE: <path>, <...>
 DO NOT TOUCH: <paths, and always the brief directory plus every SKILL.md this brief names>
+NOT IN THIS TASK: <what the title could promise and this task leaves out; one line each; no line when nothing>
 INTERFACES (must match exactly):
 <signatures, verbatim>
 PATTERN: copy the shape of <path:start-end>
@@ -213,6 +214,11 @@ BEFORE: <the same command on today's tree, plus the output or exit code that pro
 TIMEBOX: <minutes, or none>. On expiry report STATUS: PARTIAL with what is done and what is left, then stop.
 STOP IF: <conditions that mean BLOCKED>
 ```
+
+In a loop the task's title and its `NOT IN THIS TASK:` lines are the request that every round judges by; the
+acceptance round does not get the rest of the brief. A title `#<n>: ...` closes the issue, so `ORK brief-check`
+refuses such a line below it: write `... (part of #<n>)`. A line added after the loop's contract does not count until
+`ORK loop resume <L-id> --phase contract` on the parked loop.
 
 Every path is relative to REPO. EDIT and CREATE each stay on one line, comma
 separated; `overlap.sh` and `ORK verify` read them. Write the brief once to any
