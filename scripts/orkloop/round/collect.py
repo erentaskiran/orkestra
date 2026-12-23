@@ -16,6 +16,7 @@ from .prompt import scope_command, validate_result
 COMPACTED = ".ork-compacted"
 LOOP_FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
 LOOP_RATE = re.compile(r"usage.?limit|rate.?limit|quota", re.I)
+TOKEN_REFUSED = "loop.auth_token_file needs a new token, the provider refuses this one"
 LOOP_POLICY = re.compile(r"polic|safety|refus", re.I)
 LOOP_NO_SANDBOX = re.compile(r"sandbox required but unavailable|sandbox unavailable detail:"
                              r"|sandbox\.failIfUnavailable=false to allow unsandboxed execution"
@@ -66,7 +67,9 @@ def classify_round(out, err, rc):
         return "provider-limit", r, f"api_error_status {d.get('api_error_status')}; {term}".strip()
     if d.get("safety_stops") or d.get("stop_reason") == "refusal" or LOOP_POLICY.search(term):
         return "policy", r, json.dumps({k: d.get(k) for k in ("safety_stops", "stop_reason", "terminal_reason")})
-    m = (LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
+    if status == "401" or (status == "403" and d.get("api_error") == "token_revoked"):
+        return "provider-limit", r, f"{TOKEN_REFUSED} ({status}): {core.tail(str(d.get('result') or term), 1)[:300]}"
+    m =(LOOP_NO_SANDBOX.search("\n".join([err or "", term])) or LOOP_NO_SANDBOX_BWRAP.search(err or "")
          or LOOP_NO_SANDBOX_RESULT.search(str(d.get("result") or "")))
     if m:
         return "no-sandbox", r, m.group(0).strip()
@@ -190,8 +193,8 @@ def loop_result_event(role, r, loop):
 
 def loop_after(c, lid, u, outcome, result):
     """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
-    park it (S3); provider-limit waits (B1); a retryable outcome is retried once, the second parks. A round
-    is held until every one of its round_steps passed."""
+    park it (S3); provider-limit, also a refused agent token, waits (B1); a retryable outcome is retried once, the
+    second parks. A round is held until every one of its round_steps passed."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running" or launch.round_step(c, loop, u):
         return
