@@ -32,7 +32,9 @@ def wait_s(reason, role, error, used):
 def ready(c, loop):
     """(used, since) when the parked loop is to resume now, else None. since is the epoch the wait counts from: the
     end of the loop's last unit, or for loop-error the park itself when that is later. A unit of any loop, or a post
-    step, that began at or after since and ended ok must show that systemd starts units again. Writes nothing."""
+    step, that began at or after since and ended ok must show that systemd starts units again. The error of the last
+    unit is its whole err.log, else the row's: the last 3 lines that the row keeps are only advice when git speaks
+    ssh (#198). Writes nothing."""
     if loop["state"] != "parked" or queue.draining():
         return None
     lid, ref = loop["id"], f"L{loop['id']}"
@@ -43,7 +45,8 @@ def ready(c, loop):
                       " LIMIT 1", (ref,)).fetchone()
     if pause is not None and pause["kind"] == "paused":
         return None
-    reason, error, since = loop["park_reason"], last["error"], store.loop_epoch(last["ended"])
+    reason, since = loop["park_reason"], store.loop_epoch(last["ended"])
+    error = store.loop_read(last["dir"], "err.log") or last["error"]
     if reason == "loop-error":
         event = c.execute("SELECT detail FROM events WHERE ref=? AND kind='loop-error' ORDER BY rowid DESC LIMIT 1",
                           (ref,)).fetchone()
