@@ -113,10 +113,10 @@ def step_launch(c, loop, cfg, kind, retry):
 
 
 def step_retry(loop, last):
-    """True when last, the loop's last unit or None, is a step to run again: it was lost, timed out or failed in
-    the phase the loop is in now."""
-    return (last is not None and last["kind"] == "step" and last["outcome"] in ("lost", "timeout", "failed")
-            and last["phase"] == loop["phase"])
+    """True when last, the loop's last unit or None, is a step to run again: it was lost, timed out, failed or had no
+    agent token (provider-limit) in the phase the loop is in now."""
+    return (last is not None and last["kind"] == "step" and last["phase"] == loop["phase"]
+            and last["outcome"] in ("lost", "timeout", "failed", "provider-limit"))
 
 
 def step_due(c, loop):

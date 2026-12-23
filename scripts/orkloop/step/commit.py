@@ -4,7 +4,7 @@ import os
 
 from . import redphase, start, steps
 from ..loop import store
-from ..round import launch
+from ..round import collect, launch
 from ..state import core
 from ..guards.guards import secret_hits
 
@@ -14,12 +14,19 @@ def step_commit(c, ctx):
     the task's title as subject and `L<id> u<seq> <role>` in the body (commit_text), record the sha in loop_commits
     and, for green, a dispatches row (role implement). The staged diff is scanned first for the agent token's value
     and secret patterns: a hit commits nothing. After red only its test and contract deps files are staged
-    (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6)."""
+    (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6). The token is read
+    once, before anything changes: without one the step changes nothing and the loop waits (provider-limit)."""
     loop, u = ctx["loop"], ctx["unit"]
     rnd = start.held_round(c, u)
     bad = start.git_tamper(ctx, rnd)
     if bad:
         return bad
+    try:
+        token = launch.loop_auth_token(ctx["cfg"])
+    except (core.Refused, OSError):
+        token = ""
+    if not token:
+        return {"event": "provider-limit", "detail": collect.TOKEN_UNREAD}
     wt, lid = ctx["wt"], loop["id"]
     tail = f"L{lid} u{rnd['seq']} {rnd['role']}"
     msg = start.commit_text(c, loop, tail)
@@ -40,7 +47,7 @@ def step_commit(c, ctx):
             else:
                 steps.step_git(wt, "add", "-A")
             diff = steps.step_git(wt, "diff", "--cached", "--no-color", "--text")
-            hits = secret_hits(diff, [launch.loop_auth_token(ctx["cfg"])])
+            hits = secret_hits(diff, [token])
             if hits:
                 steps.step_git(wt, "reset", "-q")
                 return {"event": "secret-in-diff", "detail": "; ".join(hits)}

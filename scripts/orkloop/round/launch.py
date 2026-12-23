@@ -6,6 +6,7 @@ import os
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import uuid
 
@@ -66,8 +67,16 @@ def loop_auth_token_path(cfg):
 
 
 def loop_auth_token(cfg):
-    with open(loop_auth_token_path(cfg)) as f:
-        return f.read().strip()
+    """The token as a round gets it: the first line of the file, without white space at its ends. Anything but a regular
+    file (opened so that a pipe does not block) and a file that is no text are Refused."""
+    path = loop_auth_token_path(cfg)
+    with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Refused(f"loop.auth_token_file {path} is not a regular file")
+        try:
+            return f.read().partition("\n")[0].strip()
+        except UnicodeDecodeError:
+            raise Refused(f"loop.auth_token_file {path} is not a text file") from None
 
 
 def loop_round_env(cfg, C, tmp, token):
@@ -208,11 +217,15 @@ def round_claude_paths(cmd, path):
 def loop_round_command(argv, *, c, loop, cfg, role, wt, tmp, C, env):
     """The agent command inside the wrapper, in the round sandbox of design §7.6:
     `sh -c ROUND_TOKEN_FD sh <token file> bwrap {args} -- sh -c ROUND_TOKEN_EXEC sh {argv}`. The round of a loop starts
-    without a readable token file too: its exit 125 makes the loop wait (collect.classify_round). A claim-verify round
-    has no wait, so it is refused here."""
-    token_file = loop_auth_token_path(cfg)
-    if role == "claim_verify" and not os.access(token_file, os.R_OK):
-        raise Refused(f"loop.auth_token_file {token_file} is not readable (design §7.1)")
+    without a usable token file too, then with "" as its path: its exit 125 makes the loop wait (collect.classify_round).
+    A claim-verify round has no wait, so it is refused here."""
+    try:
+        token_file = loop_auth_token_path(cfg)
+        loop_auth_token(cfg)
+    except (Refused, OSError) as e:
+        if role == "claim_verify":
+            raise Refused(f"loop.auth_token_file is not readable: {e} (design §7.1)") from e
+        token_file = ""
     bw = round_bwrap_argv(role, wt, home=os.path.expanduser("~"), git_common=steps.loop_common(c, loop),
                           ro_paths=[p.strip() for p in cfg["loop.step_ro_paths"].split(",") if p.strip()],
                           claude_paths=round_claude_paths(argv[0], env["PATH"]), cache=tmp, config_dir=C,

@@ -25,7 +25,7 @@ PROTECTED = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.
              "tsconfig*.json, .eslintrc*, eslint.config.*, biome.json, .golangci.*")
 TABLE = [
     ("loop.parallel", "none", "P", True), ("loop.max_heavy", "1", "P", True), ("loop.tick_s", "10", "P", True),
-    ("loop.launch_grace_s", "15", "P", True), ("loop.auth_token_file", "unset", "P", False),
+    ("loop.launch_grace_s", "15", "P", True), ("loop.auth_token_file", "unset", "P", True),
     ("loop.implementer.model", "sonnet", "PJTS", False), ("loop.implementer.effort", "high", "PJTS", False),
     ("loop.reviewer.model", "opus", "PJTS", False), ("loop.reviewer.effort", "high", "PJTS", False),
 ] + [(f"loop.{r}.{f}", {"implementer": {"model": "sonnet"}}.get(PARENT.get(r), {}).get(f, "opus" if f == "model"
