@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/loop/control.py.
 Run: python3 -I tests/loop/test_control.py -v"""
+import contextlib
 import json
 import os
+import sqlite3
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.loop import phase as phase_mod
+from orkloop.loop import control, phase as phase_mod
+from orkloop.state import core
 
 
 class Lifecycle(harness.Queue):
@@ -405,6 +408,69 @@ class Issue262TinyTimeout(harness.Queue):
             out = self.ork("loop", "resume", "L1", "--set", f"loop.step_timeout_min={value}")
             self.assertIn(f"L1 loop.step_timeout_min = {value}", out)
             self.assertEqual(self.show()["config"]["loop.step_timeout_min"], {"value": value, "level": "resume"})
+
+
+class Issue494BlockedHead(harness.RepairRedCI):
+    """#494: a head whose newest review blocked goes on to land only by a person's `--phase land`, and that is recorded."""
+
+    def test_acceptance_is_refused_and_land_is_recorded(self):
+        aid = self.red_ci_after_real_rounds()
+        [(head,)] = self.sql("SELECT head FROM attempts")
+        seen = [{"criterion": "K1", "manual": "m"}]
+        self.scenario("review", [harness.review("pass", coverage=seen),
+                                 harness.review("block", harness.finding("F1"), coverage=seen)])
+        self.set_checks(harness.GREEN)
+        self.sql("UPDATE loops SET blocked_rounds=9, judged_at_max=1")
+        self.ork("loop", "resume", "L1", "--phase", "review")
+        self.drive()
+        parked, reviews = ("review", "parked", "max-rounds"), self.sql("SELECT * FROM reviews")
+        config = self.sql("SELECT config FROM loops")
+        seq = max(seq for seq, _, role, _ in self.units() if role == "review")
+        block = f"the block of review L1 u{seq} at {head[:12]} (open blockers: F1)"
+        self.assertEqual(self.loop_row()[:3], parked)
+        self.assertIn(f"L1 cannot resume in acceptance past {block}; --phase green repairs it, --phase review reviews it "
+                      "again, --phase land merges it all the same",
+                      self.ork("loop", "resume", "L1", "--phase", "acceptance", "--add-rounds", "3", code=3))
+        self.assertEqual((self.loop_row()[:3], self.state_of_attempt()), (parked, "verified"))
+        self.assertEqual((self.sql("SELECT * FROM reviews"), self.sql("SELECT config FROM loops")), (reviews, config))
+        said = f"ork loop resume L1 --phase land overrides {block}"
+        self.assertEqual(self.ork("loop", "resume", "L1", "--phase", "land"),
+                         f"{said}; ork status lists it as a skipped review\nL1 resumed\n")
+        self.assertIn(f"Decided for you: {aid} review skipped: {said}\n", self.ork("status"))
+        self.assertEqual(self.sql("SELECT ref, detail FROM events WHERE kind='review-skipped'"), [(aid, said)])
+        self.drive()
+        self.assert_merged()
+
+    def test_what_a_resume_overrides(self):
+        """Only an open block of the verified head, or a last block before a head that no review saw."""
+        aid, _, head = self.approved()
+        blocker, block, other = [{"id": "F1"}], ("block", head), harness.OTHER_HEAD
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            loop = c.execute("SELECT * FROM loops").fetchone()
+            for name, reviews, blockers, past in (
+                    ("block", [("pass", head), block], blocker, True), ("no review", [], blocker, False),
+                    ("a pass after it", [block, ("pass", head)], blocker, False),
+                    ("overridden before", [block, ("skipped", head)], blocker, False),
+                    ("overruled by the judge", [block], [], False),
+                    ("a repair that no review saw", [("pass", other), ("block", other)], blocker, True),
+                    ("an override of the head before the repair", [("block", other), ("skipped", other)], blocker, True),
+                    ("a repair after a judge overruled the block", [("pass", other), ("block", other)], [], True),
+                    ("a new head after a later pass", [("block", other), ("pass", other)], [], False),
+                    ("back at a head that passed", [("pass", head), ("block", other)], blocker, False)):
+                for phase in ("acceptance", "land", "review", "green"):
+                    with self.subTest(name, phase=phase):
+                        c.execute("DELETE FROM reviews")
+                        c.executemany("INSERT INTO reviews(attempt, round, verdict, thread, head) VALUES(?, 1, ?, 'L1 u4', ?)",
+                                      [(aid, *r) for r in reviews])
+                        new = {"phase": phase, "open_blockers": blockers, "reached": ["review", "acceptance"]}
+                        if past and phase == "acceptance":
+                            with self.assertRaisesRegex(core.Refused, "reviews it again$"):
+                                control.past_block(c, loop, new)
+                        else:
+                            self.assertEqual(bool(control.past_block(c, loop, new)), past and phase == "land")
+                        added = c.execute("SELECT verdict, head FROM reviews ORDER BY rowid").fetchall()[len(reviews):]
+                        self.assertEqual([tuple(r) for r in added], [("skipped", head)] * (past and phase == "land"))
 
 
 if __name__ == "__main__":
