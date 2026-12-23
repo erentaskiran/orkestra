@@ -20,12 +20,17 @@ def failed_log(repo, jid):
     return ("", p.stderr or p.stdout) if p.returncode else (p.stdout, "")
 
 
+def first_line(out):
+    """The first line gh printed, which names the outage, the ended login or the refusal."""
+    return (out.strip().splitlines() or ["no output"])[0][:200]
+
+
 def pr_checks(job, at, expect=()):
     """D15: (pending, failed) names of the checks GitHub reports on PR at['pr'], read only while the PR head is
-    the verified commit (a moved head is Failed). Buckets pass and skipping count as passed, fail and cancel as
-    failed, anything else waits; an unreadable answer waits, and so does none posted yet while the head has files
-    in .github/workflows (a head without them has no CI to wait for). A name of expect that no check has waits
-    too, after the others."""
+    the verified commit (a moved or unreadable head is Failed, the latter with what gh said). Buckets pass and
+    skipping count as passed, fail and cancel as failed, anything else waits; an unreadable answer waits, and so does
+    none posted yet while the head has files in .github/workflows (a head without them has no CI to wait for). A name
+    of expect that no check has waits too, after the others."""
     n = at["pr"]
     code, out = gh("pr", "view", str(n), "--json", "headRefOid", repo=job["repo"], check=False)
     try:
@@ -33,14 +38,15 @@ def pr_checks(job, at, expect=()):
     except (ValueError, AttributeError):
         sha = ""
     if sha != at["head"]:
-        raise Failed(f"PR #{n} not merged: PR head {sha[:12] or '?'} is not the verified head {at['head'][:12]}")
+        shown = sha[:12] or f"? ({first_line(out)})"
+        raise Failed(f"PR #{n} not merged: PR head {shown} is not the verified head {at['head'][:12]}")
     code, out = gh("pr", "checks", str(n), "--json", "name,state,bucket", repo=job["repo"], check=False)
     try:
         checks = json.loads(out)
     except ValueError:
         checks = [] if "no checks reported" in out else None
     if not isinstance(checks, list):
-        return ["GitHub did not answer"], []
+        return [f"GitHub did not answer: {first_line(out)}"], []
     pending, failed = [], []
     for x in checks:
         x = x if isinstance(x, dict) else {}

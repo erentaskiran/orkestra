@@ -24,6 +24,8 @@ NETWORK = (
     "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
     "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
     "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+    "HTTP 500", "Bad credentials", "gh auth login", "Authentication failed for", "could not read Username",
+    "could not read Password",
 )
 
 
@@ -60,7 +62,8 @@ def _cmd_land(c, ctx, at, seen):
 
 
 def _network(text):
-    """The first line of text that holds a transient network or forge error pattern (NETWORK), else None."""
+    """The first line of text that holds a transient network or forge error pattern or says that the login at the forge
+    ended (NETWORK), else None."""
     patterns = [p.lower() for p in NETWORK]
     for line in text.splitlines():
         low = line.lower()
