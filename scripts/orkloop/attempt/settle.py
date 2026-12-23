@@ -79,6 +79,10 @@ def settle_jobs(c, jobs):
                     print(f"{at['id']}: {at['state']} -> {state}")
                 elif states.taken_back(at):
                     print(f"{at['id']}: {state}, PR #{at['pr']}: {states.taken_back(at)}")
+                if state not in ("merged", "kept") and c.execute(
+                        "SELECT 1 FROM events WHERE ref=? AND kind='auto-merge'", (at["id"],)).fetchone():
+                    print(f"PR #{at['pr']}: an older ork queued an auto-merge, so GitHub may merge it without ork's checks; "
+                          f"gh pr merge {at['pr']} --disable-auto takes it back")
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
                 if state == "pr_open" and job["landing"] != "gitea" and asked:
@@ -102,7 +106,7 @@ def settle_jobs(c, jobs):
                 except (Failed, Refused) as e:
                     print(e)
                     continue
-                print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, how, pending))
+                print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, pending))
         with repo_locks(c, job["id"]), core.locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():

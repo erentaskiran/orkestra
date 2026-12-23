@@ -115,11 +115,28 @@ def try_land(a):
         method = "--squash" if a.squash else "--merge"
         core.event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
-        how, pending = pull.pr_merge(c, job, at, method, auto=getattr(a, "auto", True), expect=expect())
+        how, pending = pull.pr_merge(c, job, at, method, expect=expect())
         if how != "merged":
-            print(pull.pr_waiting(at, how, pending))
+            print(pull.pr_waiting(at, pending))
             return
     print(f"MERGED {a.id} as PR #{at['pr']}")
+
+
+def gitea_same(c, job, at, api):
+    """Failed, logged as merge-refused, unless the PR has the verified head and goes into the base of job: every trial
+    ran on that one (#507)."""
+    status, pr = api.call("GET", f"/pulls/{at['pr']}")
+    pr = pr if status == 200 and isinstance(pr, dict) else {}
+    sha, base = (pr.get("head") or {}).get("sha") or "", (pr.get("base") or {}).get("ref")
+    if sha != at["head"]:
+        why = f"PR head {sha[:12] or '?'} (HTTP {status}) is not the verified head {at['head'][:12]}"
+    elif base != job["base"]:
+        why = f"it goes into {base or '?'}, and the base of job {job['id']} is {job['base']}"
+    else:
+        return
+    core.event(c, job["id"], at["id"], "merge-refused", why)
+    c.commit()
+    raise Failed(f"PR #{at['pr']} not merged: {why}")
 
 
 def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect=list):
@@ -139,13 +156,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect
     if no_merge:
         print(f"PR #{at['pr']} open, not merged (--no-merge)")
         return
-    status, pr = api.call("GET", f"/pulls/{at['pr']}")
-    sha = ((pr or {}).get("head") or {}).get("sha", "") if isinstance(pr, dict) else ""
-    if status != 200 or sha != at["head"]:
-        why = f"PR head {sha[:12] or '?'} (HTTP {status}) is not the verified head {at['head'][:12]}"
-        core.event(c, job["id"], at["id"], "merge-refused", why)
-        c.commit()
-        raise Failed(f"PR #{at['pr']} not merged: {why}")
+    gitea_same(c, job, at, api)
     why = gate_problem(*gitea_gates(api, at["pr"], at["head"], expect())[3:])
     if why:
         core.event(c, job["id"], at["id"], "merge-waiting", why)
@@ -153,6 +164,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect
         raise Failed(f"PR #{at['pr']} not merged: {why}")
     if before_merge:
         before_merge()
+        gitea_same(c, job, at, api)
     status, out = api.call("POST", f"/pulls/{at['pr']}/merge", {"do": "merge", "head_commit_id": at["head"]})
     if status != 200:
         why = f"HTTP {status} {message(out)}".strip()

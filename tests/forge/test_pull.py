@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/forge/pull.py.
 Run: python3 -I tests/forge/test_pull.py -v"""
+import contextlib
 import json
 import os
+import sqlite3
 import sys
 import unittest
 from unittest import mock
@@ -146,6 +148,48 @@ class Issue507OtherBase(harness.Base):
         with mock.patch.object(pull, "gh", return_value=(0, json.dumps({"headRefOid": at["head"]}))), \
                 self.assertRaisesRegex(pull.Failed, "it goes into None, and the base of job j is main"):
             pull.pr_checks(job, at)
+
+
+class Issue507NoAutoMerge(harness.Base):
+    PASS, gh, state = LandChecks.PASS, LandChecks.gh, LandChecks.state
+
+    def test_a_refused_merge_is_not_queued_and_reconcile_asks_again(self):
+        self.gh(checks=[self.PASS], require_checks=True)
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        for command in (("land", aid), ("reconcile", "j")):
+            with self.subTest(command=command[0]):
+                out = self.ork(*command, code=int(command[0] == "land"))
+                self.assertIn("PR #1 not merged; ork reconcile asks again:\nrequired status checks pending\n", out)
+                self.assertNotIn("add the `--", out)
+                pr = self.gh()["prs"]["1"]
+                self.assertEqual((pr["state"], "auto" in pr, self.state(aid)), ("OPEN", False, "pr_open"))
+        self.gh(require_checks=False)
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+
+    def test_a_pull_request_that_was_closed_meanwhile_is_not_reported_as_merged(self):
+        self.gh(checks=[self.PASS], merge_queue="CLOSED")
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        out = self.ork("land", aid, code=1)
+        self.assertIn("PR #1 not merged: the attempt is kept (pr #1 closed without merge)", out)
+        self.assertEqual((self.state(aid), "MERGED" in out), ("kept", False))
+
+    def test_a_merge_queue_and_the_auto_merge_of_an_older_ork_are_named(self):
+        self.gh(checks=[self.PASS], merge_queue="OPEN")
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))) as c:
+            for command in (("land", aid), ("reconcile", "j")):
+                with self.subTest(command=command[0]):
+                    out = self.ork(*command)
+                    self.assertIn(f"PR #1 open, waiting for checks: {pull.QUEUED}", out)
+                    self.assertEqual(("MERGED" in out, "--disable-auto" in out, self.state(aid)), (False, False, "pr_open"))
+            c.execute("INSERT INTO events(job, ref, kind, detail) VALUES('j', ?, 'auto-merge', 'pr #1')", (aid,))
+            c.commit()
+        self.assertIn("gh pr merge 1 --disable-auto takes it back", self.ork("reconcile", "j"))
+        self.gh(merge_queue=False)
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
 
 
 if __name__ == "__main__":

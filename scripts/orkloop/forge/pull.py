@@ -8,6 +8,9 @@ from ..state.config import not_posted
 from ..state.core import Failed, get_attempt, git, sh, tail
 
 
+QUEUED = "GitHub took the merge, but the PR is not merged yet (a merge queue?)"
+
+
 def gh(*args, repo=None, check=True):
     return sh([core.GH, *args], cwd=repo, check=check)
 
@@ -73,15 +76,17 @@ def pr_checks(job, at, expect=()):
     return pending, failed
 
 
-def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
+def pr_merge(c, job, at, method, before_merge=None, expect=()):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
-    names, "auto" when GitHub only queued the merge, "merged". Failed checks, a moved head or a refused merge are
-    Failed, logged as merge-refused.
+    names, or "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
+    A refused merge is never queued with --auto: GitHub would merge later without a look at the base and at a review
+    that blocked meanwhile (#507). gh's advice to add --auto or --admin is left out, because it goes around the checks
+    of ork. Where the base has a merge queue gh exits 0 with the PR still open: that is "waiting" too. A PR that
+    was closed meanwhile is Failed.
     before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
     returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. It may run a trial for minutes,
-    so pr_same is asked again after it. auto=False never queues
-    --auto: a refused direct merge is Failed."""
+    so pr_same is asked again after it."""
     try:
         pending, failed = pr_checks(job, at, expect)
         if failed:
@@ -108,26 +113,21 @@ def pr_merge(c, job, at, method, before_merge=None, auto=True, expect=()):
             raise
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
-    if code and not auto:
+    if code:
+        out = "\n".join(x for x in out.splitlines() if "add the `--" not in x)
         core.event(c, job["id"], at["id"], "merge-refused", tail(out, 3))
         c.commit()
-        raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}")
-    if code:
-        code2, out2 = gh(*args, "--auto", repo=job["repo"], check=False)
-        if code2:
-            core.event(c, job["id"], at["id"], "merge-refused", tail(out2, 3))
-            c.commit()
-            raise Failed(f"PR #{at['pr']} not merged:\n{tail(out)}\n{tail(out2)}")
-        core.event(c, job["id"], at["id"], "auto-merge", f"pr #{at['pr']}")
-        c.commit()
-        return "auto", []
+        raise Failed(f"PR #{at['pr']} not merged; ork reconcile asks again:\n{tail(out)}")
     settle.settle_pr(c, job, get_attempt(c, at["id"]))
+    at = get_attempt(c, at["id"])
+    if at["state"] == "pr_open":
+        core.event(c, job["id"], at["id"], "merge-waiting", QUEUED)
     c.commit()
-    return "merged", []
+    if at["state"] == "kept":
+        raise Failed(f"PR #{at['pr']} not merged: the attempt is kept ({at['note']})")
+    return ("waiting", [QUEUED]) if at["state"] == "pr_open" else ("merged", [])
 
 
-def pr_waiting(at, how, pending):
+def pr_waiting(at, pending):
     """The line ork land and ork reconcile print for a PR pr_merge left open."""
-    if how == "waiting":
-        return f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"
-    return f"PR #{at['pr']} set to auto-merge; ork reconcile settles it"
+    return f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"
