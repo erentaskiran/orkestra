@@ -3,7 +3,7 @@ import contextlib
 import os
 
 from . import states
-from ..forge import gitea
+from ..forge import gitea, pull
 from ..state import core, schema
 from .tree import base_ref
 from ..forge.gitea import message
@@ -59,12 +59,16 @@ def clean_one(c, at, dry):
         else:
             return keep(f"branch tip {local[:12]} != recorded head; unreviewed commits")
     if job["landing"] in ("pr", "gitea"):
-        remote = sh(["git", "-C", repo, "ls-remote", "--heads", "origin", at["branch"]], check=False)[1].strip()
-        if remote:
+        code, out = sh(["git", "-C", repo, "ls-remote", "--heads", "origin", at["branch"]], check=False,
+                       limit=core.REMOTE_LIMIT_S)
+        if code == core.NO_ANSWER:
+            return f"keep   {at['id']} ({out})"
+        if out.strip():
             if at["pr"] and at["state"] != "merged":
                 steps.append(("close pr", (lambda: gitea_close(repo, at["pr"])) if job["landing"] == "gitea"
-                              else [core.GH, "pr", "close", str(at["pr"])]))
-            steps.append(("remote", ["git", "-C", repo, "push", "-q", "origin", "--delete", at["branch"]]))
+                              else lambda: pull.gh("pr", "close", str(at["pr"]), repo=repo)))
+            steps.append(("remote", lambda: sh(["git", "-C", repo, "push", "-q", "origin", "--delete", at["branch"]],
+                                               limit=core.PUSH_LIMIT_S)))
     label = f"remove {at['id']} ({why}): " + (", ".join(s for s, _ in steps) or "nothing left")
     if dry:
         return label

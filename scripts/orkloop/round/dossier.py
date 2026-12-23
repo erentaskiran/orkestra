@@ -103,12 +103,18 @@ def memory_paths(repo_name, *, memory_root, mapping, default_root):
             "lock": os.path.join(d, ".lock"), "unmapped": unmapped}
 
 
+def fit_name(stem, ending):
+    """stem + ending as a file name of at most 255 bytes in UTF-8: only the end of stem is cut, never inside a letter."""
+    return stem.encode()[:255 - len(ending.encode())].decode(errors="ignore") + ending
+
+
 def _edited_copy_path(path):
-    stem, ext = os.path.splitext(path)
-    base = f"{stem}.edited-{_utc_stamp()}"
-    cand, i = base + (ext or ".md"), 1
+    folder, name = os.path.split(path)
+    stem, ext = os.path.splitext(name)
+    stamp, ext = f".edited-{_utc_stamp()}", ext or ".md"
+    cand, i = os.path.join(folder, fit_name(stem, stamp + ext)), 1
     while os.path.exists(cand):
-        cand, i = f"{base}-{i}" + (ext or ".md"), i + 1
+        cand, i = os.path.join(folder, fit_name(stem, f"{stamp}-{i}{ext}")), i + 1
     return cand
 
 

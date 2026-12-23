@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/post.py: notifications while notify.cmd fails.
-Run: python3 -I tests/loop/test_post_notify.py -v"""
+"""Tests for scripts/orkloop/loop/notify.py: notifications while notify.cmd fails.
+Run: python3 -I tests/loop/test_notify.py -v"""
 import contextlib
 import json
 import os
@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.loop import post, store
+from orkloop.loop import notify, post, store
 from orkloop.round import prompt
 from orkloop.state import schema
 
@@ -249,11 +249,11 @@ class NotifyOutage(Notify):
         self.assertEqual(self.calls_of("sent"), [text])
 
     def test_a_command_that_hangs_costs_one_call_and_its_child_ends(self):
-        self.assertEqual(post.NOTIFY_S, 60)
+        self.assertEqual(notify.NOTIFY_S, 60)
         self.script(HANG)
         self.add("a", "b", "c")
         began = time.monotonic()
-        with mock.patch.object(post, "NOTIFY_S", 0.5):
+        with mock.patch.object(notify, "NOTIFY_S", 0.5):
             self.step()
         self.assertLess(time.monotonic() - began, 20)
         self.assertEqual(harness.read_file(os.path.join(self.d, "calls")), "call\n")

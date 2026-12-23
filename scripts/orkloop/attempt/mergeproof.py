@@ -22,7 +22,7 @@ def merged_tree(job, commit):
         code, out = sh(["git", "-C", repo, "rev-parse", "-q", "--verify", tree], check=False)
         if code:
             if job["landing"] in ("pr", "gitea"):
-                git(repo, "fetch", "-q", "origin")
+                git(repo, "fetch", "-q", "origin", limit=core.REMOTE_LIMIT_S)
             out = git(repo, "rev-parse", "--verify", tree)
         on_base = sh(["git", "-C", repo, "merge-base", "--is-ancestor", commit, base], check=False)[0] == 0
     return out.strip(), on_base

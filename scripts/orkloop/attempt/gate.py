@@ -1,6 +1,7 @@
 """The last look before a merge: every fact that decides it, read again."""
 from . import landing, tree, trial
-from ..forge import gitea, pull
+from ..forge import gitea, issues, pull
+from ..loop.issue import run_of
 from ..state import core
 
 
@@ -14,6 +15,32 @@ def checks(_c, job, at, _tried, expect):
     if failed:
         raise core.ChecksFailed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
     return pull.CHECKS + ", ".join(pending) if pending else None
+
+
+def issue_moved(repo, row):
+    """Why the work of an issue_runs row must stop, None while its issue is open and as it was when the work began. One
+    line without a word of the issue: the land step looks for network errors in it. Failed when it cannot be read."""
+    now, name = issues.read(repo, row["repo"], row["number"]), f"issue #{row['number']}"
+    if now["state"] != "OPEN":
+        return f"{name} is closed; reopen it and run ork loop resume, or run ork loop cancel"
+    if issues.digest(now["title"], now["body"]) != row["hash"]:
+        return (f"the title or text of {name} changed since the work began; undo the edit and run ork loop resume, "
+                "or run ork loop cancel and start again")
+    return None
+
+
+def issue(c, job, at, _tried, _expect):
+    """The GitHub issue the task was made from is open and has the title and text the work began with."""
+    row = run_of(c, at["job"], at["n"])
+    if row is None:
+        return None
+    try:
+        why = issue_moved(job["repo"], row)
+    except core.Failed as e:
+        return str(e)
+    if why:
+        raise core.Failed(f"{at['id']} not merged: {why}")
+    return None
 
 
 def base(_c, job, at, tried, _expect):
@@ -49,7 +76,7 @@ def approval(c, _job, at, _tried, _expect):
         raise core.Refused(f"{at['id']} changed before the merge: {now['state']} {(now['head'] or '-')[:12]}")
 
 
-FACTS = (checks, base, request, target, approval)
+FACTS = (checks, issue, base, request, target, approval)
 
 
 def last_look(c, job, at, tried, expect=tuple):

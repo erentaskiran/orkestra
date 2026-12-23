@@ -1,4 +1,4 @@
-"""The outbox and its post steps: dossier, memory, notifications (ork loop say, event, ork memory).
+"""The outbox and its post steps: dossier, memory (ork loop say, event, ork memory).
 
 ork loop: the outbox and its post steps (design §2 outbox, §9, §15; requirements M1-M4, M6, M7, M9, O4, Q5),
 and the `ork loop say|event` and `ork memory list|accept|reject` commands.
@@ -27,7 +27,7 @@ import os
 import re
 import subprocess
 
-from . import listing, queue, store
+from . import listing, notify, queue, store
 from ..round import collect as collect_mod
 from ..state import core, schema
 from ..step import steps
@@ -68,7 +68,6 @@ def args_memory_reject(ms):
 
 
 MAX_ATTEMPTS = 5
-NOTIFY_S = 60
 UNSTARTED_S = 1800
 RESULT_HOOKS = []
 OUTBOX_KINDS = {}
@@ -219,13 +218,6 @@ def post_launch(c, due, closed=False):
     steps.unit_launch(cfg, 0, seq, "post", record)
 
 
-def notify_counted(c, r, detail, count="dead"):
-    """row_failed for a notify row, whose `dead` steps count apart from how often it was `refused`."""
-    n = listing.tries(r).get(count, 0) + 1
-    c.execute("UPDATE outbox SET payload=? WHERE id=?", (listing.noted(r, {count: n}), r["id"]))
-    row_failed(c, r, detail, n)
-
-
 def row_failed(c, r, detail, n=None):
     """A failed attempt on outbox row r (its next_at was set when it was claimed); the 5th (n, else its attempts) fails the
     row with one notification and runs the row kind's OUTBOX_FAILED hook (in the caller's transaction). A sync failure is
@@ -246,7 +238,7 @@ def row_failed(c, r, detail, n=None):
     elif json.loads(r["payload"] or "{}").get("outbox_failed"):
         return
     else:
-        text = f"\nIts text: {listing.message(r)[:listing.SHOWN_CHARS]}" if r["kind"] == "notify" else ""
+        text = f"\nIts text: {notify.message(r)[:notify.SHOWN_CHARS]}" if r["kind"] == "notify" else ""
         reason = f"outbox-failed: row {r['id']} ({r['kind']}) failed {MAX_ATTEMPTS} times: {core.tail(detail, 3)}{text}"
     outbox_add(c, "notify", r["loop"], {"reason": reason, "outbox_failed": r["id"]})
 
@@ -293,7 +285,7 @@ def post_collect(c, prof):
         for i in handed:
             r = c.execute("SELECT * FROM outbox WHERE id=?", (i,)).fetchone()
             if r is not None and r["state"] == "pending" and str(i) not in handled:
-                (notify_counted if r["kind"] == "notify" else row_failed)(c, r, f"post step u{u['seq']} {outcome}: {err}")
+                (notify.notify_counted if r["kind"] == "notify" else row_failed)(c, r, f"post step u{u['seq']} {outcome}: {err}")
 
 
 def _handled(u, ids):
@@ -412,47 +404,6 @@ def run_shell(cmd):
     return p.returncode, (p.stdout + p.stderr)
 
 
-def notify_again(c, last):
-    """Notify row last went out: all that wait after a failure are due now, and the failures of an older one count from now on."""
-    for r in c.execute("SELECT * FROM outbox WHERE kind='notify' AND state='pending'").fetchall():
-        t, at = listing.tries(r), clock() if "why" in listing.tries(r) else r["next_at"]
-        new = {"refused": t.get("refused", 0)} if r["id"] < last else {}
-        c.execute("UPDATE outbox SET payload=?, next_at=? WHERE id=?", (listing.noted(r, new), at, r["id"]))
-
-
-def notify_failed(c, u, rows, why, tried=True):
-    """Note why the notify rows wait. tried: a call with them failed; only a row that was alone in it can be the reason."""
-    with core.locked():
-        for i in [r["id"] for r in rows]:
-            r = c.execute("SELECT * FROM outbox WHERE id=?", (i,)).fetchone()
-            new = {"why": why, "at": clock(), "since": listing.tries(r).get("since") or clock()}
-            new.update({"alone": u["seq"]} if tried and len(rows) == 1 else {})
-            at = store.loop_ts(store.loop_clock() + retry_s("notify", r["attempts"])) if tried else r["next_at"]
-            c.execute("UPDATE outbox SET payload=?, next_at=? WHERE id=?", (listing.noted(r, new), at, i))
-            if "alone" in new and "refused" in listing.tries(r):
-                notify_counted(c, dict(r, payload=listing.noted(r, new)), why, "refused")
-        c.commit()
-    _handled(u, [r["id"] for r in rows])
-
-
-def send_notifications(c, u, rows, cmd):
-    """Send the notify rows, call by call (listing.notify_call). Two failures in a row, or one at the time limit, end it."""
-    left, failures, broken, why, late, done = list(rows), 0, 0, None, False, []
-    while left and failures < 2 and not late:
-        call = listing.notify_call(left, failures, broken)
-        why, late = listing.notify_run(cmd, listing.notify_text(call), NOTIFY_S)
-        done.append(f"notify {', '.join(str(r['id']) for r in call)}" + (f" failed: {why}" if why else ""))
-        if why:
-            notify_failed(c, u, call, why)
-        else:
-            _finish(c, u, call, after=lambda c, last=max(r["id"] for r in call): notify_again(c, last))
-        failures = failures + 1 if why else 0
-        broken += bool(why) and len(call) > 1
-        left = [r for r in left if r not in call or why and len(call) > 1]
-    notify_failed(c, u, left, why, tried=False)
-    return done
-
-
 def step_post(c, ctx):
     """The post step: render the rows it was handed (one render per dossier or project), run the OUTBOX_KINDS
     rows (forge calls), send notifications, then run memory.sync_cmd once under flock on STATE/sync.lock. Each row
@@ -492,7 +443,7 @@ def step_post(c, ctx):
     if notify_cmd in ("", "unset"):
         _finish(c, u, notes)
     else:
-        done += send_notifications(c, u, notes, notify_cmd)
+        done += notify.send_notifications(c, u, notes, notify_cmd)
     with core.locked():
         syncs = [] if store.loop_read(u["dir"], "gate_closed") is not None else [
             r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")

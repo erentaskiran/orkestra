@@ -24,8 +24,7 @@ A loop does not go on by itself, even after the cause is gone, when
 
 - **a criterion names a command that does not exist on your machine**, such as `python -m pytest` where only `pytest` is installed. The work is finished and reviewed then, but the last check cannot judge it and the loop parks with `cannot-tell`. Seen in 1 of 9 live runs of the quick start ([#623](https://github.com/erentaskiran/orkestra/issues/623)). Name the right command with `ork loop say <L-id> "<note>"`, then `ork loop resume <L-id> --phase contract` has the criteria written again;
 - the sandbox check that the runner repeats after an update of `claude` keeps failing;
-- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`;
-- the git server is reached over SSH, accepts the connection and does not answer for an hour. Over HTTP the wait ends after 5 minutes;
+- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`. A git server that is reached over SSH, accepts the connection and does not answer counts as away: ork ends a git command that talks to it after 20 minutes, a push after 50. Over HTTP the wait ends after 5 minutes of silence;
 - systemd starts nothing for a while, and the loop had used its five automatic resumes before;
 - a git process that was killed left a lock file behind.
 
