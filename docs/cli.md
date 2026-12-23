@@ -4,6 +4,7 @@
 
 | Area | Commands |
 |---|---|
+| Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
 | Your own suites | `heavy` |

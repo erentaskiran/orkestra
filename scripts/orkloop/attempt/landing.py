@@ -13,7 +13,8 @@ from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git
 
 
 def land_body(job, at, t):
-    body = (f"Task T{at['n']} of {job['id']}.\n\nACCEPT: `{t['accept']}`\n"
+    accept = f"ACCEPT: `{t['accept']}`\n" if (t["accept"] or "").strip() else ""
+    body = (f"Task T{at['n']} of {job['id']}.\n\n{accept}"
             f"Verified and reviewed by orkestra at {at['head']}.")
     m = re.match(r"#(\d+):", t["title"] or "")
     return body + f"\n\nFixes #{m.group(1)}" if m else body

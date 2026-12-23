@@ -50,6 +50,7 @@ from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
 from .loop.control import args_loop_cancel, args_loop_drain, args_loop_resume
+from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
 from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_memory_list, args_memory_reject
 from .loop.queue import args_loop_enqueue, args_loop_pause
@@ -168,6 +169,7 @@ def main(argv=None):
     args_run_end(s)
     args_task_add(s)
     args_task_set(s)
+    args_issue(s)
     x = s.add_parser("loop", help="ork loop commands")
     ls = x.add_subparsers(dest="loop_cmd", required=True)
     args_loop_config(ls)
