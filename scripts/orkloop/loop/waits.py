@@ -171,10 +171,11 @@ def provider_wait(c, loop, prof):
     """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
     backoff). Otherwise parked past loop.provider_wait_max_h, counted without the time in which the runner made no tick
     (alive.waited), else back to running once the backoff of 1, 2, 4 ... 60 min has passed. While the provider refuses
-    the agent token the loop never parks: only a person can end that, and each next loop would wait and park the same
-    way. A refused token and an outage are two causes, and each has its own start and its own notification. The token
-    counts from its first refusal in this wait, because an error in between does not say that it is good. An outage
-    counts from the first error after the last refusal, because a provider that refuses a token has answered."""
+    the agent token, or its file holds none, the loop never parks: only a person can end that, and each next loop would
+    wait and park the same way. A refused token, a bad file and an outage are three causes, and each has its own start and
+    its own notification. The first two count from their first round in this wait, because an error in between does not
+    say that they are over. An outage counts from the first error after the last refusal, because a provider that refuses
+    a token has answered; a bad file says nothing about the provider, so it starts only the limit of the park again."""
     lid, now = loop["id"], loop_clock()
     rounds, reset = provider.streak(c, lid)
     if reset is not None and reset > now:
@@ -185,11 +186,12 @@ def provider_wait(c, loop, prof):
             c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=0, updated=?"
                       " WHERE id=?", (core.now(), lid))
         return
-    _, last, why, refused = rounds[-1]
+    _, last, why, cause = rounds[-1]
+    answered = max((r[1] for r in rounds if r[3] == TOKEN_REFUSED), default=0)
+    first = next(r[1] for r in rounds if r[3] == cause and (cause or r[1] > answered))
     outage = list(itertools.takewhile(lambda r: not r[3], reversed(rounds)))
-    first = next(r[1] for r in rounds if r[3]) if refused else outage[-1][1]
     cfg = loop_cfg(c, loop)
-    if not refused and alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
+    if outage and alive.waited(c, outage[-1][1]) > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg), why)
         return
     wait_long(c, loop, "provider", first, prof, why)
