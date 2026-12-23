@@ -4,7 +4,10 @@ Run: python3 -I tests/brief/test_lint.py -v"""
 import contextlib
 import io
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -14,7 +17,7 @@ from orkloop import cli
 from orkloop.attempt import prepare
 from orkloop.brief import impact, lint
 from orkloop.guards import proof
-from orkloop.state import core
+from orkloop.state import core, schema
 
 
 class Issue364BriefCheck(harness.ProofBase):
@@ -603,6 +606,93 @@ class Issue432BriefCheck(harness.Issue365Base):
         self.assertEqual(limits, [600])
         self.assertIn(f"PROOF S-3 on {self.base()[:12]}: $ sleep 600 -> the proof ran longer than 10 minutes", out.getvalue())
         self.assertEqual(self.q("SELECT ok, detail FROM checks WHERE n=2 AND kind='proof-red'"), [(1, self.base())])
+
+
+class TextProblems(unittest.TestCase):
+    """The rules that need only the text of a brief, called in process."""
+    GOOD = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/new.txt\nACCEPT: x\n"
+    TREE = {"src/m.txt", "ci/run.txt", "lib/deep/a.py"}
+    ARGS = {"role": "implement", "title": "t", "accept": "test -f src/new.txt", "suite": "",
+            "step_path": "/usr/bin:/bin", "protected": ["ci/**"], "tree": TREE, "where": "origin/main 0123456789ab"}
+
+    def call(self, text=GOOD, **args):
+        return lint.text_problems(text, **{**self.ARGS, **args})
+
+    def edit(self, entries):
+        return self.GOOD.replace("EDIT: src/m.txt", f"EDIT: {entries}")
+
+    def table(self):
+        """(text, changed arguments, "problems" or "warnings", a part of the one message)"""
+        good = self.GOOD
+        guarded = self.edit("ci/run.txt")
+        return [
+            (good.replace("TASK: x\n", ""), {}, "problems", "the brief has no TASK: line"),
+            (good + "Co-Authored-By: x\n", {}, "problems", "the brief asks for an attribution line"),
+            (good + "ALLOW: nothing src/m.txt\n", {}, "problems", "`ALLOW: nothing src/m.txt` allows nothing"),
+            (self.edit("src/gone.txt"), {}, "problems", "EDIT src/gone.txt does not exist on origin/main 0123456789ab"),
+            (guarded, {}, "problems", "EDIT ci/run.txt matches loop.protected_globs (ci/**)"),
+            (good.replace("src/new.txt", "ci/new.txt"), {}, "problems",
+             "CREATE ci/new.txt matches loop.protected_globs (ci/**)"),
+            (good, {"accept": "git log -1 --format=%B"}, "problems", "ACCEPT reads commit or PR text"),
+            (good + "- NOT IN THIS TASK: y\n", {}, "problems", "limits nothing"),
+            (good + "NOT IN THIS TASK: y\n  and z\n", {}, "problems", "`and z` is lost"),
+            (good + "NOT IN THIS TASK: y\n", {"title": "#5: t"}, "problems", "the title closes #5"),
+            (guarded + "ALLOW-PROTECTED: needed\n", {}, "warnings", "; allowed by ALLOW-PROTECTED: needed"),
+            (self.edit("src/*.none"), {}, "warnings", "EDIT src/*.none matches nothing on the base"),
+            (good.replace("src/new.txt", "src/m.txt"), {}, "warnings", "CREATE src/m.txt already exists on the base"),
+            (good, {"tree": self.TREE | {"src/m_test.txt"}}, "warnings",
+             "src/m_test.txt sits beside EDIT src/m.txt and is out of scope"),
+            (good, {"accept": "make check", "suite": "make check"}, "warnings", "ACCEPT repeats the SUITE"),
+            (good, {"accept": "true; ork loops"}, "warnings", "ACCEPT matches the round Bash deny"),
+            (good, {"suite": "true; ork loops"}, "warnings", "SUITE matches the round Bash deny"),
+            (good, {"accept": "no-such-program-u6"}, "warnings", "a loop does not find no-such-program-u6"),
+            (good, {"suite": "no-such-program-u6"}, "warnings", "a program of SUITE"),
+        ]
+
+    def check_table(self):
+        self.assertEqual(self.call(), ([], []))
+        for text, args, kind, message in self.table():
+            with self.subTest(message=message):
+                found = dict(zip(("problems", "warnings"), self.call(text, **args)))
+                [line] = found.pop(kind)
+                self.assertIn(message, line)
+                self.assertEqual(list(found.values()), [[]])
+
+    def test_each_rule(self):
+        self.check_table()
+
+    def test_needs_no_database_and_no_process(self):
+        refuse = AssertionError("not allowed here")
+        with mock.patch.object(schema, "db", side_effect=refuse), \
+                mock.patch.object(subprocess, "Popen", side_effect=refuse):
+            self.check_table()
+
+    def test_without_a_repository_no_path_rule_applies(self):
+        text = self.edit("src/gone.txt, ci/run.txt, src/*.none").replace("TASK: x\n", "")
+        self.assertEqual(self.call(text, tree=None, where=""), (["the brief has no TASK: line"], []))
+
+    def test_a_folder_with_only_deeper_files_exists(self):
+        for folder in ("lib/", "lib", "lib/deep/"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.call(self.edit(folder), tree={"lib/deep/a.py"}), ([], []))
+        for folder in ("li/", "lib/de/", "other/"):
+            with self.subTest(folder=folder):
+                [line], warnings = self.call(self.edit(folder), tree={"lib/deep/a.py"})
+                self.assertIn(f"EDIT {folder} does not exist", line)
+                self.assertEqual(warnings, [])
+
+    def test_a_step_module_can_import_lint(self):
+        with tempfile.TemporaryDirectory() as d:
+            package = os.path.dirname(os.path.dirname(os.path.abspath(lint.__file__)))
+            shutil.copytree(package, os.path.join(d, "orkloop"), ignore=shutil.ignore_patterns("__pycache__"))
+            step = os.path.join(d, "orkloop", "step", "verify.py")
+            with open(step) as f:
+                source = f.read()
+            with open(step, "w") as f:
+                f.write("from ..brief import lint\n" + source)
+            code = f"import sys; sys.path.insert(0, {d!r}); import orkloop.guards.proof, orkloop.step.verify"
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
