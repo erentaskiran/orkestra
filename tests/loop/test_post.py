@@ -391,7 +391,7 @@ class Sync(Post):
 
 
 class NotifyRetry(Post):
-    def test_backoff_then_failed_with_one_notice(self):
+    def test_backoff_without_an_end(self):
         self.ork("config-set", "notify.cmd", self.notify_cmd)
         self.flag("notify.rc", "1")
         self.paused()
@@ -405,13 +405,8 @@ class NotifyRetry(Post):
             self.assertEqual(self.open_posts(), [], f"retry before {wait} s")
             self.advance(1)
             self.posts()
-        log = self.lines("notify.log")
-        self.assertEqual(log[:5], ["L1 parked"] * 5)
-        self.assertEqual(len(log), 6)
-        self.assertTrue(log[5].startswith("outbox-failed: row 1 (notify) failed 5 times"), log[5])
-        rows = self.sql("SELECT id, state, attempts, payload FROM outbox ORDER BY id")
-        self.assertEqual([r[1:3] for r in rows], [("failed", 5), ("pending", 1)])
-        self.assertEqual(json.loads(rows[1][3])["outbox_failed"], 1)
+        self.assertEqual(self.lines("notify.log"), ["L1 parked"] * 5)
+        self.assertEqual(self.sql("SELECT id, state, attempts FROM outbox"), [(1, "pending", 5)])
 
 
 class Issue81PostGate(Post):

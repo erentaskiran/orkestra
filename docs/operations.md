@@ -90,3 +90,5 @@ These also need you:
 - a damaged `ork.db`, see [exit code 65](cli.md#exit-code-65).
 
 Set `notify.cmd` to hear of parks, broken promises, and waits longer than `notify.wait_hours` (default `2`).
+
+While `notify.cmd` fails, a notification waits and is sent when the command works again; ork tries every 30 minutes, more often at first and once a day after about three days. What waited arrives in one message. Meanwhile the last line of `ork loops` says that notifications do not work, why, how many wait and since when. The command has 60 seconds; then ork ends it, which counts as a failure. A message that alone keeps failing while later ones arrive is given up: an `outbox-failed` notification has the start of its text.
