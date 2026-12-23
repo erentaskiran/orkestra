@@ -862,6 +862,31 @@ class Issue410RareDamage(harness.Rounds):
         self.assertEqual(rest, advice(self.env["ORK_STATE"]))
 
 
+class Issue434OtherCommands(harness.Rounds):
+    def test_every_command_names_the_damage(self):
+        db = os.path.join(self.env["ORK_STATE"], "ork.db")
+        c = sqlite3.connect(db)
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size = c.execute("PRAGMA page_size").fetchone()[0]
+        jobs = c.execute("SELECT rootpage FROM sqlite_master WHERE name='jobs'").fetchone()[0]
+        c.close()
+        for offset, command in (((jobs - 1) * size, ("plans",)), (0, ("loops",))):
+            with open(db, "r+b") as f:
+                f.seek(offset)
+                f.write(b"\xff" * 100)
+            with self.subTest(command=command):
+                first, *rest = self.ork(*command, code=65).splitlines()
+                self.assertTrue(first.startswith("runner-check-failed: "), first)
+                self.assertEqual(rest, advice(self.env["ORK_STATE"]))
+
+    def test_a_healthy_database_keeps_the_error(self):
+        error = sqlite3.DatabaseError("no damage")
+        with mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
+                mock.patch.object(schema, "db", side_effect=error), self.assertRaises(sqlite3.DatabaseError) as caught:
+            cli.main(["plans"])
+        self.assertIs(caught.exception, error)
+
+
 LOCKER = """import fcntl, sys
 f = open(sys.argv[1], "wb")
 fcntl.lockf(f, fcntl.LOCK_EX, 1, 1000)

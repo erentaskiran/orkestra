@@ -56,6 +56,16 @@ class LocalPreflight(harness.Base):
         self.assertIn("PREFLIGHT OK k", self.ork("preflight", "k"))
         self.ork("attempt-new", "k", "1")
 
+    def test_a_missing_base_is_named(self):
+        empty = os.path.join(self.d, "empty")
+        harness.run("git", "init", "-q", "-b", "main", empty)
+        for repo, base in ((empty, "main"), (self.repo, "gone")):
+            with self.subTest(base=base):
+                self.ork("plan-set", "j", "--repo", repo, "--base", base)
+                out = self.ork("preflight", "j", code=1)
+                self.assertIn(f"- base {base} does not exist", out)
+                self.assertNotIn("fatal", out)
+
     def test_task_add_brief_must_be_a_file(self):
         out = self.ork("task-add", "j", "1", "--title", "t", "--accept", "true",
                        "--brief", "ROLE: implement\nTASK: x\n", code=2)

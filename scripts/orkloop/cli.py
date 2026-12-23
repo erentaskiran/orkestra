@@ -26,15 +26,16 @@ Environment (for tests and other machines):
 
 Exit codes: 0 ok, 1 check failed (the output says why), 2 bad usage or state,
 3 refused by a rule (round limit, unsafe delete, ...), 65 ork.db is damaged
-(`ork loop runner`; its unit is not restarted).
+(any command; the runner's unit is not restarted).
 """
 import argparse
 import os
+import sqlite3
 import sys
 
 from .loop import service
 from .plan import spec
-from .state import core
+from .state import core, integrity
 from .attempt.clean import args_clean, args_cleanup
 from .attempt.create import args_attempt_new, args_attempt_set, args_attempt_show
 from .attempt.landing import args_land
@@ -219,7 +220,11 @@ def main(argv=None):
     args_log(s)
     a = p.parse_args(argv)
     try:
-        a.f(a)
+        try:
+            a.f(a)
+        except sqlite3.DatabaseError as e:
+            integrity.stop_if_damaged(e)
+            raise
     except core.Damaged as e:
         print(e, file=sys.stderr)
         print("To restore: run no ork command until the copy is in place.\n"

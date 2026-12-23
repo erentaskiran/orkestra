@@ -486,9 +486,8 @@ that task yourself. Before the job's first attempt it needs a passed
   <L-id> --set 'loop.ci.expect=<name>'`; cancel and re-enqueue a queued one.
 - **`loop.trial_suite=moved` or `ci` needs a base branch that is never force-pushed:** ork
   does not see when the PR's checks tested a base that is gone. Else keep `always`.
-- **Damaged `ork.db`.** The runner stops with exit 65 when it finds the damage; other
-  commands end with `database disk image is malformed` or `file is not a database`
-  (exit 1), or still work. Start no ork command. Tell the user, and ask before you
+- **Damaged `ork.db`.** Any command, the runner's too, stops with exit 65 when it finds
+  the damage, or still works. Start no ork command. Tell the user, and ask before you
   restore: everything recorded after the copy is lost. Then stop the runner, which can
   still be running: `systemctl --user stop ork-loop-runner.service`. In
   `~/.local/state/orkestra` move `ork.db`, and `ork.db-wal` and `ork.db-shm` when they are

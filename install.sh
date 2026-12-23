@@ -42,7 +42,7 @@ need() {
 }
 if [ "$mode" != uninstall ]; then
 need "python3 >= 3.10" 'python3 -c "import sys; assert sys.version_info >= (3, 10)"' yes
-need "git >= 2.17 (worktree remove)" 'out=$(git worktree remove -h 2>&1 || true); printf "%s\n" "$out" | grep -q "worktree remove"' yes
+need "git >= 2.17 (worktree remove)" '[[ $(git --version) =~ ([0-9]+)\.([0-9]+) ]] && ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 2017))' yes
 need "sqlite3 module" 'python3 -c "import sqlite3"' yes
 need "gh, logged in" 'gh auth status' no "without it ork merges locally instead of through GitHub PRs"
 [ "$mode" = check ] && exit $fail

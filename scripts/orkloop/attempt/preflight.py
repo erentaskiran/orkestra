@@ -39,7 +39,7 @@ def cmd_preflight(a):
             if behind != "0":
                 warnings.append(f"local {job['base']} is {behind} commits behind origin/{job['base']} (ahead {ahead}): "
                                 "plans and briefs written against the local checkout may be stale")
-    base = git(repo, "rev-parse", base_ref(job), check=False)
+    base = git(repo, "rev-parse", "-q", "--verify", base_ref(job), check=False)
     if not base:
         problems.append(f"base {base_ref(job)} does not exist")
     else:
