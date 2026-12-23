@@ -100,16 +100,15 @@ def leaving(p):
     return p["state"] == "dropped" or p["ask"] == "drop"
 
 
-def open_replacement(c, pid):
-    """The first promise that replaces `pid` and would stay in force, or None."""
-    rows = c.execute("SELECT * FROM promises WHERE replaces=? ORDER BY n", (pid,)).fetchall()
-    return next((p for p in rows if not leaving(p)), None)
-
-
-def refuse_beside_replacement(c, pid):
-    new = open_replacement(c, pid)
-    if new:
-        raise Refused(f"{new['id']} replaces {pid}; drop {new['id']} first")
+def refuse_beside(c, pid):
+    """Refuse to keep `pid` in force beside a promise it is linked to by `replaces`, over any number of steps, up or
+    down: of such promises at most one stays in force."""
+    linked = c.execute("WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT p.id FROM promises p, linked l WHERE"
+                       " p.replaces=l.id OR p.id=(SELECT replaces FROM promises WHERE id=l.id))"
+                       " SELECT * FROM promises WHERE id IN linked AND id<>? ORDER BY n", (pid, pid)).fetchall()
+    other = next((p for p in linked if not leaving(p)), None)
+    if other:
+        raise Refused(f"{other['id']} is in force in place of {pid}; drop {other['id']} first")
 
 
 def set_ask(c, p, ask, ask_why):
@@ -184,7 +183,7 @@ def cmd_request(a):
         if p["state"] == "dropped":
             raise Refused(f"{p['id']} is dropped")
         if a.spec_cmd == "accept":
-            refuse_beside_replacement(c, p["id"])
+            refuse_beside(c, p["id"])
             if p["state"] != "active":
                 raise Refused(f"{p['id']} is {p['state']}; only an active promise can be accepted")
         set_ask(c, p, a.spec_cmd, why)
@@ -197,9 +196,7 @@ def cmd_keep(a):
         p = promise_row(c, a.id)
         if p["ask"] not in ("drop", "accept"):
             raise Refused(f"{p['id']} has no drop or accept request")
-        refuse_beside_replacement(c, p["id"])
-        if p["replaces"] is not None and not leaving(promise_row(c, p["replaces"])):
-            raise Refused(f"{p['id']} replaces {p['replaces']}; drop {p['replaces']} first")
+        refuse_beside(c, p["id"])
         set_ask(c, p, "add" if p["state"] == "new" else None, None)
         c.commit()
 
