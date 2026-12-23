@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from . import land, proofrun, redphase, sync, trial, verify
+from . import land, proofrun, recheck, redphase, sync, trial, verify
 from ..loop import post, store
 from ..state import core, schema
 from ..loop.post import profile_cfg
@@ -15,29 +15,30 @@ from .steps import loop_common
 
 def args_loop_step(ls):
     y = ls.add_parser("step", help="run one step unit of a loop (the runner launches it in orksteps.slice)")
-    y.add_argument("loop", help="L<id>"); y.add_argument("kind", choices=sorted(STEP_KINDS))
+    y.add_argument("loop", help="L<id>, or R for a recheck"); y.add_argument("kind", choices=sorted(STEP_KINDS))
     y.add_argument("--unit", type=int, required=True, help="the step's seq (its unit dir u<seq>)")
     y.set_defaults(f=cmd_step)
 
 
 def cmd_step(a):
-    """`ork loop step`: the post kind here (its unit belongs to no loop), every other kind in steps."""
-    if a.kind != "post":
+    """`ork loop step`: the post and recheck kinds here (their units belong to no loop), every other kind in steps."""
+    names = {"post": ("L0", "0"), "recheck": ("R",)}.get(a.kind)
+    if names is None:
         return cmd_loop_step(a)
-    if a.loop not in ("L0", "0"):
-        raise Usage("a post step belongs to no loop: run it as L0")
+    if a.loop not in names:
+        raise Usage(f"a {a.kind} step belongs to no loop: run it as {names[0]}")
     c = schema.db()
-    u = c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND kind='step' AND role='post' AND seq=?",
-                  (a.unit,)).fetchone()
+    u = c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND kind='step' AND role=? AND seq=?",
+                  (a.kind, a.unit)).fetchone()
     if u is None:
-        raise Usage(f"no post step u{a.unit}")
-    print(json.dumps(STEP_KINDS["post"](c, {"unit": u, "cfg": profile_cfg(c)})))
+        raise Usage(f"no {a.kind} step u{a.unit}")
+    print(json.dumps(STEP_KINDS[a.kind](c, {"unit": u, "cfg": profile_cfg(c)})))
 
 
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": proofrun.step_collect,
               "setup": redphase.step_setup, "redcheck": redphase.step_redcheck, "verify": verify.step_verify,
               "proofs": proofrun.step_proofs, "land": land.step_land, "trial": trial.step_trial,
-              "sync": sync.step_sync, "post": post.step_post}
+              "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck}
 
 
 def cmd_loop_step(a):

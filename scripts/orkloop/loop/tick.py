@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 
-from . import alive, backup, heavy, places, post, queue, resume, start as start_mod, store, waits
+from . import alive, backup, heavy, places, post, queue, recheck, resume, start as start_mod, store, waits
 from ..claims import claimflow
 from ..round import launch
 from ..sandbox import check
@@ -241,7 +241,7 @@ def loop_tick():
     parked loops that are due resume by themselves (resume.run, #119). Over-limit round loops are parked before
     admission and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
-    before the post step starts."""
+    before the post step starts. The very last start is a check of a built promise (recheck.start, #432)."""
     c = schema.db()
     try:
         prof = loop_profile(c)
@@ -252,6 +252,7 @@ def loop_tick():
             loop_guard(c, r[0], waits.charging(post.collect_recording(
                 loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
         post_guard(c, post.post_collect, prof)
+        recheck.collect(c, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
         for lid in queued_loops(c):
@@ -354,6 +355,8 @@ def loop_tick():
             loop_guard(c, lid, loop_promote)
             loop_guard(c, lid, launch.loop_start_next, prof)
             starts += seq(lid) != before
+        if starts < max_starts and not out.get("refused"):
+            recheck.start(c, prof, meas, starts)
         refused(c, prof, out.get("refused"))
     finally:
         c.close()
@@ -362,13 +365,15 @@ def loop_tick():
 def trial_leftovers(c):
     """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id>, alone or with one
     lower case letter after it (the named trials of a step), while loop L<id> has an open unit (units outlive the
-    runner) nor p<pid>-* while process pid lives. A removed worktree's git registration is pruned by the next trial
-    in that repo. Returns the names removed."""
+    runner), nor Rp while a recheck unit is open, nor p<pid>-* while process pid lives. A removed worktree's git
+    registration is pruned by the next trial in that repo. Returns the names removed."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     gone = []
     for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
         m = re.fullmatch(r"L([0-9]+)[a-z]?", name)
         if m and c.execute("SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (int(m.group(1)),)).fetchone():
+            continue
+        if name == "Rp" and recheck.open_unit(c):
             continue
         m = re.match(r"p([0-9]+)-", name)
         if m:

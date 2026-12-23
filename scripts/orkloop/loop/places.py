@@ -7,10 +7,12 @@ import os
 import subprocess
 
 from . import store, systemd
+from ..round import dirs
 from ..state import core
 
 
 HEAVY = ("trial", "verify", "redcheck", "setup", "start")
+RECHECK = "recheck"
 RANK = {"trial": 0, "verify": 2, "redcheck": 2, "setup": 3, "start": 4}
 TURN_MIN_S = 30
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
@@ -29,7 +31,10 @@ def heavy(kind, cfg):
 
 
 def heavy_unit(c, u):
-    """Whether a loop_units row is a heavy step; a start whose config cannot be read counts as heavy."""
+    """Whether a loop_units row is a heavy step; a start whose config cannot be read counts as heavy. A
+    recheck (#432) belongs to no loop and is one too."""
+    if u["loop"] is None and u["role"] == RECHECK:
+        return True
     if u["kind"] != "step" or u["loop"] is None:
         return False
     if u["role"] != "start":
@@ -193,10 +198,10 @@ def prune(c, prof):
 
 
 def taken(c, prof):
-    """The holders of a place as text: `L<id> u<seq> <kind>` for a live heavy step, `ork heavy <name> (<unit>)` for a
-    live running entry."""
-    held = [f"L{u['loop']} u{u['seq']} {u['role']}" for u in c.execute(
-        "SELECT * FROM loop_units WHERE loop IS NOT NULL AND kind='step' AND outcome IS NULL ORDER BY id").fetchall()
+    """The holders of a place as text: `L<id> u<seq> <kind>` for a live heavy step (R in place of L<id> for a recheck),
+    `ork heavy <name> (<unit>)` for a live running entry."""
+    held = [f"{dirs.owner(u['loop'])} u{u['seq']} {u['role']}" for u in c.execute(
+        "SELECT * FROM loop_units WHERE kind='step' AND outcome IS NULL ORDER BY id").fetchall()
         if heavy_unit(c, u) and step_alive(u, prof)]
     running = sorted((e for _, e in read_entries() if e is not None and e["state"] == "running"),
                      key=lambda e: e["order"])

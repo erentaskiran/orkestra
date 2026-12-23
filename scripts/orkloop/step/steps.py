@@ -40,7 +40,7 @@ def step_env(cfg, lid):
     caches under STATE/tmp/L<id>, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for nested systemd-run, and the
     runner's own ORK_* overrides."""
     state = os.path.abspath(core.STATE)
-    tmp = os.path.join(state, "tmp", f"L{lid}")
+    tmp = os.path.join(state, "tmp", dirs.owner(lid))
     env = {k: v for k, v in os.environ.items() if k.startswith("ORK_") and not k.startswith("ORK_ROUND")}
     env.update({"HOME": os.path.expanduser("~"),
                 "PATH": ":".join(os.path.expanduser(p) for p in cfg["loop.step_path"].split(":")),
@@ -58,17 +58,17 @@ def step_timeout(cfg):
 
 
 def unit_launch(cfg, lid, seq, kind, record):
-    """Launch step unit u<seq> of loop L<lid> (L0 for a post step): make its D and cache dirs, write the empty
-    prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the supervisor detached
-    in orksteps.slice."""
+    """Launch step unit u<seq> of loop L<lid> (L0 for a post step, None for a recheck): make its D and cache
+    dirs, write the empty prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the
+    supervisor detached in orksteps.slice."""
     D = dirs.loop_unit_paths(lid, seq)[0]
-    unit, t = dirs.unit_name(f"L{lid}-u{seq}"), step_timeout(cfg)
+    unit, t = dirs.unit_name(f"{dirs.owner(lid)}-u{seq}"), step_timeout(cfg)
     env = step_env(cfg, lid)
     for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w"):
         pass
-    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
+    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", dirs.owner(lid), kind, "--unit", str(seq)]
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
             f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg),
             *launch.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
