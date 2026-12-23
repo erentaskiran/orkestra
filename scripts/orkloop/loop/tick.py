@@ -15,6 +15,7 @@ from ..round import launch
 from ..sandbox import check
 from ..state import briefs, core, integrity, schema
 from .control import LIVE_STATES
+from .listing import park_why
 from .queue import deps_waiting, entry_gate, loop_begin, loop_create, loop_promote, queued_loops, start_waits
 from .store import loop_clock, loop_epoch, loop_live, loop_profile, loop_read
 from .systemd import loop_waiting_job
@@ -235,7 +236,7 @@ def tell(c, since):
     loop-error is said where it happens (loop_guard)."""
     for r in c.execute("SELECT ref, kind, detail FROM events WHERE kind='parked' AND detail NOT LIKE 'loop-error%'"
                        " AND rowid>? ORDER BY rowid", (since,)).fetchall():
-        print(f"{r['ref']} {r['kind']}: {store.why_line(r['detail'])}; ork loop show {r['ref']} says more", file=sys.stderr)
+        print(f"{r['ref']} {r['kind']}: {park_why(r['detail'])}; ork loop show {r['ref']} says more", file=sys.stderr)
 
 
 def loop_tick():

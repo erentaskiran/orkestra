@@ -132,13 +132,19 @@ def merge_why(c, lid):
     return core.tail(str((verdict or {}).get("detail") or ""), 1)
 
 
+def park_why(text):
+    """A parked event's `<reason>: <detail>` for a person's eyes. WHY_CHARS limits the detail alone, as when it was stored."""
+    reason, sep, detail = (text or "").partition(": ")
+    return f"{reason}: {store.why_line(detail)}" if sep else store.why_line(reason)
+
+
 def why_lines(c, loop):
     """What keeps a loop that is parked or waits for its merge, as the lines of `ork loop show`: the reason with its
     detail, as the last parked event has it."""
     lid = loop["id"]
     if loop["state"] == "parked":
         last = c.execute("SELECT detail FROM events WHERE ref=? AND kind='parked' ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
-        why = store.why_line(last["detail"]) if last else ""
+        why = park_why(last["detail"]) if last else ""
         return [f"  parked: {why}"] if why and why != loop["park_reason"] else []
     why = store.why_line(merge_why(c, lid)) if loop["state"] == "waiting:merge" else ""
     return [f"  waits: {why}"] if why else []

@@ -55,6 +55,9 @@ class SaysWhy(harness.Land):
         out = self.ork("loop", "show", "L1")
         self.assertIn("land/parked (failed-ci)", out)
         self.assertNotIn("  parked: ", out)
+        for stored in ("x" * 600, "x" * 600 + " ...", "x" * 599 + "  ..."):
+            self.sql("UPDATE events SET detail=? WHERE kind='parked'", f"failed-ci: {stored}")
+            self.assertIn(f"\n  parked: failed-ci: {stored}\n", self.ork("loop", "show", "L1"))
 
 
 if __name__ == "__main__":
