@@ -122,6 +122,8 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
         inputs["resolve"] = resolve_text(c, loop)
     if role == "review":
         inputs["went_away"] = inputs_mod.went_away_text(inputs_mod.went_away(c, loop["id"], seq))
+    if role == "acceptance":
+        inputs["open_criteria"] = inputs_mod.open_criteria(c, loop["id"], inputs["brief"])
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "

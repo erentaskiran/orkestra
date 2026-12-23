@@ -180,6 +180,63 @@ class Issue242RequestGap(harness.Flow):
         self.assertTrue(n["text"].endswith(f"parked in acceptance: request-gap: {line}"), n["text"])
 
 
+class MetNeedsEveryCriterion(harness.Flow):
+    """Nothing lands while a criterion is not met, and one that a round cannot tell gets one second look."""
+
+    def test_the_worst_criterion_decides(self):
+        for request, results, first, second in (
+                ("met", ("met", "met"), "met", "met"), ("met", ("met", "not met"), "not-met", "not-met"),
+                ("met", ("cannot tell", "met"), "look-again", "cannot-tell"),
+                ("met", ("cannot tell", "not met"), "not-met", "not-met"),
+                ("not met", ("met", "met"), "request-gap", "request-gap"),
+                ("not met", ("met", "cannot tell"), "not-met", "not-met"),
+                ("cannot tell", ("met", "not met"), "not-met", "not-met"),
+                ("cannot tell", ("met", "cannot tell"), "look-again", "cannot-tell"),
+                ("cannot tell", ("met", "met"), "cannot-tell", "cannot-tell")):
+            result = {"status": "done", "request_met": request, "per_criterion": [{"result": x} for x in results]}
+            for looks, event in ((1, first), (2, second), (3, second)):
+                with self.subTest(request=request, results=results, looks=looks):
+                    self.assertEqual(collect.loop_result_event("acceptance", result, {"looks": looks}),
+                                     f"acceptance-{event}")
+
+    def accept(self, *rounds):
+        """The acceptance rounds, each the (criterion, result, evidence) that differ from all met."""
+        self.scenario("acceptance", [{"out": harness.result(dict(harness.FLOW_MET, per_criterion=[
+            dict(k, **{x: v for i, r, e in changes if i == k["id"] for x, v in (("result", r), ("evidence", e))})
+            for k in harness.FLOW_MET["per_criterion"]]))} for changes in rounds])
+
+    def test_a_second_look_settles_an_open_criterion(self):
+        self.started()
+        self.sql("UPDATE tasks SET brief_text='EDIT: src/x.py'")
+        self.scenario("green", [harness.green(1), harness.green(2)])
+        self.scenario("review", [harness.review("pass")] * 2)
+        self.accept([("K1", "cannot tell", "no listing")], [("K2", "not met", "exit 1")],
+                    [("K1", "cannot tell", "still none")], [])
+        self.drive()
+        self.assertEqual((self.roles().count("green"), self.roles().count("acceptance")), (2, 4))
+        self.assertIn("- K2 not met: exit 1", self.prompts("green")[1])
+        prompts = [p.partition("\n## OPEN CRITERIA\n")[2] for p in self.prompts("acceptance")]
+        self.assertEqual([bool(p) for p in prompts], [False, True, False, True])
+        self.assertIn("- K1: no listing\n\nBRIEF:\nEDIT: src/x.py", prompts[1])
+        self.assertIn("- K1: still none\n", prompts[3])
+        self.assertEqual((self.loop_row()[0], self.notifies()[0]["reason"]), ("distill", "landed"))
+
+    def test_a_criterion_left_open_twice_parks(self):
+        self.started()
+        self.scenario("green", [harness.green(1)])
+        self.scenario("review", [harness.review("pass")])
+        self.accept(*[[("K1", "cannot tell", "no output")]] * 3)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("acceptance", "parked", "cannot-tell"))
+        self.assertEqual((self.roles().count("acceptance"), self.roles().count("land")), (2, 0))
+        self.assertIn("- K1 cannot tell: no output", self.rounds()[1])
+        self.assertEqual([n["reason"] for n in self.notifies()], ["cannot-tell"])
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("verified",)])
+        self.ork("loop", "resume", "L1")
+        self.drive()
+        self.assertEqual((self.loop_row()[1:3], self.roles().count("acceptance")), (("parked", "cannot-tell"), 3))
+
+
 class Limits(harness.Flow):
     def test_loop_usd_parks_before_the_next_round(self):
         self.started("budget.loop_usd=2")
