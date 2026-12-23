@@ -1,193 +1,180 @@
 #!/usr/bin/env python3
-"""Ruff ratchet: reads a ruff JSON report on stdin and compares it with a stored baseline.
-Usage: python3 scripts/ratchet.py MODE BASELINE [ROOT] < report.json   (MODE: init, check, shrink)
-Keys are <path>::<code>::<symbol>; counts and measured values may only go down."""
+"""Lint ratchet: runs ruff on scripts/ at a base commit and now, and names what got worse.
+Usage: python3 scripts/ratchet.py BASE [TREE]   (at the top of the repository; without TREE the files as they are here)
+A finding belongs to the innermost function around it. A function that moved to another file keeps what it had there.
+The size of a function (SIZE lines) is only reported: no study and no replay shows that a limit on it prevents defects.
+ruff.toml comes from the base commit; take this file from it too, then a change cannot weaken its own check.
+Exit 0: no FAILED line. Exit 1: a FAILED line for each function with a new finding. Exit 2: the check itself did not work."""
 import ast
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+from collections import Counter
 
-MODES = ("init", "check", "shrink")
-MAX_LINES = 40
-MEASURE = re.compile(r"\((\d+) > \d+\)")
-QUOTED = re.compile(r"`([^`]*)`")
+CODE = "scripts"
+VERSION = "0.17.8"
+INSTALL = (f"ruff {VERSION} is not on PATH. Install it: uv tool install ruff=={VERSION} (or pipx install ruff=={VERSION}).\n"
+           "The sandbox of ork loop follows no link into another folder, so its machine also needs a copy: "
+           f'cp "$(readlink -f "$(command -v ruff)")" ~/.local/bin/ruff-{VERSION}')
+MAX_LINES = 20
+MEASURE = re.compile(r"\((\d+) > (\d+)\)")
+LINE = re.compile(r"\bline \d+")
+WORDS = {"C901": "complexity", "PLR0912": "branches", "PLR0915": "statements"}
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+FIX = "To repair: correct the code at the line. A suppression comment does not count."
+INFO = "SIZE lines are for information: they stop nothing and need no repair."
 
 
-class Usage(Exception):
+class Broken(Exception):
     pass
 
 
-def read_text(path):
+def run(argv, **kw):
     try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        raise Usage(f"cannot read {path}") from e
-
-
-def parse_json(text, what):
-    try:
-        return json.loads(text)
-    except ValueError as e:
-        raise Usage(f"{what} is not JSON") from e
-
-
-def int_map(obj):
-    return isinstance(obj, dict) and all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) for k, v in obj.items())
-
-
-def load_baseline(path):
-    text = read_text(path)
-    if text is None:
-        return {"counts": {}, "values": {}}
-    data = parse_json(text, "baseline")
-    if not isinstance(data, dict) or not int_map(data.get("counts")) or not int_map(data.get("values")):
-        raise Usage("baseline needs a counts object and a values object")
-    return {"counts": data["counts"], "values": data["values"]}
-
-
-def write_baseline(path, counts, values):
-    text = json.dumps({"counts": counts, "values": values}, indent=1, sort_keys=True) + "\n"
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
+        p = subprocess.run(argv, capture_output=True, **kw)
     except OSError as e:
-        raise Usage(f"cannot write {path}") from e
+        raise Broken(f"cannot run {argv[0]}: {e.strerror}") from e
+    if p.returncode:
+        raise Broken(f"{argv[0]} ended with exit {p.returncode}: {p.stderr.decode(errors='replace').strip()[:500]}")
+    return p.stdout
 
 
-def valid_finding(f):
-    if not isinstance(f, dict):
-        return False
-    if not all(isinstance(f.get(k), str) for k in ("filename", "code", "message")):
-        return False
-    loc = f.get("location")
-    row = loc.get("row") if isinstance(loc, dict) else None
-    return isinstance(row, int) and not isinstance(row, bool)
+def program():
+    """The ruff of VERSION: ruff-<VERSION>, so that two versions can be there while loops of an older base run, or ruff."""
+    for name in (f"ruff-{VERSION}", "ruff"):
+        path = shutil.which(name)
+        if path and run([path, "--version"]).split()[1:2] == [VERSION.encode()]:
+            return path
+    raise Broken(INSTALL)
 
 
-def load_report(text):
-    data = parse_json(text, "report")
-    if not isinstance(data, list):
-        raise Usage("report is not a list")
-    if not all(valid_finding(f) for f in data):
-        raise Usage("finding without filename, code, message or location.row")
-    return data
+def ruff(root, config):
+    """ruff's findings for the code under root as (path from root, code, message, line)."""
+    top = os.path.realpath(root)
+    out = run([program(), "check", "--config", config, "--no-cache", "--no-respect-gitignore", "--ignore-noqa", "--exit-zero",
+               "--output-format", "json", CODE], cwd=top)
+    return [(os.path.relpath(os.path.realpath(os.path.join(top, x["filename"])), top), x["code"] or "syntax", x["message"], x["location"]["row"])
+            for x in json.loads(out)]
 
 
-def load_scopes(filename):
-    text = read_text_or_none(filename)
-    if text is None:
-        return []
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
-        return []
-    return [(n.lineno, n.end_lineno, n.name) for n in ast.walk(tree) if isinstance(n, SCOPES)]
+def scopes_of(path):
+    """(first line, last line, qualified name) of each function and class in the file at path."""
+    with open(path, encoding="utf-8") as f:
+        todo, found = [(ast.parse(f.read(), path), "")], []
+    while todo:
+        node, prefix = todo.pop()
+        for child in ast.iter_child_nodes(node):
+            name = prefix
+            if isinstance(child, SCOPES):
+                name = f"{prefix}.{child.name}".lstrip(".")
+                found.append((child.lineno, child.end_lineno, name))
+            todo.append((child, name))
+    return found
 
 
-def read_text_or_none(path):
-    try:
-        return read_text(path)
-    except Usage:
-        return None
+class Tree:
+    """The findings of one tree under the key (file, function, code, message): how many, and the measured value of a
+    message such as "`f` is too complex (12 > 10)", whose key has the measure's name instead. No key holds a line number."""
+
+    def __init__(self, root, findings):
+        self.root, self.scopes = root, {}
+        self.counts, self.values, self.rows, self.limits = Counter(), {}, {}, {}
+        for path, code, message, row in findings:
+            measure = MEASURE.search(message)
+            key = (path, self.scope(path, row), code, WORDS.get(code, code) if measure else LINE.sub("another line", message))
+            self.counts[key] += 1
+            self.rows[key] = row
+            if measure:
+                self.values[key] = max(self.values.get(key, 0), int(measure[1]))
+                self.limits[key] = int(measure[2])
+
+    def names(self, path):
+        if path not in self.scopes:
+            full = os.path.join(self.root, path)
+            self.scopes[path] = scopes_of(full) if os.path.exists(full) else None
+        return self.scopes[path]
+
+    def scope(self, path, row):
+        inside = [s for s in self.names(path) if s[0] <= row <= s[1]]
+        return max(inside)[2] if inside else ""
+
+    def has(self, path, name):
+        found = self.names(path)
+        return found is not None and (not name or any(s[2] == name for s in found))
 
 
-def symbol_of(finding, cache):
-    quoted = QUOTED.search(finding["message"])
-    if quoted:
-        return quoted.group(1)
-    name = finding["filename"]
-    if name not in cache:
-        cache[name] = load_scopes(name)
-    row = finding["location"]["row"]
-    inside = [s for s in cache[name] if s[0] <= row <= s[1]]
-    return max(inside)[2] if inside else ""
+def origin(key, base, head, used):
+    """The key that key's function had in base: the same, or that of a file which lost the function since; of several
+    the one with the nearest value, each once."""
+    if base.has(*key[:2]):
+        return key
+    lost = [k for k in sorted(base.counts) if k[1:] == key[1:] and k not in used and not head.has(*k[:2])]
+    if not lost:
+        return key
+    old = min(lost, key=lambda k: abs(base.values.get(k, 0) - head.values.get(key, 0)))
+    used.add(old)
+    return old
 
 
-def key_of(finding, prefix, cache):
-    path = finding["filename"]
-    if prefix and path.startswith(prefix):
-        path = path[len(prefix):]
-    return f"{path}::{finding['code']}::{symbol_of(finding, cache)}"
+def worse(base, head):
+    """(whether it stops the change, place, what) of each finding that head has beyond base."""
+    used, out = set(), []
+    for key in sorted(head.counts):
+        path, name, code, message = key
+        old = origin(key, base, head, used)
+        place = f"{path}:{head.rows[key]} {name or 'outside a function'}"
+        if key in head.values:
+            now, limit = head.values[key], head.limits[key]
+            known = base.has(*old[:2])
+            before = base.values.get(old, limit if known else 0)
+            if now > max(before, limit):
+                was = before if old in base.values else f"at most {limit}" if known else "new function"
+                out.append((code not in WORDS, place, f"{message} {was} -> {now} (limit {limit})"))
+        elif head.counts[key] > base.counts[old]:
+            out.append((True, place, f"{code} {message}, {base.counts[old]} -> {head.counts[key]}"))
+    return out
 
 
-def tally(report, root):
-    prefix = root.rstrip("/") + "/" if root else ""
-    cache = {}
-    counts = {}
-    values = {}
-    for finding in report:
-        key = key_of(finding, prefix, cache)
-        counts[key] = counts.get(key, 0) + 1
-        measure = MEASURE.search(finding["message"])
-        if measure:
-            values[key] = max(values.get(key, 0), int(measure.group(1)))
-    return counts, values
+def report(found):
+    for mark, stops, how in (("FAILED", True, FIX), ("SIZE", False, INFO)):
+        lines = {}
+        for _, place, what in (x for x in found if x[0] == stops):
+            lines.setdefault(place, []).append(what)
+        for place in list(lines)[:MAX_LINES]:
+            print(f"{mark} {place}: {'; '.join(lines[place])}")
+        if len(lines) > MAX_LINES:
+            print(f"{mark} {len(lines) - MAX_LINES} more")
+        if lines:
+            print(how)
+    return 1 if any(stops for stops, _, _ in found) else 0
 
 
-def violations(counts, values, base):
-    lines = []
-    for key in sorted(counts):
-        allowed = base["counts"].get(key, 0)
-        floor = base["values"].get(key, 0)
-        if counts[key] > allowed:
-            lines.append(f"RATCHET {key}: {counts[key]} finding(s), baseline {allowed}")
-        elif key in values and values[key] > floor:
-            lines.append(f"RATCHET {key}: measured {values[key]}, baseline {floor}")
-    return lines
+def extract(tree, folder):
+    os.mkdir(folder)
+    run(["tar", "x", "-C", folder], input=run(["git", "archive", tree, CODE, "ruff.toml"]))
+    return folder
 
 
-def run_check(counts, values, base):
-    lines = violations(counts, values, base)
-    for line in lines[:MAX_LINES]:
-        print(line)
-    if len(lines) > MAX_LINES:
-        print(f"RATCHET ... {len(lines) - MAX_LINES} more")
-    return 1 if lines else 0
-
-
-def run_init(path, counts, values):
-    write_baseline(path, counts, values)
-    print(f"baseline: {sum(counts.values())} finding(s) in {len(counts)} key(s)")
-    return 0
-
-
-def run_shrink(path, counts, values, base):
-    if violations(counts, values, base):
-        print("refusing to shrink while the ratchet fails", file=sys.stderr)
-        return 1
-    kept_counts = {k: min(v, counts[k]) for k, v in base["counts"].items() if k in counts}
-    kept_values = {k: min(v, values[k]) for k, v in base["values"].items() if k in values}
-    write_baseline(path, kept_counts, kept_values)
-    return 0
-
-
-def run(argv):
-    if len(argv) not in (3, 4) or argv[1] not in MODES:
-        raise Usage("usage: ratchet.py init|check|shrink BASELINE [ROOT] < report.json")
-    mode, path = argv[1], argv[2]
-    root = argv[3] if len(argv) == 4 else ""
-    base = None if mode == "init" else load_baseline(path)
-    try:
-        text = sys.stdin.read()
-    except (OSError, ValueError) as e:
-        raise Usage("cannot read stdin") from e
-    counts, values = tally(load_report(text), root)
-    if mode == "init":
-        return run_init(path, counts, values)
-    if mode == "check":
-        return run_check(counts, values, base)
-    return run_shrink(path, counts, values, base)
+def check(base, tree=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        old = extract(base, os.path.join(tmp, "old"))
+        new = extract(tree, os.path.join(tmp, "new")) if tree else "."
+        config = os.path.join(old, "ruff.toml")
+        return report(worse(Tree(old, ruff(old, config)), Tree(new, ruff(new, config))))
 
 
 def main(argv):
+    if len(argv) not in (2, 3) or argv[1].startswith("-"):
+        print("usage: ratchet.py BASE [TREE]", file=sys.stderr)
+        return 2
     try:
-        return run(argv)
-    except Usage as e:
-        print(f"ratchet: {e}", file=sys.stderr)
+        return check(*argv[1:])
+    except Exception as e:
+        print(f"ratchet: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
 
 

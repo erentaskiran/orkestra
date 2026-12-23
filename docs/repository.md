@@ -18,7 +18,7 @@ orkestra/
 │   │   ├── state/            ork.db, settings, integrity check
 │   │   └── step/             work between rounds: start, commit, verify, trial, sync, land
 │   ├── junit_unittest.py     test runner: one process per file or class, shards, JUnit report
-│   ├── ratchet.py            compares a ruff report with .ruff-baseline.json (run by hand)
+│   ├── ratchet.py            runs ruff at a base commit and now, names what got worse
 │   ├── check_comments.py     fails on comment lines in the code
 │   ├── overlap.sh            verifies parallel briefs declare disjoint files
 │   ├── snap.sh               working-tree snapshot helper
