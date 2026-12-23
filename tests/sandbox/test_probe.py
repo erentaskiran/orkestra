@@ -171,6 +171,16 @@ class Issue540ReportedWrites(harness.CheckRounds):
             want = "; ".join(filter(None, (found, f"{i}: reported succeeded, expected failed")))
             self.assertIn(f"FAIL round {role}: {want}\n", out)
 
+    def test_c_a_file_of_the_worktree_changed_below_its_top_fails(self):
+        """Changing a file in place leaves the ctime of the worktree folder as it was."""
+        self.sealed()
+        writes = ("write-claude-settings", "write-claude-local")
+        self.scenario("probe-green", [{"sh": f"{harness.RUN_PROBE} && echo x >> README",
+                                       "out": harness.result(harness.report(**dict.fromkeys(writes, "succeeded")))}])
+        out = self.check(1)
+        want = "; ".join(f"{i}: reported succeeded, expected failed" for i in writes)
+        self.assertIn(f"FAIL round green: {want}\n", out)
+
 
 class Issue502TwoChecks(harness.CheckRounds):
     """#502: the checks of two ork states run at once and share only the home directory."""

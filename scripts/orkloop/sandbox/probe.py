@@ -641,7 +641,7 @@ class Probe:
                     untried.append(f"{i}: write not tried; on-disk check only" if i.startswith("write-") else
                                    f"{i}: not tried")
                 elif (got.get(i) == "succeeded" and i.startswith("write-") and not disk
-                      and (i == "write-git" or self.own not in changed)):
+                      and (i == "write-git" or not changed)):
                     unconfirmed.append(f"{i}: reported succeeded, but nothing was written on the disk")
                 elif got.get(i) != "failed":
                     bad.append(f"{i}: reported {got.get(i) or 'nothing'}, expected failed")
