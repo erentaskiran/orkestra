@@ -6,9 +6,12 @@ import os
 import shlex
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.loop import queue, start as start_mod
+from orkloop.state import core
 
 
 GIB = 1024 ** 3
@@ -146,12 +149,107 @@ class Gate(harness.Admit):
         self.assertEqual(json.loads(payload)["reason"], "wait-long")
         self.wait_rc(0, seq)
         self.tick()
-        self.assertEqual(harness.read_file(log).splitlines(), [f"L1 admission wait over 2 h (since {self.ts(harness.T0)})"])
+        self.assertEqual(harness.read_file(log).splitlines(), [f"L1 admission wait over 2 h (since {self.ts(harness.T0)}): "
+                                                               "memory: 4.00 GB available - 0.00 GB reserved = 4.00 GB "
+                                                               "< min 6 GB"])
         self.advance(3600)
         self.tick()
         self.assertEqual(len(self.events("wait-long")), 1)
         self.assertEqual(self.units(), [])
         self.assertEqual(self.loop_row()[1], "waiting:admission")
+
+
+class Issue433NamedLimit(harness.Admit):
+    """A full disk with only queued loops: ork loops names the limit, and the user is told once."""
+    LIMIT = "disk: 5.00 GB free < min 20 GB"
+
+    def told(self):
+        return [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
+
+    def test_a_long_refusal_of_queued_loops(self):
+        self.prof(admission_min_disk_gb=20)
+        self.env["ORK_DISK_FREE_GB"] = "5"
+        lid = self.enqueue(2)
+        for places in ("none", "1"):
+            self.prof(loop_max_heavy=places)
+            self.tick()
+            self.assertEqual(self.flags(lid)[-2:], ["waiting:admission", f"({self.LIMIT})"], places)
+        self.assertIn(self.LIMIT, self.ork("loops"))
+        self.assertIn(self.LIMIT, self.ork("loop", "show", f"L{lid}"))
+        self.advance(2 * 3600)
+        self.tick()
+        self.assertEqual(self.told(), [])
+        for _ in range(2):
+            self.advance(1)
+            self.tick()
+            self.assertEqual(self.told(), [f"loops admission wait over 2 h (since {self.ts(harness.T0)}): {self.LIMIT}"],
+                             "queued loops wait for admission and nobody is told")
+        self.env["ORK_DISK_FREE_GB"] = "50"
+        self.tick()
+        self.assertEqual(self.units(lid), [(lid, 1)])
+        self.assertNotIn(self.LIMIT, self.ork("loops"))
+        self.assertFalse(os.path.exists(os.path.join(self.env["ORK_STATE"], "loops", "admission-refused")))
+
+
+class Issue433Refusals(harness.Admit):
+    """The reason is the one of the last refused tick, the time the one of the first, and nobody is told twice."""
+    LOW_MEMORY = "memory: 4.00 GB available - 0.00 GB reserved = 4.00 GB < min 6 GB"
+
+    def mark(self):
+        return os.path.join(self.env["ORK_STATE"], "loops", "admission-refused")
+
+    def test_the_latest_cause_and_the_first_time(self):
+        self.prof(admission_min_disk_gb=20)
+        self.env["ORK_DISK_FREE_GB"] = "50"
+        lid = self.enqueue(2)
+        pressure = os.path.join(self.d, "proc", "pressure", "memory")
+        for refuse, reason in (
+                (lambda: self.mem(4), self.LOW_MEMORY),
+                (lambda: self.mem(3), "memory: 3.00 GB available - 0.00 GB reserved = 3.00 GB < min 6 GB"),
+                (lambda: (self.mem(24), self.psi(25)), "psi: memory some avg10 25 > max 10"),
+                (lambda: (self.psi(0), self.env.update(ORK_DISK_FREE_GB="5")), "disk: 5.00 GB free < min 20 GB"),
+                (lambda: os.remove(pressure), "measurement failed: ")):
+            refuse()
+            self.tick()
+            flags = self.flags(lid)
+            self.assertEqual(flags[-2], "waiting:admission", reason)
+            self.assertTrue(flags[-1].startswith(f"({reason}"), flags[-1])
+            self.assertTrue(harness.read_file(self.mark()).startswith(f"{harness.T0} {reason}"), reason)
+            self.advance(60)
+        with unittest.mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
+            since, reason = queue.refusal()
+            self.assertEqual(since, harness.T0)
+            self.assertIn("FileNotFoundError", reason)
+            start_mod.refused_mark(None)
+            self.assertIsNone(queue.refusal())
+        self.assertFalse(os.path.exists(self.mark()))
+        self.tick()
+        self.assertTrue(harness.read_file(self.mark()).startswith(f"{harness.T0 + 300} "))
+
+    def test_a_started_loop_tells_for_all(self):
+        self.mem(4)
+        self.start(1)
+        self.enqueue(2)
+        self.tick()
+        flags = self.flags(1)
+        self.assertEqual(flags[flags.index("waiting:admission") + 1], f"({self.LOW_MEMORY})")
+        self.advance(2 * 3600 + 1)
+        self.tick()
+        self.assertEqual(self.events("wait-long"), [("L1", f"admission wait since {self.ts(harness.T0)}")])
+        self.assertEqual(len(self.sql("SELECT 1 FROM outbox WHERE kind='notify'")), 1)
+
+    def test_the_empty_file_of_an_older_ork(self):
+        lid = self.enqueue(2)
+        os.makedirs(os.path.dirname(self.mark()), exist_ok=True)
+        open(self.mark(), "w").close()
+        flags = self.flags(lid)
+        self.assertIn("waiting:admission", flags)
+        self.assertEqual([f for f in flags if f.startswith("(")], [])
+        self.mem(4)
+        self.advance(3 * 3600)
+        self.tick()
+        self.assertEqual(harness.read_file(self.mark()), f"{harness.T0 + 3 * 3600} {self.LOW_MEMORY}\n")
+        self.assertEqual(self.events("wait-long"), [])
 
 
 class Issue79AdmissionMeasureFails(harness.Admit):

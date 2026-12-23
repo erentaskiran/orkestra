@@ -6,7 +6,7 @@ from ..state import core
 from .control import LIVE_STATES
 from .listing import budget_today, spend_day
 from .phase import loop_transition
-from .queue import frozen
+from .queue import frozen, refusal
 from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
 from .systemd import loop_systemctl
 
@@ -69,15 +69,18 @@ def slice_ensure(c, prof):
 
 
 def wait_long(c, loop, kind, since, prof):
-    """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event)."""
+    """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event). A wait for admission
+    names the limit (queue.refusal); without a loop it is the wait of the queued loops."""
     hours = float(loop_live(prof, "notify.wait_hours"))
     if loop_clock() - since <= hours * 3600:
         return
-    ref, mark = f"L{loop['id']}", f"{kind} wait since {loop_ts(since)}"
+    lid, job = (loop["id"], loop["job"]) if loop else (None, None)
+    ref, mark = f"L{lid}" if loop else "loops", f"{kind} wait since {loop_ts(since)}"
     if c.execute("SELECT 1 FROM events WHERE ref=? AND kind='wait-long' AND detail=?", (ref, mark)).fetchone():
         return
-    core.event(c, loop["job"], ref, "wait-long", mark)
-    tick_mod.notify(c, loop["id"], "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})")
+    why = f": {refusal()[1]}" if kind == "admission" and refusal() else ""
+    core.event(c, job, ref, "wait-long", mark)
+    tick_mod.notify(c, lid, "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)}){why}")
 
 
 def merge_expired(c, loop):

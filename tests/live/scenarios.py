@@ -324,6 +324,7 @@ class Ctx:
                 cs(f"loop.{k}.model", "haiku")
                 cs(f"loop.{k}.effort", "low")
             cs("loop.escalate_model", "haiku")
+            cs("admission.min_disk_gb", 1)
             cs("budget.round_usd", 1)
             cs("budget.daily_usd", 10)
             cs("loop.tick_s", 5)

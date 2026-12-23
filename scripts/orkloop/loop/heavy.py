@@ -98,9 +98,9 @@ def heavy_start(c, lid, prof, meas, starts, out, queued, res):
         return
     before = loop["seq"] or 0
     if queued:
-        ok, _ = start.admit_unit(c, prof, meas, starts)
+        ok, reason = start.admit_unit(c, prof, meas, starts)
         if not ok:
-            out["refused"] = True
+            out["refused"] = reason
             return
         loop_promote(c, lid)
         launch.loop_start_next(c, lid, prof)
@@ -178,9 +178,9 @@ def light_queued(c, lid, prof, meas, starts, out):
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if not loop or loop["state"] != "queued" or places.heavy("start", loop_cfg(c, loop)):
         return
-    ok, _ = start.admit_unit(c, prof, meas, starts)
+    ok, reason = start.admit_unit(c, prof, meas, starts)
     if not ok:
-        out["refused"] = True
+        out["refused"] = reason
         return
     loop_promote(c, lid)
     launch.loop_start_next(c, lid, prof)

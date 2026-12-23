@@ -73,8 +73,11 @@ def loop_summary(c, loop):
         flags.append(f"waiting:{waits}")
     if loop["state"] == "queued" and budget_today(c)["hit"]:
         flags.append("budget-stop")
-    if loop["state"] == "queued" and os.path.exists(queue.refused_flag()):
+    refusal = queue.refusal() if loop["state"] in ("queued", "waiting:admission") else None
+    if loop["state"] == "queued" and refusal:
         flags.append("waiting:admission")
+    if refusal and refusal[1]:
+        flags.append(f"({refusal[1]})")
     if loop["heavy_since"]:
         flags.append(f"heavy-wait {max(0, store.loop_clock() - store.loop_epoch(loop['heavy_since'])) // 60} min")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],

@@ -7,7 +7,7 @@ from ..round import launch
 from ..state import core
 from ..step import steps
 from .phase import loop_transition
-from .queue import refused_flag
+from .queue import refusal, refused_flag
 from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
 from ..round.collect import loop_park_due
 from ..round.launch import LOOP_PHASE_ROLE
@@ -35,13 +35,16 @@ def measure_streak(c, error):
         open(mark, "w").close()
 
 
-def refused_mark(refused):
-    """Write or remove the flag `ork loops` shows queued loops as waiting:admission (queue.refused_flag)."""
+def refused_mark(reason):
+    """Write the flag with the reason of the refusal, which `ork loops` shows (queue.refusal), or remove it when reason
+    is None."""
     path = refused_flag()
     try:
-        if refused:
+        if reason:
+            since = (refusal() or (None,))[0] or int(loop_clock())
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w").close()
+            with open(path, "w") as f:
+                f.write(f"{since} {reason}\n")
         elif os.path.exists(path):
             os.remove(path)
     except OSError as e:
@@ -124,7 +127,7 @@ def park_candidates(c):
 def loop_admitted_start(c, lid, prof, meas, starts, out, light=False):
     """Q5, B2: the next unit of a running or admission-waiting loop starts only when admitted. A refusal puts
     the loop in waiting:admission (one admission-wait event when it starts waiting); an admitted start clears
-    the wait. out["refused"] is set on a refusal. With light set (the light pass of a tick with a heavy limit) a
+    the wait. out["refused"] is the reason of a refusal. With light set (the light pass of a tick with a heavy limit) a
     step that runs a suite is left to the heavy pass; a config that cannot be read raises."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] not in ("running", "waiting:admission"):
@@ -138,7 +141,7 @@ def loop_admitted_start(c, lid, prof, meas, starts, out, light=False):
         return
     ok, reason = admit_unit(c, prof, meas, starts)
     if not ok:
-        out["refused"] = True
+        out["refused"] = reason
         if loop["state"] != "waiting:admission":
             if loop["wait_kind"] == "merge":
                 c.execute("UPDATE loops SET state='waiting:admission', updated=? WHERE id=?", (core.now(), lid))
