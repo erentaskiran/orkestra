@@ -280,6 +280,13 @@ def round_argv(cfg, role, *, model, effort, session, settings, budget_usd, schem
         "--max-budget-usd", budget_usd] + (["--add-dir", hidden_dir] if hidden_dir is not None else [])
 
 
+def green_model(cfg, blocked):
+    """The model of a green round after blocked blocked rounds: loop.escalate_model from loop.escalate_after on, unless it
+    is empty or unset."""
+    stronger = cfg["loop.escalate_model"] if blocked >= int(cfg["loop.escalate_after"]) else ""
+    return cfg["loop.green.model"] if stronger in ("", "unset") else stronger
+
+
 def loop_launch(c, loop, cfg, role, retry):
     """Start round u<seq+1> (design §4): write D/prompt.txt and C/settings.json, record the loop_units row and
     commit, then launch systemd-run detached (it only returns when the round ends; the runner never waits)."""
@@ -292,9 +299,7 @@ def loop_launch(c, loop, cfg, role, retry):
     wt = loop_round_cwd(c, loop)
     round_agent_files(c, loop, wt)
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), dirs_mod.unit_name(f"L{lid}-u{seq}")
-    model = cfg[f"loop.{role}.model"]
-    if role == "green" and (loop["blocked_rounds"] or 0) >= int(cfg["loop.escalate_after"]):
-        model = cfg["loop.escalate_model"]
+    model = green_model(cfg, loop["blocked_rounds"] or 0) if role == "green" else cfg[f"loop.{role}.model"]
     prompt = loop_prompt(c, loop, cfg, role, seq, retry)
     env = loop_round_env(cfg, C, tmp, token)
     settings = settings_mod.loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token)
