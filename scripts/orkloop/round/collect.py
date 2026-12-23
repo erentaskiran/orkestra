@@ -191,6 +191,21 @@ def loop_result_event(role, r, loop):
     return {"contract": "contract-done", "red": "red-done", "distill": "distilled"}[role]
 
 
+def round_why(role, r):
+    """What a valid result says, when it parks the loop: its questions, why green is blocked, the blocking findings, what
+    acceptance did not find met, or the rulings."""
+    if r["status"] == "question":
+        return " ".join(r.get("questions") or ())
+    if role == "review":
+        return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if f.get("blocks"))
+    if role == "acceptance":
+        return " ".join([r["evidence"], *(f"{k['id']} {k['result']}: {k['evidence']}" for k in r["per_criterion"]
+                                          if k["result"] != "met")])
+    if role == "judge":
+        return " ".join(f"{x['finding_id']} {x['ruling']}: {x['reason']}" for x in r["rulings"])
+    return r.get("summary")
+
+
 def loop_after(c, lid, u, outcome, result):
     """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
     park it (S3); provider-limit, also a refused agent token, waits (B1); a retryable outcome is retried once, the
@@ -206,15 +221,13 @@ def loop_after(c, lid, u, outcome, result):
         return
     cfg = store.loop_cfg(c, loop)
     st = store.loop_state(c, loop, cfg)
-    detail = None
     if outcome == "ok":
         result = inputs.checked(u, result)
         ev = loop_result_event(u["role"], result, st)
         inputs.recorded(c, loop, u, result, ev, st)
-        if ev == "acceptance-request-gap":
-            detail = " ".join(result["evidence"].split())[:300]
+        detail = round_why(u["role"], result)
     elif outcome in ("policy", "no-sandbox"):
-        ev = outcome
+        ev, detail = outcome, u["error"]
         core.event(c, loop["job"], ref, "policy-park" if outcome == "policy" else "no-sandbox", f"u{u['seq']}")
     else:
         chain, uid = [], u["id"]
@@ -316,3 +329,9 @@ def loop_park_due(loop, cfg):
     """The park reason a loop has reached before its next round (max-total-rounds, then loop-usd), else None."""
     return ("max-total-rounds" if (loop["total_rounds"] or 0) >= int(cfg["loop.max_total_rounds"]) else
             "loop-usd" if loop_budget_hit(loop["usd"] or 0, cfg) else None)
+
+
+def loop_spent(loop, cfg):
+    """What a loop that loop_park_due parks has used, and its limits."""
+    return (f"{loop['total_rounds'] or 0} rounds of loop.max_total_rounds {cfg['loop.max_total_rounds']},"
+            f" ${loop['usd'] or 0:.2f} of budget.loop_usd {cfg['budget.loop_usd']}")

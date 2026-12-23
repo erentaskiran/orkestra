@@ -384,7 +384,8 @@ def loop_start_next(c, lid, prof):
         return
     park = collect.loop_park_due(loop, cfg)
     if park:
-        store.loop_apply(c, loop, loop_transition(store.loop_state(c, loop, cfg), park, cfg))
+        store.loop_apply(c, loop, loop_transition(store.loop_state(c, loop, cfg), park, cfg),
+                         collect.loop_spent(loop, cfg))
         return
     last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                      (lid,)).fetchone()

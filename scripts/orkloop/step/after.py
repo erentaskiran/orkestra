@@ -79,10 +79,7 @@ def step_after(c, lid, u, outcome, result):
             return
         if ev in STEP_PARKS:
             core.event(c, loop["job"], f"L{lid}", ev, f"u{u['seq']} {u['role']}: {result.get('detail') or ''}")
-        if ev == "land-ci-missing" or result.get("log"):
-            detail = result.get("detail")
-        if ev in ("verify-fail", "verify-fail-again"):
-            detail = result["detail"][:300]
+        detail = result.get("detail")
     cfg = store.loop_cfg(c, loop)
     new = loop_transition(store.loop_state(c, loop, cfg), ev, cfg)
     ci_log(c, loop, u, result, new)

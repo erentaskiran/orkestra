@@ -163,7 +163,7 @@ class Issue242RequestGap(harness.Flow):
         self.scenario("green", [harness.green(1)])
         self.scenario("review", [harness.review("pass")])
         evidence = "the request says\n'also y', the result has no y " + "z" * 300
-        line = " ".join(evidence.split())[:300]
+        line = " ".join(evidence.split())
         gap = dict(harness.FLOW_MET, request_met="not met", evidence=evidence)
         short = dict(gap, per_criterion=gap["per_criterion"][:1])
         self.scenario("acceptance", [{"out": harness.result(short)}, {"out": harness.result(gap)}])
