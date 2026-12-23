@@ -902,7 +902,8 @@ class Issue375RepairRedCI(harness.RepairRedCI):
         self.assert_merged()
 
     def test_resume_moves_a_pr_open_attempt_only_when_verify_is_ahead(self):
-        self.approved()
+        aid, _, head = self.approved()
+        self.sql("INSERT INTO reviews(attempt, round, verdict, head) VALUES(?, 1, 'pass', ?)", aid, head)
         ahead = ("start", "contract", "red", "green", "verify", "judge")
         for phase in ahead + ("review", "acceptance", "land", "sync", "distill"):
             with self.subTest(phase=phase):
