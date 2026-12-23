@@ -22,7 +22,7 @@ ork spec approve LOGIN CODE    # put that code here; a promise counts only after
 ork spec gaps ~/code/myapp     # LOGIN-1 has no task yet, so this exits 1
 
 # The brief carries the promise and its proof word for word
-cat > login-limit.md <<'EOF'
+cat > ~/login-limit.md <<'EOF'
 ROLE: implement
 TASK: The login endpoint returns 429 after 5 failed attempts.
 PROMISES:
@@ -31,7 +31,7 @@ EDIT: src/login.py
 CREATE: tests/test_login_counter.py, tests/test_login_limit.py
 ACCEPT: pytest -q tests/test_login_counter.py
 EOF
-ork task-add rate-limit 2 --title "Limit failed logins" --brief login-limit.md \
+ork task-add rate-limit 2 --title "Limit failed logins" --brief ~/login-limit.md \
   --accept "pytest -q tests/test_login_counter.py" \
   --covers "LOGIN-1=pytest -q tests/test_login_limit.py"
 ork brief-check rate-limit 2   # ACCEPT and the proof must fail on the base

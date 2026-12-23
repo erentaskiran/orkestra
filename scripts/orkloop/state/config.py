@@ -34,7 +34,7 @@ def _loop_keys():
         "loop.max_heavy": ("1", "P", True, "max steps running a suite at once over all loops, or none"),
         "loop.tick_s": ("10", "P", True, "seconds between runner ticks"),
         "loop.launch_grace_s": ("15", "P", True, "seconds before a unit without rc and scope counts as lost"),
-        "loop.auth_token_file": ("unset", "P", False, "agent token file under ~/.config/ (required)"),
+        "loop.auth_token_file": ("unset", "P", True, "agent token file under ~/.config/ (required)"),
         "loop.implementer.model": ("sonnet", "PJTS", False, "model for green (default: the model of the task)"),
         "loop.implementer.effort": ("high", "PJTS", False, "effort for green"),
         "loop.reviewer.model": ("opus", "PJTS", False, "model for contract, red, review, claim_verify"),

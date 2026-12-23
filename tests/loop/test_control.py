@@ -480,7 +480,7 @@ class Issue494BlockedHead(harness.RepairRedCI):
         self.assert_merged()
 
     def test_what_a_resume_overrides(self):
-        """Only an open block of the verified head, or a last block before a head that no review saw."""
+        """Only a last block of the verified head, or a last block before a head that no review saw."""
         aid, _, head = self.approved()
         blocker, block, other = [{"id": "F1"}], ("block", head), harness.OTHER_HEAD
         with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
@@ -490,7 +490,7 @@ class Issue494BlockedHead(harness.RepairRedCI):
                     ("block", [("pass", head), block], blocker, True),
                     ("a pass after it", [block, ("pass", head)], blocker, False),
                     ("overridden before", [block, ("skipped", head)], blocker, False),
-                    ("overruled by the judge", [block], [], False),
+                    ("overruled by the judge", [block], [], True),
                     ("a repair that no review saw", [("pass", other), ("block", other)], blocker, True),
                     ("an override of the head before the repair", [("block", other), ("skipped", other)], blocker, True),
                     ("a repair after a judge overruled the block", [("pass", other), ("block", other)], [], True),
@@ -646,6 +646,7 @@ class Issue564RerunReview(harness.RepairRedCI):
         self.unit(91, "land", "ok")
         blocked = f"the block of review L1 u4 at {self.head[:12]} (open blockers: F1)"
         missing = f"the missing review of {self.head[:12]} (last review: none)"
+        overruled = blocked.replace("F1", "none")
         over = "ork loop resume L1 --phase land overrides "
         with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
             c.row_factory = sqlite3.Row
@@ -654,7 +655,7 @@ class Issue564RerunReview(harness.RepairRedCI):
             for name, reviews, blockers, want in (
                     ("a missing review", [], [], f"{missing} and {self.what}"), ("a block", [block], ["F1"], f"{blocked} and {self.what}"),
                     ("a block overridden before the checks failed", [block, ("skipped", over + blocked)], ["F1"], self.what),
-                    ("a block that a judge overruled", [block], [], self.what),
+                    ("a block that a judge overruled", [block], [], f"{overruled} and {self.what}"),
                     ("both overridden", [block, ("skipped", f"{over}{blocked} and {self.what}")], ["F1"], ""),
                     ("blocked again after the override", [("skipped", self.said), block], ["F1"], blocked)):
                 with self.subTest(name):
@@ -663,7 +664,8 @@ class Issue564RerunReview(harness.RepairRedCI):
                                   [(self.aid, *r, self.head) for r in reviews])
                     new = {"phase": "acceptance", "open_blockers": [{"id": b} for b in blockers], "reached": ["land"]}
                     if want:
-                        ways = "--phase green repairs it, --phase review reviews it again" if blocked in want else "--phase review reviews it"
+                        ways = ("--phase green repairs it, --phase review reviews it again" if blocked in want
+                                else "--phase review reviews it again" if overruled in want else "--phase review reviews it")
                         with self.assertRaisesRegex(core.Refused, re.escape(f"past {want}; {ways}, --phase land merges")):
                             control.past_block(c, loop, new)
                     self.assertEqual(control.past_block(c, loop, dict(new, phase="land")), want and over + want)

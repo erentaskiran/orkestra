@@ -138,9 +138,10 @@ class Issue576BlockByHand(harness.RepairRedCI):
                     ("the loop reviewed it again", [("block", None, head), ("pass", own, head)], False),
                     ("a person passed it since", [("block", None, head), ("pass", None, head)], False),
                     ("a person skipped the review since", [("block", None, head), ("skipped", "why", head)], False),
-                    ("a judge overruled the block of the loop", [("pass", own, head), ("block", own, head)], False),
+                    ("a judge overruled the block of the loop", [("pass", own, head), ("block", own, head)], True),
                     ("of another head than the one that lands", [("pass", own, head), ("block", None, other)], False),
                     ("a repair that no review saw", [("block", None, other)], True)):
+                said = "review L1 u4" if name.startswith("a judge") else "by hand"
                 for state, phase in itertools.product(("verified", "approved"), ("acceptance", "land", "review", "green")):
                     with self.subTest(name, state=state, phase=phase):
                         c.execute("UPDATE attempts SET state=?", (state,))
@@ -149,10 +150,10 @@ class Issue576BlockByHand(harness.RepairRedCI):
                                       [(aid, *r) for r in reviews])
                         new = {"phase": phase, "open_blockers": [], "reached": ["review", "acceptance", "land"]}
                         if past and phase == "acceptance":
-                            with self.assertRaisesRegex(core.Refused, "by hand at .*; --phase review reviews it again, --phase land"):
+                            with self.assertRaisesRegex(core.Refused, f"{said} at .*; --phase review reviews it again, --phase land"):
                                 control.past_block(c, loop, new)
                         else:
-                            self.assertEqual("by hand" in control.past_block(c, loop, new), past and phase == "land")
+                            self.assertEqual(said in control.past_block(c, loop, new), past and phase == "land")
             c.execute("DELETE FROM reviews")
             c.execute("INSERT INTO reviews(attempt, verdict, blockers, head) VALUES(?, 'block', 2, ?)", (aid, head))
             with self.assertRaisesRegex(core.Refused, r"by hand at .* \(open blockers: F1\); --phase green repairs it, --phase review"):

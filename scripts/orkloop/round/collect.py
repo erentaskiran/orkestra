@@ -211,6 +211,13 @@ def round_why(role, r):
     return r.get("summary")
 
 
+def provider_wait(c, loop, u):
+    """Put the loop into waiting:provider after its unit u, a round or a commit step without a token."""
+    c.execute("UPDATE loops SET state='waiting:provider', wait_since=?, wait_kind='provider', updated=? WHERE id=?",
+              (core.now(), core.now(), loop["id"]))
+    core.event(c, loop["job"], f"L{loop['id']}", "provider-wait", f"u{u['seq']}")
+
+
 def loop_after(c, lid, u, outcome, result):
     """Advance the loop with a collected round: a valid result moves it along design §3; policy and no-sandbox
     park it (S3); provider-limit, also a refused agent token, waits (B1); a retryable outcome is retried once, the
@@ -220,9 +227,7 @@ def loop_after(c, lid, u, outcome, result):
         return
     ref = f"L{lid}"
     if outcome == "provider-limit":
-        c.execute("UPDATE loops SET state='waiting:provider', wait_since=?, wait_kind='provider', updated=? WHERE id=?",
-                  (core.now(), core.now(), lid))
-        core.event(c, loop["job"], ref, "provider-wait", f"u{u['seq']}")
+        provider_wait(c, loop, u)
         return
     cfg = store.loop_cfg(c, loop)
     st = store.loop_state(c, loop, cfg)

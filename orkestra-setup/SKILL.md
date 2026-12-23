@@ -125,9 +125,9 @@ Run this section only if the user chose yes to question 13.
    output. If lingering is off (`loginctl enable-linger "$USER"`) or any probe
    prints `FAIL`, stop and explain how to fix it before enabling the service.
 5. **Install the systemd user units:** once `--check` passes, run
-   `ORK loop runner --units` and offer to save `ork-loop-runner.service` and
-   `ork-notify@.service` under `~/.config/systemd/user/` and enable the service
-   (`systemctl --user daemon-reload && systemctl --user enable --now ork-loop-runner.service`).
+   `ORK loop runner --units` and offer to save each unit to the
+   path that stands above it and to run the command after `# then:`, the last
+   line. With an `ORK_STATE` of its own, an instance has a tag in these names.
 
 ## 6. Prove it
 
@@ -141,7 +141,7 @@ the value with the user, and try once more.
 
 Show `ORK config-show`, confirm the lookup worker test passed (and if `ork loop`
 was configured, confirm `ORK loop runner --check` passed and whether
-`ork-loop-runner.service` is active), and tell the user how to start:
+the runner service that `--units` names is active), and tell the user how to start:
 
 - Interactive orchestration: open a session in their project and run `/orkestra`.
 - Headless task loop (if configured): plan a job and run `ork loop start <job> <n>`.

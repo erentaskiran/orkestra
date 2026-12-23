@@ -21,11 +21,16 @@ Every issue and label call is logged to "issue_log" as its argv.
 stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
 `run list --json databaseId` prints the "runs" of the state file, a list of {id, sha, branch, event} ([] by default),
 filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" makes it print that text to stderr and exit 1.
-`pr list --head <branch> --json number,baseRefName` prints these two of every PR of that branch in --state, or of all.
+`pr list [--head <branch>] --json ...` prints the asked fields (number, baseRefName, body) of the PRs, of that branch
+with --head, in --state (open by default, or all), cut to --limit (30 by default).
+`issue view <n> --repo [github.com/]<o>/<r> --json ...` prints the asked fields; a PR number answers with a url that ends
+in /pull/<n>, an unknown number fails. `api user` prints the login, the state file's "login" (default me).
+An issue may have "author" and "url"; a comment is a string or {author, body}. Without an author both belong to the login.
+A merge closes every issue that the PR's body names with a closing word and #<n>, as GitHub does.
 `run view --job <id> --log-failed` prints "logs"[id] of the state file; without one it fails with "refuse_log", by
 default "log not found".
 `pr comment <n> --body <text>` appends the text to that PR's "comments"."""
-import json, os, subprocess, sys, tempfile, time
+import json, os, re, subprocess, sys, tempfile, time
 
 HOME = os.path.dirname(os.path.abspath(sys.argv[0]))
 STATE = os.environ.get("FAKE_GH_STATE", os.path.join(HOME, "gh.json"))
@@ -66,6 +71,36 @@ def opt(args, name):
     return args[args.index(name) + 1] if name in args else None
 
 
+def close_issues(s, pr):
+    for n in re.findall(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+#(\d+)", pr.get("body") or "", re.I):
+        if n in s.get("issues", {}):
+            s["issues"][n]["state"] = "CLOSED"
+
+
+def asked(args, row):
+    return {key: row[key] for key in opt(args, "--json").split(",")}
+
+
+def view_issue(s, a):
+    n, me = a[2], s.get("login", "me")
+    name = (opt(a, "--repo") or "o/r").removeprefix("github.com/")
+    if n in s["prs"]:
+        pr, kind = s["prs"][n], "pull"
+    elif n in s.get("issues", {}):
+        pr, kind = s["issues"][n], "issues"
+    else:
+        print(f"GraphQL: Could not resolve to an issue or pull request with the number of {n}. (repository.issue)",
+              file=sys.stderr)
+        return 1
+    comments = [c if isinstance(c, dict) else {"author": me, "body": c} for c in pr.get("comments", [])]
+    row = {"number": int(n), "title": pr.get("title") or "", "body": pr.get("body") or "", "state": pr["state"],
+           "url": pr.get("url", f"https://github.com/{name}/{kind}/{n}"), "author": {"login": pr.get("author", me)},
+           "comments": [{"author": {"login": c["author"]}, "body": c["body"],
+                         "createdAt": f"2026-01-01T00:00:{k:02d}Z"} for k, c in enumerate(comments)]}
+    print(json.dumps(asked(a, row)))
+    return 0
+
+
 def main(a):
     if os.path.exists(os.path.join(HOME, "broken-" + "-".join(a[:2]))):
         print("oops", file=sys.stderr)
@@ -76,6 +111,7 @@ def main(a):
     if a[0] == "complete":
         pr = s["prs"][a[1]]
         do_merge(pr, pr.get("squash"))
+        close_issues(s, pr)
         save(s)
         return 0
     if a[:2] == ["pr", "create"]:
@@ -119,6 +155,7 @@ def main(a):
         if os.environ.get("FAKE_GH_ON_MERGE"):
             subprocess.run(os.environ["FAKE_GH_ON_MERGE"], shell=True, check=True)
         do_merge(pr, squash)
+        close_issues(s, pr)
         save(s)
         if s.get("hang_after_merge"):
             time.sleep(600)
@@ -130,8 +167,11 @@ def main(a):
                           "mergeCommit": {"oid": pr.get("mergeCommit", "")} if pr.get("mergeCommit") else None}))
         return 0
     if a[:2] == ["pr", "list"]:
-        print(json.dumps([{"number": int(n), "baseRefName": pr["base"]} for n, pr in s["prs"].items()
-                          if pr["head"] == opt(a, "--head") and opt(a, "--state") in ("all", pr["state"].lower())]))
+        head, state = opt(a, "--head"), opt(a, "--state") or "open"
+        found = [asked(a, {"number": int(n), "baseRefName": pr.get("base"), "body": pr.get("body") or ""})
+                 for n, pr in s["prs"].items()
+                 if head in (None, pr.get("head")) and state in ("all", pr["state"].lower())]
+        print(json.dumps(found[:int(opt(a, "--limit") or 30)]))
         return 0
     if a[:2] == ["pr", "checks"]:
         pr = s["prs"][a[2]]
@@ -191,6 +231,11 @@ def main(a):
     if a[:2] in (["repo", "view"], ["issue", "list"]) and s.get("refuse_fetch"):
         print(s["refuse_fetch"], file=sys.stderr)
         return 1
+    if a[:2] == ["api", "user"]:
+        print(json.dumps({"login": s.get("login", "me")}))
+        return 0
+    if a[:2] == ["issue", "view"]:
+        return view_issue(s, a)
     if a[:2] == ["repo", "view"]:
         print(json.dumps({"visibility": s.get("visibility", "PUBLIC")}))
         return 0
