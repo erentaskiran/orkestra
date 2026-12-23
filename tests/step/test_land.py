@@ -176,11 +176,10 @@ class Issue375ReconcileLive(harness.Land):
                 c = sqlite3.connect(os.path.join(self.state_dir, "ork.db"))
                 c.row_factory = sqlite3.Row
                 try:
-                    with unittest.mock.patch.object(gitea, "Gitea") as api, contextlib.redirect_stdout(io.StringIO()):
+                    with unittest.mock.patch.object(gitea, "Gitea") as api, contextlib.redirect_stdout(io.StringIO()), \
+                            unittest.mock.patch.object(core, "STATE", self.state_dir):
                         api.return_value.call.return_value = (200, info)
-                        state = settle.settle_gitea(c, {"repo": self.repo, "base": "main"},
-                                                 c.execute("SELECT * FROM attempts").fetchone())
-                    c.commit()
+                        state = settle.settle_gitea(c, core.get_job(c, "j"), core.get_attempt(c, aid))
                 finally:
                     c.close()
                 self.assertEqual(state, want[0])
@@ -188,9 +187,10 @@ class Issue375ReconcileLive(harness.Land):
 
     def test_settle_gitea_of_a_pull_request_that_is_not_merged(self):
         """A closed one is kept, so no loop waits for it; an answer that says nothing changes nothing."""
-        self.approved()
+        aid = self.approved()[0]
         closed, no_answer = {"state": "closed", "merged": False}, core.Failed("Gitea did not answer")
-        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c, \
+                unittest.mock.patch.object(core, "STATE", self.state_dir):
             c.row_factory = sqlite3.Row
             for state, answer, want in (
                     ("pr_open", (200, closed), "kept"), ("live", (200, closed), "live"),
@@ -198,8 +198,9 @@ class Issue375ReconcileLive(harness.Land):
                     ("pr_open", (200, "<html>"), "pr_open"), ("pr_open", no_answer, "pr_open")):
                 with self.subTest(state=state, answer=answer), unittest.mock.patch.object(gitea, "Gitea") as api:
                     c.execute("UPDATE attempts SET state=?, pr=1", (state,))
+                    c.commit()
                     api.return_value.call.side_effect = [answer]
-                    got = settle.settle_gitea(c, {"repo": self.repo}, c.execute("SELECT * FROM attempts").fetchone())
+                    got = settle.settle_gitea(c, core.get_job(c, "j"), core.get_attempt(c, aid))
                     self.assertEqual((got, c.execute("SELECT state FROM attempts").fetchone()[0]), (want, want))
 
     def test_reconcile_reads_the_pull_request_of_every_state_with_one(self):
@@ -571,7 +572,7 @@ class RewrittenBase(harness.SyncBase):
         loop = c.execute("SELECT * FROM loops").fetchone()
         ctx = {"loop": loop, "cfg": store.loop_cfg(c, loop)}
         with unittest.mock.patch.object(trial, "_left_to_ci", return_value=True), \
-                unittest.mock.patch.object(trial.pullrequest, "_settle", return_value="pr_open"), \
+                unittest.mock.patch.object(trial.settle, "settle_pr", return_value="pr_open"), \
                 unittest.mock.patch.object(trial.tree_mod, "fresh_base", return_value=old), \
                 unittest.mock.patch.object(trial, "loop_trial", side_effect=AssertionError("a trial ran")):
             with self.assertRaisesRegex(core.Refused, "does not hold"):
@@ -641,7 +642,7 @@ class Issue76LandingHelpers(harness.Land):
                 unittest.mock.patch.object(core, "event"):
             with self.assertRaises(core.ChecksFailed) as cm:
                 pull.pr_merge(unittest.mock.MagicMock(), {"id": "j", "repo": "/x"},
-                             {"pr": 1, "id": "a", "head": "h"}, "--merge", before_merge=None)
+                             {"pr": 1, "id": "a", "head": "h"}, "--merge", before_merge=None, still=None)
         self.assertIn("PR #1 checks failed: CI", str(cm.exception))
 
     def test_landing_source_has_no_copies(self):

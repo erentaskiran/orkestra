@@ -419,6 +419,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
     and gives the reason in its commit."""
     DIRECT = {
         "attempt/test_landing.py": 1,
+        "attempt/test_settle_lock.py": 1,
         "doubles/test_live.py": 1,
         "forge/test_gitea.py": 2,
         "harness.py": 1,

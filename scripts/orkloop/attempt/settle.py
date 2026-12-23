@@ -1,4 +1,5 @@
 """Reads the PR of an attempt and moves the attempt (ork reconcile)."""
+import contextlib
 import json
 import os
 import sys
@@ -12,53 +13,59 @@ from ..state.core import Failed, Refused, get_attempt, get_job, repo_locks, sh
 from ..step import pullrequest
 
 
+CLOSED = "closed without merge"
+
+
 def elsewhere(job, at, base, commit):
     """Whether merged PR at['pr'] went into base, another branch than that of job, and its merge commit is not on the
     job's base either, as this repository knows it: the work is not where the next task starts, so the attempt is not
-    merged. Says so on stderr."""
-    if base == job["base"] or commit and sh(["git", "-C", job["repo"], "merge-base", "--is-ancestor", commit,
-                                             tree.base_ref(job)], check=False)[0] == 0:
-        return False
-    print(f"{at['id']}: PR #{at['pr']}: {pull.merged_elsewhere(job, base)}", file=sys.stderr)
-    return True
+    merged."""
+    return base != job["base"] and not (commit and sh(["git", "-C", job["repo"], "merge-base", "--is-ancestor", commit,
+                                                       tree.base_ref(job)], check=False)[0] == 0)
 
 
 def settle_gitea(c, job, at):
+    """settle_pr for Gitea."""
     try:
         status, info = gitea.Gitea(job["repo"]).call("GET", f"/pulls/{at['pr']}")
     except Failed:
-        return at["state"]
-    if status != 200 or not isinstance(info, dict):
-        return at["state"]
-    if info.get("merged"):
-        if elsewhere(job, at, (info.get("base") or {}).get("ref"), info.get("merge_commit_sha")):
-            return at["state"]
-        return gitea_pr.settle_merged(c, at, (info.get("head") or {}).get("sha", ""), info.get("merge_commit_sha"))
-    if info.get("state") == "closed" and at["state"] == "pr_open":
-        states.move(c, at, "kept", f"pr #{at['pr']} closed without merge")
-        return "kept"
-    return at["state"]
+        status, info = 0, None
+    info = info if status == 200 and isinstance(info, dict) else {}
+    state = "MERGED" if info.get("merged") else "CLOSED" if info.get("state") == "closed" else "OPEN"
+    return record(c, job, at, state, (info.get("base") or {}).get("ref"), (info.get("head") or {}).get("sha", ""),
+                  info.get("merge_commit_sha"))
 
 
-def settle_pr(c, job, at):
+def settle_pr(c, job, at, held=False):
     """Read the PR state from GitHub or Gitea and move the attempt, except when the PR was merged elsewhere. Returns the
-    new state."""
+    state the attempt then has. The forge is asked without the state lock, and the caller has no write open; held: the
+    caller holds the state lock, which only pull.pr_merge does, for the one reading after its merge."""
     if job["landing"] == "gitea":
         return settle_gitea(c, job, at)
     code, out = pull.gh("pr", "view", str(at["pr"]), "--json", "state,headRefOid,mergeCommit,baseRefName",
-                   repo=job["repo"], check=False)
-    if code:
-        return at["state"]
-    info = json.loads(out)
-    if info["state"] == "MERGED":
-        commit = (info.get("mergeCommit") or {}).get("oid")
-        if elsewhere(job, at, info.get("baseRefName"), commit):
-            return at["state"]
-        return gitea_pr.settle_merged(c, at, info["headRefOid"], commit)
-    if info["state"] == "CLOSED" and at["state"] == "pr_open":
-        states.move(c, at, "kept", f"pr #{at['pr']} closed without merge")
-        return "kept"
-    return at["state"]
+                        repo=job["repo"], check=False)
+    info = {"state": "OPEN"} if code else json.loads(out)
+    return record(c, job, at, info["state"], info.get("baseRefName"), info.get("headRefOid"),
+                  (info.get("mergeCommit") or {}).get("oid"), held)
+
+
+def record(c, job, at, state, base, head, commit, held=False):
+    """Move attempt at as its PR says and commit, under the state lock. The answer counts only for what was asked about:
+    when the attempt or the job is another one by now, nothing is written. Returns the state the attempt then has."""
+    away = state == "MERGED" and elsewhere(job, at, base, commit)
+    with contextlib.nullcontext() if held else core.locked():
+        now, its = get_attempt(c, at["id"]), get_job(c, job["id"])
+        if any(now[key] != at[key] for key in ("state", "head", "pr")) or \
+                any(its[key] != job[key] for key in ("base", "landing")):
+            return now["state"]
+        if away:
+            print(f"{at['id']}: PR #{at['pr']}: {pull.merged_elsewhere(job, base)}", file=sys.stderr)
+        elif state == "MERGED":
+            gitea_pr.settle_merged(c, at, head, commit)
+        elif state == "CLOSED" and at["state"] == "pr_open":
+            states.move(c, at, "kept", f"pr #{at['pr']} {CLOSED}")
+        c.commit()
+        return get_attempt(c, at["id"])["state"]
 
 
 def cmd_reconcile(a):
@@ -106,21 +113,23 @@ def settle_jobs(c, jobs):
         with core.locked():
             if job["landing"] == "gitea" and job["repo"]:
                 install_credential_helper(job["repo"])
-            for at in c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
-                                "('pr_open','approved','live','verified','review_block')", (job["id"],)).fetchall():
-                state = settle_pr(c, job, at)
-                if state != at["state"] or at["state"] in ("pr_open", "approved"):
-                    print(f"{at['id']}: {at['state']} -> {state}")
-                elif states.taken_back(at):
-                    print(f"{at['id']}: {state}, PR #{at['pr']}: {states.taken_back(at)}")
-                if state not in ("merged", "kept") and c.execute(
-                        "SELECT 1 FROM events WHERE ref=? AND kind='auto-merge'", (at["id"],)).fetchone():
-                    print(f"PR #{at['pr']}: an older ork queued an auto-merge, so GitHub may merge it without ork's checks; "
-                          f"gh pr merge {at['pr']} --disable-auto takes it back")
-                asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
-                                  (at["id"],)).fetchone()
-                if state == "pr_open" and job["landing"] != "gitea" and asked:
-                    to_merge.append((at["id"], asked["detail"]))
+            open_prs = c.execute("SELECT * FROM attempts WHERE job=? AND pr IS NOT NULL AND state IN "
+                                 "('pr_open','approved','live','verified','review_block')", (job["id"],)).fetchall()
+        for at in open_prs:
+            state = settle_pr(c, job, at)
+            if state != at["state"] or at["state"] in ("pr_open", "approved"):
+                print(f"{at['id']}: {at['state']} -> {state}")
+            elif states.taken_back(at):
+                print(f"{at['id']}: {state}, PR #{at['pr']}: {states.taken_back(at)}")
+            if state not in ("merged", "kept") and c.execute(
+                    "SELECT 1 FROM events WHERE ref=? AND kind='auto-merge'", (at["id"],)).fetchone():
+                print(f"PR #{at['pr']}: an older ork queued an auto-merge, so GitHub may merge it without ork's checks; "
+                      f"gh pr merge {at['pr']} --disable-auto takes it back")
+            asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
+                              (at["id"],)).fetchone()
+            if state == "pr_open" and job["landing"] != "gitea" and asked:
+                to_merge.append((at["id"], asked["detail"]))
+        with core.locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state='planned'",
                                 (job["id"],)).fetchall():
                 if at["wt"] and os.path.isdir(at["wt"]):
@@ -147,7 +156,8 @@ def settle_jobs(c, jobs):
                     return why
 
                 try:
-                    how, pending = pull.pr_merge(c, job, at, method, expect=landing.expect_now(c, at), before_merge=before_merge)
+                    names, still = gate.compared(c, job, at, lambda: landing.expect_now(c, at))
+                    how, pending = pull.pr_merge(c, job, at, method, expect=names, before_merge=before_merge, still=still)
                 except (Failed, Refused) as e:
                     print(e)
                     continue
