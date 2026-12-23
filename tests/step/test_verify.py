@@ -598,8 +598,10 @@ class Issue361LoopVerify(harness.Flow):
         self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", "! grep -q 'x = 2' src/x.py")
         self.scenario("green", [harness.green(i) for i in range(1, 4)])
         self.scenario("review", [harness.review("pass")] * 2)
-        self.scenario("acceptance", [{"out": harness.result(dict(harness.FLOW_MET, request_met="not met", evidence="no"))},
-                                     {"out": harness.result(harness.FLOW_MET)}])
+        k1, k2 = harness.FLOW_MET["per_criterion"]
+        notmet = dict(harness.FLOW_MET, per_criterion=[dict(k1, result="not met"), k2], request_met="not met",
+                      evidence="no")
+        self.scenario("acceptance", [{"out": harness.result(notmet)}, {"out": harness.result(harness.FLOW_MET)}])
         self.scenario("distill", [{"out": harness.result({"status": "done", "lessons": [], "reviewer_patterns": []})}])
         self.drive(15)
         self.assertEqual(self.roles()[-3:], ["commit", "verify", "green"])

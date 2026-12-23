@@ -70,7 +70,7 @@ def recorded(c, loop, u, result, ev, st):
         dossier_add(c, lid, "Rounds", author, f"u{seq} green blocked: {result['summary']}", u["id"])
     elif role == "review":
         _review_rows(c, loop, u, result, ev)
-    elif ev in ("acceptance-not-met", "acceptance-cannot-tell"):
+    elif ev in ("acceptance-not-met", "acceptance-request-gap", "acceptance-cannot-tell"):
         lines = [f"- {k['id']} {k['result']}: {k['evidence']}" for k in result["per_criterion"] if k["result"] != "met"]
         dossier_add(c, lid, "Rounds", author, f"u{seq} acceptance: request {result['request_met']}: "
                     f"{result['evidence']}" + "".join("\n" + x for x in lines), u["id"])
@@ -81,12 +81,12 @@ def recorded(c, loop, u, result, ev, st):
 
 def applied(c, loop, new, detail=None):
     """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
-    ci-missing or failed-ci park with the detail that names the checks; a loop entering land has its attempt approved
-    at verified_head (design §14: review pass and acceptance pass or off)."""
+    ci-missing, failed-ci or request-gap park with the detail that names the checks or the gap; a loop entering
+    land has its attempt approved at verified_head (design §14: review pass and acceptance pass or off)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
-        if new.get("park_reason") in ("ci-missing", "failed-ci") and detail:
+        if new.get("park_reason") in ("ci-missing", "failed-ci", "request-gap") and detail:
             text += f": {detail}"
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:

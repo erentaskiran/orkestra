@@ -24,7 +24,8 @@ VALID = {
     "green": {"status": "done", "summary": "s", "disputes": []},
     "review": {"status": "done", "verdict": "pass", "findings": [], "gaming_check": [{"item": 1, "ok": True,
                                                                                     "proof": "none"}]},
-    "acceptance": {"status": "done", "per_criterion": [{"id": "K1", "result": "met", "evidence": "e"}],
+    "acceptance": {"status": "done", "per_criterion": [{"id": "K1", "result": "met", "evidence": "e"},
+                                                       {"id": "K2", "result": "met", "evidence": "e"}],
                    "request_met": "met", "evidence": "e"},
     "judge": {"status": "done", "rulings": []},
     "claim-verify": {"status": "done", "verdict": "rejected", "ref": "", "proof": "p"},
@@ -162,9 +163,14 @@ class ResultChecks(unittest.TestCase):
         red = dict(VALID["red"], tests=[dict(VALID["red"]["tests"][0], criterion="K9")])
         self.assertEqual(self.check("red", red),
                          ["$.tests[0].criterion: K9 is not a contract criterion; known: K1, K2"])
-        acc = dict(VALID["acceptance"], per_criterion=[dict(VALID["acceptance"]["per_criterion"][0], id="K3")])
+        k1, k2 = VALID["acceptance"]["per_criterion"]
+        acc = dict(VALID["acceptance"], per_criterion=[k1, k2, dict(k1, id="K3")])
         self.assertEqual(self.check("acceptance", acc),
-                         ["$.per_criterion[0].id: K3 is not a contract criterion; known: K1, K2"])
+                         ["$.per_criterion[2].id: K3 is not a contract criterion; known: K1, K2"])
+        self.assertEqual(self.check("acceptance", dict(acc, per_criterion=[k2, k1])), [])
+        self.assertEqual(self.check("acceptance", dict(acc, per_criterion=[k2, k2])),
+                         ["$.per_criterion: criterion K1 needs exactly one entry, it has 0",
+                          "$.per_criterion: criterion K2 needs exactly one entry, it has 2"])
         finding = {"id": "F1", "blocks": False, "proof": {"cmd": "c", "expect": "e"}, "text": "t"}
         review = dict(VALID["review"], findings=[dict(finding, criterion="K7"), dict(finding, criterion="rule 4")])
         self.assertEqual(self.check("review", review),
