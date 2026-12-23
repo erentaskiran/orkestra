@@ -42,6 +42,7 @@ claims/claimflow: claims of rounds: record, verify, post as issue, queue as task
 claims/claims: the claim states, admission, redaction, duplicate matching; no I/O
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
+forge/issues: GitHub issues through gh: one issue, the login of gh, the open pull requests that close it
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
 guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
