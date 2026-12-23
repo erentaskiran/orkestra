@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.round import prompt
+from orkloop.sandbox import probe
 from orkloop.state import core
 
 
@@ -185,6 +186,51 @@ class Issue376InheritedGit(harness.SpecBase):
             with mock.patch.dict(os.environ, {name: "x"}):
                 core.load_env(core.ORK_SCRIPT)
                 self.assertNotIn(name, os.environ)
+
+
+class NewWorktreeKept(harness.Base):
+    """A folder under .git/worktrees without its files is a worktree that `git worktree add` is still making."""
+
+    def setUp(self):
+        super().setUp()
+        config = os.path.join(self.d, "gitconfig")
+        with open(config, "w") as f:
+            f.write("[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n"
+                    "[maintenance \"reflog-expire\"]\n\tenabled = true\n\tauto = -1\n")
+        self.env.update(GIT_CONFIG_GLOBAL=config, GIT_TRACE=os.path.join(self.d, "trace"))
+
+    def half_made(self, repo):
+        path = os.path.join(repo, ".git", "worktrees", "half")
+        os.makedirs(path)
+        return path
+
+    def maintained(self):
+        """Another task of the same maintenance ran: the config above asks for it each time."""
+        with open(self.env["GIT_TRACE"]) as f:
+            return "git reflog expire --all" in f.read()
+
+    def test_the_fetch_before_a_new_attempt_keeps_it(self):
+        self.task(1)
+        self.ork("brief-check", "j", "1")
+        half = self.half_made(self.repo)
+        os.remove(self.env["GIT_TRACE"])
+        self.start(1, dispatch=False)
+        self.assertTrue(self.maintained())
+        self.assertTrue(os.path.isdir(half), "the maintenance of git removed a worktree that is being made")
+
+    def test_the_commit_of_the_runner_check_keeps_it(self):
+        repo = os.path.join(self.d, "probe")
+        with mock.patch.dict(os.environ, self.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="user.name",
+                             GIT_CONFIG_VALUE_0="someone"):
+            core.keep_new_worktrees()
+            core.keep_new_worktrees()
+            self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "2")
+            self.assertEqual(harness.run("git", "config", "user.name"), "someone")
+            probe.git("init", "-q", "-b", "main", repo)
+            half = self.half_made(repo)
+            probe.git("-C", repo, "commit", "-q", "--allow-empty", "-m", "probe")
+        self.assertTrue(self.maintained())
+        self.assertTrue(os.path.isdir(half), "the maintenance of git removed a worktree that is being made")
 
 
 if __name__ == "__main__":
