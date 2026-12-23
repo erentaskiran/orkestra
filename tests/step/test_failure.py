@@ -126,5 +126,109 @@ class Issue182FailureExcerpt(harness.Flow, harness.Land):
         self.assertIn(ASSERT_B, detail)
 
 
+RUNNER = """\
+##[group]Run python3 -m setup
+FAIL: another step (not.this.one)
+##[endgroup]
+##[group]Run python3 -m suite
+^[[36;1mpython3 -m suite^[[0m
+##[endgroup]
+{output}
+##[error]Process completed with exit code 1.
+##[group]Run actions/upload-artifact@v4
+error: after the failure"""
+UNITTEST = """\
+======================================================================
+FAIL: test_exit_code (test_shell.Wrapper.test_exit_code) (shell='sh')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/unittest/case.py", line 59, in testPartExecutor
+    yield
+  File "/opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/unittest/case.py", line 591, in run
+    self._callTestMethod(testMethod)
+  File "/opt/hostedtoolcache/Python/3.10.22/x64/lib/python3.10/unittest/case.py", line 549, in _callTestMethod
+    method()
+  File "/home/runner/work/proj/proj/tests/test_shell.py", line 942, in test_exit_code
+    self.assertEqual(got[1], got[0])
+AssertionError: Lists differ: ['1'] != ['2']
+"""
+PYTEST = """\
+tests/test_a.py ..\x1b[31mF\x1b[0m
+=================================== FAILURES ===================================
+__________________________________ test_total __________________________________
+    def test_total():
+>       assert total([1, 2]) == 4
+\x1b[1m\x1b[31mE       assert 3 == 4\x1b[0m
+/home/runner/work/proj/proj/tests/test_a.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_total - assert 3 == 4"""
+CARGO = """\
+test tests::adds ... ok
+test tests::totals ... FAILED
+
+failures:
+
+---- tests::totals stdout ----
+thread 'tests::totals' panicked at src/lib.rs:12:9:
+assertion `left == right` failed
+  left: 3
+ right: 4
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored"""
+
+
+def ci_log(output, job="test (3.10) 2/6"):
+    """output as the log of a failed job, as `gh run view --job <id> --log-failed` prints it."""
+    lines = RUNNER.format(output=output).split("\n")
+    return "".join(f"{job}\tUNKNOWN STEP\t{chr(0xfeff) if n == 0 else ''}2026-12-23T00:20:{n % 60:02}.1218200Z {line}\n"
+                   for n, line in enumerate(lines))
+
+
+class Issue463LogExcerpt(unittest.TestCase):
+    def excerpt(self, output, **kw):
+        return failure.log_excerpt(failure.log_text(ci_log(output)), **kw)
+
+    def test_the_test_and_its_assertion_for_each_runner(self):
+        quiet = "\n".join(f"slowest: {n} s" for n in range(200))
+        for runner, output, name, *parts in (
+                ("unittest", UNITTEST, "test_exit_code", "FAIL: test_exit_code (test_shell.Wrapper.test_exit_code)",
+                 "AssertionError: Lists differ: ['1'] != ['2']", 'File "tests/test_shell.py", line 942'),
+                ("pytest", PYTEST, "test_total", "FAILED tests/test_a.py::test_total", "E       assert 3 == 4"),
+                ("cargo", CARGO, "tests::totals", "test tests::totals ... FAILED", "panicked at src/lib.rs:12:9",
+                 "  left: 3", " right: 4")):
+            with self.subTest(runner):
+                headline, excerpt = self.excerpt(f"{quiet}\n{output}\n{quiet}")
+                for part in (name, *parts):
+                    self.assertIn(part, excerpt)
+                self.assertTrue(failure.SIGN.search(headline), headline)
+                for part in ("slowest: 100 s", "\x1b", "^[[", "UNKNOWN STEP", "00:20:", "another step",
+                             "after the failure", "/home/runner"):
+                    self.assertNotIn(part, excerpt)
+
+    def test_the_headline_names_the_test_and_the_assertion(self):
+        self.assertEqual(self.excerpt(UNITTEST)[0],
+                         "FAIL: test_exit_code (test_shell.Wrapper.test_exit_code) (shell='sh'); "
+                         "AssertionError: Lists differ: ['1'] != ['2']")
+
+    def test_the_size_is_limited(self):
+        output = "FAIL: first\n" + "Error: x\n" * 5000 + "AssertionError: " + "y" * 30000
+        headline, excerpt = self.excerpt(output, limit=4000)
+        self.assertLess(len(excerpt), 4100)
+        self.assertLess(len(headline), 500)
+        self.assertLessEqual(max(map(len, excerpt.split("\n"))), 300)
+        for part in ("FAIL: first", "characters left out", "AssertionError: yyy", " [...] "):
+            self.assertIn(part, excerpt)
+
+    def test_a_log_without_a_known_word_or_mark_is_its_tail(self):
+        text = failure.log_text("\n".join(f"line {n}" for n in range(100)))
+        headline, excerpt = failure.log_excerpt(text)
+        self.assertEqual((headline, excerpt.split("\n")), ("line 99", [f"line {n}" for n in range(60, 100)]))
+        self.assertEqual(failure.log_text(""), "")
+
+    def test_escapes_go_and_a_regular_expression_stays(self):
+        self.assertEqual(failure.log_text("^[[2J^[[?25l^[[1;31mred^[[0m \x1b[2Kx re '^[[a-z]' '^[A-Z]'"),
+                         "red x re '^[[a-z]' '^[A-Z]'")
+
+
 if __name__ == "__main__":
     unittest.main()

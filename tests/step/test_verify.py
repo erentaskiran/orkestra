@@ -23,8 +23,7 @@ from orkloop.step import mutation, proofrun, redphase, trial as trial_mod, verif
 
 
 NAME = "test (3.14)"
-RERUN_SYNC = "if they fail again, the loop runs the suite itself."
-RERUN_PARK = "if they fail again, the loop parks failed-ci."
+RERUN = "if they fail again, the loop reads their log."
 
 
 class Setting(unittest.TestCase):
@@ -142,8 +141,7 @@ class Issue344SuiteInCi(harness.Land):
         self.assertEqual(json.loads(harness.read_file(self.gh_state))["reruns"], [["77", True]])
         self.assertEqual(len(self.events("ci-rerun")), 1)
         [comment] = self.comments()
-        self.assertTrue(comment.endswith(RERUN_SYNC), comment)
-        self.assertNotIn("parks failed-ci", comment)
+        self.assertTrue(comment.endswith(RERUN), comment)
         self.go()
         [red] = [v for v in self.outs("land") if v["event"] == "land-suite-red"]
         self.assertIn("red again after one rerun", red["detail"])
@@ -205,7 +203,7 @@ class Issue344SuiteInCi(harness.Land):
         self.assertEqual(self.trace().count("suite"), 1)
         self.go()
         [comment] = self.comments()
-        self.assertTrue(comment.endswith(RERUN_PARK), comment)
+        self.assertTrue(comment.endswith(RERUN), comment)
         self.go()
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
         self.assertEqual(self.ran_roles("sync"), [])
@@ -279,7 +277,7 @@ class Issue344SuiteInCi(harness.Land):
         self.assertEqual(self.trace().count("suite"), 1)
         self.assertEqual(self.ran_roles("land", "trial"), ["land", "trial", "land"])
         [comment] = self.comments()
-        self.assertTrue(comment.endswith(RERUN_SYNC), comment)
+        self.assertTrue(comment.endswith(RERUN), comment)
 
     def test_g_the_light_trial_applies_as_with_moved(self):
         git = lambda *a: harness.run("git", "-C", self.repo, *a)

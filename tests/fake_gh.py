@@ -20,6 +20,8 @@ Every issue and label call is logged to "issue_log" as its argv.
 stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
 `run list --json databaseId` prints the "runs" of the state file, a list of {id, sha, branch, event} ([] by default),
 filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" makes it print that text to stderr and exit 1.
+`run view --job <id> --log-failed` prints "logs"[id] of the state file; without one it fails with "refuse_log", by
+default "log not found".
 `pr comment <n> --body <text>` appends the text to that PR's "comments"."""
 import json, os, subprocess, sys, tempfile, time
 
@@ -142,6 +144,13 @@ def main(a):
                 if pr["state"] == "OPEN":
                     pr["checks"] = s["after_rerun"]
         save(s)
+        return 0
+    if a[:2] == ["run", "view"] and "--log-failed" in a:
+        log = s.get("logs", {}).get(opt(a, "--job"))
+        if log is None:
+            print(s.get("refuse_log", "log not found"), file=sys.stderr)
+            return 1
+        print(log)
         return 0
     if a[:2] == ["run", "list"]:
         if s.get("refuse_runs"):
