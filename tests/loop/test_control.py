@@ -449,14 +449,13 @@ class Issue494BlockedHead(harness.RepairRedCI):
             c.row_factory = sqlite3.Row
             loop = c.execute("SELECT * FROM loops").fetchone()
             for name, reviews, blockers, past in (
-                    ("block", [("pass", head), block], blocker, True), ("no review", [], blocker, False),
+                    ("block", [("pass", head), block], blocker, True),
                     ("a pass after it", [block, ("pass", head)], blocker, False),
                     ("overridden before", [block, ("skipped", head)], blocker, False),
                     ("overruled by the judge", [block], [], False),
                     ("a repair that no review saw", [("pass", other), ("block", other)], blocker, True),
                     ("an override of the head before the repair", [("block", other), ("skipped", other)], blocker, True),
                     ("a repair after a judge overruled the block", [("pass", other), ("block", other)], [], True),
-                    ("a new head after a later pass", [("block", other), ("pass", other)], [], False),
                     ("back at a head that passed", [("pass", head), ("block", other)], blocker, False)):
                 for phase in ("acceptance", "land", "review", "green"):
                     with self.subTest(name, phase=phase):
@@ -471,6 +470,70 @@ class Issue494BlockedHead(harness.RepairRedCI):
                             self.assertEqual(bool(control.past_block(c, loop, new)), past and phase == "land")
                         added = c.execute("SELECT verdict, head FROM reviews ORDER BY rowid").fetchall()[len(reviews):]
                         self.assertEqual([tuple(r) for r in added], [("skipped", head)] * (past and phase == "land"))
+
+class Issue537UnseenHead(harness.RepairRedCI):
+    """#537: a head that no review saw goes on to land only by a person's `--phase land`, and that is recorded."""
+
+    def test_acceptance_is_refused_and_land_is_recorded(self):
+        """A red CI is repaired by a green round, and both reviews of the new head give no answer."""
+        aid = self.red_ci_after_real_rounds()
+        [(old,)] = self.sql("SELECT head FROM attempts")
+        self.scenario("review", [harness.review("pass", coverage=[{"criterion": "K1", "manual": "m"}])]
+                      + [{"out": harness.result({"status": "done"})}] * 2)
+        self.ork("loop", "resume", "L1", "--phase", "green")
+        self.drive()
+        [(head,)] = self.sql("SELECT verified_head FROM loops")
+        parked, reviews = ("review", "parked", "invalid-twice"), self.sql("SELECT * FROM reviews")
+        self.assertEqual((self.loop_row()[:3], head != old), (parked, True))
+        [(thread,)] = self.sql("SELECT thread FROM reviews")
+        missing = f"the missing review of {head[:12]} (last review: {thread} at {old[:12]})"
+        self.assertIn(f"L1 cannot resume in acceptance past {missing}; --phase review reviews it, --phase land merges it all the same",
+                      self.ork("loop", "resume", "L1", "--phase", "acceptance", code=3))
+        self.assertEqual((self.loop_row()[:3], self.state_of_attempt()), (parked, "verified"))
+        self.assertEqual(self.sql("SELECT * FROM reviews"), reviews)
+        said = f"ork loop resume L1 --phase land overrides {missing}"
+        self.assertEqual(self.ork("loop", "resume", "L1", "--phase", "land"),
+                         f"{said}; ork status lists it as a skipped review\nL1 resumed\n")
+        self.assertIn(f"Decided for you: {aid} review skipped: {said}\n", self.ork("status"))
+        self.assertEqual(self.sql("SELECT ref, detail FROM events WHERE kind='review-skipped'"), [(aid, said)])
+        self.set_checks(harness.GREEN)
+        self.drive()
+        self.assert_merged()
+
+    def test_what_a_resume_overrides(self):
+        """Only the missing review of the head that the land would merge."""
+        aid, _, head = self.approved()
+        other = harness.OTHER_HEAD
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            for name, reviews, state, now, past in (
+                    ("no review", [], "verified", head, "none)"),
+                    ("a new head after a pass", [("block", other), ("pass", other)], "verified", head, "L1 u4 at bbbbbbbbbbbb)"),
+                    ("a new head after an override", [("skipped", other)], "verified", head, "none)"),
+                    ("approved by an older ork", [("pass", other)], "approved", head, "L1 u4 at bbbbbbbbbbbb)"),
+                    ("a head that failed its verify since", [], "live", other, ""),
+                    ("a pass", [("pass", head)], "verified", head, ""), ("a hand review", [("skipped", head)], "approved", head, ""),
+                    ("back at a head that passed", [("pass", head), ("pass", other)], "verified", head, ""),
+                    ("another head approved by hand", [("pass", other)], "approved", other, ""),
+                    ("its pull request is open", [("skipped", other)], "pr_open", other, ""),
+                    ("another head verified by hand", [("pass", other)], "verified", other, "L1 u4 at bbbbbbbbbbbb)"),
+                    ("merged by a person", [("pass", other)], "merged", head, ""), ("cleaned", [], "cleaned", head, "")):
+                c.execute("UPDATE attempts SET state=?, head=?", (state, now))
+                loop = c.execute("SELECT * FROM loops").fetchone()
+                for phase in ("acceptance", "land", "review", "green"):
+                    with self.subTest(name, phase=phase):
+                        c.execute("DELETE FROM reviews")
+                        c.executemany("INSERT INTO reviews(attempt, round, verdict, thread, head) VALUES(?, 1, ?, 'L1 u4', ?)",
+                                      [(aid, *r) for r in reviews])
+                        new = {"phase": phase, "open_blockers": [], "reached": ["review", "acceptance"]}
+                        if past and phase == "acceptance":
+                            with self.assertRaisesRegex(core.Refused, "--phase review reviews it$"):
+                                control.past_block(c, loop, new)
+                        else:
+                            want = f"ork loop resume L1 --phase land overrides the missing review of {head[:12]} (last review: {past}"
+                            self.assertEqual(control.past_block(c, loop, new), want if past and phase == "land" else "")
+                        added = c.execute("SELECT verdict, head FROM reviews ORDER BY rowid").fetchall()[len(reviews):]
+                        self.assertEqual([tuple(r) for r in added], [("skipped", head)] * (past != "" and phase == "land"))
 
 
 if __name__ == "__main__":

@@ -108,26 +108,45 @@ def reopen_attempt(c, lid, move):
 
 def past_block(c, loop, new):
     """What the resume of parked loop in new, a loop_transition result, overrides, "" when nothing: the block of its
-    verified head, with a blocker that no judge overruled, or a last block before a head that no review saw
-    (#494). Acceptance would merge that head without a word, so it is Refused. Land is a person's order: the head gets a
-    `skipped` review, as from `ork review --dangerously-skip-review`, which ork status and the closing card list."""
+    verified head, with a blocker that no judge overruled, a last block before a head that no review saw (#494), or the
+    missing review of a head that no review saw at all (#537). Acceptance would merge that head without a word, so it is
+    Refused. Land is a person's order: the head gets a `skipped` review, as from `ork review --dangerously-skip-review`,
+    which ork status and the closing card list."""
     ids, head = ", ".join(str(f.get("id")) for f in new["open_blockers"]), loop["verified_head"] or ""
     rows = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid DESC", (loop["attempt"],)).fetchall()
     seen = next((r for r in rows if r["head"] == head), None)
     row = seen or next((r for r in rows if r["verdict"] != "skipped"), None)
-    if new["phase"] not in ("acceptance", "land") or not row or row["verdict"] != "block" or seen and not ids:
+    blocked = row and row["verdict"] == "block"
+    if new["phase"] not in ("acceptance", "land") or seen and not (blocked and ids) or \
+            not blocked and not unreviewed(c, loop, rows):
         return ""
-    unseen = "" if seen else f"; no review of {head[:12]} since"
-    ref, block = f"L{loop['id']}", (f"the block of review {row['thread']} at {(row['head'] or '?')[:12]} "
-                                    f"(open blockers: {ids or 'none'}{unseen})")
+    ref, repair = f"L{loop['id']}", ""
+    if blocked:
+        unseen, repair = "" if seen else f"; no review of {head[:12]} since", "--phase green repairs it, "
+        what = (f"the block of review {row['thread']} at {(row['head'] or '?')[:12]} "
+                f"(open blockers: {ids or 'none'}{unseen})")
+    else:
+        what = f"the missing review of {head[:12]} (last review: " + (
+            f"{row['thread']} at {(row['head'] or '?')[:12]})" if row else "none)")
     if new["phase"] == "acceptance":
-        raise Refused(f"{ref} cannot resume in acceptance past {block}; --phase green repairs it, --phase review reviews "
-                      "it again" + (", --phase land merges it all the same" if "land" in new["reached"] else ""))
-    text = f"ork loop resume {ref} --phase land overrides {block}"
+        raise Refused(f"{ref} cannot resume in acceptance past {what}; {repair}--phase review reviews it"
+                      + (" again" if blocked else "") + (", --phase land merges it all the same" if "land" in new["reached"] else ""))
+    text = f"ork loop resume {ref} --phase land overrides {what}"
     c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
               " VALUES(?,0,'skipped',0,0,0,?,?,?)", (loop["attempt"], text, core.now(), head))
     core.event(c, loop["job"], loop["attempt"], "review-skipped", text)
     return text
+
+
+def unreviewed(c, loop, rows):
+    """Whether a land would merge the verified head of loop, which none of rows, the reviews of its attempt, newest first,
+    has seen: not when a person approved another head of it by hand, nor in a state that no land step takes, such as live
+    after a failed verify or merged."""
+    if not loop["verified_head"] or not loop["attempt"]:
+        return False
+    at = core.get_attempt(c, loop["attempt"])
+    last = next((r["verdict"] for r in rows if r["head"] == at["head"]), "block")
+    return at["state"] == "verified" or at["state"] in ("approved", "pr_open") and last == "block"
 
 
 def cmd_loop_resume(a):
