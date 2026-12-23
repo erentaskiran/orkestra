@@ -23,6 +23,7 @@ The modules:
 cli: the ork command: parser order, the round guard, exit codes
 attempt/clean: removes worktrees and branches that are safe to remove (ork clean, cleanup)
 attempt/create: a new attempt and its worktree (ork attempt-new, attempt-set, attempt-show)
+attempt/gate: the last look before a merge: every fact that decides it, read again
 attempt/landing: ork land: trial, then PR and merge, Gitea merge or local merge
 attempt/mergeproof: the promise proofs owed at a merge commit
 attempt/preflight: ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt

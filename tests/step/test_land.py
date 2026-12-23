@@ -612,7 +612,7 @@ class Issue76LandingHelpers(harness.Land):
                 unittest.mock.patch.object(core, "event"):
             with self.assertRaises(core.ChecksFailed) as cm:
                 pull.pr_merge(unittest.mock.MagicMock(), {"id": "j", "repo": "/x"},
-                             {"pr": 1, "id": "a", "head": "h"}, "--merge")
+                             {"pr": 1, "id": "a", "head": "h"}, "--merge", before_merge=None)
         self.assertIn("PR #1 checks failed: CI", str(cm.exception))
 
     def test_landing_source_has_no_copies(self):

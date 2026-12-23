@@ -7,7 +7,7 @@ import os
 import re
 
 from . import failure, proofrun, trial
-from ..attempt import landing, mergeproof, settle, tree
+from ..attempt import gate, landing, mergeproof, settle, tree
 from ..claims import claims
 from ..forge import pull
 from ..loop import alive, post, store
@@ -39,8 +39,8 @@ REFUSED = re.compile(r"returned error: 4(?!08|29)|HTTP 4(?!08|29)\d\d|remote rej
 def _check(c, ctx, seen):
     """The trial hook handed to cmd_land, running under its repo lock: it never runs a suite, it only re-reads the
     newest base and compares the probe the trial step recorded. A moved base is seen kind base-moved."""
-    def check(job, head):
-        base = tree.fresh_base(job)
+    def check(job, head, base=None):
+        base = base or tree.fresh_base(job)
         why = trial._moved(c, ctx, job, head, base)
         if why is None:
             seen["probe"] = "unchanged"
@@ -345,6 +345,15 @@ def _github(c, ctx, job, at, seen, asked=False):
     verdict is trial-due, and merge-pending when GitHub did not answer. The expected names are those the loop has under
     the locks, also when it was cancelled meanwhile (#424). Checks that passed only after a rerun lead to one review
     first (_ci_went_away); asked is True once that found no log to ask about."""
+    def tried(base):
+        why = trial._moved(c, ctx, job, at["head"], base)
+        if why:
+            seen.update(kind="base-moved", info=why)
+        return why
+
+    def expect():
+        return landing.expect_now(c, at, ctx["loop"])
+
     def before_merge():
         ci = trial._left_to_ci(c, ctx)
         unproven = trial._ci_unproven(names, job, at) if ci else None
@@ -352,19 +361,16 @@ def _github(c, ctx, job, at, seen, asked=False):
             seen.update(kind="ci-unproven" if unproven[1] else "ci-unread", info=unproven[0])
             return unproven[0]
         seen["ci"] = ci
-        base = tree.fresh_base(job)
-        why = trial._moved(c, ctx, job, at["head"], base)
-        if why:
-            seen.update(kind="base-moved", info=why)
-        elif not asked and _went_away_due(c, ctx["loop"]["id"], at["head"]):
+        why = tried(tree.fresh_base(job))
+        if not why and not asked and _went_away_due(c, ctx["loop"]["id"], at["head"]):
             why = "a review of the checks that passed only after a rerun"
             seen.update(kind="ci-went-away", info=why)
-        return why
+        return why or gate.last_look(c, job, at, tried, expect)
 
     try:
         with core.locked(job["repo"]):
             with core.locked():
-                names = landing.expect_now(c, at, ctx["loop"])
+                names = expect()
                 how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
                                                else "--merge", before_merge=before_merge, expect=names)
     except core.ChecksFailed as e:

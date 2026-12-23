@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from . import clean, landing, mergeproof, states, trial, verify
+from . import clean, gate, landing, mergeproof, states, trial, verify
 from ..forge import gitea, gitea_pr, pull
 from ..plan import recheck
 from ..state import core, schema
@@ -102,7 +102,9 @@ def settle_jobs(c, jobs):
                     continue
                 try:
                     how, pending = pull.pr_merge(c, job, at, method, expect=landing.expect_now(c, at),
-                                            before_merge=lambda: trial.trial_gate(c, verify.attempt_job(c, job, aid), at))
+                                            before_merge=lambda: gate.last_look(
+                                                c, job, at, trial.trial_gate(c, verify.attempt_job(c, job, aid), at),
+                                                lambda: landing.expect_now(c, at)))
                 except (Failed, Refused) as e:
                     print(e)
                     continue

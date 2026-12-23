@@ -789,7 +789,7 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
             with self.subTest(moves=moves), mock.patch.object(core, "STATE", self.state_dir), \
                     mock.patch.object(pullrequest, "_merged", lambda c, loop, at, how: {"event": "merged", "detail": how}), \
                     mock.patch.object(pull, "gh", gh), mock.patch.object(tree_mod, "fresh_base", fresh_base), \
-                    mock.patch.object(pull, "pr_merge", pr_merge):
+                    mock.patch.object(pull, "pr_merge", pr_merge), mock.patch.object(pullrequest.gate, "last_look", return_value=None):
                 got = pullrequest._github(c, ctx, {"repo": self.repo, "landing": "pr", "id": "j", "base": "main"}, at, {})
                 self.assertEqual(calls, [("pr", "checks"), ("run", "list"), ("pr", "list"), "base"] +
                                  ([] if moves else ["merge"]))
