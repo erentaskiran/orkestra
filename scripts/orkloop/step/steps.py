@@ -37,8 +37,8 @@ def loop_common(c, loop):
 
 def step_env(cfg, lid):
     """The step supervisor environment of design §4: the round list minus CLAUDE_* and ORK_ROUND*, TMPDIR and
-    caches under STATE/tmp/L<id>, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for nested systemd-run, and the
-    runner's own ORK_* overrides."""
+    caches under STATE/tmp/L<id>, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for nested systemd-run, git's time
+    limit for a silent server (core.end_silent_transfers), and the runner's own ORK_* overrides."""
     state = os.path.abspath(core.STATE)
     tmp = os.path.join(state, "tmp", dirs.owner(lid))
     env = {k: v for k, v in os.environ.items() if k.startswith("ORK_") and not k.startswith("ORK_ROUND")}
@@ -47,7 +47,7 @@ def step_env(cfg, lid):
                 "LANG": "C.UTF-8", "ORK_STATE": state, "TMPDIR": os.path.join(tmp, "tmp"),
                 "PIP_CACHE_DIR": os.path.join(tmp, "pip"), "UV_CACHE_DIR": os.path.join(tmp, "uv"),
                 "npm_config_cache": os.path.join(tmp, "npm")})
-    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GIT_HTTP_LOW_SPEED_LIMIT", "GIT_HTTP_LOW_SPEED_TIME"):
         if k in os.environ:
             env[k] = os.environ[k]
     return env
