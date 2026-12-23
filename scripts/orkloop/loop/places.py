@@ -126,17 +126,16 @@ def read_entries():
 
 
 def entry_alive(e, prof):
-    """A waiting entry lives while its process lives and now is at most until. A running one lives while its
-    process lives, or is younger than loop.launch_grace_s, or its scope is active. Another boot: dead."""
+    """An entry lives while its process lives and now is at most until, the end of the wait or of --run-max: a stopped
+    process (Ctrl-Z) keeps no place. A running one also lives while it is younger than loop.launch_grace_s or its
+    scope is active. Another boot: dead."""
     if e["boot"] != boot():
         return False
     now = store.loop_clock()
     start = pid_start(e["pid"])
-    alive = start is not None and start == e["pid_start"]
-    if e["state"] == "waiting":
-        return alive and now <= e["until"]
-    if alive:
-        return True
+    alive = start is not None and start == e["pid_start"] and now <= e["until"]
+    if alive or e["state"] == "waiting":
+        return alive
     if e["started"] is not None and 0 <= now - e["started"] < float(store.loop_live(prof, "loop.launch_grace_s")):
         return True
     return scope_active(e["unit"])

@@ -49,6 +49,23 @@ A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait fo
 - **`waiting:brief-check`** means that the brief or `ACCEPT` of a queued loop changed after its last passing check. Run `ork brief-check <job> <n>`.
 - **`heavy-wait`** is the wait for a place under `loop.max_heavy`, or for the merge of another loop that would make this loop's trial useless.
 
+## Your own suites
+
+A suite that you or an agent session starts while loops run can join their queue:
+
+```bash
+ork heavy -- python3 -m pytest -q
+```
+
+It waits for a place under `loop.max_heavy`, runs the command in the slice of the loops with the memory limit `loop.unit_memory_max`, and ends with the command's exit code. Commands go in the order they came and before the loops; after each one a waiting loop goes next. When the command ends or the terminal closes, what it left running is ended too.
+
+- Exit `75`: no place after `--wait-max` minutes (default 60). The command did not run.
+- Exit `124`: the command ran longer than `--run-max` minutes (default 120) and was ended.
+
+A process that needs more memory than the limit is killed, often without a message (exit `137`). `ork config-set loop.unit_memory_max <size>` raises the limit, for the loops too.
+
+An agent session whose tools have a time limit starts it in the background, because the wait counts too.
+
 ## What needs you
 
 A loop parks, with a `park_reason`, when it meets
