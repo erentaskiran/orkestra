@@ -20,6 +20,7 @@ Every issue and label call is logged to "issue_log" as its argv.
 stderr and exit 1; otherwise, when "after_rerun" is a list, every open PR's "checks" becomes that list.
 `run list --json databaseId` prints the "runs" of the state file, a list of {id, sha, branch, event} ([] by default),
 filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" makes it print that text to stderr and exit 1.
+`pr list --head <branch> --json number,baseRefName` prints these two of every PR of that branch in --state, or of all.
 `run view --job <id> --log-failed` prints "logs"[id] of the state file; without one it fails with "refuse_log", by
 default "log not found".
 `pr comment <n> --body <text>` appends the text to that PR's "comments"."""
@@ -115,6 +116,10 @@ def main(a):
         pr = s["prs"][a[2]]
         print(json.dumps({"state": pr["state"], "headRefOid": pr.get("headRefOid") or head_of(pr["head"]),
                           "mergeCommit": {"oid": pr.get("mergeCommit", "")} if pr.get("mergeCommit") else None}))
+        return 0
+    if a[:2] == ["pr", "list"]:
+        print(json.dumps([{"number": int(n), "baseRefName": pr["base"]} for n, pr in s["prs"].items()
+                          if pr["head"] == opt(a, "--head") and opt(a, "--state") in ("all", pr["state"].lower())]))
         return 0
     if a[:2] == ["pr", "checks"]:
         pr = s["prs"][a[2]]
