@@ -33,7 +33,7 @@ What you will notice:
 
 ### Fixed
 
-- ork merges no attempt whose base commit was taken out of the base branch, on any way of landing. Before, the merge brought the commit back. (@@DBASE@@)
+- ork merges no attempt whose base commit was taken out of the base branch, on any way of landing. Before, the merge brought the commit back. (#556)
 - On Gitea, ork refuses a pull request that goes into another base than that of its job, as on GitHub. With a GitHub merge queue it no longer reports a queued pull request as merged. (#507)
 - The notification of a park is no longer lost when systemd starts no units for more than about half an hour. (#541)
 - `ork loop runner --check` no longer fails when the small model only claims that a write succeeded and the disk proves that nothing was written. (#540)
