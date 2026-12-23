@@ -176,6 +176,19 @@ def _between(low, high):
     return ok
 
 
+def _whole_ok(value):
+    return re.fullmatch(r"[0-9]{1,9}", value) is not None
+
+
+def _or(check, *words):
+    """check, which also takes each of words."""
+    return lambda value: value in words or check(value)
+
+
+def _slice_ok(value):
+    return value == "unset" or re.fullmatch(r"([1-9][0-9]?(\.[0-9]+)?|100)%|[1-9][0-9]{6,15}", value) is not None
+
+
 def _trial_suite_ok(value):
     return value in ("always", "moved", "ci")
 
@@ -196,7 +209,39 @@ def not_posted(name):
 
 MINUTES = ("a number of minutes, at least 1 second (1/60) and at most 525600 (a year)", _between(1 / 60, 525600))
 HOURS = ("a number of hours from 0 to 8760 (a year)", _between(0, 8760))
+WHOLE = ("a whole number from 0 to 999999999", _whole_ok)
+NUMBER = ("a number from 0 to 1000000000000", _between(0, 1e12))
+UNSET = ("unset or a number from 0 to 1000000000000", _or(NUMBER[1], "unset"))
+SHARE = ("a number from 0 to 1", _between(0, 1))
 VALUE_CHECKS = {
+    "loop.parallel": ("none or a whole number from 0 to 999999999", _or(_whole_ok, "none")),
+    "loop.tick_s": ("a number of seconds from 0.01 to 86400 (a day)", _between(0.01, 86400)),
+    "loop.launch_grace_s": NUMBER,
+    "loop.escalate_after": WHOLE,
+    "loop.max_rounds": WHOLE,
+    "loop.max_syncs": WHOLE,
+    "loop.max_total_rounds": WHOLE,
+    "loop.hidden_ratio": SHARE,
+    "loop.mutation.min_score": SHARE,
+    "loop.context_budget": WHOLE,
+    "loop.claim_budget": WHOLE,
+    "loop.claim_depth": WHOLE,
+    "loop.max_auto_tasks_per_day": WHOLE,
+    "memory.max_lines": WHOLE,
+    "budget.daily_usd": UNSET,
+    "budget.daily_tokens": UNSET,
+    "budget.loop_usd": ("unset, none or a number from 0 to 1000000000000", _or(NUMBER[1], "unset", "none")),
+    "budget.round_usd": NUMBER,
+    "admission.min_mem_gb": UNSET,
+    "admission.max_psi": UNSET,
+    "admission.min_disk_gb": UNSET,
+    "admission.settle_s": NUMBER,
+    "admission.reserve_gb": NUMBER,
+    "admission.max_starts_per_tick": WHOLE,
+    "admission.slice_max": ("unset, a share from 1% to 100% or a number of bytes", _slice_ok),
+    "limit.collapse_lines": WHOLE,
+    "limit.fix_lines": WHOLE,
+    "watchdog.stale_minutes": WHOLE,
     "loop.round_timeout_min": MINUTES,
     "loop.step_timeout_min": MINUTES,
     "loop.provider_wait_max_h": HOURS,
