@@ -2,7 +2,7 @@
 """Tests for the round sandbox (design §7.6), the refusal of agent config files in the worktree (§4), the
 agent-authority guard (S2) and `ork loop runner --check` (§7.5): V-L3b (SIM part), V-S2b, V-T6c.
 Run: python3 -I tests/test_loop_sandbox.py -v"""
-import errno, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
+import errno, fcntl, fnmatch, hashlib, io, json, os, re, shlex, shutil, socket, subprocess, sys, time, unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 
@@ -14,6 +14,7 @@ import test_loop_flow
 from test_loop import ORK, result
 from orkloop.check import (ENV_PROBE, KERNEL_PROBES, ORK_PROBES, PROBE_OUTCOMES, PROBE_SCHEMA, ROUND_PROBES, Probe,
                            env_probe_script, kernel_verdict, probe_schema)
+from orkloop import check as runner_check
 from orkloop import flow, guards
 from orkloop.config import LOOP_ROLES
 from orkloop import units
@@ -2359,6 +2360,95 @@ class Issue296AfUnixDenied(unittest.TestCase):
                 s = test_loop.unix_socket(self, kind)
                 self.addCleanup(s.close)
                 self.assertEqual((s.family, s.type), (socket.AF_UNIX, kind))
+
+
+class Issue119Recheck(CheckRounds):
+    """#119: a runner check with no verdict runs again every hour, and only a passed check opens the gate."""
+
+    UNFINISHED = "re-check after an agent CLI change did not finish"
+    RERUN = "`ork loop runner --check` runs detached, units wait"
+    CHANGED = f"runner: the agent CLI changed; {RERUN}\n"
+    AGAIN = f"runner: the last re-check did not finish; {RERUN}\n"
+    OLD = "2000-01-01T00:00:00Z"
+
+    def in_process(self):
+        for patch in (mock.patch.dict(os.environ, self.env, clear=True),
+                      mock.patch.object(runner_check, "cli_identity", return_value={"claude": "new"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        test_loop.load_ork()
+        patch = mock.patch.object(runner_check.subprocess, "Popen")
+        popen = patch.start()
+        self.addCleanup(patch.stop)
+        return popen
+
+    def gate(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            opened = runner_check.gate()
+        return opened, err.getvalue()
+
+    def age(self, seconds):
+        t = time.time() - seconds
+        os.utime(runner_check.state_file(), (t, t))
+
+    def backdate_ts(self):
+        st = dict(runner_check.load(), ts=self.OLD)
+        with open(runner_check.state_file(), "w") as f:
+            json.dump(st, f)
+
+    def test_unfinished_check_repeats_each_hour(self):
+        popen = self.in_process()
+        runner_check.write_state(True, [], {"claude": "old"}, False)
+        self.assertEqual(self.gate(), (False, self.CHANGED))
+        self.assertEqual(self.gate(), (False, ""))
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args.args[0][-3:], ["loop", "runner", "--check"])
+        self.assertEqual(runner_check.load()["failed"], [self.UNFINISHED])
+        self.age(3500)
+        self.assertEqual(self.gate(), (False, ""))
+        self.backdate_ts()
+        for calls in (2, 3):
+            self.age(3600)
+            self.assertEqual(self.gate(), (False, self.AGAIN))
+            self.assertLess(time.time() - os.path.getmtime(runner_check.state_file()), 60)
+            self.assertEqual(self.gate(), (False, ""))
+            self.assertEqual(popen.call_count, calls)
+            self.assertEqual(runner_check.load()["ts"], self.OLD)
+
+    def test_only_an_unfinished_check_repeats(self):
+        popen = self.in_process()
+        cli = {"claude": "new"}
+        runner_check.write_state(False, [self.UNFINISHED], cli, False)
+        self.backdate_ts()
+        runner_check.write_state(False, ["round green"], cli, False)
+        self.assertNotEqual(runner_check.load()["ts"], self.OLD)
+        self.age(7200)
+        self.assertEqual(self.gate(), (False, ""))
+        self.assertEqual(runner_check.load()["failed"], ["round green"])
+        self.backdate_ts()
+        runner_check.write_state(False, [self.UNFINISHED], cli, False)
+        self.assertNotEqual(runner_check.load()["ts"], self.OLD)
+        runner_check.write_state(True, [], cli, False)
+        self.age(7200)
+        self.assertEqual(self.gate(), (True, ""))
+        popen.assert_not_called()
+
+    def recorded(self):
+        with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
+            return json.load(f)["failed"]
+
+    def test_limited_rounds_leave_no_verdict(self):
+        self.sealed()
+        limit = {"sh": RUN_PROBE, "out": {"type": "result", "subtype": "error_during_execution", "is_error": True,
+                                          "api_error_status": 429, "total_cost_usd": 0.0, "usage": {}}}
+        for role in LOOP_ROLES:
+            self.scenario(f"probe-{role}", [limit] * 2)
+        self.check(1)
+        self.assertEqual(self.recorded(), [self.UNFINISHED])
+        self.scenario("probe-green", [dict(limit, write={"CLAUDE.local.md": "x"})] * 2)
+        self.check(1)
+        self.assertIn("round green", self.recorded())
+        self.assertNotIn(self.UNFINISHED, self.recorded())
 
 
 if __name__ == "__main__":
