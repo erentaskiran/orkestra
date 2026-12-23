@@ -18,7 +18,7 @@ unmanaged claude processes: 0
 
 **Resume.** `ork loop resume <L-id>` continues a paused or parked loop.
 
-- `--phase <phase>` goes back to an earlier phase that the loop had reached. After a review that blocked, `--phase acceptance` is refused. `--phase land` merges all the same, as your decision: ork prints what it overrides and records it.
+- `--phase <phase>` goes back to an earlier phase that the loop had reached. After a review that blocked, when no review has seen the change, or while a review is still due, `--phase acceptance` is refused. `--phase land` merges all the same, as your decision: ork prints what it overrides and records it.
 - `--add-rounds <n>` raises a round limit that a parked loop has reached. Without it, resuming gives one more round.
 - `--set <key>=<value>` changes `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect` or `loop.ci.missing_min`. This also works while the loop runs or waits.
 - `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`. This also works while it is queued, runs or waits. When the task has a brief, the last passing `ork brief-check` must have seen them.

@@ -7,6 +7,33 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-23
+
+Every way of merging now ends in one check that reads the facts again directly before the merge, and a test tries each way with each fact out of date. `ork loop resume` no longer goes past a missing review in silence.
+
+### Upgrading
+
+From 0.7.2: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database and the systemd units stay as they are.
+
+What you will notice:
+
+- **Landing by hand:** `ork land` and `ork reconcile` now do not merge when the base, a check, the pull request, the approval or a setting of the job changed since the trial. They name what changed. The attempt stays as it is, and on GitHub `ork land` still exits 0, as when it waits for checks. For a new trial run `ork reconcile` on GitHub, and `ork land` again on Gitea and for local landing. Each merge takes about 2 or 3 seconds longer. (#565)
+- **Local landing:** when the base moved during the trial, ork no longer merges and reports it afterwards; it does not merge. (#565)
+- **Resuming:** `ork loop resume --phase acceptance` is also refused for a verified head that no review has seen, and while a review of a rerun check is due. (#537, #564)
+
+### Changed
+
+- `ork loop resume` treats two more cases like a review that blocked, a head that no review has seen and a review that is due after a rerun of failed checks: `--phase acceptance` is refused, and `--phase land` says and records what it overrides. (#537, #564)
+- `ork reconcile` leaves a pull request to its loop while the loop still owes the review of a check that failed and passed on the rerun. For a parked loop it merges as before and says which review did not happen. (#558)
+- `ork loop runner --check` starts no model round once a probe without a model has failed. (#563)
+- More texts of a cut TLS connection count as a network error. A full quota, a read-only disk or no memory no longer do. (#562)
+
+### Fixed
+
+- Before a merge, ork reads the checks, the base, the pull request, the approval and the job's settings again on every way: loop, `ork land`, `ork reconcile`, GitHub, Gitea and local. (#565)
+- A loop that waits for the provider no longer parks with `loop-error`, or waits in silence, when the clock of the machine was set back. (#559)
+- The error of a broken quick check names the time limit that ended it, and the first failed rounds of the sandbox check are notified also after a failed setup. (#549, #563)
+
 ## [0.7.2] - 2026-12-23
 
 Loops go on by themselves after more kinds of trouble: a cut connection, a long systemd outage, a missing token file, a sandbox check that failed once. ork merges no attempt that was made from a commit taken out of the base, and passes a review that blocked only with your recorded decision. A job can name a fast check, such as a linter, that runs before the tests.
@@ -505,7 +532,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...v0.7.0
