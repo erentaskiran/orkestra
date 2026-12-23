@@ -79,6 +79,22 @@ def approval(c, _job, at, _tried, _expect):
 FACTS = (checks, issue, base, request, target, approval)
 
 
+def compared(c, job, at, expect, loop=None):
+    """(names, still) for pull.pr_merge: names is expect() now, for its checks. still() compares under the state lock what a
+    command or round may have changed in ork.db since then: why the merge waits, None when nothing differs, Refused when the
+    attempt is not approved any more. It runs no command and asks nobody. loop is that of a land step."""
+    def now():
+        return expect(), landing.suite_now(c, at, loop)
+    before = now()
+
+    def still():
+        why = target(c, job, at, None, None) or approval(c, job, at, None, None)
+        if why or now() == before:
+            return why
+        return f"loop.ci.expect, SUITE or SETUP changed since ork looked at the checks and the trial; {pull.again(job)}"
+    return before[0], still
+
+
 def last_look(c, job, at, tried, expect=tuple):
     """Why attempt at may not be merged at this moment, None when it may. Every way to a merge calls this directly before
     the call that merges, and tests/attempt/test_gate.py tries each way with each fact out of date. A reason that can

@@ -1,6 +1,7 @@
 """GitHub pull requests through gh: checks and merge."""
 import json
 import subprocess
+import time
 
 from ..attempt import settle
 from ..state import core
@@ -12,6 +13,7 @@ CHECKS = "waiting for checks: "
 QUEUED = "GitHub took the merge, but the PR is not merged yet (a merge queue?)"
 GH_LIMIT_S = 60
 LOG_LIMIT_S = 600
+LOCK_WAIT_S = 10
 
 
 def gh(*args, repo=None, check=True):
@@ -104,7 +106,7 @@ def pr_checks(job, at, expect=()):
     return pending, failed
 
 
-def pr_merge(c, job, at, method, *, before_merge, expect=()):
+def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
     names, "stopped" with the reason of before_merge, or "merged". Failed checks, a moved head or a refused merge are
@@ -115,10 +117,14 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
     that blocked meanwhile (#507). gh's advice to add --auto or --admin is left out, because it goes around the checks
     of ork. Where the base has a merge queue gh exits 0 with the PR still open: that is "waiting" too. A PR that
     was closed meanwhile is Failed.
-    before_merge runs once no check is pending or failed, directly before gh pr merge, and ends with attempt/gate's
+    before_merge runs once no check is pending or failed, and ends with attempt/gate's
     last_look, because a trial in it can take minutes. A non-empty str it returns is a reason to wait: merge-waiting,
     ("stopped", [reason]), or "waiting" with the names when a check became pending again, no gh pr merge. A Failed out of
-    it is logged like the others."""
+    it is logged like the others.
+    The caller does not hold the state lock: all this asks GitHub. Then the lock is taken, still (attempt/gate's compared)
+    looks at ork.db again and gives a reason to wait or None, and the lock is held until the result of gh pr merge is
+    committed, so that a cancel or a review comes before the merge and stops it, or after it. A wait of more than
+    LOCK_WAIT_S for the lock is a reason too: GitHub does not look whether the base moved since before_merge."""
     try:
         pending, failed = pr_checks(job, at, expect)
         if failed:
@@ -141,11 +147,28 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
         core.event(c, job["id"], at["id"], "merge-waiting", wait)
         c.commit()
         return ("waiting" if wait.startswith(CHECKS) else "stopped"), [wait.removeprefix(CHECKS)]
-    args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
-    code, out = gh(*args, repo=job["repo"], check=False)
-    settle.settle_pr(c, job, get_attempt(c, at["id"]))
-    at = get_attempt(c, at["id"])
-    if code and at["state"] not in ("merged", "kept"):
+    asked = time.monotonic()
+    with core.locked():
+        waited = time.monotonic() - asked
+        wait = still()
+        if not wait and waited > LOCK_WAIT_S:
+            wait = f"ork waited {waited:.0f} s for its state lock, and the base can have moved since; {again(job)}"
+        if wait:
+            core.event(c, job["id"], at["id"], "merge-waiting", wait)
+            c.commit()
+            return "stopped", [wait]
+        args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
+        code, out = gh(*args, repo=job["repo"], check=False)
+        settle.settle_pr(c, job, get_attempt(c, at["id"]), held=True)
+        at = get_attempt(c, at["id"])
+        if at["state"] == "merged":
+            return "merged", []
+        if at["state"] == "kept":
+            raise Failed(f"PR #{at['pr']} not merged: the attempt is kept ({at['note']})")
+        if not code:
+            core.event(c, job["id"], at["id"], "merge-waiting", QUEUED)
+            c.commit()
+            return "waiting", [QUEUED]
         cut = code == core.NO_ANSWER
         out = "\n".join(x for x in out.splitlines() if "add the `--" not in x)
         why = f"it is not known whether PR #{at['pr']} was merged" if cut else f"PR #{at['pr']} not merged"
@@ -153,12 +176,11 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
                    f"{why}: {out}" if cut else tail(out, 3))
         c.commit()
         raise Failed(f"{why}; ork reconcile asks again:\n{tail(out)}")
-    if at["state"] == "pr_open":
-        core.event(c, job["id"], at["id"], "merge-waiting", QUEUED)
-    c.commit()
-    if at["state"] == "kept":
-        raise Failed(f"PR #{at['pr']} not merged: the attempt is kept ({at['note']})")
-    return ("waiting", [QUEUED]) if at["state"] == "pr_open" else ("merged", [])
+
+
+def again(job):
+    """Who looks at a merge again that was stopped in the last moment."""
+    return f"a loop looks again by itself, by hand run ork reconcile {job['id']}"
 
 
 def pr_waiting(at, how, pending):

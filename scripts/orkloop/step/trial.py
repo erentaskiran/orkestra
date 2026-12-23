@@ -5,7 +5,7 @@ import shutil
 import subprocess
 
 from . import failure, land, proofrun, pullrequest, steps
-from ..attempt import prepare, tree as tree_mod, trial
+from ..attempt import prepare, settle, tree as tree_mod, trial
 from ..forge import pull
 from ..guards import proof
 from ..loop import store
@@ -208,7 +208,7 @@ def _trial(c, ctx):
     loop = ctx["loop"]
     at = core.get_attempt(c, loop["attempt"])
     job = core.get_job(c, loop["job"])
-    state = pullrequest._settle(c, job, at) if at["state"] == "pr_open" else at["state"]
+    state = settle.settle_pr(c, job, at) if at["state"] == "pr_open" else at["state"]
     if state not in ("approved", "pr_open"):
         return {"event": "trial-pass", "detail": f"attempt {at['id']} is {state}: the land step settles it"}
     at = core.get_attempt(c, at["id"])

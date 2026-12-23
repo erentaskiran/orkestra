@@ -29,6 +29,15 @@ def expect_now(c, at, loop=None):
     return expected_checks({k: v for k, (v, _level) in loop_config(c, at["job"], at["n"]).items()})
 
 
+def suite_now(c, at, loop=None):
+    """(SUITE, SETUP) for a merge of attempt at, read now: those of loop, a row, that lands it, also when it was cancelled
+    since; without it verify.settings."""
+    if not loop:
+        return verify.settings(c, get_job(c, at["job"]), at["id"])
+    cfg = store.loop_cfg(c, c.execute("SELECT * FROM loops WHERE id=?", (loop["id"],)).fetchone())
+    return cfg["job.suite"], cfg["job.setup"]
+
+
 def cmd_land(a):
     """Land the attempt (try_land); once every lock is free, run the proofs its merge still owes (#385). With a trial
     hook the caller is a loop, which looks at them itself (pullrequest._merged)."""
@@ -117,7 +126,8 @@ def try_land(a):
         method = "--squash" if a.squash else "--merge"
         core.event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
-        how, pending = pull.pr_merge(c, job, at, method, expect=expect(),
+        names, still = gate.compared(c, job, at, expect, getattr(a, "loop", None))
+        how, pending = pull.pr_merge(c, job, at, method, expect=names, still=still,
                                      before_merge=lambda: gate.last_look(c, job, at, tried, expect))
         if how == "stopped" and not getattr(a, "trial", None):
             raise Failed(pull.pr_waiting(at, how, pending))

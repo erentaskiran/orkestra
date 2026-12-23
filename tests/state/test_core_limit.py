@@ -24,7 +24,7 @@ import harness
 from orkloop.attempt import clean, gate, landing, mergeproof, preflight, tree
 from orkloop.forge import pull
 from orkloop.plan import jobs, watch
-from orkloop.state import core
+from orkloop.state import core, schema
 from orkloop.step import pullrequest, trial
 
 SOURCES = os.path.join(harness.SCRIPTS, "orkloop")
@@ -225,27 +225,27 @@ class TimeLimit(unittest.TestCase):
         self.assertIn(b"RESULT (0, 'got word\\n')", seen)
 
     def merge(self, merge, view):
-        job = {"id": "j", "repo": self.d, "landing": "pr", "base": "main"}
-        at = {"id": "j/T1.1", "pr": 1, "head": "a" * 40, "state": "pr_open", "note": None}
-        calls, events = [], []
+        calls = []
 
         def gh(*args, repo=None, check=True):
             calls.append(args[:2])
             return merge if args[:2] == ("pr", "merge") else view
 
-        def move(c, row, state, note):
-            at["state"] = state
-
-        with mock.patch.object(pull, "gh", gh), mock.patch.object(pull, "pr_checks", return_value=([], [])), \
-                mock.patch.object(pull, "get_attempt", lambda c, aid: dict(at)), \
-                mock.patch.object(core, "event", lambda c, j, ref, kind, detail="": events.append((kind, detail))), \
-                mock.patch("orkloop.attempt.states.move", move):
+        with tempfile.TemporaryDirectory(dir=self.d) as state, mock.patch.object(core, "STATE", state), \
+                contextlib.closing(schema.db()) as c, mock.patch.object(pull, "gh", gh), \
+                mock.patch.object(pull, "pr_checks", return_value=([], [])):
+            c.execute("INSERT INTO jobs(id, repo, landing, base) VALUES('j', ?, 'pr', 'main')", (self.d,))
+            c.execute("INSERT INTO attempts(id, job, n, pr, head, state) VALUES('j/T1.1', 'j', 1, 1, ?, 'pr_open')", ("a" * 40,))
+            c.commit()
+            at = core.get_attempt(c, "j/T1.1")
             try:
-                result = pull.pr_merge(mock.Mock(), job, dict(at), "--merge", before_merge=lambda: None)
+                result = pull.pr_merge(c, core.get_job(c, "j"), at, "--merge", before_merge=lambda: None, still=lambda: None)
             except core.Failed as e:
                 result = str(e)
+            events = [tuple(r) for r in c.execute("SELECT kind, detail FROM events WHERE kind LIKE 'merge-%' ORDER BY rowid")]
+            now = core.get_attempt(c, "j/T1.1")["state"]
         self.assertEqual(calls, [("pr", "merge"), ("pr", "view")])
-        return result, at["state"], events
+        return result, now, events
 
     def view(self, state):
         return 0, json.dumps({"state": state, "headRefOid": "a" * 40, "baseRefName": "main",
