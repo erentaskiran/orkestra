@@ -34,10 +34,10 @@ What you will notice:
 - When failed GitHub checks pass on the loop's one rerun, a review reads their log before the merge, and a pass leads back to landing without another acceptance. When GitHub has no log of the failed job, the loop merges as before. (#484)
 - When the provider refuses the agent token as expired or revoked, the loop waits in `waiting:provider` without a time limit, and goes on within an hour after you put a new token into `loop.auth_token_file`. (#522)
 - When the login of `gh` or git has ended, or GitHub answers with HTTP 500, a loop that lands waits in `waiting:merge` and tries again, as it did for other outages and rate limits. It still parks after `loop.merge_wait_max_h`. A `start` or `sync` step that fails because the login ended still parks the loop, which now resumes by itself like after a network failure, at most five times. (#524)
-- The notification of a long provider or merge wait says what the loop waits for. (#522, #524)
+- The notification of a long provider or merge wait says what the loop waits for. A refused token and an outage have a notification each. (#522, #524, #535)
 - A command that meets a damaged `ork.db` prints the restore steps and ends with exit 65. (#434)
 - A promise proof that runs longer than 10 minutes in `ork brief-check` is stopped and counts as failing there. (#432)
-- When a `green` round changed nothing and `verify` finds the same again, the loop repeats `verify` instead of paying for another `green` round, unless someone wrote a note or changed a setting or the task in between, or a judge ruled. It parks at `loop.max_rounds` as before, and the notification now names the findings. (#526)
+- When a `green` round changed nothing and `verify` finds the same again, the loop repeats `verify` instead of paying for another `green` round, unless the next `green` round would run on the stronger model (`loop.escalate_model`), or someone wrote a note or changed a setting or the task in between or a judge ruled. It parks at `loop.max_rounds` as before, and the notification now names the findings. (#526)
 - Rounds know that a process they start ends with its Bash call, and contracts no longer ask for a whole test file when a class or a test is enough. (#356)
 
 ### Fixed
