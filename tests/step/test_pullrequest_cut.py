@@ -49,6 +49,16 @@ REFUSED = (
     "SETUP failed: EOFError: EOF when reading a line",
 )
 
+CUT_TLS = (
+    URL + "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104",
+    URL + "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to git.example.test:443",
+    URL + "GnuTLS recv error (-110): The TLS connection was non-properly terminated.",
+)
+LOCAL_FAULT = (
+    "write error: Disk quota exceeded", "cannot create directory at 'x': Read-only file system",
+    "Out of memory, malloc failed (tried to allocate 1048576 bytes)", "mmap failed: Cannot allocate memory",
+)
+
 
 class CutConnection(unittest.TestCase):
     def test_a_cut_connection_waits_and_a_refusal_does_not(self):
@@ -58,6 +68,15 @@ class CutConnection(unittest.TestCase):
         for said in REFUSED:
             with self.subTest(refused=said):
                 self.assertIsNone(pullrequest._network(f"command failed (128): git push\n{said}"))
+
+    def test_a_cut_tls_connection_waits_and_a_local_fault_does_not(self):
+        """#562: git adds "hung up" to a fault of this machine too."""
+        for said in CUT_TLS:
+            with self.subTest(cut=said):
+                self.assertEqual(pullrequest._network(f"command failed (128): git push\n{said}"), said)
+        for fault in LOCAL_FAULT:
+            with self.subTest(fault=fault):
+                self.assertIsNone(pullrequest._network(f"fatal: {fault}\nfatal: the remote end hung up unexpectedly"))
 
     def test_the_limit_is_no_byte_in_five_minutes_and_the_users_own_stays(self):
         names = ("GIT_HTTP_LOW_SPEED_LIMIT", "GIT_HTTP_LOW_SPEED_TIME")
