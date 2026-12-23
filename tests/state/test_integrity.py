@@ -236,6 +236,29 @@ class Issue390RefuseDamaged(harness.Rounds):
         looked.assert_not_called()
 
 
+class Issue394DamageInTheWal(harness.Rounds):
+    def test_damage_that_is_only_in_the_wal_is_refused(self):
+        source, state = os.path.join(self.d, "source.db"), os.path.join(self.d, "copied")
+        db = os.path.join(state, "ork.db")
+        os.makedirs(state)
+        keep = sqlite3.connect(source)
+        self.addCleanup(keep.close)
+        keep.execute("PRAGMA journal_mode=WAL")
+        keep.execute("CREATE TABLE t(x)")
+        keep.commit()
+        keep.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        mismatch_index(source, "fi")
+        shutil.copyfile(source, db)
+        with mock.patch.object(core, "STATE", state):
+            self.assertIsNone(integrity.refuse_damaged())
+            for suffix in ("-wal", "-shm"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(db + suffix)
+            shutil.copyfile(source + "-wal", db + "-wal")
+            with self.assertRaisesRegex(core.Damaged, "missing from index fi"):
+                integrity.refuse_damaged()
+
+
 RUNNER = "ork-loop-runner.service"
 READ_ERROR = "Tree 2 page 21: unable to get the page. error code=8458"
 OTHER_ERROR = "row 1 missing from index fi"
