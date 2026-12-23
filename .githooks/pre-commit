@@ -8,7 +8,8 @@ if [ $# -eq 0 ]; then
 else
   own=$(mktemp -d) || exit 2
   trap 'rm -rf "$own"' EXIT
-  git ls-files -z --cached --others --exclude-standard > "$own/files" || exit 2
+  git ls-files -z --cached --others --exclude-standard > "$own/listed" || exit 2
+  xargs -0 sh -c 'for f; do if [ -f "$f" ]; then printf "%s\0" "$f"; fi; done' sh < "$own/listed" > "$own/files" || exit 2
   git archive -o "$own/base.tar" "$1" scripts && tar xf "$own/base.tar" -C "$own" || exit 2
   bad=0
   for check in "$own"/scripts/check_*.py; do xargs -0 python3 -I "$check" < "$own/files" || bad=1; done
