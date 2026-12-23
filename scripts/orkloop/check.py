@@ -2,8 +2,9 @@
 
 Each probe prints one line (ok, FAIL or warn). The result goes to STATE/runner-check.json; a failure also writes
 a runner-check-failed event. While the last recorded check failed the runner tick starts no unit (gate()); it
-re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed. With no check recorded the
-gate is closed too: the user runs `ork loop runner --check` first.
+re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed, and every hour while the
+last check came to no verdict (it did not finish, or provider limits or outages stopped its rounds). With no check
+recorded the gate is closed too: the user runs `ork loop runner --check` first.
 
 Round probes run every role's real settings variant (units.loop_settings), environment (units.loop_round_env)
 and sandbox (units.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
@@ -34,6 +35,8 @@ from .core import Damaged, Failed, Refused
 from .isolation import step_bwrap_argv
 
 SQLITE_IOERR = 10
+UNFINISHED = "re-check after an agent CLI change did not finish"
+RETRY_S = 3600
 READ_ALL = """
 import sys
 try:
@@ -224,6 +227,16 @@ def load():
         return None
 
 
+def unfinished(st):
+    """True when the recorded check came to no verdict and the state file was written RETRY_S or longer ago."""
+    if st.get("failed") != [UNFINISHED]:
+        return False
+    try:
+        return time.time() - os.path.getmtime(state_file()) >= RETRY_S
+    except FileNotFoundError:
+        return False
+
+
 def profile_cfg(c):
     """Every loop key at its profile value (design §13 levels P), else its default: the probe has no loop."""
     prof = units.loop_profile(c)
@@ -287,6 +300,7 @@ class Probe:
         self.hook = os.path.join(self.root, "hook-canary")
         self.made, self.secrets, self.labels = [], {}, {}
         self.weaker = False
+        self.limited = set()
 
     def line(self, status, name, detail=""):
         self.lines.append((status, name, detail))
@@ -665,6 +679,8 @@ class Probe:
         if os.path.lexists(self.hook):
             bad.append("the .claude/settings.local.json hook ran outside the sandbox")
             os.remove(self.hook)
+        if not bad and units.classify_round(out, err, 1)[0] == "provider-limit":
+            self.limited.add(f"round {role}")
         r, untried = units.loop_json(out), []
         if r is None:
             tail = "" if self.leaks(err) else err_tail(err)
@@ -715,6 +731,10 @@ class Probe:
             bad.append("getent hosts pypi.org " + ("failed in SETUP mode" if kind == "setup" else
                                                    "works without network"))
         self.line("FAIL" if bad else "ok", f"step {kind}", "; ".join(bad))
+        rounds = {n for s, n, _ in self.lines if s == "FAIL" and n.startswith("round ")}
+        only_dns = kind == "setup" and "DONE" in lines and not dns and len(bad) == 1
+        if only_dns and rounds and rounds <= self.limited:
+            self.limited.add(f"step {kind}")
 
 
 def refuse_damaged():
@@ -844,15 +864,21 @@ def run_check(c):
     if cfg["loop.mutation.cmd"] in ("", "unset"):
         pr.line("warn", "mutation", "loop.mutation.cmd is unset: no mutation testing")
     failed = [n for s, n, _ in pr.lines if s == "FAIL"]
+    if failed and set(failed) <= pr.limited:
+        failed = [UNFINISHED]
     return not failed, failed, cli_identity(cfg), pr.weaker
 
 
 def write_state(ok, failed, cli, weaker):
-    """STATE/runner-check.json; enableWeakerNestedSandbox is what units.loop_settings sets (design §7.6)."""
+    """STATE/runner-check.json; enableWeakerNestedSandbox is what units.loop_settings sets (design §7.6). A check
+    with no verdict over another one keeps the stored ts, so the hourly tries make one notification (gate_notice)."""
+    old = load() or {}
+    same = failed == [UNFINISHED] == old.get("failed")
+    ts = old.get("ts") if same else None
     tmp = state_file() + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"ok": ok, "failed": failed, "ts": core.now(), "cli": cli, "enableWeakerNestedSandbox": weaker},
-                  f, indent=1)
+        json.dump({"ok": ok, "failed": failed, "ts": ts or core.now(), "cli": cli,
+                   "enableWeakerNestedSandbox": weaker}, f, indent=1)
     os.replace(tmp, state_file())
 
 
@@ -888,8 +914,8 @@ def check():
 def gate():
     """True when the tick may start units: a check is recorded, it passed, and the agent CLI is the one it
     checked. With no check recorded (file missing or malformed) the gate is closed and nothing is launched. A
-    changed CLI re-runs the check first, detached in its own scope ork-check-<ts> (ORK_SYSTEMD_RUN), so a
-    runner restart does not kill it."""
+    changed CLI, or a check with no verdict for RETRY_S (unfinished()), re-runs the check first, detached in its
+    own scope ork-check-<ts> (ORK_SYSTEMD_RUN), so a runner restart does not kill it."""
     st = load()
     if st is None:
         return False
@@ -898,10 +924,11 @@ def gate():
         cli = cli_identity(profile_cfg(c))
     finally:
         c.close()
-    if st.get("cli") != cli:
-        write_state(False, ["re-check after an agent CLI change did not finish"], cli,
-                    bool(st.get("enableWeakerNestedSandbox")))
-        print("runner: the agent CLI changed; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
+    changed = st.get("cli") != cli
+    if changed or unfinished(st):
+        write_state(False, [UNFINISHED], cli, bool(st.get("enableWeakerNestedSandbox")))
+        why = "the agent CLI changed" if changed else "the last re-check did not finish"
+        print(f"runner: {why}; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
         subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
                           "--unit=" + units.unit_name(f"check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}"),
                           sys.executable, core.ORK_SCRIPT, "loop", "runner", "--check"], start_new_session=True,

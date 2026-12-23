@@ -282,5 +282,56 @@ class Issue119AutoResume(test_loop.Rounds):
                           "L1 j T1 resumed by itself in green after lost-twice: 1 of 5, waited 10 min"])
 
 
+class Issue119StuckNotice(test_loop.Rounds):
+    """#119: the runner sends the start-jobs-waiting notification itself, because a post step may not start."""
+
+    def stuck(self):
+        lid = self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started)"
+                 " VALUES(?,1,'round','green','green','ork-L1-u1',?,?)", lid, self.udir(lid, 1),
+                 units.loop_ts(T - 3600))
+        self.put("jobs.json", {"7": {"unit": "ork-L1-u1.scope", "type": "start", "state": "waiting"}})
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        test_loop.load_ork()
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        c.row_factory = sqlite3.Row
+        self.addCleanup(c.close)
+        return c
+
+    def notice(self, c):
+        runner.start_jobs_notice(c, units.loop_profile(c))
+
+    def told(self):
+        events = self.sql("SELECT detail FROM events WHERE kind='start-jobs-waiting'")
+        rows = [(json.loads(p)["reason"], s) for p, s in
+                self.sql("SELECT payload, state FROM outbox WHERE kind='notify'")]
+        return [d for d, in events], [(r, s) for r, s in rows if r.startswith("start-jobs-waiting")]
+
+    def test_runner_sends_it_once_without_a_post_step(self):
+        log = os.path.join(self.d, "notified")
+        self.ork("config-set", "notify.cmd", f'echo "$ORK_NOTIFY_REASON" >> {shlex.quote(log)}')
+        c = self.stuck()
+        with mock.patch.object(runner, "notify_now", wraps=runner.notify_now) as sent:
+            self.notice(c)
+            self.until(lambda: os.path.exists(log) and test_loop.read_file(log).endswith("\n"),
+                       "notify.cmd writes the text")
+            self.notice(c)
+        self.assertEqual(sent.call_count, 1)
+        [line] = test_loop.read_file(log).splitlines()
+        self.assertIn("ork-L1-u1", line)
+        self.assertEqual(self.told(), ([line], [(line, "pending")]))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE loop IS NULL"), [(0,)])
+
+    def test_nothing_is_started_without_notify_cmd(self):
+        c = self.stuck()
+        with mock.patch.object(runner, "subprocess") as started:
+            self.notice(c)
+        self.assertEqual(started.mock_calls, [])
+        events, rows = self.told()
+        self.assertEqual((len(events), [s for _, s in rows]), (1, ["pending"]))
+
+
 if __name__ == "__main__":
     unittest.main()
