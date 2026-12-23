@@ -120,11 +120,23 @@
         ],
         "additionalProperties": false
       }
+    },
+    "notifications": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
     "unmanaged_claude",
-    "loops"
+    "loops",
+    "notifications"
   ],
   "additionalProperties": false
 }

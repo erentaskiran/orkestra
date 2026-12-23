@@ -1,6 +1,10 @@
-"""What a loop looks like from outside (ork loops, ork loop show) and its paths."""
+"""What a loop looks like from outside (ork loops, ork loop show) and its paths; what a notification says and why one waits."""
 import json
 import os
+import re
+import signal
+import subprocess
+import tempfile
 import time
 
 from . import admission, queue, store, systemd
@@ -153,11 +157,93 @@ def why_lines(c, loop):
     return [f"  waits: {why}"] if why else []
 
 
+SHOWN_CHARS, JOINT_CHARS, OUTPUT_CHARS = 300, 3000, 200
+
+
+def tries(r):
+    """What the payload of notify row r says about its tries. `why` is there once notify.cmd failed for it."""
+    return json.loads(r["payload"] or "{}").get("tries") or {}
+
+
+def noted(r, new):
+    """The payload of notify row r with new in its tries."""
+    return json.dumps(dict(json.loads(r["payload"] or "{}"), tries=dict(tries(r), **new)))
+
+
+def message(r):
+    p = json.loads(r["payload"] or "{}")
+    return p.get("text") or p.get("reason", "")
+
+
+def notify_call(left, failures, broken):
+    """The rows of the next call of notify.cmd: all that wait after a failure, else a single one. After a failed joint call
+    (broken counts them) the row that was last alone the longest ago goes by itself, so a refused one holds back none. When
+    that works, one of the others is refused: they go once more together, without the one refused most often or last."""
+    waited = [r for r in left if "why" in tries(r)]
+    if broken and waited:
+        waited.remove(max(waited, key=lambda r: (tries(r).get("refused", 0), tries(r).get("alone", 0))))
+    if len(waited) > 1 and not failures and broken < 2:
+        return waited
+    return [min(left, key=lambda r: (tries(r).get("alone", 0), r["id"]))]
+
+
+def notify_text(rows):
+    """What one call says: the text of a single row; of more, the oldest first, and in the last line how many are left out."""
+    if len(rows) == 1:
+        return message(rows[0])
+    out, shown = f"{len(rows)} notifications waited while notify.cmd failed:", 0
+    for r in sorted(rows, key=lambda r: r["id"]):
+        line = f"\n{r['ts']} {message(r)[:SHOWN_CHARS]}"
+        if len(out) + len(line) > JOINT_CHARS - 50:
+            break
+        out, shown = out + line, shown + 1
+    return out + (f"\nnot shown: {len(rows) - shown}" if shown < len(rows) else "")
+
+
+def hide_command(cmd, out):
+    """The last line of notify.cmd's output without the command, its lines and its long words: one can be a token."""
+    line = core.tail(out, 1)
+    words = re.findall(r"[^\s'\"]{16,}", cmd) + re.findall(r"[\w.~:+%@-]{16,}", cmd)
+    lines = [x.strip() for x in cmd.splitlines() if len(x.strip()) >= 8]
+    for part in sorted({cmd, *words, *lines}, key=len, reverse=True):
+        line = line.replace(part, "[command]")
+    return store.why_line(line)[:OUTPUT_CHARS]
+
+
+def notify_run(cmd, text, limit):
+    """Run notify.cmd: (why it failed or None, whether it reached limit). Then it is ended with the processes of its session.
+    Its output goes to a file, because a child that goes on would hold a pipe open."""
+    with tempfile.TemporaryFile() as f:
+        try:
+            p = subprocess.Popen(["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True,
+                                 env=dict(os.environ, ORK_NOTIFY_REASON=text))
+            rc = p.wait(limit)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            return f"notify.cmd was ended at its time limit of {limit} s", True
+        except (OSError, ValueError) as e:
+            return f"notify.cmd did not start: {type(e).__name__}", False
+        f.seek(0)
+        return f"notify.cmd exit {rc}; {hide_command(cmd, f.read().decode(errors='replace'))}" if rc else None, False
+
+
+def outage(c):
+    """The line that notifications do not work, while one waits after a failure of notify.cmd, else None."""
+    rows = c.execute("SELECT payload FROM outbox WHERE kind='notify' AND state='pending'").fetchall()
+    found = [t for t in map(tries, rows) if "why" in t]
+    if not found or store.loop_live(store.loop_profile(c), "notify.cmd").strip() in ("", "unset"):
+        return None
+    since = time.strftime(SHOW_TIME, time.localtime(store.loop_epoch(min(t["since"] for t in found))))
+    why = max(found, key=lambda t: t["at"])["why"]
+    return f"notifications do not work: {len(found)} waiting since {since}; last failure: {why}"
+
+
 def cmd_loops(a):
     c = schema.db()
     rows = c.execute("SELECT * FROM loops ORDER BY id").fetchall()
     loops = [loop_summary(c, r) for r in rows]
-    out = {"unmanaged_claude": unmanaged_claude(c), "loops": loops}
+    out = {"unmanaged_claude": unmanaged_claude(c), "loops": loops, "notifications": outage(c)}
     if a.json:
         print(json.dumps(out, indent=1))
         return
@@ -171,6 +257,8 @@ def cmd_loops(a):
     if not loops:
         print("no loops")
     print(f"unmanaged claude processes: {out['unmanaged_claude']}")
+    if out["notifications"]:
+        print(out["notifications"])
 
 
 SHOW_TIME = "%Y-%m-%d %H:%M"
