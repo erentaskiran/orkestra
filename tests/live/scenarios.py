@@ -304,7 +304,7 @@ class Ctx:
 
     def configure(self):
         token = token_path({"HOME": self.home}) if self.dry else token_path(dict(os.environ, HOME=self.home))
-        cs =lambda k, v: self.ork("config-set", k, str(v))
+        cs = lambda k, v: self.ork("config-set", k, str(v))
         cs("loop.auth_token_file", token)
         if self.dry:
             cs("loop.timeout_bin", os.path.join(BIN, "fake_timeout.py"))
@@ -529,7 +529,7 @@ def dossier_reasons(ctx, lid):
 
 
 def s1(ctx, deadline):
-    files ={"mathx.py": MATHX_ADD, "tests/test_mathx.py": TEST_MATHX_ADD, ".gitignore": GITIGNORE,
+    files = {"mathx.py": MATHX_ADD, "tests/test_mathx.py": TEST_MATHX_ADD, ".gitignore": GITIGNORE,
              "run_unittest.py": harness.UNITTEST_RUNNER}
     suite_cmd = f"{ctx.py} run_unittest.py --junit {{junit}}"
     brief = ("ROLE: `implement`\n"

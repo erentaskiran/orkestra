@@ -51,7 +51,7 @@ def runner_units():
     me = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(core.ORK_SCRIPT))}"
     loop_hidden_root()
     loop_cache_root()
-    env ="".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
+    env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
                   for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
                             "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
     path = unit(shlex.quote(os.environ.get("PATH", os.defpath)))

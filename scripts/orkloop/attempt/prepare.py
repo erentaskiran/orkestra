@@ -4,9 +4,12 @@ import os
 import signal
 import subprocess
 import tempfile
+import time
 
 from ..state import core
 from ..state.core import Failed, git, sh, tail
+
+LOOK_S = 1
 
 
 def setup_cmd(job):
@@ -42,6 +45,19 @@ def run_setup(job, wt):
     return None if code == 0 else f"SETUP failed in a fresh worktree:\n$ {cmd}\n{tail(out)}"
 
 
+def output_of(p, limit):
+    """p.communicate(timeout=limit)[0], in waits of at most LOOK_S seconds: a signal that arrives just before a wait
+    does not end it, so its Python handler runs when that wait is over (#474)."""
+    end = time.monotonic() + limit
+    while True:
+        left = end - time.monotonic()
+        try:
+            return p.communicate(timeout=min(max(left, 0), LOOK_S))[0]
+        except subprocess.TimeoutExpired:
+            if left <= LOOK_S:
+                raise
+
+
 def sh_limited(cmd, cwd, limit):
     """sh(cmd, cwd=cwd, check=False) for a shell string, stopped after limit seconds (#418): Failed then.
 
@@ -70,13 +86,13 @@ def sh_limited(cmd, cwd, limit):
         for number, _ in ours:
             signal.signal(number, stop)
         p = subprocess.Popen(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             start_new_session=True)
+                             errors="replace", start_new_session=True)
         try:
             try:
                 ready = True
                 if got:
                     raise interrupt(got[0])
-                out = p.communicate(timeout=limit)[0]
+                out = output_of(p, limit)
             finally:
                 ready = False
         except BaseException as e:

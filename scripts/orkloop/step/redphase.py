@@ -15,7 +15,7 @@ import shlex
 import shutil
 
 from . import mutation, start, steps, verify
-from ..attempt import setup
+from ..attempt import prepare
 from ..loop import store
 from ..round import collect, dirs as dirs_mod
 from ..state import core
@@ -30,7 +30,7 @@ GENERIC_NAMES = ("__init__.py", "conftest.py")
 
 def loop_setup(cfg):
     """The SETUP the loop has (#368), or None ("none", "-", "n/a" and blanks mean none): setup_cmd."""
-    return setup.setup_cmd({"setup": cfg["job.setup"]})
+    return prepare.setup_cmd({"setup": cfg["job.setup"]})
 
 
 def _read(path, limit=None):

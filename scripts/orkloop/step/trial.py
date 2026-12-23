@@ -5,7 +5,7 @@ import shutil
 import subprocess
 
 from . import failure, land, proofrun, pullrequest, steps
-from ..attempt import setup, tree as tree_mod, trial
+from ..attempt import prepare, tree as tree_mod, trial
 from ..forge import pull
 from ..guards import proof
 from ..loop import store
@@ -95,7 +95,7 @@ def loop_trial(c, ctx, job, head, base, ci=False):
         merged = steps.step_git(path, "rev-parse", "HEAD").strip()
         for d in (".ork-tmp", ".pytest_cache"):
             os.makedirs(os.path.join(path, d), exist_ok=True)
-        cmd, suite = setup.setup_cmd({"setup": ctx["cfg"]["job.setup"]}), ctx["cfg"]["job.suite"]
+        cmd, suite = prepare.setup_cmd({"setup": ctx["cfg"]["job.setup"]}), ctx["cfg"]["job.suite"]
         if cmd and not ci:
             rc = steps.step_command(ctx, 1, "setup", path, cmd)
             if rc != 0:

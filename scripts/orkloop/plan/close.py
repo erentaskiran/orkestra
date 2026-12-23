@@ -2,7 +2,7 @@
 from ..attempt import tree
 from ..state import core, schema
 from ..attempt.clean import clean_one
-from ..attempt.setup import in_fresh_worktree, run_setup
+from ..attempt.prepare import in_fresh_worktree, run_setup
 from ..attempt.tree import record_tip
 from .status import print_promises
 from .tasks import OPEN_STATES

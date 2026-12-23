@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop import cli
-from orkloop.attempt import mergeproof, proofs, setup, trial as trial_mod
+from orkloop.attempt import mergeproof, prepare, proofs, trial as trial_mod
 from orkloop.guards import proof
 from orkloop.plan import spec
 from orkloop.state import core, schema
@@ -640,7 +640,7 @@ class Issue430Signals(unittest.TestCase):
                 return super().communicate(*args, **kwargs)
 
         def trace(frame, event, arg):
-            if frame.f_code is not setup.sh_limited.__code__:
+            if frame.f_code is not prepare.sh_limited.__code__:
                 return None
             if event == "line" and waited:
                 lines.append(frame.f_lineno)
@@ -654,7 +654,7 @@ class Issue430Signals(unittest.TestCase):
             old = sys.gettrace()
             sys.settrace(trace)
             try:
-                setup.sh_limited("sleep 60", harness.HERE, 30)
+                prepare.sh_limited("sleep 60", harness.HERE, 1)
             finally:
                 sys.settrace(old)
         [p] = made
@@ -935,7 +935,7 @@ class Issue418ReconcileHang(MergeBase):
     def test_a_signal_while_the_proof_is_started_stops_it(self):
         self.owed()
         self.child_then_sleep()
-        child, real = self.path_of("child"), setup.sh_limited
+        child, real = self.path_of("child"), prepare.sh_limited
         for number, usual, raised, code in ((signal.SIGTERM, signal.SIG_DFL, SystemExit, 143),
                                             (signal.SIGHUP, signal.SIG_DFL, SystemExit, 129),
                                             (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt, None)):
@@ -954,7 +954,7 @@ class Issue418ReconcileHang(MergeBase):
             with self.subTest(number.name):
                 self.handler(number, usual)
                 before, began = self.handlers(), time.monotonic()
-                with mock.patch.object(setup, "sh_limited", started), self.assertRaises(raised) as caught:
+                with mock.patch.object(prepare, "sh_limited", started), self.assertRaises(raised) as caught:
                     self.main("reconcile", "j")
                 self.assertLess(time.monotonic() - began, 40)
                 self.assertEqual(getattr(caught.exception, "code", None), code)
@@ -967,7 +967,7 @@ class Issue418ReconcileHang(MergeBase):
         self.owed()
         self.child_then_sleep()
         self.handler(signal.SIGTERM, signal.SIG_DFL)
-        before, real = self.handlers(), setup.sh_limited
+        before, real = self.handlers(), prepare.sh_limited
 
         class Signalled(subprocess.Popen):
             def wait(popen, *args, **kwargs):
@@ -979,7 +979,7 @@ class Issue418ReconcileHang(MergeBase):
             with mock.patch.object(core.subprocess, "Popen", Signalled):
                 return real(*args)
 
-        with mock.patch.object(setup, "sh_limited", limited), self.assertRaises(SystemExit) as caught:
+        with mock.patch.object(prepare, "sh_limited", limited), self.assertRaises(SystemExit) as caught:
             self.main("reconcile", "j", limit=1.2)
         self.assertEqual(caught.exception.code, 143)
         self.assertEqual(self.handlers(), before)

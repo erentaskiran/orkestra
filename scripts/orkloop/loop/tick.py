@@ -119,7 +119,7 @@ def notify(c, lid, reason, text):
 
 
 ADMISSION_ERROR = (False, "the admission check failed; the runner journal has the error")
-GATE_PAUSED ="renders and syncs paused until ork loop runner --check passes"
+GATE_PAUSED = "renders and syncs paused until ork loop runner --check passes"
 
 
 def gate_closed():

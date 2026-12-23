@@ -223,7 +223,7 @@ class WorkflowFiles(unittest.TestCase):
     def test_cold_runs(self):
         _, jobs = self.jobs("test.yml")
         pull, main = (json.loads(x) for x in re.findall(r"'(\[\{.*?\}\])'", jobs["spawn"]))
-        self.assertEqual(pull, [{"id": "pr", "name": "test-spawn", "shard": "1/1", "files": "tests/attempt/test_create.py tests/attempt/test_landing.py tests/attempt/test_preflight.py tests/attempt/test_review.py tests/attempt/test_settle.py tests/attempt/test_setup.py tests/brief/test_dispatch.py tests/brief/test_lint.py tests/forge/test_gitea.py tests/forge/test_pull.py tests/plan/test_close.py tests/plan/test_jobs.py tests/plan/test_notes.py tests/plan/test_watch.py tests/repo/test_comments.py tests/state/test_briefs.py tests/state/test_profile.py"}])
+        self.assertEqual(pull, [{"id": "pr", "name": "test-spawn", "shard": "1/1", "files": "tests/attempt/test_create.py tests/attempt/test_landing.py tests/attempt/test_preflight.py tests/attempt/test_prepare.py tests/attempt/test_review.py tests/attempt/test_settle.py tests/brief/test_dispatch.py tests/brief/test_lint.py tests/forge/test_gitea.py tests/forge/test_pull.py tests/plan/test_close.py tests/plan/test_jobs.py tests/plan/test_notes.py tests/plan/test_watch.py tests/repo/test_comments.py tests/state/test_briefs.py tests/state/test_profile.py"}])
         self.assertEqual(main, [{"id": str(k), "name": f"test-spawn {k}/3", "shard": f"{k}/3", "files": self.FILES}
                                 for k in (1, 2, 3)])
 

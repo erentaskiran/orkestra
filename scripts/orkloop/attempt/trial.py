@@ -2,7 +2,7 @@
 from . import mergeproof, proofs as proofs_mod, states, tree as tree_mod
 from ..guards import proof
 from ..state import core
-from .setup import in_fresh_worktree, run_setup
+from .prepare import in_fresh_worktree, run_setup
 from ..state.core import Failed, Refused, get_attempt, git, record_check, sh, tail
 
 
