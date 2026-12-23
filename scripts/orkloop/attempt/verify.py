@@ -28,6 +28,12 @@ def hand_loop(c, aid):
                       f"its attempt by hand: ork loop cancel L{loop['id']}")
 
 
+def settings(c, job, aid):
+    """(SUITE, SETUP) for work by hand on attempt aid: those of its hand_loop, else those of job (#415)."""
+    loop, cfg = hand_loop(c, aid)
+    return (cfg["job.suite"], cfg["job.setup"]) if loop else (job["suite"], job["setup"])
+
+
 def attempt_job(c, job, aid):
     """The job row for work by hand on attempt aid: with the SUITE and SETUP of its hand_loop, named in a printed
     line when the job has others, or as it is without such a loop (#415)."""

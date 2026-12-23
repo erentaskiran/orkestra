@@ -125,7 +125,7 @@ class Issue365Land(harness.Issue365Base):
 
     def test_interface_of_the_trial(self):
         parameters = inspect.signature(trial_mod.trial_merge).parameters
-        self.assertEqual(list(parameters), ["job", "head", "proofs"])
+        self.assertEqual(list(parameters), ["job", "head", "proofs", "base"])
         self.assertEqual(parameters["proofs"].default, ())
         self.ready(("S-1", self.red_proof))
         self.verify()

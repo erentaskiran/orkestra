@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.attempt import gate
 from orkloop.forge import pull
 
 
@@ -131,7 +132,7 @@ class Issue507OtherBase(harness.Base):
         self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
 
     def test_a_base_that_moves_during_the_trial_is_refused(self):
-        job, at = {"repo": "/r", "id": "j", "base": "main"}, {"id": "j/T1.1", "pr": 4, "head": "a" * 40}
+        job, at = {"repo": "/r", "id": "j", "base": "main", "landing": "pr"}, {"id": "j/T1.1", "pr": 4, "head": "a" * 40}
         base, calls = ["main"], []
 
         def gh(*args, **kwargs):
@@ -140,7 +141,7 @@ class Issue507OtherBase(harness.Base):
                                  [dict(self.PASS)])
         with mock.patch.object(pull, "gh", side_effect=gh), mock.patch.object(pull.core, "event"), \
                 self.assertRaisesRegex(pull.Failed, "it goes into dev, and the base of job j is main"):
-            pull.pr_merge(mock.Mock(), job, at, "--merge", before_merge=lambda: base.__setitem__(0, "dev"))
+            pull.pr_merge(mock.Mock(), job, at, "--merge", before_merge=lambda: base.__setitem__(0, "dev") or gate.request(None, job, at, None, None))
         self.assertEqual(calls, ["view", "checks", "view"])
 
     def test_an_answer_without_the_base_is_refused(self):

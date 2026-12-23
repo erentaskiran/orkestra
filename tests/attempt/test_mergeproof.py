@@ -141,10 +141,10 @@ class Issue385GitHub(MergeBase):
         self.approved(*(covers or [("S-1", self.command)]))
         self.assertIn("PR #1 not merged", self.ork("land", self.aid, *args, code=1))
 
-    def pushed_on_create(self, name):
-        """The base gets this file between the trial and the merge of ork land."""
-        other = shlex.quote(os.path.join(self.d, "on-create"))
-        self.env["FAKE_GH_ON_CREATE"] = (
+    def pushed_at_merge(self, name):
+        """The base gets this file while GitHub merges, after the last look of ork land."""
+        other = shlex.quote(os.path.join(self.d, "at-merge"))
+        self.env["FAKE_GH_ON_MERGE"] = (
             f"git clone -q {shlex.quote(self.origin)} {other} && cd {other} && echo x > {name} && git add {name} && "
             "git commit -qm late && git push -q origin main")
 
@@ -205,9 +205,9 @@ class Issue385GitHub(MergeBase):
         self.assertEqual(self.attempt()[0], "cleaned")
         self.assertDidNotPass(merge)
 
-    def test_the_base_moves_between_trial_and_merge_of_land(self):
+    def test_the_base_moves_at_the_merge_of_land(self):
         self.approved(("S-1", self.command))
-        self.pushed_on_create("src/late1.txt")
+        self.pushed_at_merge("src/late1.txt")
         out, merge = self.ran(2, "land", self.aid), self.tip()
         self.assertIn(self.failed_text(merge), out)
         self.assertLess(out.index("MERGED j/T1.1 as PR #1"), out.index("S-1 is unproven"))
@@ -315,7 +315,7 @@ class Issue385GitHub(MergeBase):
         command = " ".join([self.command, "&&", shlex.quote(sys.executable), "-I", *map(shlex.quote, (
             probe, self.d, self.env["ORK_STATE"]))])
         self.approved(("S-1", command))
-        self.pushed_on_create("src/other.txt")
+        self.pushed_at_merge("src/other.txt")
         with open(os.path.join(self.d, "armed"), "w"):
             pass
         self.ran(2, "land", self.aid)
@@ -450,14 +450,14 @@ class Issue385Local(MergeBase):
 
     def test_a_commit_on_the_base_while_the_trial_runs(self):
         self.approved(("S-1", self.command))
-        self.suite(f"cd {shlex.quote(self.repo)} && echo x > src/late1.txt && git add src/late1.txt && "
-                   "git commit -qm late")
-        out = self.ran(2, "land", self.aid)
-        self.assertIn("MERGED j/T1.1 into main", out)
-        self.assertIn(self.failed_text(self.base()), out)
-        self.assertEqual(self.attempt()[0], "merged")
-        self.assertDidNotPass(self.base())
-        self.assertEqual(self.without_the_repository()[0], "unproven")
+        self.suite(f"cd {shlex.quote(self.repo)} && if test ! -f src/late1.txt; then echo x > src/late1.txt && "
+                   "git add src/late1.txt && git commit -qm late; fi")
+        out = self.ran(1, "land", self.aid, code=1)
+        late = self.base()
+        self.assertRegex(out, "j/T1.1 not merged: base moved since the trial: .*; run ork land j/T1.1 for a new trial; it stays approved")
+        self.assertEqual(self.attempt()[0], "approved")
+        self.assertIn("the proof of S-1 failed on the newest base", self.ran(1, "land", self.aid, code=1))
+        self.assertEqual((self.attempt()[0], self.base()), ("failed", late))
 
     def test_a_trial_that_does_not_pass_records_nothing(self):
         self.approved(("S-1", self.command), ("S-2", f"{self.red_proof} && true"))
@@ -696,7 +696,7 @@ class Issue418ReconcileHang(MergeBase):
     proof of S-1 also sources the file `hook`, once a test has written it."""
     landing = "pr"
     complete_pr = Issue385GitHub.complete
-    pushed_on_create = Issue385GitHub.pushed_on_create
+    pushed_at_merge = Issue385GitHub.pushed_at_merge
 
     def hooked(self, command):
         hook = shlex.quote(os.path.join(self.d, "hook"))
@@ -871,7 +871,7 @@ class Issue418ReconcileHang(MergeBase):
 
     def test_land_stops_a_hanging_proof(self):
         self.approved(("S-1", self.command))
-        self.pushed_on_create("src/other.txt")
+        self.pushed_at_merge("src/other.txt")
         self.hook("if test -f src/other.txt; then sleep 60; fi")
         out = self.main("land", self.aid, limit=1.2)
         merge = self.tip()

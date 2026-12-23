@@ -7,6 +7,7 @@ FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 `fake_gh.py complete <n>` finishes a queued auto-merge.
 Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
 `pr merge` fails with that text; "merge_queue": every `pr merge` exits 0 and gives the PR that state, OPEN or CLOSED; "hang_after_merge": a merge is done, then gh hangs (killed by the test).
+FAKE_GH_ON_MERGE: a shell command run by a `pr merge` that merges, before it does.
 FAKE_GH_ON_CREATE: a shell command run by `pr create` before it answers. Like gh, `pr create` refuses a
 second open PR for the same head branch.
 `pr checks <n> --json ...` prints the PR's "checks" list, else the state file's "checks", else one passing check
@@ -115,6 +116,8 @@ def main(a):
             pr["auto"], pr["squash"] = True, squash
             save(s)
             return 0
+        if os.environ.get("FAKE_GH_ON_MERGE"):
+            subprocess.run(os.environ["FAKE_GH_ON_MERGE"], shell=True, check=True)
         do_merge(pr, squash)
         save(s)
         if s.get("hang_after_merge"):

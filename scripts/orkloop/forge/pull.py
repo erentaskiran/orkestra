@@ -76,7 +76,7 @@ def pr_checks(job, at, expect=()):
     return pending, failed
 
 
-def pr_merge(c, job, at, method, before_merge=None, expect=()):
+def pr_merge(c, job, at, method, *, before_merge, expect=()):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
     names, or "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
@@ -84,9 +84,9 @@ def pr_merge(c, job, at, method, before_merge=None, expect=()):
     that blocked meanwhile (#507). gh's advice to add --auto or --admin is left out, because it goes around the checks
     of ork. Where the base has a merge queue gh exits 0 with the PR still open: that is "waiting" too. A PR that
     was closed meanwhile is Failed.
-    before_merge, when given, runs once no check is pending or failed, right before gh pr merge; a non-empty str it
-    returns is a reason to wait: merge-waiting, ("waiting", [reason]), no gh pr merge. It may run a trial for minutes,
-    so pr_same is asked again after it."""
+    before_merge runs once no check is pending or failed, directly before gh pr merge, and ends with attempt/gate's
+    last_look, because a trial in it can take minutes. A non-empty str it returns is a reason to wait: merge-waiting,
+    ("waiting", [reason]), no gh pr merge. A Failed out of it is logged like the others."""
     try:
         pending, failed = pr_checks(job, at, expect)
         if failed:
@@ -99,18 +99,16 @@ def pr_merge(c, job, at, method, before_merge=None, expect=()):
         core.event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
         c.commit()
         return "waiting", pending
-    wait = before_merge() if before_merge else None
-    if isinstance(wait, str) and wait:
+    try:
+        wait = before_merge()
+    except Failed as e:
+        core.event(c, job["id"], at["id"], "merge-refused", tail(str(e), 3))
+        c.commit()
+        raise
+    if wait:
         core.event(c, job["id"], at["id"], "merge-waiting", wait)
         c.commit()
         return "waiting", [wait]
-    if before_merge:
-        try:
-            pr_same(job, at)
-        except Failed as e:
-            core.event(c, job["id"], at["id"], "merge-refused", str(e))
-            c.commit()
-            raise
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
     if code:
