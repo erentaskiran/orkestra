@@ -7,6 +7,45 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-24
+
+A blocking review finding stands when the command that proves it could not run, for example in projects that need a virtual environment or `node_modules`. Loops go on by themselves after more kinds of outages, and one loop that waits for GitHub no longer holds the others. `ork issue <n>` is new, as a trial.
+
+### Upgrading
+
+From 0.7.4: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database and the systemd units stay as they are.
+
+**Does your job have a setup command (`ork plan-set <job> --setup`)?** Then update soon: 0.7.4 and older could merge past a blocking finding of the review, see #626 below. This command lists the loops in which ork dismissed a finding; look at their pull requests again:
+
+```bash
+ork log -n 100000 | grep -E 'step proofs .* [1-9][0-9]* proof\(s\) dismissed'
+```
+
+What you will notice:
+
+- **A missing agent token:** while the file of `loop.auth_token_file` is missing, empty or unreadable, loops wait and go on within about an hour after you repaired it. Before, they parked. (#625)
+- **`ork loop resume --phase acceptance`:** it is refused while the last review of the commit says block, also when a judge round overruled the block. `--phase land` says and records that you override it, once `ork verify <attempt>` has passed after the block. (#621)
+- **`watchdog.wake`:** ork ends this command after six hours, and `notify.cmd` after 60 seconds. Before, they had no limit. (#619, #636)
+
+### Added
+
+- `ork issue <n>` takes an open GitHub issue into the loop queue without a brief, and `ork issue show <n>` prints what became of it. **This is a trial for small bugs:** it takes only issues that were opened by the login of your `gh`, needs a job that lands with GitHub pull requests and has a suite, and merges like every other loop. A closed or edited issue neither starts nor merges. (#620, #631, #632)
+
+### Changed
+
+- While `notify.cmd` fails, notifications wait and arrive in one message when it works again, and `ork loops` says that notifications do not work. (#619)
+- Every call to GitHub and every git command that talks to the remote has a time limit, so a server that accepts the connection and stays silent no longer holds a loop. After a merge command that failed or was cut off, ork reads the pull request before it calls it not merged. (#622)
+- `ork land`, `ork reconcile` and the merge of a loop ask GitHub or Gitea without the lock that all loops and commands share, so other loops and commands go on while the server is silent. They still wait during the GitHub merge call itself, about two minutes at most, and while `ork reconcile` cleans up at its end. Directly before a merge on GitHub ork compares again what a command may have changed meanwhile. (#633)
+- A local merge is made in a temporary worktree, where your git hooks run, and your checkout then only moves forward to it. A program that is installed only in your checkout is not there: a hook that needs it fails, and the loop parks with its text. (#614)
+
+### Fixed
+
+- The commands of review findings and contract criteria run after the setup command of the job. Before, `.venv` or `node_modules` was missing there, the command failed, and ork dismissed the finding as not proven: the loop could merge past it. A finding now also stands when its command times out, is killed or, as far as ork can see it in the output, does not find its program or its Python module; `docs/limits.md` names what it cannot see. (#626, #637)
+- A `pre-merge-commit` or `commit-msg` hook that refuses a local merge no longer leaves a half-made merge in your checkout. (#614)
+- With `commit.gpgsign=true` every trial merge failed and was reported as a conflict. ork does not sign the trial merge any more, and calls only a real conflict a conflict; otherwise it shows what git said, and the attempt stays approved. (#616)
+- A contract whose test command cannot start on your machine, such as `python -m pytest` where only `pytest` is installed, is written again before any work starts. Before, the loop parked after the work was done. (#623)
+- The dossier of a task with a very long title is written; the title is cut only in the file name. (#617)
+
 ## [0.7.4] - 2026-12-23
 
 The quick start of the README now ends in a merge, and a live test runs its commands before each release. ork finds more setup faults before a loop costs money, says why a loop stopped, and waits instead of stopping when GitHub or your own checkout is not ready.
@@ -575,7 +614,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/erentaskiran/orkestra/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...v0.7.2
