@@ -842,6 +842,9 @@ def cmd_claim_approve(a):
             raise Refused(f"claim {cl['id']} is {cl['state']}; only a proposed task claim is approved")
         job, n = _task_job(cl, loop, cfg), cl["task_n"]
         task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+        if task["title"] != cl["title"]:
+            raise Refused(f"claim {cl['id']}: {job} T{n} is now another task ({task['title']}); "
+                          f"`ork claim refuse {cl['id']}` drops the claim")
         brief = brief if brief is not None else (task["brief_text"] or "")
         accept = a.accept if a.accept is not None else (task["accept"] or "")
         ok = bool(briefs.brief_paths(brief)) and bool(accept.strip())
@@ -868,9 +871,9 @@ def cmd_claim_refuse(a):
         if cl["kind"] == "task" and cl["task_n"]:
             loop = _loop(c, cl["loop"])
             job = _task_job(cl, loop, store.loop_cfg(c, loop))
-            c.execute("UPDATE tasks SET state='cancelled' WHERE job=? AND n=? AND state='proposed'",
-                      (job, cl["task_n"]))
-            core.event(c, job, f"T{cl['task_n']}", "task-cancelled", f"claim {cl['id']} refused")
+            if c.execute("UPDATE tasks SET state='cancelled' WHERE job=? AND n=? AND state='proposed' AND title=?",
+                         (job, cl["task_n"], cl["title"])).rowcount:
+                core.event(c, job, f"T{cl['task_n']}", "task-cancelled", f"claim {cl['id']} refused")
         _event(c, cl, "claim-refused", why)
         post.dossier_add(c, cl["loop"], "Claims", "ork", f"claim {cl['id']} refused: {why}")
         c.commit()

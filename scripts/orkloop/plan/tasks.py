@@ -12,12 +12,26 @@ from ..state.core import Refused, Usage, get_job, task_merged
 OPEN_STATES = {"planned", "live", "verified", "review_block", "approved", "pr_open"}
 
 
+def refuse_proposed(c, job, n):
+    """Refused while task <job> T<n> is the proposal of an open claim (#398): a loop took the number, and the claim
+    would point at another task."""
+    cl = c.execute("SELECT cl.id, cl.loop, cl.title FROM tasks t JOIN claims cl ON cl.task_n=t.n AND cl.title=t.title"
+                   " JOIN loops l ON l.id=cl.loop AND (cl.target<>'project' OR l.job=t.job)"
+                   " WHERE t.job=? AND t.n=? AND t.state='proposed' AND cl.kind='task' AND cl.state='proposed'",
+                   (job, n)).fetchone()
+    if cl:
+        free = c.execute("SELECT MAX(n) + 1 FROM tasks WHERE job=?", (job,)).fetchone()[0]
+        raise Refused(f"{job} T{n} is the task that claim {cl['id']} of L{cl['loop']} proposed ({cl['title']}): take a "
+                      f"free number (T{free}), or give the proposal up first with ork claim refuse {cl['id']}")
+
+
 def cmd_task_add(a):
     covers = spec.parse_covers(getattr(a, "covers", None))
     with core.locked():
         c = schema.db()
         get_job(c, a.job)
-        after = ",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
+        refuse_proposed(c, a.job, a.n)
+        after =",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
         if a.brief is not None and not os.path.isfile(a.brief):
             raise Usage(f"--brief takes a brief file; {a.brief!r} is not a file")
