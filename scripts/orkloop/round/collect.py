@@ -71,11 +71,19 @@ def classify_round(out, err, rc):
                                          else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
 
 
+def own_output(tool, paths, session):
+    """Whether a refused call is a Read of an output that the CLI stored for this session (#468): the CLI tells the
+    model to read <config dir>/projects/<cwd>/<session>/tool-results/<file>, and the deny rule on the sessions dir
+    refuses it."""
+    m = re.fullmatch(r"/.+/projects/[^/]+/([^/]+)/tool-results/[^/]+", paths[0]) if len(paths) == 1 else None
+    return bool(tool == "Read" and m and m.group(1) == session and os.path.normpath(paths[0]) == paths[0])
+
+
 def loop_denials(r):
     """The CLI result's permission_denials as (file, other) lists of `<tool> <what>` lines (#89): <what> is the
     tool_input values whose key ends in `path`, else its command, else the whole tool_input. D19: only a denied
-    file tool (LOOP_FILE_TOOLS) fails a round; the rest (Bash deny rules: git commit, ork.py, ...) are expected
-    guard hits that loop_collect records as permission-denied events."""
+    file tool (LOOP_FILE_TOOLS) fails a round; the rest (Bash deny rules: git commit, ork.py, ...; own_output)
+    are expected guard hits that loop_collect records as permission-denied events."""
     d = r if isinstance(r, dict) else {}
     file, other = [], []
     for x in d.get("permission_denials") or ():
@@ -86,7 +94,8 @@ def loop_denials(r):
         paths = [str(v) for k, v in inp.items() if str(k).endswith("path") and v]
         what = ", ".join(paths) or str(inp.get("command") or "") or json.dumps(inp, sort_keys=True)
         tool = x.get("tool_name") or "?"
-        (file if tool in LOOP_FILE_TOOLS else other).append(f"{tool} {what}")
+        fails = tool in LOOP_FILE_TOOLS and not own_output(tool, paths, d.get("session_id"))
+        (file if fails else other).append(f"{tool} {what}")
     return file, other
 
 

@@ -339,5 +339,41 @@ class PermissionDenials(harness.Rounds):
         self.assertEqual(collect.loop_denials(denied), (['Grep {"pattern": "p"}', "Edit /a"], ["Bash cat /x"]))
 
 
+class Issue468OwnOutput(unittest.TestCase):
+    """#468: the CLI tells the model to read the stored output of a long command; that refused Read of the round's
+    own session is recorded and fails no round. Every other refused file is still a failure."""
+
+    ROOT = "/h/sessions/L1/u2/projects/-h-wt-T1-1"
+    OWN = f"{ROOT}/s-1/tool-results/b1.txt"
+
+    def collected(self, *calls, **over):
+        harness.load_ork()
+        denials = [{"tool_name": tool, "tool_input": {"file_path": path}} for tool, path in calls]
+        out = harness.result({"status": "done"}, **{"session_id": "s-1", "permission_denials": denials, **over})
+        return collect.classify_round(json.dumps(out), "", 0)
+
+    def test_own_stored_output_is_no_failure_and_is_recorded(self):
+        outcome, r, err = self.collected(("Read", self.OWN), ("Read", self.OWN))
+        self.assertEqual((outcome, err), ("ok", ""))
+        self.assertEqual(collect.loop_denials(r), ([], [f"Read {self.OWN}"] * 2))
+
+    def test_any_other_refused_file_fails(self):
+        for tool, path in (("Read", f"{self.ROOT}/s-2/tool-results/b1.txt"), ("Read", f"{self.ROOT}/s-1.jsonl"),
+                           ("Read", f"{self.ROOT}/s-2.jsonl"),
+                           ("Read", f"{self.ROOT}/s-1/tool-results"), ("Read", f"{self.ROOT}/s-1/subagents/a.jsonl"),
+                           ("Read", f"{self.ROOT}/s-1/tool-results/../../s-2.jsonl"),
+                           ("Read", f"{self.ROOT}/s-1/tool-results/.."), ("Read", "/h/.claude/.credentials.json"),
+                           ("Read", "/h/sessions/L1/u2/.claude.json"), ("Edit", self.OWN), ("Write", self.OWN),
+                           ("Grep", self.OWN)):
+            with self.subTest(tool=tool, path=path):
+                outcome, _r, err = self.collected(("Read", self.OWN), (tool, path))
+                self.assertEqual((outcome, err), ("failed", f"permission_denials: {tool} {path}"))
+
+    def test_a_result_without_a_session_owns_nothing(self):
+        for session in (None, ""):
+            with self.subTest(session=session):
+                self.assertEqual(self.collected(("Read", self.OWN), session_id=session)[0], "failed")
+
+
 if __name__ == "__main__":
     unittest.main()
