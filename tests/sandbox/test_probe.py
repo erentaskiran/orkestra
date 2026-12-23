@@ -395,7 +395,7 @@ class Issue219KernelPass(harness.CheckRounds):
             f.write(silent)
         out = self.check(1)
         fails = sorted(k for k, v in self.lines(out).items() if v == "FAIL")
-        self.assertEqual(fails, sorted(f"kernel {r}" for r in config.LOOP_ROLES), out)
+        self.assertEqual(fails, sorted(f"{layer} {r}" for r in config.LOOP_ROLES for layer in ("kernel", "round")), out)
         for role in config.LOOP_ROLES:
             self.assertIn("read-state: no result", self.kernel_line(out, role))
         self.assert_blocked(fails)

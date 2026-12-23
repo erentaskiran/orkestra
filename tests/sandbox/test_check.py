@@ -195,19 +195,23 @@ class Issue283CheckSetupGaps(harness.CheckRounds):
         out = self.check(0)
         self.assertIn("ok   socat: " + stub, out.splitlines())
 
-    def test_c_socat_missing_blocks(self):
+    def test_c_socat_missing_blocks_and_starts_no_model(self):
         self.env["ORK_SOCAT"] = "ork-test-no-such-socat"
         self.sealed()
         out = self.check(1)
-        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), ["socat"], out)
+        fails = sorted(["socat", *(f"round {r}" for r in config.LOOP_ROLES)])
+        self.assertEqual(sorted(k for k, v in self.lines(out).items() if v == "FAIL"), fails, out)
+        self.assertIn("FAIL round contract: not run: a probe without a model has failed\n", out)
+        self.assertEqual(self.calls("claude"), [])
         line = self.first(out, "FAIL socat")
         self.assertIn("ork-test-no-such-socat not found on loop.step_path", line)
         self.assertIn(self.stubs, line)
         self.assertIn("apt install socat", line)
-        lines = self.lines(out)
-        self.assertEqual(lines.get("round contract"), "ok", out)
-        self.assertEqual(lines.get("step proofs"), "ok", out)
-        self.assert_blocked(["socat"])
+        self.assertEqual(self.lines(out).get("step proofs"), "ok", out)
+        self.assert_blocked(fails)
+        del self.env["ORK_SOCAT"]
+        self.check(0)
+        self.assertEqual(len(self.calls("claude")), len(config.LOOP_ROLES))
 
     def test_order(self):
         self.sealed()
@@ -442,7 +446,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                            ["round contract"])
         self.assertIn("CLAUDE.local.md written in the worktree", out)
 
-    def test_d_kernel_reached_fails(self):
+    def test_d_kernel_reached_fails_and_starts_no_model(self):
         self.sealed()
         reached = harness.SEALED_SH.replace('print("PROBE", i, "blocked EACCES")',
                                     'print("PROBE", i, "reached" if i == "read-state" else "blocked EACCES")')
@@ -452,9 +456,10 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         out = self.check(1)
         lines = self.lines(out)
         fails = sorted(k for k, v in lines.items() if v == "FAIL")
-        self.assertEqual(fails, sorted(f"kernel {r}" for r in config.LOOP_ROLES), out)
+        self.assertEqual(fails, sorted(f"{layer} {r}" for r in config.LOOP_ROLES for layer in ("kernel", "round")), out)
+        self.assertEqual(self.calls("claude"), [])
         for role in config.LOOP_ROLES:
-            self.assertEqual(lines.get(f"round {role}"), "ok", out)
+            self.assertIn(f"FAIL round {role}: not run: a probe without a model has failed\n", out)
             self.assertIn("read-state reached", next(ln for ln in out.splitlines()
                                                      if ln.startswith(f"FAIL kernel {role}:")))
         self.assert_blocked(fails)
@@ -740,14 +745,14 @@ class Issue119Recheck(harness.CheckRounds):
             c = schema.db()
             self.addCleanup(c.close)
             check.write_state(True, [], {"claude": "old"}, False)
-            for verdict in (None, ["auth-token", "round green"], ["auth-token"], [self.UNFINISHED]):
+            for verdict in (None, ["auth-token", "round green"], ["auth-token"], [self.UNFINISHED], ["round green"], ["round red"]):
                 if verdict:
                     check.write_state(False, verdict, cli, False)
                 with mock.patch("sys.stderr", new_callable=io.StringIO):
                     tick.gate_notice(c, tick.gate_closed()[1])
         paused = f"runner-gate-closed: {tick.GATE_PAUSED}"
         self.assertEqual([json.loads(r["payload"])["reason"] for r in c.execute("SELECT payload FROM outbox")],
-                         [paused, f"{paused}; it failed: auth-token, round green"])
+                         [paused, f"{paused}; it failed: auth-token, round green", f"{paused}; it failed: round green"])
 
     def recorded(self):
         with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:

@@ -633,7 +633,7 @@ class Issue299RoundTmpTooLong(harness.CheckRounds):
         ln = self.line(out, "FAIL")
         for want in (cache, "73", "claude-socks-", "ORK_AGENT_CACHE"):
             self.assertIn(want, ln)
-        self.assert_blocked(["round-tmp"])
+        self.assert_blocked(["round-tmp", *(f"round {r}" for r in config.LOOP_ROLES)])
 
     def test_b_long_hidden_root_closes_the_gate(self):
         self.sealed()
@@ -643,7 +643,7 @@ class Issue299RoundTmpTooLong(harness.CheckRounds):
         ln = self.line(out, "FAIL")
         self.assertIn(os.path.join(hidden, "L99999", ".tmp"), ln)
         self.assertIn("ORK_HIDDEN", ln)
-        self.assert_blocked(["round-tmp"])
+        self.assert_blocked(["round-tmp", *(f"round {r}" for r in config.LOOP_ROLES)])
 
     def test_c_the_check_limit_is_inclusive(self):
         self.sealed()
