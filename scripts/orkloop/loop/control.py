@@ -5,6 +5,7 @@ import os
 from . import queue, store, systemd
 from ..attempt import states
 from ..state import core, schema
+from ..step import pullrequest
 from .phase import LOOP_PHASES, loop_transition
 from ..state.config import LOOP_KEYS, loop_sets
 from ..state.core import Refused, Usage
@@ -108,26 +109,31 @@ def reopen_attempt(c, lid, move):
 
 def past_block(c, loop, new):
     """What the resume of parked loop in new, a loop_transition result, overrides, "" when nothing: the block of its
-    verified head, with a blocker that no judge overruled, a last block before a head that no review saw (#494), or the
-    missing review of a head that no review saw at all (#537). Acceptance would merge that head without a word, so it is
-    Refused. Land is a person's order: the head gets a `skipped` review, as from `ork review --dangerously-skip-review`,
-    which ork status and the closing card list."""
+    verified head, with a blocker that no judge overruled, a last block before a head that no review saw (#494), the
+    missing review of a head that no review saw at all (#537), or the review that a land step asked for because checks
+    failed and passed on the rerun (#564). Acceptance would merge that head without a word, so it is Refused. Land is a
+    person's order: the head gets a `skipped` review, as from `ork review --dangerously-skip-review`, which ork status and
+    the closing card list."""
     ids, head = ", ".join(str(f.get("id")) for f in new["open_blockers"]), loop["verified_head"] or ""
     rows = c.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid DESC", (loop["attempt"],)).fetchall()
     seen = next((r for r in rows if r["head"] == head), None)
     row = seen or next((r for r in rows if r["verdict"] != "skipped"), None)
     blocked = row and row["verdict"] == "block"
-    if new["phase"] not in ("acceptance", "land") or seen and not (blocked and ids) or \
-            not blocked and not unreviewed(c, loop, rows):
+    if new["phase"] not in ("acceptance", "land"):
         return ""
-    ref, repair = f"L{loop['id']}", ""
-    if blocked:
+    ref, repair, parts = f"L{loop['id']}", "", [skipped_rerun(c, loop, rows)]
+    if seen and not (blocked and ids) or not blocked and not unreviewed(c, loop, rows):
+        blocked = False
+    elif blocked:
         unseen, repair = "" if seen else f"; no review of {head[:12]} since", "--phase green repairs it, "
-        what = (f"the block of review {row['thread']} at {(row['head'] or '?')[:12]} "
-                f"(open blockers: {ids or 'none'}{unseen})")
+        parts.insert(0, f"the block of review {row['thread']} at {(row['head'] or '?')[:12]} "
+                        f"(open blockers: {ids or 'none'}{unseen})")
     else:
-        what = f"the missing review of {head[:12]} (last review: " + (
-            f"{row['thread']} at {(row['head'] or '?')[:12]})" if row else "none)")
+        parts.insert(0, f"the missing review of {head[:12]} (last review: " + (
+            f"{row['thread']} at {(row['head'] or '?')[:12]})" if row else "none)"))
+    what = " and ".join(filter(None, parts))
+    if not what:
+        return ""
     if new["phase"] == "acceptance":
         raise Refused(f"{ref} cannot resume in acceptance past {what}; {repair}--phase review reviews it"
                       + (" again" if blocked else "") + (", --phase land merges it all the same" if "land" in new["reached"] else ""))
@@ -147,6 +153,21 @@ def unreviewed(c, loop, rows):
     at = core.get_attempt(c, loop["attempt"])
     last = next((r["verdict"] for r in rows if r["head"] == at["head"]), "block")
     return at["state"] == "verified" or at["state"] in ("approved", "pr_open") and last == "block"
+
+
+def skipped_rerun(c, loop, rows):
+    """The review of a rerun check that a land would skip, "" when none (#564): loop owes it for its verified head and a
+    land step has asked for it, so the next one merges. A land step that has not asked yet does so itself. An override
+    among rows, the reviews of the attempt, that names it settles it."""
+    head, lid = loop["verified_head"], loop["id"]
+    if not head or not loop["attempt"] or pullrequest._went_away_due(c, lid, head):
+        return ""
+    names, at = pullrequest.review_owed(c, lid, head), core.get_attempt(c, loop["attempt"])
+    what = f"the review of the checks that failed and passed on the rerun ({names}) at {head[:12]}"
+    if not names or at["head"] != head or at["state"] not in ("verified", "approved", "pr_open") or \
+            any(r["verdict"] == "skipped" and what in (r["thread"] or "") for r in rows):
+        return ""
+    return what
 
 
 def cmd_loop_resume(a):
