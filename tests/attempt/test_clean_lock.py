@@ -157,7 +157,10 @@ class CleanedWithoutTheLock(harness.Base):
             self.assertEqual(self.sql("SELECT landing FROM jobs WHERE id='j'"), [("pr",)])
         self.ork("plan-set", "j", "--repo", self.repo, "--landing", "local")
         self.assertEqual(self.asked(), [])
-        self.assertIn("not a git repository", self.ork("plan-set", "j", "--repo", self.d, code=1))
+        plain = os.path.join(self.d, "plain")
+        os.mkdir(plain)
+        self.env["GIT_CEILING_DIRECTORIES"] = self.d
+        self.assertIn("not a git repository", self.ork("plan-set", "j", "--repo", plain, code=1))
 
     def meanwhile(self, *words):
         """Another ork command; it fails here when it has to wait for the state lock."""
