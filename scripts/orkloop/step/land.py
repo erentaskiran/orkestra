@@ -77,7 +77,7 @@ def _land(c, ctx):
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
         gitea.gitea_gates(gitea.Gitea(job["repo"]), at["pr"], at["head"], expected_checks(ctx["cfg"]))[3:])
-    busy = tree.not_ready(job) if job["landing"] == "local" else ""
+    busy = tree.not_ready(job, at["head"]) if job["landing"] == "local" else ""
     if not gated:
         with core.locked(job["repo"]):
             base = tree.fresh_base(job)
