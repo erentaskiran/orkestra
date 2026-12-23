@@ -639,5 +639,65 @@ class Issue361LoopVerify(harness.Flow):
             self.assertIn("live", create.FLOW[state])
 
 
+class Issue526SameFindings(harness.Flow):
+    """#526: a green round that got the findings of a verify and changed nothing is not followed by another one."""
+
+    def begin(self, words, *settings):
+        """L1 with an ACCEPT whose k-th run prints the k-th of words as an error and its run number, and passes for ok;
+        green rounds that all write the same."""
+        runs, plan = os.path.join(self.d, "runs"), os.path.join(self.d, "words")
+        with open(plan, "w") as f:
+            f.write("".join(f"{word}\n" for word in words))
+        self.accept = (f'echo run >> {runs}; n=$(wc -l < {runs}); w=$(sed -n "$n"p {plan}); '
+                       'echo "error: $w in $n s"; test $w = ok')
+        self.started(*settings)
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.scenario("green", [harness.green(1)] * 6)
+        self.scenario("review", [{"hang": True}])
+
+    def test_the_loop_verifies_again_and_parks_with_the_finding(self):
+        self.begin(["a", "a", "a", "a", "ok"])
+        self.drive()
+        self.assertEqual(self.roles()[3:], ["green", "commit", "verify"] * 2 + ["verify"])
+        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"))
+        [note] = self.notifies()
+        self.assertIn("parked in verify: max-rounds: ACCEPT failed (exit 1)", note["text"])
+        self.ork("loop", "resume", "L1", "--phase", "verify", "--add-rounds", "2")
+        self.drive(13)
+        self.assertEqual(self.roles()[10:], ["verify", "green", "commit"])
+        self.drive(15)
+        self.assertEqual(self.roles()[13:], ["verify", "review"])
+
+    def test_a_note_another_failure_a_new_head_a_changed_task_or_setting_gets_a_green_round(self):
+        self.begin(["a", "a", "b", "b", "b", "b", "b", "ok"], "loop.max_rounds=9", "loop.max_total_rounds=30")
+        self.scenario("green", [harness.green(1)] * 3 + [harness.green(2)] * 4)
+        self.drive(8)
+        self.ork("loop", "say", "L1", "look at src/x.py")
+        self.drive(17)
+        self.assertEqual(self.roles()[3:], ["green", "commit", "verify"] * 4 + ["green", "commit"])
+        self.assertIn("look at src/x.py", self.prompts("green")[2])
+        self.ork("task-add", "j", "1", "--title", "changed", "--accept", self.accept)
+        self.drive(20)
+        self.assertEqual(self.roles()[17:], ["verify", "green", "commit"])
+        self.ork("loop", "resume", "L1", "--set", "loop.step_timeout_min=50")
+        self.drive(24)
+        self.assertEqual(self.roles()[20:], ["verify", "green", "commit", "verify"])
+        self.drive(26)
+        self.assertEqual(self.roles()[24:], ["verify", "review"])
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(7,)])
+
+    def test_a_ruling_of_the_judge_gets_a_green_round(self):
+        self.begin(["ok", "a", "a"], "loop.max_rounds=5")
+        disputed = harness.green(2, disputes=[{"finding_id": "F1", "evidence": "it is fine"}])
+        self.scenario("green", [harness.green(1), harness.green(2), disputed, {"hang": True}])
+        self.scenario("review", [harness.review("block", harness.finding("F1"))])
+        self.scenario("judge", [{"out": harness.result({"status": "done", "rulings": [
+            {"finding_id": "F1", "ruling": "overruled", "reason": "fine"}]})}])
+        self.drive(18)
+        roles = self.roles()
+        self.assertEqual(roles[roles.index("judge") - 3:],
+                         ["verify", "green", "commit", "judge", "collect", "verify", "green"])
+
+
 if __name__ == "__main__":
     unittest.main()

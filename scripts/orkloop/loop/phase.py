@@ -17,6 +17,7 @@ PHASE_EDGES = {
     ("green", "question"): ((None, "park:question"),),
     ("verify", "verify-pass"): ((None, "review"),),
     ("verify", "verify-fail"): ((None, "B"),),
+    ("verify", "verify-fail-again"): ((None, "B"),),
     ("verify", "verify-unchanged"): ((None, "land"),),
     ("review", "review-pass"): (("acceptance", "acceptance"), (None, "land")),
     ("review", "review-block"): ((None, "B"),),
@@ -119,6 +120,8 @@ def loop_transition(loop, event, cfg):
         if target == "B":
             new["blocked_rounds"] = loop.get("blocked_rounds", 0) + 1
             target = _loop_pick(BLOCKED_EDGES, new, cfg)
+            if event == "verify-fail-again" and target == "green":
+                target = "verify"
     else:
         raise Refused(f"no edge from {phase} on {event} (design §3)")
     if target.startswith("park:"):

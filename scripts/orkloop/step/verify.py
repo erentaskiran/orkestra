@@ -116,7 +116,8 @@ def step_verify(c, ctx):
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
     trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
     (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
-    reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
+    reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); findings
+    that the last green round got and left as they are (inputs.failed_again) start another verify, no green round; a
     wrong canary, a changed environment or a T12 hit is also a tampered event.
     With loop.trial_suite=ci (#344) the SUITE is left to the PR's checks while suite_waits is true; all other checks
     run here as before. After a sync, such as the one that follows red checks without a log, the SUITE runs here.
@@ -124,6 +125,7 @@ def step_verify(c, ctx):
     nothing (_only_green_since_log): verify-unchanged leads back to land, without another review."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
+    seen = c.execute("SELECT MAX(id) FROM dossier WHERE loop=?", (lid,)).fetchone()[0] or 0
     if not worktree_pointer_ok(wt, ctx["common"]):
         return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
     at = core.get_attempt(c, loop["attempt"])
@@ -211,11 +213,10 @@ def step_verify(c, ctx):
     rng = f"{at['base_sha']}..{head}"
     with open(os.path.join(u["dir"], inputs.DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
-    _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE),
-                {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems,
-                 "advisory": advisory,
-                 "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
-                 "stat": steps.step_git(wt, "diff", "--stat", rng)})
+    report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory,
+              "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
+              "stat": steps.step_git(wt, "diff", "--stat", rng), "seen": seen}
+    _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE), report)
     with core.locked():
         if core.get_attempt(c, at["id"])["state"] == "merged":
             raise core.Refused(f"{at['id']} is merged already; ork loop resume L{lid} --phase land ends the loop")
@@ -223,6 +224,7 @@ def step_verify(c, ctx):
         tampered = [p for p in problems if p.startswith((mutation.TAMPERED, t12.TAMPERED_T12))]
         if tampered:
             core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
+        again = bool(problems) and inputs.failed_again(c, loop, report)
         if problems:
             inputs.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} verify failed at {head}:\n"
                         + "\n".join(f"- {p}" for p in problems), u["id"])
@@ -233,7 +235,8 @@ def step_verify(c, ctx):
             states.move(c, core.get_attempt(c, at["id"]), "verified", f"head {head[:12]} (L{lid} u{u['seq']})")
         c.commit()
     if problems:
-        return {"event": "verify-fail", "detail": "; ".join(p.splitlines()[0] for p in problems)}
+        return {"event": "verify-fail-again" if again else "verify-fail",
+                "detail": "; ".join(p.splitlines()[0] for p in problems)}
     proved = f"; {len(proofs)} proof(s) passed" if proofs else ""
     if cmd in ("", "unset"):
         return {"event": "verify-pass", "detail": f"head {head}; "
