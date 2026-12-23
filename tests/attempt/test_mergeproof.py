@@ -654,7 +654,7 @@ class Issue430Signals(unittest.TestCase):
             old = sys.gettrace()
             sys.settrace(trace)
             try:
-                prepare.sh_limited("sleep 60", harness.HERE, 30)
+                prepare.sh_limited("sleep 60", harness.HERE, 1)
             finally:
                 sys.settrace(old)
         [p] = made

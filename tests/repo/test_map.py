@@ -5,6 +5,8 @@ import ast, glob, os, re, sys, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.guards import guards
+from orkloop.state import config
 
 CODE = os.path.join(harness.ROOT, "scripts", "orkloop")
 FOLDERS = ("guards", "state", "forge", "attempt", "round", "loop", "sandbox", "plan", "brief", "step", "claims", "cli")
@@ -92,6 +94,8 @@ def map_problems(folders, rows, found):
            "the code into that module instead." for m in found if m not in rows]
     out += [f"{MAP} has a line for {m}, which does not exist: remove the line." for m in rows if m not in found]
     out += [f"{m}: the name does not say what the module owns. Name it after its job." for m in found if VAGUE.match(m.split("/")[-1])]
+    out += [f"{p}: loop.protected_globs has this name, so no loop could change the module. Name it after its job."
+            for p in guards.changed_protected([f"scripts/orkloop/{m}.py" for m in found], config.PROTECTED_GLOBS.split(", "))]
     new = sorted({m.split("/")[0] for m in found} - set(FOLDERS))
     out += [f"scripts/orkloop/{d}/ is a new folder. That is the owner's decision, not part of a task: put the module into the "
             f"folder whose line in {MAP} fits best." for d in new]
@@ -160,7 +164,7 @@ class Issue169Map(Shape):
         found = modules()
         rows = mapped()
         for changed, word in ((found + ["loop/late"], "has no line"), (found[1:], "does not exist"), (found + ["loop/utils"], "after its job"),
-                              (found + ["extra/late"], "owner's decision")):
+                              (found + ["extra/late"], "owner's decision"), (found + ["attempt/setup"], "no loop could change")):
             with self.subTest(word=word):
                 self.assertIn(word, "\n".join(map_problems(*rows, changed)))
 

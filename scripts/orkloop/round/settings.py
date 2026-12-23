@@ -58,7 +58,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
     common = steps.loop_common(c, loop)
     ro = [os.path.expanduser(p.strip()) for p in cfg["loop.step_ro_paths"].split(",") if p.strip()]
     dirs.round_store_overlap(wt, common, ro)
-    others =[r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
+    others = [r["wt"] for r in c.execute("SELECT a.wt FROM loops l JOIN attempts a ON a.id=l.attempt WHERE l.id!=?"
                                          " AND l.state NOT IN ('done','cancelled') AND a.wt IS NOT NULL", (lid,))]
     if role == "red":
         hidden = [f"Read(/{os.path.join(hidden_root, n)}/**)" for n in sorted(os.listdir(hidden_root))
@@ -90,7 +90,7 @@ def loop_settings(c, loop, cfg, role, wt, tmp, C, unit, token, weaker=None):
         deny += [f"Edit(/{wt}/**)", f"Write(/{wt}/**)"]
         allow_write, edit = [tmp], []
     deny += tmp_denies(allow_read)
-    allow =["Bash", *(f"Edit(/{p}/**)" for p in edit)]
+    allow = ["Bash", *(f"Edit(/{p}/**)" for p in edit)]
     ork_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
     hook = (f"touch {shlex.quote(os.path.join(tmp, collect.COMPACTED))}; "
             f"env ORK_STATE={shlex.quote(state)} {ork_cmd} loop event {unit} compacted --token {token}")

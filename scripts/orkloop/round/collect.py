@@ -173,7 +173,7 @@ def loop_result_event(role, r, loop):
     if role == "acceptance":
         if r["request_met"] == "not met" and all(k["result"] == "met" for k in r["per_criterion"]):
             return "acceptance-request-gap"
-        return "acceptance-"+ {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
+        return "acceptance-" + {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
     if role == "judge":
         over = {x["finding_id"] for x in r["rulings"] if x["ruling"] == "overruled"}
         loop["open_blockers"] = [f for f in loop["open_blockers"] if f.get("id") not in over]
@@ -289,7 +289,7 @@ def loop_collect(c, lid, prof):
         shutil.rmtree(cache, ignore_errors=True)
         if u["role"] == "red":
             shutil.rmtree(os.path.join(dirs.loop_hidden(lid), ".tmp"), ignore_errors=True)
-        peak =(store.loop_read(D, "peak") or "").strip()
+        peak = (store.loop_read(D, "peak") or "").strip()
         c.execute("UPDATE loop_units SET outcome=?, ended=?, usd=?, tokens=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, store.loop_ts(store.loop_clock()), usd, tokens, int(peak) if peak.isdigit() else None, err or None,
                    u["id"]))

@@ -1887,7 +1887,7 @@ class Tdd(Flow):
         return [m for m in (M, I, "test_mul_hidden", "test_k2") if m in text]
 
 
-UNITTEST_RUNNER =r'''import importlib.util, os, sys, unittest
+UNITTEST_RUNNER = r'''import importlib.util, os, sys, unittest
 from xml.sax.saxutils import quoteattr
 a = sys.argv[1:]
 i = a.index("--junit")

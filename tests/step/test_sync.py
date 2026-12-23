@@ -259,7 +259,7 @@ class Issue298SyncNothingToResolve(harness.SyncBase):
         self.assertEqual(harness.run("git", "-C", wt, "rev-parse", "HEAD"), forged)
 
 
-RESOLVE_HEAD ="RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
+RESOLVE_HEAD = "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE"
 MARKED = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin\n"
 
 

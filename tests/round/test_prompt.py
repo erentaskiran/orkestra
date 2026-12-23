@@ -294,7 +294,7 @@ class PromptSections(unittest.TestCase):
                 p = self.prompt(role, user_notes=[], orchestrator_notes=[], rounds=[], dossier={})
                 if "orchestrator_note" in SECTIONS_BY_ROLE[role]:
                     self.assertIn("\n## ORCHESTRATOR NOTES\n(none)", p)
-                got =[ln[3:] for ln in p.splitlines() if ln.startswith("## ") and ln[3:].isupper()]
+                got = [ln[3:] for ln in p.splitlines() if ln.startswith("## ") and ln[3:].isupper()]
                 self.assertEqual(got, [h for h in HEADINGS if HEADING_MARKERS[h] & SECTIONS_BY_ROLE[role]])
                 self.assertLess(p.index(prompt.role_text(role)), p.index("## " + got[0]))
 

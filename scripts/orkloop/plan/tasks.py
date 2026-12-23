@@ -31,7 +31,7 @@ def cmd_task_add(a):
         c = schema.db()
         get_job(c, a.job)
         refuse_proposed(c, a.job, a.n)
-        after =",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
+        after = ",".join(str(int(x)) for x in a.after.split(",") if x.strip()) if a.after else ""
         uses = ",".join(u.strip() for u in a.uses.split(",") if u.strip())
         if a.brief is not None and not os.path.isfile(a.brief):
             raise Usage(f"--brief takes a brief file; {a.brief!r} is not a file")

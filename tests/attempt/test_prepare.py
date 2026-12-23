@@ -2,12 +2,19 @@
 """Tests for scripts/orkloop/attempt/prepare.py.
 Run: python3 -I tests/attempt/test_prepare.py -v"""
 import os
+import selectors
+import signal
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.attempt import prepare
+from orkloop.guards import proof
+from orkloop.state import core
 
 
 class Fixes(harness.Base):
@@ -54,6 +61,46 @@ class Fixes(harness.Base):
         self.assertIn("outside EDIT/CREATE: a.txt", self.ork("verify", at["attempt"], code=1))
         self.assertIn("EDIT: src/*", self.ork("attempt-show", at["attempt"], "--brief"))
         self.assertIn('"base_sha"', self.ork("attempt-show", at["attempt"]))
+
+
+class Issue474SignalBeforeTheWait(unittest.TestCase):
+    """#474: a stop signal that arrives just before sh_limited waits stops the command at the next look."""
+
+    def test_the_command_is_stopped(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, signal.SIG_DFL))
+        real, sent = selectors.PollSelector.select, []
+
+        def select(selector, timeout=None):
+            """The signal comes before the wait and does not end it: Python sees it when the wait is over."""
+            if sent:
+                return real(selector, timeout)
+            sent.append(timeout)
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                return real(selector, timeout)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(selectors.PollSelector, "select", select):
+            with self.assertRaises(SystemExit) as caught:
+                prepare.sh_limited("sleep 10; touch ended", d, 60)
+            self.assertEqual((caught.exception.code, len(sent)), (143, 1))
+            self.assertEqual(os.listdir(d), [], "sh_limited waited until the command ended by itself")
+
+    def test_many_looks_lose_nothing(self):
+        with mock.patch.object(prepare, "LOOK_S", 0.02):
+            self.assertEqual(prepare.sh_limited("echo a; sleep 0.1; echo b >&2; exec >&- 2>&-; sleep 0.1; exit 3", harness.HERE, 30),
+                             (3, "a\nb\n"))
+            with self.assertRaisesRegex(core.Failed, "ran longer than 0.005 minutes"):
+                prepare.sh_limited("sleep 60", harness.HERE, 0.3)
+
+
+class Issue380LimitedOutput(unittest.TestCase):
+    def test_a_byte_that_is_no_text_does_not_stop_a_proof(self):
+        code, out = prepare.sh_limited(r"printf '\377\nRan 1 test in 0.000s\n\nOK\n'", harness.HERE, 30)
+        self.assertEqual((code, out), (0, "\ufffd\nRan 1 test in 0.000s\n\nOK\n"))
+        self.assertTrue(proof.passed(code, out))
 
 
 if __name__ == "__main__":
