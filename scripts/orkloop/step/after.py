@@ -43,9 +43,13 @@ def step_after(c, lid, u, outcome, result):
     """Advance the loop with a collected step: `pass` releases the round it follows (collect.loop_after);
     start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once,
     except a redcheck refusal (red_refused): the red round it checked becomes invalid with the refusal as its
-    error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice."""
+    error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice. A commit step
+    without a token (provider-limit) makes the loop wait, and then it runs again (steps.step_retry)."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if loop["state"] != "running":
+        return
+    if outcome == "provider-limit":
+        collect.provider_wait(c, loop, u)
         return
     detail = None
     if red_refused(u):
@@ -87,8 +91,9 @@ def step_after(c, lid, u, outcome, result):
 
 
 def step_collect_unit(c, lid, u, prof):
-    """Collect one step unit (design §15): no rc -> collect.loop_unit_gone; rc 0 and a verdict in out.json -> ok;
-    124/137 -> timeout; anything else -> failed. The recorded peak is max(D/peak, D/c<k>/peak) (design §7.4)."""
+    """Collect one step unit (design §15): no rc -> collect.loop_unit_gone; rc 0 and a verdict in out.json -> ok,
+    or provider-limit when that is the verdict; 124/137 -> timeout; anything else -> failed. The recorded peak is
+    max(D/peak, D/c<k>/peak) (design §7.4)."""
     D, rc, result = u["dir"], (store.loop_read(u["dir"], "rc") or "").strip(), None
     if not rc:
         gone = collect.loop_unit_gone(u, prof)
@@ -102,6 +107,8 @@ def step_collect_unit(c, lid, u, prof):
     else:
         result = collect.loop_json(store.loop_read(D, "out.json") or "")
         outcome, err = steps.unit_outcome(D, rc, True)
+        if outcome == "ok" and result["event"] == "provider-limit":
+            outcome = "provider-limit"
     peak = step_peak(D)
     c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
               (outcome, store.loop_ts(store.loop_clock()), peak or None, err or None, u["id"]))

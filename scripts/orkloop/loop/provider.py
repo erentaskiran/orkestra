@@ -78,13 +78,15 @@ def limit_text(u):
 
 
 def streak(c, lid):
-    """(rounds, reset): the loop's trailing ended provider-limit rounds, newest first walked; reset is the reset
-    named by the newest of them that names one, or the start of the first round after that one that failed for its token:
+    """(rounds, reset): the loop's trailing ended provider-limit rounds, newest first walked, and with them the
+    commit steps that had no token (one with another verdict ends the walk, a lost or failed one does not); reset is the
+    reset named by the newest of them that names one, or the start of the first round after that one that failed for its token:
     such a round ends the hold, because only a person can end its cause. rounds are their (started, ended, error, cause),
     oldest first, those that started at or after reset (all of them when reset is None); cause is TOKEN_REFUSED,
     TOKEN_UNREAD or, for an outage, ""."""
     got, reset = [], None
-    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC", (lid,)):
+    for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND (kind='round' OR role='commit' AND outcome IN"
+                       " ('ok', 'provider-limit')) ORDER BY seq DESC", (lid,)):
         if u["outcome"] != "provider-limit" or not u["ended"]:
             break
         started, error = loop_epoch(u["started"]) if u["started"] else loop_epoch(u["ended"]), u["error"] or ""
