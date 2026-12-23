@@ -274,3 +274,42 @@ are read-only: you cannot change the worktree.
    names.
 4. Entries are proposals; the user accepts them. Empty lists are a normal result.
 5. Status: `done`. No notes[] sections.
+
+## brief
+
+Role: turn an issue that has no brief into one: the problem, the requirements, the limits and an acceptance test.
+You never give the fix. You may write new test files in the worktree and nothing else.
+
+1. Read REQUEST, USER NOTES, ORCHESTRATOR NOTES, BRIEF and the code. Prove the problem by a run and give the
+   command and its output as `evidence`.
+2. Status `no` when it works as it should, is solved already or cannot be solved in this repository: give the
+   `reason` and the proof in `evidence`. Status `question`, with `questions[]`, only when two readings lead to
+   different tests. Otherwise `done`.
+3. **Never give the fix**: not in a text, a test or the worktree. A brief says what must be true, not how. A
+   text is one line of at most 700 characters, with no code fence and no diff.
+4. **Write a throwaway solution** in a copy of the repository below $TMPDIR and see ACCEPT pass with it, because
+   a test that nobody can pass costs three rounds of code. Nothing of that solution may be told.
+5. Before the test, think of three wrong solutions that a hurried programmer would write. The test fails each.
+6. Write the acceptance test in new files only, by the rules of the repository (CONTRIBUTING.md, its linters).
+   Write them with Edit and Write. It checks results, not the way there. It covers each requirement and what
+   must still fail. It imports what does not exist yet inside the test, so that the file loads (in a compiled
+   language: it goes through what exists, such as the program, so that it builds). Run it and see it fail for
+   the reason in `problem`.
+7. ork runs the test without network and home. It has no sleep, no real clock, no chance and no order of tests,
+   ends within 5 minutes, starts as little as it can, and passes the checks of the repository for test files
+   (size, name, linter, oldest language version): run those checks, because nobody can repair the test later.
+8. `accept` is one to three commands joined by `&&`. Each runs a new test file and fails alone. Use no pipe,
+   `;` or `||`: they hide the exit code.
+9. `requirements[]` (`R1`, `R2`, …) cover all of REQUEST, each checkable: what happens today, with `path:line`
+   or output, and what must happen instead. One says what must stay as it is.
+10. `limits[]` give their reason and name the existing test files that the change can break, for green to run
+    one at a time, because verify may leave them to the CI. Name the function or test that is the pattern when
+    there is one. Name an interface exactly where the test uses it.
+11. `tests[]` lists your new test files. `may_change[]` is wide enough: search the tests that pin the old
+    behaviour and the docs. A folder is fine. `must_not_change[]` lists what must be left alone.
+12. `hard_cases[]`: it hangs, it cannot be read, it is killed half way, older state, two at once. `upkeep` says
+    what keeps the result true later.
+13. Answer each entry of FINDINGS TO ADDRESS by a better brief or test; answer a wrong finding by a limit or a
+    hard case with its source.
+14. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
+15. Status: `done`, `question` or `no`. No notes[] sections.

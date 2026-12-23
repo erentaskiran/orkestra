@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 
+from ..brief import render
 from ..state import core
 from ..guards.guards import find_markers
 from ..state.config import LOOP_ROLES
@@ -280,6 +281,8 @@ def validate_result(role, result, ctx):
             result = {**result, "notes": kept}
         if stem not in LOOP_NOTE_SECTIONS and not kept:
             result = {k: v for k, v in result.items() if k != "notes"}
+    if stem == "brief":
+        return render.result_errors(result)
     errs = schema_errors(load_schema(stem), result)
     if not isinstance(result, dict):
         return errs
@@ -346,10 +349,10 @@ def validate_result(role, result, ctx):
 
 
 PROMPT_SECTIONS = (
-    ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance"}),
-    ("orchestrator_notes", "ORCHESTRATOR NOTES", {"contract", "red", "green", "review", "acceptance"}),
-    ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill"}),
-    ("brief", "BRIEF", {"contract", "red", "green", "review"}),
+    ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance", "brief"}),
+    ("orchestrator_notes", "ORCHESTRATOR NOTES", {"contract", "red", "green", "review", "acceptance", "brief"}),
+    ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill", "brief"}),
+    ("brief", "BRIEF", {"contract", "red", "green", "review", "brief"}),
     ("contract", "CONTRACT", {"red", "green", "review", "acceptance", "judge", "distill"}),
     ("dossier", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS", {"contract", "red", "green", "review", "distill"}),
     ("rounds", "DOSSIER: ROUNDS", {"green", "review", "distill"}),
@@ -364,7 +367,7 @@ PROMPT_SECTIONS = (
     ("open_criteria", "OPEN CRITERIA", {"acceptance"}),
     ("quick_check", "QUICK CHECK", {"green"}),
     ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
-    ("findings", "FINDINGS TO ADDRESS", {"green"}),
+    ("findings", "FINDINGS TO ADDRESS", {"green", "brief"}),
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),
     ("dispute", "FINDING, DISPUTE AND EVIDENCE", {"judge"}),
     ("claim", "CLAIM, EVIDENCE AND FORGE CONTEXT", {"claim-verify"}),
