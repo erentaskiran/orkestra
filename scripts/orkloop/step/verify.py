@@ -110,7 +110,8 @@ def step_verify(c, ctx):
     """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
-    protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    protected or test file; with TDD off the test files that the brief lists are free, and all of them when the task has
+    no brief and no red round ran), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, then the quick check, whose finding ends the run there, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
@@ -158,7 +159,7 @@ def step_verify(c, ctx):
     tests = changed_protected(changed, _globs(cfg["loop.test_globs"]))
     if not store.loop_tdd(cfg, c.execute("SELECT 1 FROM baseline WHERE loop=?", (lid,)).fetchone() is not None):
         listed = briefs.brief_paths(text or "")
-        tests = [p for p in tests if not briefs.in_scope(p, listed)]
+        tests = [p for p in tests if not briefs.in_scope(p, listed)] if text or task["brief"] or loop["red_head"] else []
     bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))

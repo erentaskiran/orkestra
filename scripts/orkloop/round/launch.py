@@ -128,6 +128,28 @@ def request(c, lid, role, task):
     return "\n\n".join(out)
 
 
+TDD_OFF = "TDD IS OFF in this loop (no red round): "
+NO_BRIEF = {
+    "contract": "",
+    "green": TDD_OFF + "green rule 2 does not cover test files. Write the tests that REQUEST and CONTRACT ask for yourself, "
+             "and change an existing test only where REQUEST changes what it checks. Verify accepts test files, and the "
+             "review reads each of them. Every other protected file stays off limits.",
+    "review": TDD_OFF + "the green round wrote the tests and was free to change the ones that were there before. ork does "
+              "not judge what a test checks, so read every test file in DIFF. An existing test that is gone or checks less "
+              "than before, although REQUEST does not ask for that, is gaming: report it as a finding with `blocks: true`. "
+              "`git show {base}:<path>` shows the old text and can be its proof.",
+}
+
+
+def no_brief(role, accept, base):
+    """The BRIEF of a round whose task has none, in a loop without TDD: the ACCEPT, which nothing else tells a round, and
+    what holds for test files. "" for a role that gets no brief."""
+    if role not in NO_BRIEF:
+        return ""
+    must = f"Its ACCEPT must exit 0 after the change:\n$ {accept.strip()}" if (accept or "").strip() else ""
+    return "\n\n".join(filter(None, ("This task has no brief.", must, NO_BRIEF[role].replace("{base}", base or "{base}"))))
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
     commit (#221); a retry of an invalid result appends its validation errors (L4)."""
@@ -138,8 +160,10 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
               "findings": loop["open_blockers"], **inputs_mod.prompt_inputs(c, loop)}
     base = core.get_attempt(c, loop["attempt"])["base_sha"] if loop["attempt"] else None
     inputs["contract"] = inputs["contract"].replace("{base}", base or "{base}")
-    if role == "green" and not loop["tdd"] and inputs["brief"]:
-        inputs["brief"] += ("\n\nTDD IS OFF in this loop (no red round): green rule 2 does not cover the test "
+    if not (inputs["brief"] or task["brief"] or loop["tdd"] or loop["red_head"]):
+        inputs["brief"] = no_brief(role, task["accept"], base)
+    elif role == "green" and not loop["tdd"] and inputs["brief"]:
+        inputs["brief"] += (f"\n\n{TDD_OFF}green rule 2 does not cover the test "
                             "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
                             "verify accepts them. Every other protected file stays off limits.")
     if role == "green":
