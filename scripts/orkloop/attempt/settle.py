@@ -73,6 +73,8 @@ def settle_jobs(c, jobs):
                 state = settle_pr(c, job, at)
                 if state != at["state"] or at["state"] in ("pr_open", "approved"):
                     print(f"{at['id']}: {at['state']} -> {state}")
+                elif states.taken_back(at):
+                    print(f"{at['id']}: {state}, PR #{at['pr']}: {states.taken_back(at)}")
                 asked = c.execute("SELECT detail FROM events WHERE ref=? AND kind='merge-asked' ORDER BY rowid DESC",
                                   (at["id"],)).fetchone()
                 if state == "pr_open" and job["landing"] != "gitea" and asked:
