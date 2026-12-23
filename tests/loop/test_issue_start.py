@@ -400,7 +400,9 @@ class IssueStart(IssueCommand):
         for argv, cwd in ((("issue", "show", "7"), None), (("issue", "show", "#7", "--job", "j"), self.d)):
             self.assertEqual(self.run_ork(*argv, cwd=cwd), (0, want, ""))
         self.assertEqual(self.dump(), before)
-        self.refused("--job", argv=("issue", "show", "7"), code=2, cwd=self.d)
+        plain = os.path.join(self.d, "plain")
+        harness.run("git", "init", "-q", plain)
+        self.refused("--job", argv=("issue", "show", "7"), code=2, cwd=plain)
         self.refused("issue #8 of o/r", argv=("issue", "show", "8"), code=2)
 
     def test_a_round_cannot_start_work(self):
