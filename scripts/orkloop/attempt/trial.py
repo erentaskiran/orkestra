@@ -45,9 +45,12 @@ def trial_gate(c, job, at, trial=None):
     failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone. After a passed one
     the attempt must still have the state and head of at, else Refused: what the trial showed is not about it. Then
     each proof is recorded as proof-trial with the tree that was tried (#385), but not for a trial hook, which runs
-    no proof. The caller does not hold the state lock."""
+    no proof. Without a hook the base is read again after the trial, which can take minutes: a rewritten one is Refused
+    (tree.on_base) before the result counts. The caller does not hold the state lock."""
     proofs = [] if trial else proof.proofs(c, at["job"], at["n"])
     ok, info, blame = trial(job, at["head"]) if trial else trial_merge(job, at["head"], proofs)
+    if not trial:
+        tree_mod.on_base(job, at, tree_mod.fresh_base(job))
     if not ok:
         if blame == "attempt":
             states.move(c, get_attempt(c, at["id"]), "failed", info.splitlines()[0])

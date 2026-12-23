@@ -187,8 +187,10 @@ def _ci_unproven(names, job, at):
 def _moved(c, ctx, job, head, base):
     """None when the stored probe is that of head on base with the SUITE and SETUP the loop has now, UNTRIED when
     only these differ (#415: an older ork stored none), else "base moved since the trial: <old> -> <new>". A probe
-    that left the suite to the PR's checks counts only while the job lands with pull requests (#342)."""
+    that left the suite to the PR's checks counts only while the job lands with pull requests (#342). Every way of a loop
+    to a merge asks this about the base it has just read, so a rewritten base is Refused here (tree.on_base)."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (ctx["loop"]["id"],)).fetchone()
+    tree_mod.on_base(job, core.get_attempt(c, loop["attempt"]), base)
     stored, cfg = loop["merge_probe"], store.loop_cfg(c, loop)
     if stored == _probe(head, base, cfg):
         return None
@@ -212,7 +214,7 @@ def _trial(c, ctx):
     with core.locked(job["repo"]):
         base = tree_mod.fresh_base(job)
     unproven = at["state"] == "pr_open" and _left_to_ci(c, ctx)
-    if not unproven and _moved(c, ctx, job, head, base) is None:
+    if _moved(c, ctx, job, head, base) is None and not unproven:
         return {"event": "trial-pass", "detail": f"trial of {head[:12]} on {base[:12]} passed before"}
     ci = _ci_can_prove(ctx, job, at, base)
     ok, info, blame, kind = loop_trial(c, ctx, job, head, base, ci)

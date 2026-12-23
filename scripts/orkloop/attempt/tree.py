@@ -53,6 +53,18 @@ def fresh_base(job):
     return git(job["repo"], "rev-parse", base_ref(job))
 
 
+def on_base(job, at, base):
+    """Refused when the commit that attempt at was made from or last synced on is not in base: somebody rewrote the
+    base or gave the job another one, and a merge of the attempt would bring that commit into it."""
+    if sh(["git", "-C", job["repo"], "merge-base", "--is-ancestor", at["base_sha"], base], check=False)[0]:
+        again = f"{at['job']} {at['n']}"
+        raise core.Refused(f"{base_ref(job)} at {base[:12]} does not hold {at['base_sha'][:12]}, on which {at['id']} "
+                           "stands: the branch was rewritten, or the job got another base. A merge would bring that "
+                           "commit into it. Put the commit back and resume (ork loop resume, by hand ork land or ork "
+                           f"reconcile), or start again (ork loop cancel and ork loop enqueue {again}, by hand ork "
+                           f"attempt-new {again})")
+
+
 def record_tip(c, job, at):
     """Write the branch tip as the attempt's head before it is superseded or discarded,
     so the Log holds what is thrown away. Returns the tip."""

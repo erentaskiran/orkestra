@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/attempt/trial.py.
 Run: python3 -I tests/attempt/test_trial.py -v"""
 import inspect
+import json
 import os
 import sys
 import unittest
@@ -144,6 +145,38 @@ class Issue365Land(harness.Issue365Base):
         with self.assertRaisesRegex(core.Refused, "changed while the trial merge ran: live"):
             trial_mod.trial_gate(c, job, at, changing)
         self.assertEqual(calls, [(job, at["head"])] * 2)
+
+
+class RewrittenBase(harness.Base):
+    """Somebody takes a commit out of the base that a hand attempt stands on: neither command brings it back."""
+
+    def test_land_and_reconcile_refuse_it(self):
+        secret = self.work(self.repo, "src/secret.txt")
+
+        def base(sha):
+            harness.run("git", "-C", self.repo, "push", "-qf", "origin", f"{sha}:refs/heads/main")
+        base("main")
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        said = f" does not hold {secret[:12]}, on which {aid} stands"
+        base("main~1")
+        self.assertIn(said, self.ork("land", aid, code=3))
+        self.assertEqual(json.loads(self.ork("attempt-show", aid))["state"], "approved")
+        base("main")
+        self.gh_state(checks=[{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}])
+        self.assertIn("waiting for checks: CI", self.ork("land", aid))
+        base("main~1")
+        self.gh_state(checks=[])
+        self.assertIn(said, self.ork("reconcile", "j"))
+        self.assertEqual(json.loads(self.ork("attempt-show", aid))["state"], "pr_open")
+        base("main")
+        self.assertIn(f"MERGED {aid}", self.ork("reconcile", "j"))
+
+    def gh_state(self, **knobs):
+        path = self.env["FAKE_GH_STATE"]
+        state = json.loads(harness.read_file(path) or '{"n": 0, "prs": {}}')
+        with open(path, "w") as f:
+            json.dump(dict(state, **knobs), f)
 
 
 class Issue384EveryProof(unittest.TestCase):

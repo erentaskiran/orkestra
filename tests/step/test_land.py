@@ -19,8 +19,9 @@ import harness
 from orkloop.attempt import prepare, settle
 from orkloop.forge import gitea, gitea_pr, pull
 from orkloop.guards import proof
+from orkloop.loop import store
 from orkloop.state import core
-from orkloop.step import start
+from orkloop.step import start, trial
 
 
 class Issue375ReconcileLive(harness.Land):
@@ -471,6 +472,114 @@ class Issue172LandLock(harness.Land):
         self.assertEqual(self.verdicts(), ["merge-pending"])
         self.assertFalse(self.prs()["1"].get("auto"))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+
+class RewrittenBase(harness.SyncBase):
+    """Somebody takes a commit out of the base that the attempt stands on: no way of a loop to a merge brings it back."""
+
+    def waiting_on(self, *plan):
+        """L1 with an open PR that waits for its checks; the attempt stands on the commit that adds src/secret.txt."""
+        self.ork("plan-set", "j", "--loop", "loop.max_syncs=1", *plan)
+        self.secret = self.push_other("src/secret.txt", "s\n")
+        self.gh(checks=harness.PENDING)
+        self.aid = self.approved()[0]
+        self.drive()
+
+    def base(self, sha):
+        harness.run("git", "--git-dir", self.origin, "update-ref", "refs/heads/main", sha)
+
+    def files(self):
+        return harness.run("git", "--git-dir", self.origin, "ls-tree", "-r", "--name-only", "main").split()
+
+    def parked(self, phase="land"):
+        self.assertEqual(self.loop_row()[:3], (phase, "parked", "failed-twice"))
+        self.assertIn(f" does not hold {self.secret[:12]}, on which {self.aid} stands",
+                      self.events("parked")[-1])
+        self.assertNotIn("src/secret.txt", self.files())
+
+    def test_a_waiting_pull_request_parks_and_goes_on_when_the_commit_is_back(self):
+        self.waiting_on()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        self.base(f"{self.secret}~1")
+        self.gh(checks=harness.GREEN)
+        self.advance(70)
+        self.drive()
+        self.parked()
+        self.assertEqual((self.prs()["1"]["state"], self.sql("SELECT state FROM attempts")), ("OPEN", [("pr_open",)]))
+        self.base(self.secret)
+        self.ork("loop", "resume", "L1")
+        self.drive()
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+
+    def test_a_squash_is_refused_and_a_new_loop_starts_on_the_new_base(self):
+        self.waiting_on("--loop", "loop.merge_method=squash")
+        self.base(f"{self.secret}~1")
+        self.gh(checks=harness.GREEN)
+        self.advance(70)
+        self.drive()
+        self.parked()
+        self.ork("loop", "cancel", "L1")
+        self.assertIn("L2", self.ork("loop", "enqueue", "j", "1"))
+        self.tick(post=False)
+        self.wait_rc(2, 1)
+        [(base,)] = self.sql("SELECT base_sha FROM attempts ORDER BY rowid DESC LIMIT 1")
+        self.assertEqual(base, harness.run("git", "--git-dir", self.origin, "rev-parse", "main"))
+
+    def test_a_sync_does_not_merge_the_new_base(self):
+        self.waiting_on()
+        self.sql("UPDATE loops SET phase='sync', state='running', wait_kind=NULL")
+        self.base(f"{self.secret}~1")
+        self.drive()
+        self.parked("sync")
+        self.assertEqual(self.sql("SELECT base_sha FROM attempts"), [(self.secret,)])
+
+    def test_a_trial_that_the_checks_did_not_prove_refuses_it_too(self):
+        self.waiting_on()
+        old = harness.run("git", "-C", self.repo, "rev-parse", f"{self.secret}~1")
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        loop = c.execute("SELECT * FROM loops").fetchone()
+        ctx = {"loop": loop, "cfg": store.loop_cfg(c, loop)}
+        with unittest.mock.patch.object(trial, "_left_to_ci", return_value=True), \
+                unittest.mock.patch.object(trial.pullrequest, "_settle", return_value="pr_open"), \
+                unittest.mock.patch.object(trial.tree_mod, "fresh_base", return_value=old), \
+                unittest.mock.patch.object(trial, "loop_trial", side_effect=AssertionError("a trial ran")):
+            with self.assertRaisesRegex(core.Refused, "does not hold"):
+                trial._trial(c, ctx)
+
+
+class RewrittenLocalBase(harness.Land):
+    landing = "local"
+
+    def test_a_local_merge_is_refused(self):
+        with open(os.path.join(self.repo, "src", "secret.txt"), "w") as f:
+            f.write("s\n")
+        for args in (("add", "-A"), ("commit", "-qm", "secret")):
+            subprocess.run(["git", "-C", self.repo, *args], env=self.env, check=True)
+        self.approved()
+        harness.run("git", "-C", self.repo, "reset", "-q", "--hard", "HEAD~1")
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-twice"))
+        self.assertIn("main at ", self.events("parked")[-1])
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "src", "secret.txt")))
+
+
+class RewrittenGiteaBase(harness.GiteaLand):
+    push_other = harness.SyncBase.push_other
+
+    def test_a_gitea_merge_is_refused(self):
+        secret = self.push_other("src/secret.txt", "s\n")
+        head = self.approved()[2]
+        self.drive()
+        self.assertEqual(self.loop_row()[:2], ("land", "waiting:merge"))
+        harness.run("git", "--git-dir", self.origin, "update-ref", "refs/heads/main", f"{secret}~1")
+        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
+        self.advance(70)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-twice"))
+        self.assertIn("main at ", self.events("parked")[-1])
+        self.assertFalse(self.gitea.prs[1]["merged"])
 
 
 class Issue76LandingHelpers(harness.Land):
