@@ -108,9 +108,9 @@ def reopen_attempt(c, lid, move):
 
 
 def past_block(c, loop, new):
-    """What the resume of parked loop in new, a loop_transition result, overrides, "" when nothing: the block of its
-    verified head, when a blocker of it is open or a person recorded it (#576: a judge rules only on blockers of the loop),
-    a last block before a head that no review saw (#494), the missing review of a head that no review saw at all (#537), or
+    """What the resume of parked loop in new, a loop_transition result, overrides, "" when nothing: the block that is the
+    last review of its verified head, whoever recorded it, also when a judge overruled every blocker of it (a judge is no
+    person; with no blocker open only while unreviewed says so), a last block before a head that no review saw (#494), the missing review of a head that no review saw at all (#537), or
     the review that a land step asked for because checks failed and passed on the rerun (#564). Acceptance would merge that
     head without a word, so it is Refused. Land is a person's order: the head gets a `skipped` review, as from
     `ork review --dangerously-skip-review`, which ork status and the closing card list."""
@@ -124,10 +124,10 @@ def past_block(c, loop, new):
     by_hand = states.by_hand(row, loop["id"])
     blocked = blocked and (ids or not by_hand or unreviewed(c, loop, rows))
     ref, repair, parts = f"L{loop['id']}", "", [skipped_rerun(c, loop, rows)]
-    if seen and not (blocked and (ids or by_hand)) or not blocked and not unreviewed(c, loop, rows):
+    if seen and not (blocked and (ids or unreviewed(c, loop, rows))) or not blocked and not unreviewed(c, loop, rows):
         blocked = False
     elif blocked:
-        unseen, repair = "" if seen else f"; no review of {head[:12]} since", "" if by_hand and not ids else "--phase green repairs it, "
+        unseen, repair = "" if seen else f"; no review of {head[:12]} since", "--phase green repairs it, " if ids else ""
         parts.insert(0, f"the block of {'a review by hand' if by_hand else 'review ' + row['thread']} at "
                         f"{(row['head'] or '?')[:12]} (open blockers: {ids or by_hand and row['blockers'] or 'none'}{unseen})")
     else:
@@ -148,7 +148,7 @@ def past_block(c, loop, new):
 
 def unreviewed(c, loop, rows):
     """Whether a land would merge the verified head of loop, which none of rows, the reviews of its attempt, newest first,
-    has seen or which a person blocked last: not when a person approved another head of it by hand, nor in a state that no
+    has seen or whose last review is a block: not when a person approved another head of it by hand, nor in a state that no
     land step takes, such as live after a failed verify or merged."""
     if not loop["verified_head"] or not loop["attempt"]:
         return False
