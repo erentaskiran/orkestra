@@ -21,7 +21,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 
 from . import core, queue, steps, units
 from .admission import step_peak
@@ -332,20 +331,6 @@ def run_shell(cmd, env=None):
     p = subprocess.run(["sh", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        errors="replace", env=env)
     return p.returncode, (p.stdout + p.stderr)
-
-
-def notify_now(c, text):
-    """Start notify.cmd for text from the calling process and do not wait for it: for a notification whose post step
-    may never start."""
-    cmd = profile_cfg(c)["notify.cmd"].strip()
-    if cmd in ("", "unset"):
-        return
-    try:
-        subprocess.Popen(["sh", "-c", cmd], start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env=dict(os.environ, ORK_NOTIFY_REASON=text))
-    except OSError as e:
-        print(f"notify: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def step_post(c, ctx):

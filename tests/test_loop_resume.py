@@ -313,7 +313,7 @@ class Issue119StuckNotice(test_loop.Rounds):
         log = os.path.join(self.d, "notified")
         self.ork("config-set", "notify.cmd", f'echo "$ORK_NOTIFY_REASON" >> {shlex.quote(log)}')
         c = self.stuck()
-        with mock.patch.object(runner.post, "notify_now", wraps=runner.post.notify_now) as sent:
+        with mock.patch.object(runner, "notify_now", wraps=runner.notify_now) as sent:
             self.notice(c)
             self.until(lambda: os.path.exists(log) and test_loop.read_file(log).endswith("\n"),
                        "notify.cmd writes the text")
@@ -326,7 +326,7 @@ class Issue119StuckNotice(test_loop.Rounds):
 
     def test_nothing_is_started_without_notify_cmd(self):
         c = self.stuck()
-        with mock.patch.object(runner.post, "subprocess") as started:
+        with mock.patch.object(runner, "subprocess") as started:
             self.notice(c)
         self.assertEqual(started.mock_calls, [])
         events, rows = self.told()

@@ -631,6 +631,20 @@ def start_jobs_tell(c, text):
     return True
 
 
+def notify_now(c, text):
+    """Start notify.cmd for text from the calling process and do not wait for it: for a notification whose post step
+    may never start."""
+    cmd = post.profile_cfg(c)["notify.cmd"].strip()
+    if cmd in ("", "unset"):
+        return
+    try:
+        subprocess.Popen(["sh", "-c", cmd], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env=dict(os.environ, ORK_NOTIFY_REASON=text))
+    except OSError as e:
+        print(f"notify: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def start_jobs_notice(c, prof):
     """Name every open unit older than loop.launch_grace_s that has not started (no D/out.json) and whose start job
     waits, on stderr each tick. The user is told once: STATE/loops/start-jobs-waiting stays while there are such
@@ -656,7 +670,7 @@ def start_jobs_notice(c, prof):
         elif not os.path.exists(mark) and tick_guard(c, "start-jobs", start_jobs_tell, text):
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             open(mark, "w").close()
-            post.notify_now(c, text)
+            notify_now(c, text)
     except OSError as e:
         print(f"start-jobs: {type(e).__name__}: {e}", file=sys.stderr)
 
