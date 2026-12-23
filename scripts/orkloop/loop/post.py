@@ -436,9 +436,10 @@ def notify_failed(c, u, rows, why, tried=True):
 
 
 def send_notifications(c, u, rows, cmd):
-    """Send the notify rows in the calls of listing.notify_calls. Two failures in a row, or one at the time limit, end it."""
-    left, failures, done = list(rows), 0, []
-    for call in (x for x in listing.notify_calls(rows) if x[0] in left):
+    """Send the notify rows, call by call (listing.notify_call). Two failures in a row, or one at the time limit, end it."""
+    left, failures, broken, why, late, done = list(rows), 0, 0, None, False, []
+    while left and failures < 2 and not late:
+        call = listing.notify_call(left, failures, broken)
         why, late = listing.notify_run(cmd, listing.notify_text(call), NOTIFY_S)
         done.append(f"notify {', '.join(str(r['id']) for r in call)}" + (f" failed: {why}" if why else ""))
         if why:
@@ -446,10 +447,9 @@ def send_notifications(c, u, rows, cmd):
         else:
             _finish(c, u, call, after=lambda c, last=max(r["id"] for r in call): notify_again(c, last))
         failures = failures + 1 if why else 0
+        broken += bool(why) and len(call) > 1
         left = [r for r in left if r not in call or why and len(call) > 1]
-        if late or failures == 2:
-            notify_failed(c, u, left, why, tried=False)
-            break
+    notify_failed(c, u, left, why, tried=False)
     return done
 
 

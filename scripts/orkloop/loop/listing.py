@@ -175,12 +175,16 @@ def message(r):
     return p.get("text") or p.get("reason", "")
 
 
-def notify_calls(rows):
-    """The calls of notify.cmd for these rows, as lists: what waits after a failure in one, then each row by itself for the
-    case that this one failed. The row that was last alone the longest ago comes first, so a refused one holds back none."""
-    waited = [r for r in rows if "why" in tries(r) and not tries(r).get("refused")]
-    alone = sorted(rows, key=lambda r: (tries(r).get("alone", 0), r["id"]))
-    return ([waited] if len(waited) > 1 else []) + [[r] for r in alone]
+def notify_call(left, failures, broken):
+    """The rows of the next call of notify.cmd: all that wait after a failure, else a single one. After a failed joint call
+    (broken counts them) the row that was last alone the longest ago goes by itself, so a refused one holds back none. When
+    that works, one of the others is refused: they go once more together, without the one refused most often or last."""
+    waited = [r for r in left if "why" in tries(r)]
+    if broken and waited:
+        waited.remove(max(waited, key=lambda r: (tries(r).get("refused", 0), tries(r).get("alone", 0))))
+    if len(waited) > 1 and not failures and broken < 2:
+        return waited
+    return [min(left, key=lambda r: (tries(r).get("alone", 0), r["id"]))]
 
 
 def notify_text(rows):

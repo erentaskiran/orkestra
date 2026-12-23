@@ -156,6 +156,52 @@ class NotifyOutage(Notify):
         self.assertEqual([sum(text in x for x in sent) for text in texts], [1] * 4)
         self.assertEqual(self.states(), ["done"] * 4)
 
+    def test_a_second_outage_after_one_message_got_through_ends_in_one_message_too(self):
+        for tries in range(1, 5):
+            with self.subTest(tries):
+                self.sql("DELETE FROM outbox")
+                self.flag("down")
+                self.flag("sent")
+                texts = [f"message {i}" for i in range(5)]
+                began = self.t
+                for text, minutes in zip(texts, (0, 40, 80, 95, 100)):
+                    self.add(text)
+                    self.step(began + minutes * MINUTE)
+                self.repair()
+                self.step(self.next_t())
+                [first] = self.calls_of("sent")
+                self.flag("down")
+                self.steps()
+                for _ in range(tries - 1):
+                    self.steps(self.next_t())
+                self.assertEqual(self.calls_of("sent"), [first])
+                self.repair()
+                self.steps(self.next_t())
+                sent = self.calls_of("sent")[1:]
+                self.assertLessEqual(len(sent), 2, sent)
+                self.assertEqual([sum(text in x for x in [first, *sent]) for text in texts], [1] * 5)
+                self.assertEqual(self.states(), ["done"] * 5)
+
+    def test_beside_a_refused_message_the_others_still_go_out_together(self):
+        self.flag("refuse", "bad")
+        self.add("bad")
+        self.step()
+        self.add("good")
+        self.steps(self.next_t())
+        self.steps(self.next_t())
+        self.assertEqual(self.calls_of("sent"), ["good"])
+        self.flag("down")
+        texts = [f"message {i}" for i in range(6)]
+        self.add(*texts)
+        self.step()
+        self.repair()
+        for _ in range(3):
+            self.steps(self.next_t())
+        sent = self.calls_of("sent")[1:]
+        self.assertLessEqual(len(sent), 2, sent)
+        self.assertEqual([sum(text in x for x in sent) for text in texts], [1] * 6)
+        self.assertEqual(self.states()[1:8], ["done"] * 7)
+
     def test_after_150_tries_once_a_day_without_an_end(self):
         self.flag("down")
         self.add("still here")
