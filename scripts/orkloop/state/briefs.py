@@ -26,6 +26,18 @@ def brief_file(job, n, text):
     return path
 
 
+def file_problems(job, n, path, text):
+    """At most one line: the brief file of task <job> T<n> was edited after task-add stored its text (#414). A file that
+    is gone is no problem, dispatch writes it again."""
+    try:
+        with open(path or "", errors="replace") as f:
+            same = f.read() == text
+    except OSError:
+        return []
+    return [] if same else [f"{path} is not the stored brief: store it with ork task-add {job} {n} ... --brief {path}, or "
+                            "delete the file to keep the stored brief"]
+
+
 def brief_paths(text):
     out = []
     for line in text.splitlines():

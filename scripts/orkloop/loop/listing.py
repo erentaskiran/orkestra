@@ -68,8 +68,9 @@ def loop_summary(c, loop):
         ([] if store.loop_tdd(cfg, baseline) else ["tdd:off"])
     if loop["state"] == "waiting:admission":
         flags.append("waiting:admission")
-    if loop["state"] == "queued" and queue.deps_waiting(c, loop["job"], loop["n"]):
-        flags.append("waiting:deps")
+    waits = queue.start_waits(c, loop["job"], loop["n"]) if loop["state"] == "queued" else None
+    if waits:
+        flags.append(f"waiting:{waits}")
     if loop["state"] == "queued" and budget_today(c)["hit"]:
         flags.append("budget-stop")
     if loop["state"] == "queued" and os.path.exists(queue.refused_flag()):

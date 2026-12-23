@@ -16,7 +16,7 @@ from ..attempt.tree import base_ref
 from .impact import brief_changes, pinned_tests
 from ..guards.guards import match_globs
 from ..round.settings import ORK_BASH_DENY
-from ..state.briefs import brief_hash, brief_key, brief_paths, in_scope
+from ..state.briefs import brief_hash, brief_key, brief_paths, file_problems, in_scope
 from ..state.config import loop_config
 from ..state.core import Usage, get_job, git, record_check, sh, tail
 
@@ -149,7 +149,8 @@ def cmd_brief_check(a):
     outside the scope that pin the EDIT files' names or the CHANGES: tokens (warning), and
     ACCEPT failing on the newest base (a passing ACCEPT proves nothing). An ALLOW: line that
     allows nothing is a problem. EDIT/CREATE paths that match loop.protected_globs are a problem
-    unless the brief has an ALLOW-PROTECTED: <reason> line, an ACCEPT or SUITE that matches the round
+    unless the brief has an ALLOW-PROTECTED: <reason> line, a brief file that is not the stored
+    brief is a problem (#414), an ACCEPT or SUITE that matches the round
     Bash deny is a warning, and an ACCEPT that reads commit or PR text is a problem. The brief
     carries the PROOF line of every promise the task
     covers and no other PROOF line of a promise, and each proof command runs alone on the base and
@@ -163,6 +164,7 @@ def cmd_brief_check(a):
     text, problems, warnings = t["brief_text"] or "", [], []
     if not text:
         problems.append("no brief stored: ork task-add ... --brief <file>")
+    problems += file_problems(a.job, a.n, t["brief"], text)
     keys = {m.group(1) for m in re.finditer(r"^([A-Z][A-Z ]*[A-Z]):", text, re.M)}
     for k in BRIEF_FIELDS.get(t["role"], ()):
         if k not in keys:

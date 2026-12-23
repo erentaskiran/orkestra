@@ -5,7 +5,7 @@ from . import places, queue, start, tick, waits
 from ..claims import claimflow
 from ..round import launch
 from ..state import core
-from .queue import deps_waiting, loop_promote, queued_loops
+from .queue import loop_promote, queued_loops, start_waits
 from .store import loop_cfg, loop_clock, loop_epoch, loop_ts
 
 
@@ -24,9 +24,9 @@ def light_open(c):
 def heavy_due(c, stop_new, cap):
     """(candidates, held): the candidates are (loop id, step kind, queued) for the loops that want a place now, the
     started loops whose due step runs a suite by rank and id, then, unless draining or stop_new, the queued loops
-    in queue order that have met their dependencies and whose start runs a suite; held is the ids of those
-    queued loops while the open light units fill loop.parallel. A loop that raises here is left out, so that the
-    light pass parks it alone."""
+    in queue order that nothing keeps from their start (queue.start_waits) and whose start runs a suite; held is the
+    ids of those queued loops while the open light units fill loop.parallel. A loop that raises here is left out, so
+    that the light pass parks it alone."""
     started, queued, held = [], [], []
     for loop in c.execute("SELECT * FROM loops WHERE state IN ('running', 'waiting:admission') ORDER BY id"
                           ).fetchall():
@@ -41,7 +41,7 @@ def heavy_due(c, stop_new, cap):
         for lid in queued_loops(c):
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
             try:
-                if deps_waiting(c, loop["job"], loop["n"]) or not places.heavy("start", loop_cfg(c, loop)):
+                if start_waits(c, loop["job"], loop["n"]) or not places.heavy("start", loop_cfg(c, loop)):
                     continue
             except Exception:
                 continue
@@ -56,7 +56,7 @@ def heavy_start(c, lid, prof, meas, starts, out, queued, res):
     "unknown" when systemctl gives no answer; out["refused"] is set on an admission refusal."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
     if queued:
-        if loop["state"] != "queued" or deps_waiting(c, loop["job"], loop["n"]) \
+        if loop["state"] != "queued" or start_waits(c, loop["job"], loop["n"]) \
                 or not places.heavy("start", loop_cfg(c, loop)):
             return
     else:

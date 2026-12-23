@@ -292,6 +292,10 @@ def validate_result(role, result, ctx):
                 if isinstance(cid, str) and CRITERION_ID.fullmatch(cid) and cid not in crit:
                     errs.append(f"$.{key}[{i}].{field}: {cid} is not a contract criterion; known: "
                                 f"{', '.join(crit) or 'none'}")
+    if stem == "acceptance":
+        ids = [item.get("id") for _, item in _dicts(result, "per_criterion")]
+        errs += [f"$.per_criterion: criterion {k} needs exactly one entry, it has {ids.count(k)}"
+                 for k in _ctx(ctx, "criteria", stem) if ids.count(k) != 1]
     if stem == "contract" and _ctx(ctx, "tdd", stem):
         for i, k in _dicts(result, "criteria"):
             if k.get("proof") in ("test", "output") and isinstance(k.get("how"), str) and scope_command(k["how"]):

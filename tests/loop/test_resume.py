@@ -338,5 +338,91 @@ class Issue119StuckNotice(harness.Rounds):
         self.assertEqual((len(events), [s for _, s in rows]), (1, ["pending"]))
 
 
+class Issue198SshOrigin(harness.Rounds):
+    """#198: git over ssh ends its error with three lines of advice, and the unit row keeps no other line. The loop
+    still resumes by itself when err.log names the network."""
+
+    ADVICE = ("fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n"
+              "and the repository exists.\n")
+    OUTAGES = ("ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
+               "ssh: connect to host github.com port 22: Connection refused",
+               "ssh: connect to host github.com port 22: Connection timed out")
+    REFUSALS = ("git@github.com: Permission denied (publickey).", "ERROR: Repository not found.", "")
+
+    def err_log(self, text):
+        with open(os.path.join(self.udir(1, 2), "err.log"), "w") as f:
+            f.write(text)
+
+    def ssh_log(self, first):
+        self.err_log(f"command failed (128): git -C /r fetch -q origin main\n{first}\n{self.ADVICE}" if first else "")
+
+    def due_at(self, t):
+        self.set_clock(t)
+        return resume.due(self.c)
+
+    def assert_due_after_the_wait(self):
+        self.assertEqual(self.due_at(T + 599), [])
+        self.assertEqual(self.due_at(T + 600), [1])
+
+    def test_an_outage_resumes_and_a_refused_key_does_not(self):
+        self.start(1, "green", "--set", "loop.tdd=off")
+        self.sql("UPDATE loops SET state='parked', phase='sync', park_reason='failed-twice'")
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started, ended, outcome, error)"
+                 " VALUES(1, 2, 'step', 'sync', 'sync', 'ork-L1-u2', ?, ?, ?, 'failed', ?)", self.udir(1, 2),
+                 store.loop_ts(T - 1), store.loop_ts(T), "exit 1; " + "\n".join(self.ADVICE.splitlines()[-3:]))
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, ended, outcome)"
+                 " VALUES(NULL, 1, 'step', 'post', 'ork-L0-u1', 'x', ?, ?, 'ok')", *[store.loop_ts(T)] * 2)
+        os.makedirs(self.udir(1, 2))
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        harness.load_ork()
+        self.c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.c.row_factory = sqlite3.Row
+        self.addCleanup(self.c.close)
+
+        for role in ("sync", "start"):
+            self.sql("UPDATE loops SET phase=?", role)
+            self.sql("UPDATE loop_units SET role=?, phase=? WHERE loop=1", role, role)
+            for first in self.OUTAGES:
+                with self.subTest(role=role, first=first):
+                    self.ssh_log(first)
+                    self.assert_due_after_the_wait()
+            for first in self.REFUSALS:
+                with self.subTest(role=role, first=first):
+                    self.ssh_log(first)
+                    self.assertEqual(self.due_at(T + 600), [])
+
+        self.ssh_log(self.OUTAGES[0])
+        loop = self.c.execute("SELECT * FROM loops WHERE id=1").fetchone()
+        changes = self.c.total_changes
+        self.set_clock(T + 599)
+        self.assertIsNone(resume.ready(self.c, loop))
+        self.set_clock(T + 600)
+        self.assertEqual(resume.ready(self.c, loop), (0, T))
+        self.assertEqual(self.c.total_changes, changes)
+
+        self.sql("UPDATE loop_units SET role='verify' WHERE loop=1")
+        self.assertEqual(self.due_at(T + 600), [])
+
+        self.sql("UPDATE loop_units SET role='sync', error=? WHERE loop=1", f"exit 1; {NETWORK}")
+        os.remove(os.path.join(self.udir(1, 2), "err.log"))
+        with self.subTest(err_log="missing"):
+            self.assert_due_after_the_wait()
+        self.err_log("")
+        with self.subTest(err_log="empty"):
+            self.assert_due_after_the_wait()
+
+        self.sql("UPDATE loops SET park_reason='loop-error'")
+        self.sql("INSERT INTO outbox(kind, loop, payload, state) VALUES('notify',1,?,'done')",
+                 json.dumps({"loop": 1, "reason": "loop-error", "at": store.loop_ts(T)}))
+        self.sql("INSERT INTO events VALUES(?,?,?,?,?)", store.loop_ts(T), "j", "L1", "loop-error", "ValueError: x")
+        self.err_log(LOCKED)
+        self.assertEqual(self.due_at(T + 600), [])
+        self.sql("INSERT INTO events VALUES(?,?,?,?,?)", store.loop_ts(T), "j", "L1", "loop-error", LOCKED)
+        self.err_log("ValueError: x")
+        self.assert_due_after_the_wait()
+
+
 if __name__ == "__main__":
     unittest.main()
