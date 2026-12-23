@@ -117,7 +117,8 @@ def _review_rows(c, loop, u, result, ev):
     """§14: a dispatches row (role review) and a reviews row; R6: each non-blocking finding becomes a follow-up
     note with source L<id>; R3: a dismissed blocker is one, with a proof-dismissed event; R4: the blockers of a
     blocked review go verbatim to the dossier's Rounds. Each red run it was asked about is a suite-went-away event with
-    the failing test ids (#482)."""
+    the failing test ids (#482). A block that a person recorded since the round started stays the newest review: the
+    round began before it and cannot end it (#576)."""
     lid, ref, dismissed = loop["id"], f"L{loop['id']}", verify._checks(u)
     followups = [f for f in result["findings"] if not f.get("blocks")]
     for f in followups:
@@ -133,12 +134,19 @@ def _review_rows(c, loop, u, result, ev):
                    f"u{seq} {role}, {ev} in u{u['seq']}: {failure._clip(output.splitlines()[0], 1000)}")
     if loop["attempt"]:
         n = c.execute("SELECT COUNT(*) FROM reviews WHERE attempt=?", (loop["attempt"],)).fetchone()[0] + 1
+        last = c.execute("SELECT rowid AS id, * FROM reviews WHERE attempt=? AND head=? ORDER BY rowid DESC",
+                         (loop["attempt"], loop["verified_head"])).fetchone()
         c.execute("INSERT INTO dispatches(attempt, role, round, head, hash, path, ts) VALUES(?,?,?,?,?,?,?)",
                   (loop["attempt"], "review", n, loop["verified_head"], None, u["dir"], core.now()))
         c.execute("INSERT INTO reviews(attempt, round, verdict, blockers, followups, dismissed, thread, ts, head)"
                   " VALUES(?,?,?,?,?,?,?,?,?)",
                   (loop["attempt"], n, review_verdict(result), len(verify._blockers(result)), len(followups) - len(dismissed),
                    len(dismissed), f"{ref} u{u['seq']}", core.now(), loop["verified_head"]))
+        if states.by_hand(last, lid) and c.execute(
+                "SELECT 1 FROM events WHERE ref=? AND kind IN ('review_block', 'kept') AND rowid>(SELECT"
+                " COALESCE(MAX(rowid), 0) FROM events WHERE ref=? AND kind='unit-start' AND detail LIKE ?)",
+                (loop["attempt"], ref, f"u{u['seq']} %")).fetchone():
+            c.execute("UPDATE reviews SET rowid=(SELECT MAX(rowid) + 1 FROM reviews) WHERE rowid=?", (last["id"],))
     if ev == "review-block":
         dossier_add(c, lid, "Rounds", f"review@{u['model']}",
                     f"u{u['seq']} review blocked:\n{render_findings(verify._blockers(result))}", u["id"])
@@ -173,8 +181,8 @@ def recorded(c, loop, u, result, ev, st):
 
 def applied(c, loop, new, detail=None):
     """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3) with
-    detail, which says why; a loop entering land has its attempt approved at verified_head (design §14: review pass and
-    acceptance pass or off)."""
+    detail, which says why; a loop that enters land, or is resumed in it, has its verified attempt approved at verified_head
+    (design §14: review pass and acceptance pass or off), but not past a block that a person recorded meanwhile (#576)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
@@ -186,9 +194,14 @@ def applied(c, loop, new, detail=None):
         post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
     if new["phase"] == "done" and loop["phase"] != "done":
         post.render_row(c, lid, {"loop": lid}, once=True)
-    if new["phase"] == "land" and loop["phase"] != "land" and loop["attempt"] and loop["verified_head"]:
+    if new["phase"] == "land" and (loop["phase"] != "land" or loop["state"] == "parked") and loop["attempt"] and loop["verified_head"]:
         at = core.get_attempt(c, loop["attempt"])
-        if at["state"] == "verified":
+        last = c.execute("SELECT * FROM reviews WHERE attempt=? AND head=? ORDER BY rowid DESC",
+                         (at["id"], loop["verified_head"])).fetchone()
+        if at["state"] == "verified" and states.by_hand(last, lid):
+            states.move(c, at, "verified", f"{states.TAKEN_BACK}a review by hand blocked {loop['verified_head'][:12]}; "
+                        f"ork loop resume L{lid} --phase review reviews it again, --phase land merges it all the same")
+        elif at["state"] == "verified":
             c.execute("UPDATE attempts SET head=? WHERE id=?", (loop["verified_head"], at["id"]))
             states.move(c, core.get_attempt(c, at["id"]), "approved", f"L{lid} at {loop['verified_head'][:12]}")
 

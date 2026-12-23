@@ -34,6 +34,12 @@ def unapprove(c, aid, lid, what):
                                 f"with ork loop resume L{lid} when it is parked; by hand: ork review {aid}")
 
 
+def by_hand(row, lid):
+    """Whether row, a reviews row or None, is a block that a person recorded with ork review: loop lid writes its own ones
+    with its unit as the thread, and a judge rules only on those (#576)."""
+    return bool(row) and row["verdict"] == "block" and not (row["thread"] or "").startswith(f"L{lid} u")
+
+
 def taken_back(at):
     """Why the attempt is not approved any more and what to run, "" when unapprove did not move it last."""
     note = at["note"] or ""

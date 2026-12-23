@@ -47,7 +47,7 @@ The dossier moves to the project's ork/archive/ (M7) in the post step's render o
 import subprocess
 
 from . import pullrequest, trial
-from ..attempt import tree
+from ..attempt import states, tree
 from ..forge import gitea
 from ..loop import store
 from ..state import core
@@ -70,7 +70,8 @@ def _land(c, ctx):
         if state != "pr_open":
             raise core.Refused(f"PR #{at['pr']} of {at['id']} is closed without merge (attempt {state})")
     elif at["state"] != "approved":
-        raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt")
+        why = states.taken_back(at)
+        raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt" + (f"; {why}" if why else ""))
     seen = {}
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
