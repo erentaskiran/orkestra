@@ -126,17 +126,19 @@ def run(*a, cwd=None):
 def repo_template():
     """A repository with a pushed commit and its bare origin, made once for each test process: the directory they were made
     in and {path: (mode, content, None for a directory)}. In memory, because the suite's runner ends a process without its
-    exit handlers."""
+    exit handlers. Commit and push start no background maintenance, which would add and remove files during the read;
+    the settings for that are given to these commands only and are in neither repository."""
     with tempfile.TemporaryDirectory(prefix="ork-test-repo-") as made:
         origin, repo = os.path.join(made, "origin.git"), os.path.join(made, "repo")
         run("git", "init", "-q", "--bare", "-b", "main", origin)
         run("git", "init", "-q", "-b", "main", repo)
-        g = lambda *a: run("git", "-C", repo, *a)
+        g = lambda *a: run("git", "-C", repo, "-c", "maintenance.auto=false", "-c", "gc.auto=0", *a)
         g("config", "user.name", "t"); g("config", "user.email", "t@t")
         fakelib.write_text(os.path.join(repo, "a.txt"), "a\n")
         fakelib.write_text(os.path.join(repo, "src", "m.txt"), "m\n")
         g("add", "."); g("commit", "-qm", "init")
-        g("remote", "add", "origin", origin); g("push", "-q", "origin", "main")
+        g("remote", "add", "origin", origin)
+        g("push", "-q", "--receive-pack=git -c receive.autogc=false receive-pack", "origin", "main")
         found = {}
         for d, folders, names in os.walk(made):
             for name in folders + names:

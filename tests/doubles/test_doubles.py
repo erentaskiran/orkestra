@@ -490,6 +490,19 @@ class Issue344NoWaiting(Issue175Helpers):
                 gits = [c.args[0] for c in started.call_args_list if c.args[0][0] == "git"]
                 self.assertEqual(gits, [], "copy harness.new_repo, or change repo_template")
 
+    def test_the_template_is_made_without_background_git(self):
+        d = tempfile.mkdtemp(prefix="ork-loop-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        trace = os.path.join(d, "trace")
+        with mock.patch.dict(os.environ, GIT_TRACE=trace):
+            _, found = harness.repo_template.__wrapped__()
+        with open(trace) as f:
+            log = f.read()
+        self.assertIn("receive-pack", log)
+        self.assertNotRegex(log, r"\bgit (maintenance|gc)\b")
+        for name in ("repo/.git/config", "origin.git/config"):
+            self.assertNotRegex(found[name][1].decode(), r"maintenance|autogc|\[gc\]")
+
     def test_each_copy_is_a_repository_of_its_own(self):
         repos = []
         for _ in range(2):
