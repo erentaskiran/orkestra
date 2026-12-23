@@ -254,13 +254,17 @@ class Issue484WentAway(RedChecks):
         self.assertNotIn(GONE, self.prompts("review")[2])
         self.assertEqual((self.loop_row()[:2], self.prs()["1"]["state"]), (("done", "done"), "MERGED"))
 
-    def land_said(self, c, verdict):
-        """The loop's units are now an ok land step with verdict and a green round after it."""
-        with open(os.path.join(self.d, "out.json"), "w") as f:
-            json.dump(verdict, f)
+    def land_said(self, c, *verdicts):
+        """The loop's units are now an ok land step for each verdict and a green round after them."""
+        units = []
+        for seq, verdict in enumerate(verdicts, 1):
+            units.append((seq, "land", os.path.join(self.d, f"land{seq}")))
+            os.makedirs(units[-1][2], exist_ok=True)
+            with open(os.path.join(units[-1][2], "out.json"), "w") as f:
+                json.dump(verdict, f)
         c.execute("DELETE FROM loop_units")
         c.executemany("INSERT INTO loop_units(loop, seq, kind, role, outcome, dir) VALUES(1, ?, 'step', ?, 'ok', ?)",
-                      [(1, "land", self.d), (2, "green", self.d)])
+                      [*units, (len(units) + 1, "green", self.d)])
 
     def test_c_when_a_review_is_asked(self):
         self.approved()
@@ -271,6 +275,11 @@ class Issue484WentAway(RedChecks):
         core.event(c, "j", "L1", "ci-rerun", f"{harness.HEAD} {NAME}: runs 77 jobs 3")
         self.assertTrue(pullrequest._went_away_due(c, 1, harness.HEAD))
         self.assertFalse(pullrequest._went_away_due(c, 1, harness.OTHER_HEAD))
+        waits, red, gone = ({"event": event, "head": harness.HEAD} for event in ("merge-pending", "land-ci-red", "land-ci-went-away"))
+        for due, *said in ((True, waits), (True, red), (True, dict(gone, head=harness.OTHER_HEAD)), (False, gone), (False, gone, waits)):
+            with self.subTest("the land steps so far", said=said):
+                self.land_said(c, *said)
+                self.assertIs(pullrequest._went_away_due(c, 1, harness.HEAD), due)
         for answer, want in (((LOG, ""), "land-ci-went-away"), (("", "error connecting to api.github.com"), "merge-pending"),
                              (("", "log not found"), None), (("\n", ""), None)):
             with self.subTest(answer=answer[1]), mock.patch.object(pull, "failed_log", lambda repo, jid: answer):
@@ -285,7 +294,8 @@ class Issue484WentAway(RedChecks):
         c = self.db()
         c.execute("UPDATE loops SET verified_head=?", (harness.HEAD,))
         gone = {"event": "land-ci-went-away", "head": harness.HEAD, "detail": "d", "output": "FAIL: x"}
-        files = {"land": ("out.json", gone), "waits": ("out.json", {"event": "merge-pending", "detail": "d"}),
+        files = {"land": ("out.json", gone), "waits": ("out.json", {"event": "merge-pending", "head": harness.HEAD, "detail": "d"}),
+                 "red": ("out.json", {"event": "land-ci-red", "head": harness.HEAD, "detail": "d"}),
                  "verify": ("verify.json", {"head": harness.OTHER_HEAD, "problems": []})}
         for name, (file, data) in files.items():
             os.makedirs(os.path.join(self.d, name))
@@ -296,11 +306,12 @@ class Issue484WentAway(RedChecks):
                 (["land"], "pr_open", harness.HEAD, True), (["land", *reviewed], "approved", harness.HEAD, True),
                 (["land", *reviewed], "verified", harness.HEAD, False), (["land"], "pr_open", harness.OTHER_HEAD, False),
                 (["waits", *reviewed], "pr_open", harness.HEAD, False), (["land", "waits"], "pr_open", harness.HEAD, False),
+                (["red", *reviewed], "pr_open", harness.HEAD, False),
                 (["land", "contract", *reviewed], "pr_open", harness.HEAD, False), ([], "pr_open", harness.HEAD, False)):
             with self.subTest(units=units, state=state, head=head[:1]):
                 c.execute("DELETE FROM loop_units")
                 c.executemany("INSERT INTO loop_units(loop, seq, kind, role, outcome, dir) VALUES(1, ?, 'step', ?, 'ok', ?)",
-                              [(n, "land" if x == "waits" else x, os.path.join(self.d, x))
+                              [(n, "land" if x in ("waits", "red") else x, os.path.join(self.d, x))
                                for n, x in enumerate(["acceptance", *units])])
                 c.execute("UPDATE attempts SET state=?", (state,))
                 c.execute("UPDATE loops SET verified_head=?", (head,))

@@ -7,10 +7,13 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.attempt import verify
+from orkloop.state import core
 
 
 class Issue361FailedVerify(harness.Base):
@@ -147,6 +150,16 @@ class Issue361FailedVerify(harness.Base):
             subprocess.run(["git", "-C", at["wt"], *args], check=True, env=self.env)
         self.assertIn("files outside EDIT/CREATE: a.txt\n", self.ork("verify", at["attempt"], code=1))
 
+    def test_a_brief_file_that_was_widened_since_does_not_widen_the_scope(self):
+        self.task(1)
+        at = self.start(1)
+        [(brief,)] = self.query("SELECT brief FROM tasks")
+        with open(brief, "a") as f:
+            f.write("EDIT: src/*, a.txt\n")
+        self.work(at["wt"], "src/t1.txt")
+        self.work(at["wt"], "a.txt", "changed\n")
+        self.assertIn("files outside EDIT/CREATE: a.txt", self.ork("verify", at["attempt"], code=1))
+
     def test_the_stored_brief_as_a_file_is_accepted(self):
         aid = self.verified()[0]
         shown = self.ork("attempt-show", aid, "--brief")
@@ -170,6 +183,45 @@ class Issue361FailedVerify(harness.Base):
         self.assertIn("outside EDIT/CREATE", self.ork("verify", aid, "--brief", narrow, code=1))
         self.ork("verify", aid, "--brief", self.brief)
         self.assertEqual(self.show(aid)["state"], "verified")
+
+
+class TreeProblems(unittest.TestCase):
+    def test_each_problem_is_named(self):
+        """verify.tree_problems, which ork verify and the verify step share: each state of a worktree has one problem."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = harness.new_repo(d)[1]
+
+            def git(*args):
+                return harness.run("git", "-C", repo, *args)
+
+            def write(name):
+                with open(os.path.join(repo, name), "w") as f:
+                    f.write("x\n")
+
+            at = {"branch": "ork/t1", "base_sha": git("rev-parse", "HEAD")}
+            git("checkout", "-q", "-b", "ork/t1")
+            write("done.txt")
+            git("add", "done.txt")
+            git("commit", "-qm", "work")
+            done, unrelated = git("rev-parse", "HEAD"), git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+            for case, change, head, said in (
+                    ("nothing is wrong", (), done, []), ("no commit", (), at["base_sha"], ["no commit"]),
+                    ("not on top of the base", (), unrelated, ["descend"]),
+                    ("another branch", ("checkout", "-q", "main"), done, ["ork/t1"]),
+                    ("no branch", ("checkout", "-q", "--detach", done), done, ["ork/t1"])):
+                with self.subTest(case):
+                    if change:
+                        git(*change)
+                    self.assert_said(repo, at, head, said)
+            git("checkout", "-q", "ork/t1")
+            write("left.txt")
+            self.assert_said(repo, at, done, ["left.txt"])
+
+    def assert_said(self, repo, at, head, said):
+        problems = verify.tree_problems(lambda *args: core.sh(["git", "-C", repo, *args], check=False), at, head)
+        self.assertEqual(len(problems), len(said), problems)
+        for problem, part in zip(problems, said):
+            self.assertIn(part, problem)
 
 
 class Issue365Verify(harness.Issue365Base):

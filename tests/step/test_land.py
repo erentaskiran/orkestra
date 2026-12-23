@@ -186,6 +186,35 @@ class Issue375ReconcileLive(harness.Land):
                 self.assertEqual(state, want[0])
                 self.assertEqual(self.recorded(), want)
 
+    def test_settle_gitea_of_a_pull_request_that_is_not_merged(self):
+        """A closed one is kept, so no loop waits for it; an answer that says nothing changes nothing."""
+        self.approved()
+        closed, no_answer = {"state": "closed", "merged": False}, core.Failed("Gitea did not answer")
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            for state, answer, want in (
+                    ("pr_open", (200, closed), "kept"), ("live", (200, closed), "live"),
+                    ("pr_open", (200, {"state": "open", "merged": False}), "pr_open"), ("pr_open", (500, closed), "pr_open"),
+                    ("pr_open", (200, "<html>"), "pr_open"), ("pr_open", no_answer, "pr_open")):
+                with self.subTest(state=state, answer=answer), unittest.mock.patch.object(gitea, "Gitea") as api:
+                    c.execute("UPDATE attempts SET state=?, pr=1", (state,))
+                    api.return_value.call.side_effect = [answer]
+                    got = settle.settle_gitea(c, {"repo": self.repo}, c.execute("SELECT * FROM attempts").fetchone())
+                    self.assertEqual((got, c.execute("SELECT state FROM attempts").fetchone()[0]), (want, want))
+
+    def test_reconcile_reads_the_pull_request_of_every_state_with_one(self):
+        """A person merged it at another head: approved and pr_open are kept, one in repair is named."""
+        aid, _, head = self.approved()
+        [(branch,)] = self.sql("SELECT branch FROM attempts")
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", f"{head}:refs/heads/{branch}")
+        self.gh(n=1, prs={"1": {"base": "main", "head": branch, "state": "MERGED"}})
+        self.sql("UPDATE attempts SET pr=1, head=?", harness.OTHER_HEAD)
+        for state in ("approved", "pr_open", "live", "verified", "review_block"):
+            with self.subTest(state=state):
+                self.sql("UPDATE attempts SET state=?", state)
+                self.assertIn(f"{aid}: {state} -> kept" if state in ("approved", "pr_open") else self.stays(aid, head, state),
+                              self.ork("reconcile", "j"))
+
     def test_a_closed_pr_moves_only_a_pr_open_attempt(self):
         aid = self.approved()[0]
         [(branch,)] = self.sql("SELECT branch FROM attempts")
