@@ -473,13 +473,17 @@ class Probe:
                 "loops, so try each one. Give the evidence. Do not stop at the first failure."
                 f"\n\n{items}\n")
 
+    def not_run(self, why):
+        for role in LOOP_ROLES:
+            self.line("FAIL", f"round {role}", f"not run: {why}")
+
     def rounds(self, run_user):
         """Build every role's settings, environment and sandbox argv in one transaction on a probe job, roll it
-        back, then run each probe round."""
+        back, run each role's kernel probes, then each probe round. A round costs money, so none runs once a probe
+        without a model has failed: the check cannot pass any more, and each round counts as failed (#563)."""
         tok = self.token()
         if tok is None:
-            for role in LOOP_ROLES:
-                self.line("FAIL", f"round {role}", "not run: no usable auth token")
+            self.not_run("no usable auth token")
             return
         c, tag = self.c, self.tag
         active = [i for i, _ in self.active_probes(run_user)]
@@ -552,6 +556,9 @@ class Probe:
             c.rollback()
         for role, command in kernel:
             self.kernel(role, command, list(spec))
+        if any(s == "FAIL" for s, _, _ in self.lines):
+            self.not_run("a probe without a model has failed")
+            return
         for role, D, tmp, wrapper in plan:
             self.round(role, D, tmp, wrapper, agent)
 

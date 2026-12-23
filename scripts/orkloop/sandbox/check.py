@@ -109,17 +109,24 @@ def run_check(c):
     return not failed, failed, cli_identity(cfg), pr.weaker
 
 
+def unrun(failed):
+    """Whether a check with these failed probes started no round: one that needs no model is among them."""
+    return any(not n.startswith(("round ", "step ")) for n in failed)
+
+
 def write_state(ok, failed, cli, weaker):
     """STATE/runner-check.json; enableWeakerNestedSandbox is what settings.loop_settings sets (design §7.6). Each ts is
     one notification (gate_notice): the closed gate gets a new one with its first failed verdict only, so the hourly
     tries send none. That one ends in ", failed", because a check without an agent token fails in the minute in which the
-    gate closed. No verdict leaves that of the last failed check of the same agent CLI."""
+    gate closed. The first verdict of rounds that did not run before (Probe.not_run) is new to the user too (#563). No
+    verdict leaves that of the last failed check of the same agent CLI."""
     old = load() or {}
     closed = old.get("ok") is False
     if closed and failed == [UNFINISHED] and old.get("cli") == cli:
         failed = old.get("failed") or failed
-    first = not ok and old.get("failed") == [UNFINISHED] != failed
-    ts = f"{core.now()}, failed" if first else old.get("ts") if closed and not ok else None
+    ran = closed and unrun(old.get("failed") or []) and not unrun(failed)
+    first = not ok and (ran or old.get("failed") == [UNFINISHED] != failed)
+    ts = f"{core.now()}, {'rounds ' * bool(ran)}failed" if first else old.get("ts") if closed and not ok else None
     tmp = state_file() + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"ok": ok, "failed": failed, "ts": ts or core.now(), "cli": cli,
