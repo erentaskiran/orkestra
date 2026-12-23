@@ -15,14 +15,14 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.loop import backup
+from orkloop.loop import backup, tick
 from orkloop.state import core
 
 
 NOON = calendar.timegm((2026, 3, 10, 12, 0, 0))
 DAY, NEXT, BEFORE = "2026-03-10", "2026-03-11", "2026-03-09"
 COPY = f"ork-{DAY}.db"
-OTHERS = ["ork-night-20261222.db", "ork.db.before-x", "ork-2025-12-01.db.txt"]
+OTHERS = ["ork-20261222-mine.db", "ork-2025-12-01-mine.db", "ork-night-20261222.db", "ork.db.before-x", "ork-2025-12-01.db.txt"]
 
 
 def copies(month, n):
@@ -257,6 +257,17 @@ class Issue389DailyCopy(harness.Rounds):
         self.assertIn("backup: ", out)
         self.assertEqual(self.listing(), sorted(old[-13:] + [COPY, stuck]))
         self.assertEqual(len(self.failures()), 1)
+
+
+class Issue395TickGoesOn(harness.Rounds):
+    def test_an_error_of_the_copy_does_not_end_the_tick(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
+                mock.patch.object(backup, "daily_copy", side_effect=RuntimeError("no copy")), \
+                contextlib.redirect_stderr(err):
+            tick.loop_tick()
+        self.assertIn("backup: RuntimeError: no copy\n", err.getvalue())
+        self.assertIn("no unit starts this tick\n", err.getvalue())
 
 
 if __name__ == "__main__":
