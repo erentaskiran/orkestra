@@ -160,26 +160,66 @@ def _redacted(cfg, text):
     return claims.redact(text, home=os.path.expanduser("~"), memory_root=None, secrets=[token], user_note_lines=())
 
 
+def _ci_logs(ctx, job, at, jobs):
+    """(verdict, headlines, excerpts) of the logs of the first LOGS of jobs, (name, job id) each, redacted: verdict is
+    merge-pending while gh cannot be reached or the run has not ended, else None. A job without a log is left out."""
+    heads, parts = [], []
+    for name, jid in jobs[:LOGS]:
+        log, error = pull.failed_log(job["repo"], jid)
+        if "still in progress" in error:
+            return {"event": "merge-pending", "detail": f"PR #{at['pr']} CI failed; {core.tail(error, 1)}"}, [], []
+        if _network(error):
+            return _network_verdict(error), [], []
+        text = _redacted(ctx["cfg"], failure.log_text(log))
+        if text.strip():
+            headline, excerpt = failure.log_excerpt(text)
+            heads.append(f"{name}: {headline}")
+            parts.append(f"{name}:\n{excerpt}")
+    return None, heads, parts
+
+
+def _rerun(c, lid, head):
+    """(checks, run ids, job ids) of the one rerun of head's failed jobs, out of its ci-rerun event, else None."""
+    for (d,) in c.execute("SELECT detail FROM events WHERE ref=? AND kind='ci-rerun' ORDER BY rowid DESC", (f"L{lid}",)):
+        if d.startswith(head + " "):
+            m = re.search(r" (.*): runs ([\d, ]*) jobs ([\d, ]*)$", d)
+            return (m.group(1), m.group(2).split(", "), m.group(3).split(", ")) if m else ("", [], [])
+    return None
+
+
+def _went_away_due(c, lid, head):
+    """Whether the failed checks of head were rerun and no land step of the loop sent it back to a review for that."""
+    if _rerun(c, lid, head) is None:
+        return False
+    for r in c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='land' AND outcome='ok'", (lid,)):
+        old = collect.loop_json(store.loop_read(r["dir"], "out.json") or "") or {}
+        if old.get("event") == "land-ci-went-away" and old.get("head") == head:
+            return False
+    return True
+
+
+def _ci_went_away(c, ctx, job, at):
+    """The verdict for a head whose failed checks passed after the rerun (#484): land-ci-went-away with the logs of the
+    failed jobs under "output", which leads to a review; under "log" a green round that changes nothing would skip it
+    (verify._only_green_since_log). merge-pending while gh cannot be reached; None when no failed job has a log: there
+    is nothing to ask then."""
+    names, _, jobs = _rerun(c, ctx["loop"]["id"], at["head"])
+    wait, heads, parts = _ci_logs(ctx, job, at, [(f"job {j}", j) for j in jobs if j])
+    if wait or not parts:
+        return wait
+    what = f"PR #{at['pr']} checks failed at {at['head'][:12]} and passed after one rerun: {names}: " + " | ".join(heads)
+    return {"event": "land-ci-went-away", "head": at["head"], "detail": what, "output": "\n".join([what, *parts])}
+
+
 def _ci_red(c, ctx, job, at, failed, verdict):
     """The verdict for a head whose checks are red again after the rerun (#463): land-ci-red with the excerpt of the
     logs of the first LOGS failed jobs, redacted, under "log", which leads to a green round; land-ci-failed when a
     green round had the log of this head already; merge-pending while gh cannot be reached or the run has not ended;
     verdict itself when none of these jobs has a log."""
     jobs = [(x.get("name"), _ids(r"/job/(\d+)", x.get("link"))) for x in failed if x.get("bucket") == "fail"]
-    heads, parts = [], []
-    for name, jid in [x for x in jobs if x[1]][:LOGS]:
-        log, error = pull.failed_log(job["repo"], jid)
-        if "still in progress" in error:
-            return {"event": "merge-pending", "detail": f"PR #{at['pr']} CI failed; {core.tail(error, 1)}"}
-        if _network(error):
-            return _network_verdict(error)
-        text = _redacted(ctx["cfg"], failure.log_text(log))
-        if text.strip():
-            headline, excerpt = failure.log_excerpt(text)
-            heads.append(f"{name}: {headline}")
-            parts.append(f"{name}:\n{excerpt}")
-    if not parts:
-        return verdict
+    wait, heads, parts = _ci_logs(ctx, job, at, [x for x in jobs if x[1]])
+    if wait or not parts:
+        return wait or verdict
     given = log_given(c, ctx["loop"]["id"], at["head"])
     why = "; the green round that had this log changed nothing" if given else ""
     return {"event": "land-ci-failed" if given else "land-ci-red", "head": at["head"], "log": "\n\n".join(parts),
@@ -207,12 +247,9 @@ def _ci_rerun(c, ctx, job, at, verdict):
     names = [str(x.get("name")) for x in failed]
     runs = sorted({run_of[id(x)] for x in failed}, key=int)
     jobs = sorted({j for j in (_ids(r"/job/(\d+)", x.get("link")) for x in failed) if j}, key=int)
-    earlier = [d for (d,) in c.execute("SELECT detail FROM events WHERE ref=? AND kind='ci-rerun'", (ref,))
-               if d.startswith(head + " ")]
+    earlier = _rerun(c, loop["id"], head)
     if earlier:
-        m = re.search(r": runs ([\d, ]*) jobs ([\d, ]*)$", earlier[-1])
-        old_runs = set(m.group(1).split(", ")) if m else set()
-        old_jobs = set(m.group(2).split(", ")) if m else set()
+        _, old_runs, old_jobs = earlier
         seen_before = all(run_of[id(x)] in old_runs and _ids(r"/job/(\d+)", x.get("link")) in old_jobs
                           for x in failed)
         if seen_before:
@@ -243,7 +280,7 @@ def _ci_rerun(c, ctx, job, at, verdict):
                    f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
         c.commit()
     text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
-            "If they pass, this was a flaky failure; if they fail again, the loop reads their log.")
+            "If they pass, a review reads their log before the merge; if they fail again, the loop reads their log.")
     pull.gh("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
     return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
                                                  f"reran runs {ids} once"}
@@ -289,13 +326,14 @@ def _ci_missing(c, ctx, at, pending, detail):
     return {**verdict, "head": at["head"], "missing": missing}
 
 
-def _github(c, ctx, job, at, seen):
+def _github(c, ctx, job, at, seen, asked=False):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
     since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due. After a trial that
     left the suite to the PR's checks (#342) these are read before the base: when they do not prove the merge the
     verdict is trial-due, and merge-pending when GitHub did not answer. The expected names are those the loop has under
-    the locks, also when it was cancelled meanwhile (#424)."""
+    the locks, also when it was cancelled meanwhile (#424). Checks that passed only after a rerun lead to one review
+    first (_ci_went_away); asked is True once that found no log to ask about."""
     def before_merge():
         ci = trial._left_to_ci(c, ctx)
         unproven = trial._ci_unproven(names, job, at) if ci else None
@@ -307,6 +345,9 @@ def _github(c, ctx, job, at, seen):
         why = trial._moved(c, ctx, job, at["head"], base)
         if why:
             seen.update(kind="base-moved", info=why)
+        elif not asked and _went_away_due(c, ctx["loop"]["id"], at["head"]):
+            why = "a review of the checks that passed only after a rerun"
+            seen.update(kind="ci-went-away", info=why)
         return why
 
     try:
@@ -325,6 +366,8 @@ def _github(c, ctx, job, at, seen):
         return {"event": "trial-due", "detail": f"the PR's checks do not prove the merge: {seen['info']}"}
     if seen.get("kind") in ("base-moved", "ci-unread"):
         return {"event": "merge-pending", "detail": seen["info"]}
+    if seen.get("kind") == "ci-went-away":
+        return _ci_went_away(c, ctx, job, at) or _github(c, ctx, job, at, {}, asked=True)
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
             "; its checks ran the suite on the merge" if seen.get("ci") else ""))

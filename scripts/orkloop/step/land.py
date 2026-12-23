@@ -20,8 +20,9 @@ left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks
 (`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again gives land-ci-red with the
 excerpt of the failed jobs' logs (#463): the attempt is live again and a green round gets it, as a blocked round; with
 none left the loop parks failed-ci. A head that this green round left unchanged comes back without a review and parks
-failed-ci while its checks are red. When no failed job has a log, the head parks failed-ci, except while
-proofrun.suite_waits is true (below).
+failed-ci while its checks are red. When the rerun passes and a failed job has a log, the verdict land-ci-went-away puts
+that log before one review of the same head (#484); its pass leads back here. When no failed job has a log, the head
+parks failed-ci, except while proofrun.suite_waits is true (below).
 
 With loop.trial_suite=ci (#344) the trials are as with moved (below), and verify leaves the suite to the PR's checks
 too (proofrun.suite_waits). While it does, checks that stay red after the one rerun and have no log give land-suite-red:
