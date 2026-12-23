@@ -149,8 +149,10 @@ def _ci_can_prove(ctx, job, at, base):
 
 def _ci_unproven(ctx, job, at):
     """None when the checks of loop.ci.expect prove the merge of the attempt's PR (#342): each name has an entry on
-    the PR, and every entry of it passed in a run of this head and branch for the event pull_request. Else (reason,
-    whether GitHub could be read)."""
+    the PR, and every entry of it passed in a run of this head and branch for the event pull_request, and each pull
+    request of the branch, open or closed, goes into the job's base (#506: a run does not say for which of them it
+    was). These are read last, so that they hold the pull request of every run read before. Else (reason, whether
+    GitHub could be read)."""
     names = expected_checks(ctx["cfg"])
     if not names:
         return "loop.ci.expect names no check", True
@@ -171,6 +173,15 @@ def _ci_unproven(ctx, job, at):
                 return f"{name} did not pass ({x.get('bucket')})", True
             if pullrequest._ids(r"/actions/runs/(\d+)", x.get("link")) not in ids:
                 return f"{name} is not from a pull_request run of {at['head'][:12]} on {at['branch']}", True
+    prs = _gh_list(job, "pr", "list", "--head", at["branch"], "--state", "all", "--limit", "1000",
+                   "--json", "number,baseRefName")
+    if prs is None:
+        return f"GitHub did not answer for the pull requests of {at['branch']}", False
+    if at["pr"] not in [x.get("number") for x in prs]:
+        return f"PR #{at['pr']} is not among the pull requests of {at['branch']}", True
+    for x in prs:
+        if x.get("baseRefName") != job["base"]:
+            return f"PR #{x.get('number')} of {at['branch']} goes into {x.get('baseRefName')}, not {job['base']}", True
     return None
 
 

@@ -520,7 +520,7 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
 
         def gh(*a, **k):
             calls.append((a, k))
-            answer = checks if a[:2] == ("pr", "checks") else runs
+            answer = {"checks": checks, "list": [{"number": 4, "baseRefName": "main"}]}[a[1]] if a[0] == "pr" else runs
             if not isinstance(answer, list):
                 return answer
             if a[:2] == ("run", "list"):
@@ -529,14 +529,14 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
                 answer = [{"databaseId": r["id"]} for r in runs if all(r[key] == v for key, v in want.items())]
             return 0, json.dumps(answer)
         with mock.patch.object(pull, "gh", gh):
-            got = trial._ci_unproven({"cfg": {"loop.ci.expect": expect}}, {"repo": "/r", "landing": "pr"}, self.AT)
+            got = trial._ci_unproven({"cfg": {"loop.ci.expect": expect}}, {"repo": "/r", "base": "main"}, self.AT)
         return got, calls
 
     def test_d_what_proves_the_merge(self):
         good = {"id": 7, "sha": self.AT["head"], "branch": self.AT["branch"], "event": "pull_request"}
         got, calls = self.unproven([check()], [good])
         self.assertIsNone(got)
-        self.assertEqual(calls, [
+        self.assertEqual(calls[:2], [
             (("pr", "checks", "4", "--json", "name,bucket,link"), {"repo": "/r", "check": False}),
             (("run", "list", "--commit", self.AT["head"], "--branch", self.AT["branch"], "--event", "pull_request",
               "--limit", "100", "--json", "databaseId"), {"repo": "/r", "check": False})])
@@ -773,7 +773,7 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
                     return 0, json.dumps([check()])
                 if moves:
                     base[0] = "1" * 40
-                return 0, '[{"databaseId": 7}]'
+                return 0, json.dumps([{"databaseId": 7, "number": at["pr"], "baseRefName": "main"}])
 
             def fresh_base(job):
                 calls.append("base")
@@ -788,8 +788,9 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
                     mock.patch.object(pullrequest, "_merged", lambda c, loop, at, how: {"event": "merged", "detail": how}), \
                     mock.patch.object(pull, "gh", gh), mock.patch.object(tree_mod, "fresh_base", fresh_base), \
                     mock.patch.object(pull, "pr_merge", pr_merge):
-                got = pullrequest._github(c, ctx, {"repo": self.repo, "landing": "pr", "id": "j"}, at, {})
-                self.assertEqual(calls, [("pr", "checks"), ("run", "list"), "base"] + ([] if moves else ["merge"]))
+                got = pullrequest._github(c, ctx, {"repo": self.repo, "landing": "pr", "id": "j", "base": "main"}, at, {})
+                self.assertEqual(calls, [("pr", "checks"), ("run", "list"), ("pr", "list"), "base"] +
+                                 ([] if moves else ["merge"]))
                 self.assertEqual(got["event"], "merge-pending" if moves else "merged")
 
 

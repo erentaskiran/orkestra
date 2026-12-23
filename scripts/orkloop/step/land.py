@@ -34,6 +34,7 @@ with the tip the base has when the run is created, the run is created after the 
 the trial right before the merge. The suite still runs locally, in a trial step before the merge, when
 - the base moved after the light trial;
 - a check of the list is skipped or missing, or comes from another event, branch or head;
+- the branch has a pull request, open or closed, into another base (#506);
 - the PR changes .github/;
 - the head was on GitHub or had a run before the trial;
 - gh did not answer before the push (right before the merge the step waits until gh answers);
