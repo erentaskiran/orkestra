@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/loop/service.py.
 Run: python3 -I tests/loop/test_service.py -v"""
+import argparse
+import contextlib
+import io
 import os
 import re
 import socket
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 import fakelib
+from orkloop.loop import service
 
 
 class RunnerStart(harness.Land):
@@ -77,6 +82,19 @@ class Service(harness.Queue):
         self.assertIsNone(p.poll())
         self.assertEqual(self.loop_row()[:2], ("start", "running"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-start'"), [(1,)])
+
+
+class CtrlC(unittest.TestCase):
+    def test_it_ends_the_runner_without_a_traceback(self):
+        said, end = io.StringIO(), None
+        with (mock.patch.object(service.integrity, "refuse_damaged"), mock.patch.object(service.backup, "hold_restored"),
+              mock.patch.object(service, "run_ticks", side_effect=KeyboardInterrupt), contextlib.redirect_stderr(said)):
+            try:
+                service.cmd_loop_runner(argparse.Namespace(units=False, check=False, once=False))
+            except BaseException as e:
+                end = e
+        self.assertEqual(repr(end), "SystemExit(130)")
+        self.assertEqual(said.getvalue(), "runner stopped; a round or step that runs goes on, and ork loop runner starts the runner again\n")
 
 
 class Issue224UnitNames(harness.Rounds):

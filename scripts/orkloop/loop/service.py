@@ -114,6 +114,9 @@ def cmd_loop_runner(a):
     try:
         backup.hold_restored()
         run_ticks(a.once)
+    except KeyboardInterrupt:
+        print("runner stopped; a round or step that runs goes on, and ork loop runner starts the runner again", file=sys.stderr)
+        sys.exit(130)
     except sqlite3.DatabaseError as e:
         integrity.stop_if_damaged(e)
         raise
