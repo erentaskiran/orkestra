@@ -24,7 +24,7 @@ What you will notice:
 
 ### Added
 
-- `loop.quick_check`: a fast command of the job, such as a linter. `green` rounds are told to run it, and `verify` runs it before the tests and sends findings back at once. It must not change files. Unset by default. (#549)
+- `loop.quick_check`: a fast command of the job, such as a linter. `green` rounds are told to run it, and `verify` runs it before the tests and sends findings back at once. It cannot change files. Unset by default. (#549)
 
 ### Changed
 
