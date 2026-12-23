@@ -20,7 +20,7 @@ After the trial, `ork land` pushes the branch, opens the pull request and looks 
 
 - **A check is red, or the pull request goes into another base than the job's:** it refuses (exit `1`).
 - **Checks are pending, or one from `loop.ci.expect` is missing:** the pull request stays open (`pr_open`). A loop tries again from `waiting:merge`; by hand, `ork reconcile` finishes it.
-- **Someone merged the pull request into another branch:** the attempt is not merged and no task that comes after it starts. Once that merge commit is in the job's base too, `ork reconcile` or `ork loop resume <L-id>` goes on. A squash or a rebase of the other branch does not bring it there. When the job belongs on the other branch, for example after a rename, `ork plan-set <job> --base <branch>` comes first.
+- **Someone merged the pull request into another branch:** the attempt is not merged and no task that comes after it starts. Once that merge commit is in the job's base too, `ork loop resume <L-id>` goes on, and so does `ork reconcile` after a `git fetch origin` (`ork reconcile` does not fetch itself). A squash or a rebase of the other branch does not bring it there. When the job belongs on the other branch, for example after a rename, `ork plan-set <job> --base <branch>` comes first.
 - **All checks passed:** it merges exactly the commit it checked. It never asks GitHub for an auto-merge: when GitHub refuses the merge, `ork land` exits `1` with GitHub's reason and the pull request stays open. With a merge queue, ork reports the merge only when GitHub has done it.
 
 ## Gitea
