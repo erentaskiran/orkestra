@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.state import config
+from orkloop.state import config, core
 
 
 ROLES = ["contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill"]
@@ -67,7 +67,9 @@ TABLE = [
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
 CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7",
-           "loop.trial_suite": "moved", "loop.unit_memory_max": "8G"}
+           "loop.trial_suite": "moved", "loop.unit_memory_max": "8G", "loop.round_timeout_min": "30",
+           "loop.step_timeout_min": "30", "loop.provider_wait_max_h": "3", "loop.merge_wait_max_h": "3",
+           "notify.wait_hours": "3"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}
@@ -251,6 +253,38 @@ class Issue400TaskModel(harness.Rounds):
         got = config.loop_config(c, "j", 99)
         for k in self.KEYS:
             self.assertEqual(got[k], ("sonnet", "default"), k)
+
+
+class Issue322TimeLimits(harness.LoopJob):
+    """#322: every way to set a time limit refuses a value that the runner cannot use."""
+
+    MINUTES = ("loop.round_timeout_min", "loop.step_timeout_min")
+    HOURS = ("loop.provider_wait_max_h", "loop.merge_wait_max_h", "notify.wait_hours")
+
+    def test_values(self):
+        for keys, good, bad in ((self.MINUTES, ("0.0167", "1", "120", "525600"), ("0", "0.001", "0.0166", "525601")),
+                                (self.HOURS, ("0", "0.5", "24", "8760"), ("-0.1", "8761"))):
+            for key in keys:
+                for value in (*good, config.LOOP_KEYS[key][0]):
+                    config.check_value(key, value)
+                for value in (*bad, "-5", "1e308", "inf", "nan", "abc", "", "none"):
+                    message = f"^{key} must be a number.*, got '{value}'$"
+                    with self.subTest(key=key, value=value), self.assertRaisesRegex(core.Usage, message):
+                        config.check_value(key, value)
+
+    def test_every_setter_refuses(self):
+        before = self.cfg()
+        for setter in (("config-set", "loop.step_timeout_min", "{}"),
+                       ("plan-set", "j", "--loop", "loop.step_timeout_min={}"),
+                       ("task-set", "j", "1", "--loop", "loop.step_timeout_min={}"),
+                       ("loop", "config", "j", "1", "--set", "loop.step_timeout_min={}"),
+                       ("loop", "start", "j", "1", "--set", "loop.step_timeout_min={}"),
+                       ("loop", "enqueue", "j", "1", "--set", "loop.step_timeout_min={}")):
+            for value in ("0.001", "1e308"):
+                with self.subTest(setter=setter, value=value):
+                    self.assertIn("at least 1 second", self.ork(*setter[:-1], setter[-1].format(value), code=2))
+        self.assertEqual(self.cfg(), before)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loops"), [(0,)])
 
 
 if __name__ == "__main__":

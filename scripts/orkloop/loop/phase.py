@@ -22,6 +22,7 @@ PHASE_EDGES = {
     ("review", "review-block"): ((None, "B"),),
     ("acceptance", "acceptance-met"): ((None, "land"),),
     ("acceptance", "acceptance-not-met"): ((None, "B"),),
+    ("acceptance", "acceptance-request-gap"): ((None, "park:request-gap"),),
     ("acceptance", "acceptance-cannot-tell"): ((None, "park:cannot-tell"),),
     ("judge", "judged"): (("no-blockers", "verify"), ("below-max", "green"), (None, "park:max-rounds")),
     ("land", "merged"): ((None, "distill"),),

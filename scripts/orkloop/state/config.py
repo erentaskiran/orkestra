@@ -166,6 +166,16 @@ def _memory_ok(value):
     return value == "none" or re.fullmatch(r"([1-9][0-9]?|100)%|[1-9][0-9]{0,5}[MG]", value) is not None
 
 
+def _between(low, high):
+    """The check of a number from low to high; nan and inf are no such number."""
+    def ok(value):
+        try:
+            return low <= float(value) <= high
+        except ValueError:
+            return False
+    return ok
+
+
 def _trial_suite_ok(value):
     return value in ("always", "moved", "ci")
 
@@ -184,7 +194,14 @@ def not_posted(name):
     return f"{name} (expected, not posted)"
 
 
+MINUTES = ("a number of minutes, at least 1 second (1/60) and at most 525600 (a year)", _between(1 / 60, 525600))
+HOURS = ("a number of hours from 0 to 8760 (a year)", _between(0, 8760))
 VALUE_CHECKS = {
+    "loop.round_timeout_min": MINUTES,
+    "loop.step_timeout_min": MINUTES,
+    "loop.provider_wait_max_h": HOURS,
+    "loop.merge_wait_max_h": HOURS,
+    "notify.wait_hours": HOURS,
     "loop.ci.missing_min": ("a whole number from 1 to 9999", _count_ok),
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
     "loop.unit_memory_max": ("none, a share from 1% to 100% or a size such as 8G or 900M", _memory_ok),

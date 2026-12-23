@@ -201,7 +201,8 @@ reasoning. You are read-only: you cannot change the worktree.
 2. For every criterion write one `per_criterion` entry: `id`, `result` (`met`, `not met` or `cannot tell`),
    `evidence` (test outcome or command output).
 3. Set `request_met` for the request as a whole, with `evidence`. It is `not met` when the result misses
-   something the user asked for, even when every criterion is `met`.
+   something the user asked for, even when every criterion is `met`. In that case quote in `evidence` the words of
+   REQUEST that the result misses: the loop parks and asks the user, because no round can change the contract.
 4. Use `cannot tell` only when the evidence you have cannot settle it; it parks the loop and asks the user.
 5. **Commit and PR text are ork's.** A criterion about this change's own commit, PR or merge text, or the
    issue's state is out of scope for this round: judge it `met` with evidence `ork owns commit and PR text`.

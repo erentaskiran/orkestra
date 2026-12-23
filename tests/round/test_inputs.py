@@ -123,7 +123,8 @@ class Acceptance(harness.Flow):
         self.started()
         self.scenario("green", [harness.green(1), harness.green(2)])
         self.scenario("review", [harness.review("pass")] * 2)
-        notmet = dict(harness.FLOW_MET, per_criterion=[{"id": "K1", "result": "met", "evidence": "e"}], request_met="not met",
+        k1, k2 = harness.FLOW_MET["per_criterion"]
+        notmet = dict(harness.FLOW_MET, per_criterion=[dict(k1, result="not met"), k2], request_met="not met",
                       evidence="the request wants y")
         self.scenario("acceptance", [{"out": harness.result(notmet)},
                                      {"out": harness.result(dict(harness.FLOW_MET, request_met="cannot tell", evidence="unclear"))}])
@@ -143,12 +144,37 @@ class Acceptance(harness.Flow):
         self.started()
         self.scenario("green", [harness.green(i) for i in range(1, 4)])
         self.scenario("review", [harness.review("pass")] * 3)
-        notmet = dict(harness.FLOW_MET, request_met="not met", evidence="no")
+        k1, k2 = harness.FLOW_MET["per_criterion"]
+        notmet = dict(harness.FLOW_MET, per_criterion=[dict(k1, result="not met"), k2], request_met="not met",
+                      evidence="no")
         self.scenario("acceptance", [{"out": harness.result(notmet)}] * 3)
         self.drive()
         self.assertEqual(self.loop_row()[:3], ("acceptance", "parked", "max-rounds"))
         self.assertNotIn("judge", self.roles())
         self.assertEqual(len(self.notifies()), 1)
+
+
+class Issue242RequestGap(harness.Flow):
+    def test_a_gap_with_every_criterion_met_parks_without_a_green_round(self):
+        self.started()
+        self.scenario("green", [harness.green(1)])
+        self.scenario("review", [harness.review("pass")])
+        evidence = "the request says\n'also y', the result has no y " + "z" * 300
+        line = " ".join(evidence.split())[:300]
+        gap = dict(harness.FLOW_MET, request_met="not met", evidence=evidence)
+        short = dict(gap, per_criterion=gap["per_criterion"][:1])
+        self.scenario("acceptance", [{"out": harness.result(short)}, {"out": harness.result(gap)}])
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("acceptance", "parked", "request-gap"))
+        self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
+        self.assertEqual(self.roles().count("green"), 1)
+        self.assertEqual(self.sql("SELECT outcome FROM loop_units WHERE role='acceptance' ORDER BY seq"),
+                         [("invalid",), ("ok",)])
+        self.assertIn("$.per_criterion: criterion K2 needs exactly one entry, it has 0", self.prompts("acceptance")[1])
+        self.assertIn(f"acceptance: request not met: {evidence}", self.rounds()[0])
+        [n] = self.notifies()
+        self.assertEqual(n["reason"], "request-gap")
+        self.assertTrue(n["text"].endswith(f"parked in acceptance: request-gap: {line}"), n["text"])
 
 
 class Limits(harness.Flow):

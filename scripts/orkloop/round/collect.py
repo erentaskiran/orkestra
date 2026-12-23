@@ -171,7 +171,9 @@ def loop_result_event(role, r, loop):
         loop["open_blockers"] = [f for f in r["findings"] if f.get("blocks")]
         return "review-block"
     if role == "acceptance":
-        return "acceptance-" + {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
+        if r["request_met"] == "not met" and all(k["result"] == "met" for k in r["per_criterion"]):
+            return "acceptance-request-gap"
+        return "acceptance-"+ {"met": "met", "not met": "not-met", "cannot tell": "cannot-tell"}[r["request_met"]]
     if role == "judge":
         over = {x["finding_id"] for x in r["rulings"] if x["ruling"] == "overruled"}
         loop["open_blockers"] = [f for f in loop["open_blockers"] if f.get("id") not in over]
@@ -199,6 +201,8 @@ def loop_after(c, lid, u, outcome, result):
         result = inputs.checked(u, result)
         ev = loop_result_event(u["role"], result, st)
         inputs.recorded(c, loop, u, result, ev, st)
+        if ev == "acceptance-request-gap":
+            detail = " ".join(result["evidence"].split())[:300]
     elif outcome in ("policy", "no-sandbox"):
         ev = outcome
         core.event(c, loop["job"], ref, "policy-park" if outcome == "policy" else "no-sandbox", f"u{u['seq']}")

@@ -378,7 +378,7 @@ class Issue262TinyTimeout(harness.Queue):
             for value in self.TINY:
                 out = self.ork("loop", "resume", "L1", "--set", f"{key}={value}", code=2)
                 self.assertIn(key, out)
-                self.assertIn("needs at least 1 second", out)
+                self.assertIn("at least 1 second", out)
                 self.assertEqual(self.snapshot(), before, (key, value))
         self.ork("loop", "resume", "L1", "--set", "loop.round_timeout_min=200", "--set",
                  "loop.step_timeout_min=0.001", code=2)
@@ -401,7 +401,7 @@ class Issue262TinyTimeout(harness.Queue):
 
     def test_one_second_and_more_are_kept(self):
         self.start(1, "green")
-        for value in ("0.0167", "0.5", "1e308"):
+        for value in ("0.0167", "0.5", "525600"):
             out = self.ork("loop", "resume", "L1", "--set", f"loop.step_timeout_min={value}")
             self.assertIn(f"L1 loop.step_timeout_min = {value}", out)
             self.assertEqual(self.show()["config"]["loop.step_timeout_min"], {"value": value, "level": "resume"})
