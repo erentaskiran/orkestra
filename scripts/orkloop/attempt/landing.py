@@ -3,6 +3,7 @@ import re
 
 from . import mergeproof, settle, states, trial as trial_mod, verify
 from ..forge import gitea, pull
+from ..loop import store
 from ..state import core, schema
 from .tree import snap
 from ..forge.gitea import gate_problem, gitea_gates, message
@@ -17,12 +18,13 @@ def land_body(job, at, t):
     return body + f"\n\nFixes #{m.group(1)}" if m else body
 
 
-def hand_expect(c, at):
-    """The names of loop.ci.expect for work by hand on attempt at: from the frozen config of its hand_loop, else from
-    the settings of its task."""
-    loop, cfg = verify.hand_loop(c, at["id"])
+def expect_now(c, at, loop=None):
+    """The names of loop.ci.expect for a merge of attempt at, read from the database now: `ork loop resume --set` can
+    change them while a land runs (#424). They are those of loop, a row, also when it was cancelled since; without it
+    those of the attempt's hand_loop, else the settings of its task."""
+    loop = loop or verify.hand_loop(c, at["id"])[0]
     if loop:
-        return expected_checks(cfg)
+        return expected_checks(store.loop_cfg(c, c.execute("SELECT * FROM loops WHERE id=?", (loop["id"],)).fetchone()))
     return expected_checks({k: v for k, (v, _level) in loop_config(c, at["job"], at["n"]).items()})
 
 
@@ -42,6 +44,7 @@ def try_land(a):
     job0 = get_job(c0, get_attempt(c0, a.id)["job"])
     with core.locked(job0["repo"]):
         c = schema.db()
+        loop = getattr(a, "loop", None) or verify.hand_loop(c, a.id)[0]
         at = get_attempt(c, a.id)
         job = get_job(c, at["job"])
         t = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (at["job"], at["n"])).fetchone()
@@ -59,9 +62,10 @@ def try_land(a):
             if a.squash:
                 raise Usage("--squash is not used with gitea landing: it merges with do=merge")
             api = gitea.Gitea(job["repo"])
-        expect = getattr(a, "expect", None)
-        if expect is None:
-            expect = hand_expect(c, at)
+
+        def expect():
+            return expect_now(c, at, loop)
+
         def checked_merge():
             trial = getattr(a, "trial", None)
             trial_mod.trial_gate(c, job if trial else verify.attempt_job(c, job, at["id"]), at, trial)
@@ -106,16 +110,17 @@ def try_land(a):
         method = "--squash" if a.squash else "--merge"
         core.event(c, job["id"], a.id, "merge-asked", method)
         c.commit()
-        how, pending = pull.pr_merge(c, job, at, method, auto=getattr(a, "auto", True), expect=expect)
+        how, pending = pull.pr_merge(c, job, at, method, auto=getattr(a, "auto", True), expect=expect())
         if how != "merged":
             print(pull.pr_waiting(at, how, pending))
             return
     print(f"MERGED {a.id} as PR #{at['pr']}")
 
 
-def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect=()):
+def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect=list):
     """Open the PR (once), then merge it only if its head is the verified commit and the
-    CI and review gates hold on that commit (gitea_gates); otherwise exit 1 naming what blocks."""
+    CI and review gates hold on that commit (gitea_gates); otherwise exit 1 naming what blocks. expect() gives the
+    names of the expected statuses; it is called once the PR is open."""
     if not at["pr"]:
         status, pr = api.call("POST", "/pulls", {"base": job["base"], "head": at["branch"],
                                                  "title": title, "body": body})
@@ -136,7 +141,7 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge=None, expect
         core.event(c, job["id"], at["id"], "merge-refused", why)
         c.commit()
         raise Failed(f"PR #{at['pr']} not merged: {why}")
-    why = gate_problem(*gitea_gates(api, at["pr"], at["head"], expect)[3:])
+    why = gate_problem(*gitea_gates(api, at["pr"], at["head"], expect())[3:])
     if why:
         core.event(c, job["id"], at["id"], "merge-waiting", why)
         c.commit()

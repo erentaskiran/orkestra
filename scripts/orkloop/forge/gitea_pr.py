@@ -21,7 +21,7 @@ def cmd_pr(a):
     if not at["pr"]:
         raise Usage(f"{a.id} has no PR yet; ork land opens it")
     api = gitea.Gitea(job["repo"])
-    expect = landing.hand_expect(c, at)
+    expect = landing.expect_now(c, at)
     pause = float(os.environ.get("ORK_POLL_SECONDS", "30"))
     end = time.monotonic() + a.timeout
     while True:

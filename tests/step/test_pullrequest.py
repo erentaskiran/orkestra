@@ -42,8 +42,10 @@ class Names(unittest.TestCase):
         comma = "CI / fmt, clippy, test (pull_request)"
         got = config.expected_checks({"loop.ci.expect": f" {comma} ;x [1];; x [1] ;y;"})
         self.assertEqual(got, [comma, "x [1]", "y"])
-        for cfg in ({}, {"loop.ci.expect": "unset"}, {"loop.ci.expect": ""}):
+        for cfg in ({}, {"loop.ci.expect": "unset"}, {"loop.ci.expect": ""}, {"loop.ci.expect": " unset"},
+                    {"loop.ci.expect": "unset;"}):
             self.assertEqual(config.expected_checks(cfg), [])
+        self.assertEqual(config.expected_checks({"loop.ci.expect": "unset;unset_flag"}), ["unset_flag"])
         self.assertEqual(config.not_posted(comma), f"{comma} (expected, not posted)")
 
 
