@@ -50,6 +50,7 @@ guards/t12: the scan for tests that read the hidden tests or the test environmen
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
 loop/alive: when the runner was alive: the mark of each tick and the host gaps
 loop/backup: the daily copy of ork.db
+loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/control: ork loop resume, cancel and drain
 loop/heavy: which heavy step gets the next place
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
