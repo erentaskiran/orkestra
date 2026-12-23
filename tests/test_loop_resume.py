@@ -203,6 +203,19 @@ class Issue119AutoResume(test_loop.Rounds):
         self.assertEqual(self.sql("SELECT kind FROM events WHERE kind IN ('loop-error', 'parked') ORDER BY rowid"),
                          [("loop-error",), ("parked",)])
 
+    def test_loop_error_park_notifies_once_while_the_loop_stays_parked(self):
+        lid = self.start(1)
+        c = self.in_process()
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        self.set_clock(T + 10)
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        c.commit()
+        self.assertEqual([p["at"] for p in self.notify_rows()], [self.ts(T)])
+        self.sql("UPDATE loops SET state='running', park_reason=NULL")
+        units.loop_park(c, lid, "loop-error", LOCKED)
+        c.commit()
+        self.assertEqual([p["at"] for p in self.notify_rows()], [self.ts(T), self.ts(T + 10)])
+
     def test_tick_resumes_only_while_new_work_may_start(self):
         lid = self.parked()
         self.in_process()

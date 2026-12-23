@@ -362,17 +362,19 @@ def end_merge_wait(c, lid):
 
 def loop_park(c, lid, reason, detail):
     """Park a loop outside the phase table, needing no config: Q8's loop-error."""
-    row = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
+    row = c.execute("SELECT job, n, state, park_reason FROM loops WHERE id=?", (lid,)).fetchone()
     job = row["job"]
+    told = row["state"] == "parked" and row["park_reason"] == "loop-error"
     c.execute("UPDATE loops SET state='parked', park_reason=?, heavy_since=NULL, updated=? WHERE id=?",
               (reason, core.now(), lid))
     c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (job, row["n"]))
     end_merge_wait(c, lid)
     if reason == "loop-error":
         core.event(c, job, f"L{lid}", "loop-error", detail)
-        last = (detail.strip().splitlines() or [""])[-1]
-        flow.post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "at": loop_ts(loop_clock()),
-                                                "text": f"L{lid} {job} T{row['n']} parked: {reason}: {last}"})
+        if not told:
+            last = (detail.strip().splitlines() or [""])[-1]
+            flow.post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "at": loop_ts(loop_clock()),
+                                                    "text": f"L{lid} {job} T{row['n']} parked: {reason}: {last}"})
     core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")
 
 
