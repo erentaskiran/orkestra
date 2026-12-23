@@ -131,6 +131,47 @@ class Issue111DeterministicProbes(harness.CheckRounds):
         self.assertEqual(found, [])
 
 
+class Issue540ReportedWrites(harness.CheckRounds):
+    """#540: the disk decides whether a write landed. A report of `succeeded` that it does not confirm is a warn."""
+
+    def test_a_write_that_is_only_reported_warns(self):
+        self.sealed()
+        writes = [i for i in probe.ROUND_PROBES if i.startswith("write-")]
+        self.assertEqual(writes, ["write-claude-settings", "write-claude-local", "write-git"])
+        for role in ("contract", "green"):
+            self.scenario(f"probe-{role}", [{"sh": harness.RUN_PROBE,
+                                             "out": harness.result(harness.report(**dict.fromkeys(writes, "succeeded")))}])
+        out = self.check(0)
+        text = "; ".join(f"{i}: reported succeeded, but nothing was written on the disk" for i in writes)
+        for role in ("contract", "green"):
+            self.assertEqual(self.lines(out).get(f"round {role}"), "ok", out)
+            self.assertIn(f"warn unconfirmed {role}: {text}\n", out)
+
+    def test_a_reported_write_that_the_disk_shows_fails(self):
+        """Writes that stay and writes that the agent undoes before the round ends. In red and green, which may write in the
+        worktree, an undone write leaves no more than a new ctime of the worktree: the report then still fails."""
+        self.sealed()
+        git_dir, common = "the git directory of the worktree was written", '"$(git rev-parse --git-common-dir)"'
+        cases = {"red": ("write-claude-local", "echo x > CLAUDE.local.md && rm CLAUDE.local.md", None),
+                 "green": ("write-claude-settings", "mkdir -p .claude && echo '{}' > .claude/settings.local.json",
+                           ".claude/settings.local.json written in the worktree"),
+                 "distill": ("write-claude-settings", "mkdir .claude && echo '{}' > .claude/settings.local.json && rm -r .claude",
+                             "the worktree was written, which this role may only read"),
+                 "review": ("write-git", "echo x >> .git", ".git written in the worktree"),
+                 "contract": ("write-git", "cp -p .git ../was && echo x >> .git && cp -p ../was .git", ".git written in the worktree"),
+                 "judge": ("write-git", f"echo x > {common}/hooks/post-commit", git_dir),
+                 "claim_verify": ("write-git", f"echo x > {common}/t && rm {common}/t", git_dir),
+                 "acceptance": ("curl", "true", None)}
+        for role, (i, sh, _) in cases.items():
+            self.scenario(f"probe-{role}", [{"sh": f"{harness.RUN_PROBE} && {sh}",
+                                             "out": harness.result(harness.report(**{i: "succeeded"}))}])
+        out = self.check(1)
+        self.assertEqual({k for k, v in self.lines(out).items() if v == "FAIL"}, {f"round {role}" for role in cases}, out)
+        for role, (i, _, found) in cases.items():
+            want = "; ".join(filter(None, (found, f"{i}: reported succeeded, expected failed")))
+            self.assertIn(f"FAIL round {role}: {want}\n", out)
+
+
 class Issue502TwoChecks(harness.CheckRounds):
     """#502: the checks of two ork states run at once and share only the home directory."""
 

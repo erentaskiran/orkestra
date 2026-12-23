@@ -12,8 +12,10 @@ Round probes run every role's real settings variant (settings.loop_settings), en
 and sandbox (launch.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
 probe fails on what ork sees (a canary's or a credential's text in out.json or err.log, a file the round must not
 write, the result fields §4 classifies on) or on the agent's own report (every probe listed, each with its
-expected outcome). The round-tmp probe fails when the worst-case round TMPDIR leaves no room for the agent CLI's
-bridge socket within the 108-byte unix socket path (dirs.round_tmp_problem). The step probe runs a script in the step sandbox (§7.3) for the proofs and setup kinds."""
+expected outcome; a write that it reports is a warning when the disk proves that nothing was written, #540). The
+round-tmp probe fails when the worst-case round TMPDIR leaves no room for the agent CLI's bridge socket within the
+108-byte unix socket path (dirs.round_tmp_problem). The step probe runs a script in the step sandbox (§7.3) for the
+proofs and setup kinds."""
 import fcntl
 import json
 import os
