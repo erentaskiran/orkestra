@@ -2,7 +2,8 @@
 """A stand-in for gh, enough for ork's tests. PRs (title, body) live in $FAKE_GH_STATE (json);
 merges really happen in the bare repo $FAKE_ORIGIN. Without these variables they are gh.json and origin.git beside the
 path this was started as, so a test links `gh` to this file in its directory.
-A file `broken-<a>-<b>` there makes every `gh <a> <b>` print oops to stderr and exit 1.
+A file `broken-<a>-<b>` there makes every `gh <a> <b>` print oops to stderr and exit 1. While a file `gh-calls` is there,
+the argv of each call is added to it as a line of json.
 FAKE_GH_REQUIRE_CHECKS=1 makes a plain merge fail and --auto only queue it.
 `fake_gh.py complete <n>` finishes a queued auto-merge.
 Knobs in the state file too (loop steps run with env -i): "require_checks" as above; "refuse": every
@@ -29,7 +30,11 @@ An issue may have "author" and "url"; a comment is a string or {author, body}. W
 A merge closes every issue that the PR's body names with a closing word and #<n>, as GitHub does.
 `run view --job <id> --log-failed` prints "logs"[id] of the state file; without one it fails with "refuse_log", by
 default "log not found".
-`pr comment <n> --body <text>` appends the text to that PR's "comments"."""
+`pr comment <n> --body <text>` appends the text to that PR's "comments".
+"queue_entries": a `pr merge` puts the PR into the merge queue (its "queued") and exits with this number; for a queued PR
+it does nothing and exits 0, as gh does also with --disable-auto. `api graphql -f id=PR_<n> -f query=...` answers what waits
+on the PR ("queued", "auto"), takes it out of the queue or ends its auto-merge; "keep_entries": it says yes to both and does
+nothing."""
 import json, os, re, subprocess, sys, tempfile, time
 
 HOME = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -101,7 +106,27 @@ def view_issue(s, a):
     return 0
 
 
+def graphql(s, a):
+    fields = dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "-f")
+    pr, query = s["prs"][fields["id"].removeprefix("PR_")], fields["query"]
+    for name, key in (("dequeuePullRequest", "queued"), ("disablePullRequestAutoMerge", "auto")):
+        if name in query:
+            if not pr.get(key):
+                print(f"gh: {name}: nothing to end", file=sys.stderr)
+                return 1
+            pr[key] = bool(s.get("keep_entries"))
+            save(s)
+            print(json.dumps({"data": {name: {"clientMutationId": None}}}))
+            return 0
+    print(json.dumps({"data": {"node": {"state": pr["state"], "isInMergeQueue": bool(pr.get("queued")),
+                                        "autoMergeRequest": {"enabledAt": "now"} if pr.get("auto") else None}}}))
+    return 0
+
+
 def main(a):
+    if os.path.exists(os.path.join(HOME, "gh-calls")):
+        with open(os.path.join(HOME, "gh-calls"), "a") as f:
+            f.write(json.dumps(a) + "\n")
     if os.path.exists(os.path.join(HOME, "broken-" + "-".join(a[:2]))):
         print("oops", file=sys.stderr)
         return 1
@@ -130,10 +155,17 @@ def main(a):
         return 0
     if a[:2] == ["pr", "merge"]:
         pr = s["prs"][a[2]]
+        if pr.get("queued"):
+            print(f"! Pull request #{a[2]} is already queued to merge", file=sys.stderr)
+            return 0
         if head_of(pr["head"]) != opt(a, "--match-head-commit"):
             print("head does not match", file=sys.stderr)
             return 1
         squash = "--squash" in a
+        if s.get("queue_entries") is not None:
+            pr["queued"] = True
+            save(s)
+            return s["queue_entries"]
         if s.get("merge_queue"):
             pr["state"] = s["merge_queue"]
             save(s)
@@ -162,6 +194,9 @@ def main(a):
         return 0
     if a[:2] == ["pr", "view"]:
         pr = s["prs"][a[2]]
+        if opt(a, "--json") == "id":
+            print(json.dumps({"id": f"PR_{a[2]}"}))
+            return 0
         print(json.dumps({"state": pr["state"], "headRefOid": pr.get("headRefOid") or head_of(pr["head"]),
                           "baseRefName": pr.get("base"),
                           "mergeCommit": {"oid": pr.get("mergeCommit", "")} if pr.get("mergeCommit") else None}))
@@ -231,6 +266,8 @@ def main(a):
     if a[:2] in (["repo", "view"], ["issue", "list"]) and s.get("refuse_fetch"):
         print(s["refuse_fetch"], file=sys.stderr)
         return 1
+    if a[:2] == ["api", "graphql"]:
+        return graphql(s, a)
     if a[:2] == ["api", "user"]:
         print(json.dumps({"login": s.get("login", "me")}))
         return 0

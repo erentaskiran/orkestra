@@ -124,7 +124,9 @@ def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
     The caller does not hold the state lock: all this asks GitHub. Then the lock is taken, still (attempt/gate's compared)
     looks at ork.db again and gives a reason to wait or None, and the lock is held until the result of gh pr merge is
     committed, so that a cancel or a review comes before the merge and stops it, or after it. A wait of more than
-    LOCK_WAIT_S for the lock is a reason too: GitHub does not look whether the base moved since before_merge."""
+    LOCK_WAIT_S for the lock is a reason too: GitHub does not look whether the base moved since before_merge.
+    merge-called is committed directly before gh pr merge: a call that is cut off can leave a queue entry, which
+    loop/takeback takes back once the attempt is not approved any more."""
     try:
         pending, failed = pr_checks(job, at, expect)
         if failed:
@@ -157,6 +159,8 @@ def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
             core.event(c, job["id"], at["id"], "merge-waiting", wait)
             c.commit()
             return "stopped", [wait]
+        core.event(c, job["id"], at["id"], "merge-called", f"PR #{at['pr']} at {at['head']}")
+        c.commit()
         args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
         code, out = gh(*args, repo=job["repo"], check=False)
         settle.settle_pr(c, job, get_attempt(c, at["id"]), held=True)

@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 
-from . import alive, backup, heavy, places, post, queue, recheck, resume, start as start_mod, store, waits
+from . import alive, backup, heavy, places, post, queue, recheck, resume, start as start_mod, store, takeback, waits
 from ..claims import claimflow
 from ..round import launch
 from ..sandbox import check
@@ -250,7 +250,8 @@ def loop_tick():
     made no tick for too long (alive.tick), before the backup copy; then make the day's verified backup copy of
     ork.db when it is missing, before the runner gate is looked at (backup.daily_copy); reconcile and collect every
     open unit (rounds and steps, and the post step) and record their spend; keep the slice limits set; the waits
-    (wait-long notifications, provider backoff and its park); the daily budget; start a post step when an outbox
+    (wait-long notifications, provider backoff and its park); the daily budget; an outbox row for each merge that ork
+    left on GitHub and has to take back (takeback.due); start a post step when an outbox
     row is due (Q5: exempt from admission, max_starts_per_tick and loop.parallel), after the notice of waiting
     start jobs (start_jobs_notice); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
@@ -286,6 +287,8 @@ def loop_tick():
             loop_guard(c, lid, waits.loop_wait, prof)
         stop_new = tick_guard(c, "budget", waits.budget_check, default=True) or waits.provider_waiting(c)
         start_jobs_notice(c, prof)
+        if takeback.due(c):
+            tick_guard(c, "takeback", takeback.add_rows)
         closed = gate_closed()
         restored = queue.restored()
         post_guard(c, lambda c, prof: post.post_start(c, prof, closed is not None, restored), prof)
