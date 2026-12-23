@@ -9,16 +9,18 @@ from ..state.core import Failed, Refused, get_attempt, git, record_check, sh, ta
 
 def trial_merge(job, head, proofs=(), base=None):
     """Merge head onto base (none given: the newest one) in a throwaway worktree and run SETUP and the suite, then
-    each of proofs ((promise, command) pairs) in its own fresh worktree at the merge commit. The user's hooks do not run.
-    Returns (ok, info, blame): info is the tree id of the merge commit when it passed, else what failed; blame is
-    "attempt" (conflict, red suite, a proof that does not pass) or "env" (SETUP). The caller holds the job's repo
-    lock."""
+    each of proofs ((promise, command) pairs) in its own fresh worktree at the merge commit. The user's hooks do not run
+    and the merge is not signed. Returns (ok, info, blame): info is the tree id of the merge commit when it passed, else
+    what failed; blame is "attempt" (conflict, red suite, a proof that does not pass) or "env" (SETUP, a proof that could
+    not run, or a merge that git refused without a conflict). The caller holds the job's repo lock."""
     base = base or tree_mod.fresh_base(job)
 
     def go(wt):
         code, out = sh(["git", *git_safe_args(), "-C", wt, "-c", "user.name=ork", "-c", "user.email=ork@localhost",
-                        "merge", "--no-ff", "--no-edit", head], check=False)
+                        "merge", "--no-ff", "--no-edit", "--no-gpg-sign", head], check=False)
         if code:
+            if sh(["git", *git_safe_args(), "-C", wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False)[0]:
+                return False, "git refused the trial merge:\n" + tail(out), "env"
             return False, "conflict with the newest base:\n" + tail(out), "attempt"
         merged, tree = git(wt, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
         err = run_setup(job, wt)
@@ -49,7 +51,8 @@ def lands_locally(job, at):
 
 def trial_gate(c, job, at, trial=None):
     """Run the trial merge of the verified head; a failed one is Failed("TRIAL MERGE FAILED ..."). An attempt-blamed
-    failure also moves the attempt to failed, an env-blamed one (SETUP) leaves its state alone. After a passed one
+    failure also moves the attempt to failed, an env-blamed one (SETUP, a proof that could not run, a merge that git
+    refused without a conflict) leaves its state alone. After a passed one
     the attempt must still have the state and head of at, else Refused: what the trial showed is not about it. Then
     each proof is recorded as proof-trial with the tree that was tried (#385), but not for a trial hook, which runs
     no proof. Without a hook the base is read again after the trial, which can take minutes: a rewritten one is Refused
