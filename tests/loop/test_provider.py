@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/loop/provider.py.
 Run: python3 -I tests/loop/test_provider.py -v"""
 import calendar
+import json
 import os
 import sys
 import time
@@ -202,6 +203,61 @@ class Issue246ProviderReset(harness.Admit):
         self.tick()
         self.tick()
         self.assertEqual(len(self.units(1)), 2)
+
+
+class RefusedAgentToken(harness.Admit):
+    REFUSED = "Failed to authenticate. API Error: 401 OAuth token has expired."
+
+    def notified(self):
+        return [json.loads(r)["text"] for (r,) in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
+
+    def test_the_loop_waits_and_goes_on_with_a_new_token(self):
+        refused = {"out": dict(harness.PROVIDER, subtype="success", api_error_status=401, terminal_reason="api_error",
+                               result=self.REFUSED, total_cost_usd=0)}
+        self.set_clock(NOON)
+        self.scenario("distill", [refused] * 4 + [{"out": harness.result(harness.DISTILL)}])
+        self.start(1, "distill")
+        self.tick()
+        self.round(1, 1)
+        self.enqueue(2)
+        self.assertEqual(self.loop_row(1)[:2], ("distill", "waiting:provider"))
+        self.assertEqual(self.sql("SELECT total_rounds FROM loops WHERE id=1"), [(0,)])
+        self.set_clock(NOON + 3 * 3600)
+        self.tick()
+        self.round(1, 2)
+        self.assertEqual((self.loop_row(1)[1], self.loop_row(2)[:2]), ("waiting:provider", ("start", "queued")))
+        [text] = self.notified()
+        self.assertIn("L1 provider wait over 2 h", text)
+        self.assertTrue(text.endswith("): loop.auth_token_file needs a new token, the provider refuses this one (401): "
+                                      + self.REFUSED), text)
+        for seq, hours in ((3, 9), (4, 60)):
+            self.set_clock(NOON + hours * 3600)
+            with open(os.path.join(self.env["ORK_STATE"], "loops", "runner-tick"), "w") as f:
+                f.write(str(NOON + hours * 3600 - 1))
+            self.tick()
+            self.assertEqual(self.loop_row(1)[1], "running")
+            self.round(1, seq)
+            self.assertEqual((self.loop_row(1)[1], self.loop_row(2)[1]), ("waiting:provider", "queued"))
+        self.assertEqual(self.notified(), [text])
+        self.assertEqual(self.sql("SELECT total_rounds FROM loops WHERE id=1"), [(0,)])
+        self.set_clock(NOON + 62 * 3600)
+        self.tick()
+        self.round(1, 5)
+        self.assertEqual(self.loop_row(1)[:2], ("done", "done"))
+        self.tick()
+        self.assertNotEqual(self.loop_row(2)[1], "queued")
+
+    def test_the_notification_of_another_provider_wait_names_its_error(self):
+        self.set_clock(NOON)
+        self.scenario("distill", [{"out": dict(harness.PROVIDER, terminal_reason="api_error")}, {"hang": True}])
+        self.start(1, "distill")
+        self.tick()
+        self.round(1, 1)
+        self.set_clock(NOON + 3 * 3600)
+        self.tick()
+        [text] = self.notified()
+        self.assertIn("L1 provider wait over 2 h", text)
+        self.assertTrue(text.endswith("): api_error_status 429; api_error"), text)
 
 
 if __name__ == "__main__":

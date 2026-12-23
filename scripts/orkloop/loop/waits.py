@@ -9,6 +9,7 @@ from .phase import loop_transition
 from .queue import frozen, refusal
 from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
 from .systemd import loop_systemctl
+from ..round.collect import TOKEN_REFUSED
 
 
 MERGE_BACKOFF_MAX = 60
@@ -68,9 +69,9 @@ def slice_ensure(c, prof):
         raise RuntimeError("; ".join(failed))
 
 
-def wait_long(c, loop, kind, since, prof):
+def wait_long(c, loop, kind, since, prof, why=""):
     """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event). A wait for admission
-    names the limit (queue.refusal); without a loop it is the wait of the queued loops."""
+    names the limit (queue.refusal), any other the caller's why; without a loop it is the wait of the queued loops."""
     hours = float(loop_live(prof, "notify.wait_hours"))
     if loop_clock() - since <= hours * 3600:
         return
@@ -78,9 +79,11 @@ def wait_long(c, loop, kind, since, prof):
     ref, mark = f"L{lid}" if loop else "loops", f"{kind} wait since {loop_ts(since)}"
     if c.execute("SELECT 1 FROM events WHERE ref=? AND kind='wait-long' AND detail=?", (ref, mark)).fetchone():
         return
-    why = f": {refusal()[1]}" if kind == "admission" and refusal() else ""
+    if kind == "admission" and refusal():
+        why = refusal()[1]
     core.event(c, job, ref, "wait-long", mark)
-    tick_mod.notify(c, lid, "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)}){why}")
+    tick_mod.notify(c, lid, "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})"
+                    + (f": {why}" if why else ""))
 
 
 def merge_expired(c, loop):
@@ -153,7 +156,8 @@ def provider_wait(c, loop, prof):
     """waiting:provider. A reset time in the future holds the loop until then (a provider-hold event, no cap, no
     backoff). Otherwise parked past loop.provider_wait_max_h, counted from the first provider-limit round that
     began at or after the reset and without the time in which the runner made no tick (alive.waited), else back to
-    running once the backoff of 1, 2, 4 ... 60 min has passed."""
+    running once the backoff of 1, 2, 4 ... 60 min has passed. While the provider refuses the agent token the loop never
+    parks: only a person can end that, and each next loop would wait and park the same way."""
     lid, now = loop["id"], loop_clock()
     rounds, reset = provider.streak(c, lid)
     if reset is not None and reset > now:
@@ -166,10 +170,13 @@ def provider_wait(c, loop, prof):
         return
     first, last = rounds[0][1], rounds[-1][1]
     cfg = loop_cfg(c, loop)
-    if alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
+    [why] = c.execute("SELECT error FROM loop_units WHERE loop=? AND outcome='provider-limit' ORDER BY seq DESC LIMIT 1",
+                      (lid,)).fetchone()
+    refused = (why or "").startswith(TOKEN_REFUSED)
+    if not refused and alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
         loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
         return
-    wait_long(c, loop, "provider", first, prof)
+    wait_long(c, loop, "provider", first, prof, why)
     backoff = min(60 * 2 ** (len(rounds) - 1), 3600)
     if now >= last + backoff:
         c.execute("UPDATE loops SET state='running', wait_since=NULL, wait_kind=NULL, backoff_s=?, updated=?"

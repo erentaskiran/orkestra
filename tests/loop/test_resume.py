@@ -64,12 +64,28 @@ class Issue119Rule(unittest.TestCase):
                    "api_error_status": status, "api_error": error, "total_cost_usd": 0}
             return collect.classify_round(json.dumps(out), "", 1)[0]
         for status, error in ((None, "connection_failed"), (500, None), (503, None), (599, None), (429, None),
-                              (529, None)):
+                              (529, None), (401, None), (403, "token_revoked")):
             with self.subTest(status=status, error=error):
                 self.assertEqual(outcome(status, error), "provider-limit")
-        for status, error in ((401, None), (499, None), (600, None), (None, "other")):
+        for status, error in ((400, None), (404, None), (499, None), (600, None), (None, "other"),
+                              (403, None), (403, "request_forbidden"), (None, "token_revoked")):
             with self.subTest(status=status, error=error):
                 self.assertEqual(outcome(status, error), "failed")
+
+    def test_a_refused_token_names_its_config_key(self):
+        def classify(**kv):
+            out = {"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error"}
+            return collect.classify_round(json.dumps(dict(out, **kv)), "", 1)
+        why = "loop.auth_token_file needs a new token, the provider refuses this one"
+        self.assertEqual(collect.TOKEN_REFUSED, why)
+        for status, error in ((401, None), (403, "token_revoked")):
+            for text, want in (("API Error: x", "API Error: x"), ("first\nlast\n", "last"), ("y" * 400, "y" * 300)):
+                with self.subTest(status=status, text=text):
+                    got = classify(api_error_status=status, api_error=error, result=text)
+                    self.assertEqual((got[0], got[2]), ("provider-limit", f"{why} ({status}): {want}"))
+            with self.subTest(status=status, refusal=True):
+                self.assertEqual(classify(api_error_status=status, api_error=error, stop_reason="refusal")[0], "policy")
+        self.assertEqual(classify(api_error_status=None, result="API Error: 401")[0], "failed")
 
 
 class Issue119AutoResume(harness.Rounds):
