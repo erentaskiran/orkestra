@@ -7,7 +7,7 @@ import subprocess
 
 
 STEP_KINDS = ("setup", "suite", "hidden", "mutation", "proofs")
-WRITABLE_ROLES = ("red", "green")
+WRITABLE_ROLES = ("red", "green", "brief")
 GIT_HASH_PREFIXES = ("core.", "include", "filter.", "diff.", "merge.")
 
 

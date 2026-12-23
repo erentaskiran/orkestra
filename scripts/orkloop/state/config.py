@@ -13,9 +13,9 @@ def args_loop_config(ls):
     y.add_argument("--json", action="store_true"); y.set_defaults(f=cmd_loop_config)
 
 
-LOOP_ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill")
+LOOP_ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill", "brief")
 LOOP_ROLE_PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
-                    "claim_verify": "reviewer"}
+                    "claim_verify": "reviewer", "brief": "reviewer"}
 PROTECTED_GLOBS = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.py, pyproject.toml, "
                    "requirements*.txt, *.lock, uv.lock, poetry.lock, package.json, package-lock.json, "
                    "pnpm-lock.yaml, jest.config.*, vitest.config.*, Makefile, Cargo.toml, Cargo.lock, build.rs, "
@@ -37,8 +37,8 @@ def _loop_keys():
         "loop.auth_token_file": ("unset", "P", True, "agent token file under ~/.config/ (required)"),
         "loop.implementer.model": ("sonnet", "PJTS", False, "model for green (default: the model of the task)"),
         "loop.implementer.effort": ("high", "PJTS", False, "effort for green"),
-        "loop.reviewer.model": ("opus", "PJTS", False, "model for contract, red, review, claim_verify"),
-        "loop.reviewer.effort": ("high", "PJTS", False, "effort for contract, red, review, claim_verify"),
+        "loop.reviewer.model": ("opus", "PJTS", False, "model for contract, red, review, claim_verify, brief"),
+        "loop.reviewer.effort": ("high", "PJTS", False, "effort for contract, red, review, claim_verify, brief"),
     }
     for role in LOOP_ROLES:
         parent = LOOP_ROLE_PARENT.get(role)

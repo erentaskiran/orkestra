@@ -48,7 +48,7 @@ The dossier moves to the project's ork/archive/ (M7) in the post step's render o
 import subprocess
 
 from . import pullrequest, trial
-from ..attempt import states, tree
+from ..attempt import settle, states, tree
 from ..forge import gitea
 from ..loop import post, store
 from ..state import core
@@ -65,11 +65,14 @@ def _land(c, ctx):
     if at["state"] in ("merged", "cleaned"):
         return pullrequest._merged(c, loop, at, f"attempt already {at['state']}")
     if at["state"] == "pr_open":
-        state = pullrequest._settle(c, job, at)
-        if state == "merged":
+        settle.settle_pr(c, job, at)
+        at = core.get_attempt(c, at["id"])
+        if at["state"] == "merged":
             return pullrequest._merged(c, loop, at, f"PR #{at['pr']} merged")
-        if state != "pr_open":
-            raise core.Refused(f"PR #{at['pr']} of {at['id']} is closed without merge (attempt {state})")
+        if at["state"] == "kept" and (at["note"] or "").endswith(settle.CLOSED):
+            raise core.Refused(f"PR #{at['pr']} of {at['id']} is closed without merge (attempt kept)")
+        if at["state"] != "pr_open":
+            raise core.Refused(f"{at['id']} is {at['state']} now, changed while PR #{at['pr']} was read: {at['note'] or '-'}")
     elif at["state"] != "approved":
         why = states.taken_back(at)
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt" + (f"; {why}" if why else ""))

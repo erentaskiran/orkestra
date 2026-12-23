@@ -8,6 +8,7 @@ import os
 import shlex
 import sqlite3
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -19,7 +20,7 @@ from orkloop.attempt import landing, settle, states, trial
 from orkloop.forge import gitea, gitea_pr, pull
 from orkloop.plan import recheck
 from orkloop.round import inputs
-from orkloop.state import core
+from orkloop.state import core, schema
 
 
 class Issue86ReconcileTrial(harness.ReconcileSteps):
@@ -325,18 +326,28 @@ class Issue432Reminder(harness.Issue365Base):
 
 class MergedElsewhereAnswers(unittest.TestCase):
     def test_an_answer_without_a_base_or_a_merge_commit_is_not_merged(self):
-        at = {"id": "j/T1.1", "pr": 1, "state": "pr_open"}
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        place = mock.patch.object(core, "STATE", state.name)
+        place.start()
+        self.addCleanup(place.stop)
+        c = schema.db()
+        self.addCleanup(c.close)
+        c.execute("INSERT INTO jobs(id, repo, base) VALUES('j', 'unused', 'main')")
+        c.execute("INSERT INTO attempts(id, job, n, pr, state) VALUES('j/T1.1', 'j', 1, 1, 'pr_open')")
+        c.commit()
         for base, shown in ((None, "it was merged into ?"), ("dev", "--base dev")):
             github = {"state": "MERGED", "headRefOid": harness.HEAD, "baseRefName": base, "mergeCommit": None}
             gitea_answer = {"merged": True, "head": {"sha": harness.HEAD}, "base": {"ref": base}, "merge_commit_sha": None}
             for landing_kind in ("pr", "gitea"):
                 with self.subTest(base=base, landing=landing_kind):
-                    job = {"id": "j", "base": "main", "landing": landing_kind, "repo": "unused"}
+                    c.execute("UPDATE jobs SET landing=?", (landing_kind,))
+                    c.commit()
                     said = io.StringIO()
                     with mock.patch.object(pull, "gh", return_value=(0, json.dumps(github))), \
                             mock.patch.object(gitea, "Gitea") as api, contextlib.redirect_stderr(said):
                         api.return_value.call.return_value = (200, gitea_answer)
-                        self.assertEqual(settle.settle_pr(None, job, at), "pr_open")
+                        self.assertEqual(settle.settle_pr(c, core.get_job(c, "j"), core.get_attempt(c, "j/T1.1")), "pr_open")
                     self.assertIn(shown, said.getvalue())
                     self.assertEqual("plan-set" in said.getvalue(), base is not None)
 

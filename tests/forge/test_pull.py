@@ -142,7 +142,7 @@ class Issue507OtherBase(harness.Base):
                                  [dict(self.PASS)])
         with mock.patch.object(pull, "gh", side_effect=gh), mock.patch.object(pull.core, "event"), \
                 self.assertRaisesRegex(pull.Failed, "it goes into dev, and the base of job j is main"):
-            pull.pr_merge(mock.Mock(), job, at, "--merge", before_merge=lambda: base.__setitem__(0, "dev") or gate.request(None, job, at, None, None))
+            pull.pr_merge(mock.Mock(), job, at, "--merge", still=None, before_merge=lambda: base.__setitem__(0, "dev") or gate.request(None, job, at, None, None))
         self.assertEqual(calls, ["view", "checks", "view"])
 
     def test_an_answer_without_the_base_is_refused(self):

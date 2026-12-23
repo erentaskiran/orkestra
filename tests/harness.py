@@ -644,7 +644,7 @@ class Rounds(LoopJob):
         for k, v in (("loop.max_heavy", "none"), ("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"),
                      ("admission.reserve_gb", "0")):
             self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
-        roles = ("contract", "red", "green", "review", "acceptance", "judge", "distill")
+        roles = ("contract", "red", "green", "review", "acceptance", "judge", "distill", "brief")
         self.orks(["plan-set", "j", "--repo", self.repo], ["config-set", "loop.auth_token_file", self.token],
                   ["config-set", "loop.timeout_bin", self.bin("fake_timeout.py")],
                   *(["config-set", f"loop.{role}.cmd", self.bin("claude")] for role in roles))

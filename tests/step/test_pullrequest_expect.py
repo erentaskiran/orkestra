@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/step/pullrequest.py: the names of loop.ci.expect at the moment of the merge.
 Run: python3 -I tests/step/test_pullrequest_expect.py -v"""
-import fcntl
 import os
 import sqlite3
 import sys
@@ -72,16 +71,8 @@ class Issue424NamesAtTheMerge(Started, harness.Land):
         return self.prs()["1"]["state"] != "OPEN"
 
     def test_the_step_of_an_open_pr(self):
-        merge = pull.pr_merge
-
-        def merge_under_the_state_lock(*args, **kw):
-            with open(os.path.join(self.state_dir, "ork.lock"), "w") as f, self.assertRaises(BlockingIOError):
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return merge(*args, **kw)
-
         def step(c, ctx, job, at):
-            with mock.patch.object(pull, "pr_merge", merge_under_the_state_lock):
-                return pullrequest._github(c, ctx, job, at, {})
+            return pullrequest._github(c, ctx, job, at, {})
         self.gh(checks=[check(A, "pending")])
         aid, _, head = self.approved("src/land.txt", "l\n", f"loop.ci.expect={A}")
         self.drive()
@@ -90,7 +81,7 @@ class Issue424NamesAtTheMerge(Started, harness.Land):
         locked, waited = core.locked, []
 
         def set_while_it_waits(key="state"):
-            if key == "state" and not waited:
+            if not waited:
                 waited.append(key)
                 self.expect_both()
             return locked(key)

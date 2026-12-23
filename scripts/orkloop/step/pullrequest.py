@@ -7,7 +7,7 @@ import os
 import re
 
 from . import failure, proofrun, trial
-from ..attempt import gate, landing, mergeproof, settle, tree
+from ..attempt import gate, landing, mergeproof, tree
 from ..claims import claims
 from ..forge import pull
 from ..loop import alive, post, store
@@ -119,13 +119,6 @@ def _merged(c, loop, at, how):
                 "text": f"L{loop['id']} {loop['job']} T{loop['n']} landed: {how}"})
         c.commit()
     return {"event": "merged", "detail": how}
-
-
-def _settle(c, job, at):
-    with core.locked():
-        state = settle.settle_pr(c, job, at)
-        c.commit()
-    return state
 
 
 def _read_checks(out):
@@ -357,11 +350,11 @@ def _ci_missing(c, ctx, at, pending, detail):
 
 def _github(c, ctx, job, at, seen, asked=False):
     """design §14, GitHub pr_open (settled, still open): pr_merge again (D15: merged only once every check on the
-    verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
+    verified head passed), the newest base re-read under the repo lock shortly before gh pr merge: a base that moved
     since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due. After a trial that
     left the suite to the PR's checks (#342) these are read before the base: when they do not prove the merge the
     verdict is trial-due, and merge-pending when GitHub did not answer. The expected names are those the loop has under
-    the locks, also when it was cancelled meanwhile (#424). Checks that passed only after a rerun lead to one review
+    the repo lock, also when it was cancelled meanwhile (#424); a change after that stops the merge (gate.compared). Checks that passed only after a rerun lead to one review
     first (_ci_went_away); asked is True once that found no log to ask about."""
     def tried(base):
         why = trial._moved(c, ctx, job, at["head"], base)
@@ -387,10 +380,9 @@ def _github(c, ctx, job, at, seen, asked=False):
 
     try:
         with core.locked(job["repo"]):
-            with core.locked():
-                names = expect()
-                how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
-                                               else "--merge", before_merge=before_merge, expect=names)
+            names, still = gate.compared(c, job, at, expect, ctx["loop"])
+            how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
+                                         else "--merge", before_merge=before_merge, expect=names, still=still)
     except core.ChecksFailed as e:
         failed = _ci_failed(c, ctx, e)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
