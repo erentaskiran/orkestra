@@ -40,13 +40,18 @@ def alive(pid):
 
 
 def unlimited(source, path):
-    """The findings in the module source at path: a git call to the remote without a limit, core.GH outside pull.py."""
-    found, limited = [], set()
+    """The findings in the module source at path: a git call to the remote without a limit, and core.GH outside pull.py
+    unless the innermost call around it has a timeout= or limit= of its own."""
+    found, limited, timed = [], set(), {}
     tree_ = ast.parse(source)
     for node in ast.walk(tree_):
-        if isinstance(node, ast.Call) and any(k.arg == "limit" for k in node.keywords):
+        if not isinstance(node, ast.Call):
+            continue
+        if any(k.arg == "limit" for k in node.keywords):
             limited.add(node)
             limited.update(a for a in node.args if isinstance(a, ast.List))
+        own = any(k.arg in ("timeout", "limit") and getattr(k.value, "value", k) is not None for k in node.keywords)
+        timed.update((inner, own) for inner in ast.walk(node))
     for node in ast.walk(tree_):
         words, name = [], ""
         if isinstance(node, ast.Call):
@@ -59,8 +64,9 @@ def unlimited(source, path):
                          "limit=core.REMOTE_LIMIT_S, for a push limit=core.PUSH_LIMIT_S")
         gh = isinstance(node, ast.Attribute) and node.attr == "GH" and getattr(node.value, "id", "") == "core" \
             or isinstance(node, ast.ImportFrom) and any(x.name == "GH" for x in node.names)
-        if gh and path != os.path.join("forge", "pull.py"):
-            found.append(f"{path}:{node.lineno}: core.GH: use pull.gh, which has a time limit")
+        if gh and not timed.get(node) and path != os.path.join("forge", "pull.py"):
+            found.append(f"{path}:{node.lineno}: core.GH without a timeout= or limit= of its own: use pull.gh, which "
+                         "has a time limit")
     return found
 
 
@@ -305,8 +311,12 @@ class TimeLimit(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 found += unlimited(f.read(), os.path.relpath(path, SOURCES))
         self.assertEqual(found, [], "\n".join(found))
-        for sample in ('git(repo, "fetch", "-q")', 'sh(["git", "-C", r, "push"], cwd=r)', "sh([core.GH, 'pr'])"):
+        for sample in ('git(repo, "fetch", "-q")', 'sh(["git", "-C", r, "push"], cwd=r)', "sh([core.GH, 'pr'])",
+                       "subprocess.run([core.GH, *args], timeout=None)", "f(sh([core.GH, 'pr']), timeout=60)",
+                       "from ..state.core import GH"):
             self.assertEqual(len(unlimited(sample, "plan/x.py")), 1, sample)
+        for sample in ("subprocess.run([core.GH, *args], cwd=repo, timeout=SECONDS)", "sh([core.GH, 'pr'], limit=60)"):
+            self.assertEqual(unlimited(sample, "plan/x.py"), [], sample)
 
 
 if __name__ == "__main__":
