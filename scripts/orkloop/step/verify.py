@@ -15,7 +15,7 @@ from ..attempt import states, verify
 from ..guards import gaming, t12
 from ..loop import store
 from ..loop.phase import LOOP_PHASES
-from ..round import collect, inputs
+from ..round import collect, inputs, launch
 from ..state import briefs, core
 from ..guards.guards import changed_protected, parse_junit
 from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
@@ -117,8 +117,9 @@ def step_verify(c, ctx):
     trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
     (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
     reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); findings
-    that the last green round got and left as they are (inputs.failed_again) start another verify, no green round; a
-    wrong canary, a changed environment or a T12 hit is also a tampered event.
+    that the last green round got and left as they are (inputs.failed_again) start another verify, no green round, unless
+    this blocked round is the one after which green runs on another model (launch.green_model, #536); a wrong canary, a
+    changed environment or a T12 hit is also a tampered event.
     With loop.trial_suite=ci (#344) the SUITE is left to the PR's checks while suite_waits is true; all other checks
     run here as before. After a sync, such as the one that follows red checks without a log, the SUITE runs here.
     A head that passed before and is unchanged after the green round that got the log of its red checks (#463) runs
@@ -224,7 +225,9 @@ def step_verify(c, ctx):
         tampered = [p for p in problems if p.startswith((mutation.TAMPERED, t12.TAMPERED_T12))]
         if tampered:
             core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
-        again = bool(problems) and inputs.failed_again(c, loop, report)
+        blocked = loop["blocked_rounds"] or 0
+        same_try = launch.green_model(cfg, blocked + 1) == launch.green_model(cfg, blocked)
+        again = bool(problems) and same_try and inputs.failed_again(c, loop, report)
         if problems:
             inputs.dossier_add(c, lid, "Rounds", "ork", f"u{u['seq']} verify failed at {head}:\n"
                         + "\n".join(f"- {p}" for p in problems), u["id"])

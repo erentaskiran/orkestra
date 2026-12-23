@@ -18,6 +18,7 @@ import harness
 from orkloop.attempt import create, states
 from orkloop.forge import pull
 from orkloop.loop import store
+from orkloop.round import launch
 from orkloop.state import config, core
 from orkloop.step import mutation, proofrun, redphase, trial as trial_mod, verify as verify_mod
 
@@ -656,7 +657,7 @@ class Issue526SameFindings(harness.Flow):
         self.scenario("review", [{"hang": True}])
 
     def test_the_loop_verifies_again_and_parks_with_the_finding(self):
-        self.begin(["a", "a", "a", "a", "ok"])
+        self.begin(["a", "a", "a", "a", "ok"], "loop.escalate_model=sonnet")
         self.drive()
         self.assertEqual(self.roles()[3:], ["green", "commit", "verify"] * 2 + ["verify"])
         self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"))
@@ -697,6 +698,35 @@ class Issue526SameFindings(harness.Flow):
         roles = self.roles()
         self.assertEqual(roles[roles.index("judge") - 3:],
                          ["verify", "green", "commit", "judge", "collect", "verify", "green"])
+
+
+class Issue536StrongerModel(harness.Flow):
+    """#536: the repeated verify of #526 does not take the place of the green round on loop.escalate_model."""
+    begin = Issue526SameFindings.begin
+
+    def models(self):
+        """The model of each green round and "verify" for each verify step, in order."""
+        return [model if role == "green" else role for role, model in self.sql(
+            "SELECT role, model FROM loop_units WHERE role IN ('green', 'verify') ORDER BY seq")]
+
+    def test_the_last_round_of_the_default_limits_is_the_stronger_one(self):
+        self.begin(["a"] * 9)
+        self.drive()
+        self.assertEqual(self.models(), ["sonnet", "verify"] * 2 + ["opus", "verify"])
+        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"))
+
+    def test_verify_is_repeated_before_and_after_the_stronger_round(self):
+        self.begin(["a"] * 9, "loop.max_rounds=5", "loop.escalate_after=3")
+        self.drive()
+        self.assertEqual(self.models(), ["sonnet", "verify"] * 2 + ["verify", "opus", "verify", "verify"])
+        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"))
+
+    def test_the_model_of_a_green_round(self):
+        for after, stronger, want in ((2, "opus", "ssoo"), (0, "opus", "oooo"), (2, "sonnet", "ssss"), (2, "", "ssss"),
+                                      (2, "unset", "ssss")):
+            cfg = {"loop.green.model": "sonnet", "loop.escalate_after": str(after), "loop.escalate_model": stronger}
+            with self.subTest(after=after, stronger=stronger):
+                self.assertEqual("".join(launch.green_model(cfg, n)[0] for n in range(4)), want)
 
 
 if __name__ == "__main__":
