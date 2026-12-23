@@ -167,7 +167,7 @@ class Issue375ReconcileLive(harness.Land):
 
     def test_settle_gitea_of_a_live_attempt(self):
         aid = self.approved()[0]
-        info = {"merged": True, "head": {"sha": harness.OTHER_HEAD}, "merge_commit_sha": "c0ffee"}
+        info = {"merged": True, "head": {"sha": harness.OTHER_HEAD}, "base": {"ref": "main"}, "merge_commit_sha": "c0ffee"}
         for reviewed, want in ((False, ("live", harness.HEAD)), (True, ("merged", harness.OTHER_HEAD))):
             with self.subTest(reviewed=reviewed):
                 self.reset("live")
@@ -178,7 +178,7 @@ class Issue375ReconcileLive(harness.Land):
                 try:
                     with unittest.mock.patch.object(gitea, "Gitea") as api, contextlib.redirect_stdout(io.StringIO()):
                         api.return_value.call.return_value = (200, info)
-                        state = settle.settle_gitea(c, {"repo": self.repo},
+                        state = settle.settle_gitea(c, {"repo": self.repo, "base": "main"},
                                                  c.execute("SELECT * FROM attempts").fetchone())
                     c.commit()
                 finally:

@@ -3,13 +3,24 @@ import json
 import os
 import sys
 
-from . import clean, gate, landing, mergeproof, states, trial, verify
+from . import clean, gate, landing, mergeproof, states, tree, trial, verify
 from ..forge import gitea, gitea_pr, pull
 from ..plan import recheck
 from ..state import core, schema
 from ..forge.gitea import install_credential_helper
-from ..state.core import Failed, Refused, get_attempt, get_job, repo_locks
+from ..state.core import Failed, Refused, get_attempt, get_job, repo_locks, sh
 from ..step import pullrequest
+
+
+def elsewhere(job, at, base, commit):
+    """Whether merged PR at['pr'] went into base, another branch than that of job, and its merge commit is not on the
+    job's base either, as this repository knows it: the work is not where the next task starts, so the attempt is not
+    merged. Says so on stderr."""
+    if base == job["base"] or commit and sh(["git", "-C", job["repo"], "merge-base", "--is-ancestor", commit,
+                                             tree.base_ref(job)], check=False)[0] == 0:
+        return False
+    print(f"{at['id']}: PR #{at['pr']}: {pull.merged_elsewhere(job, base)}", file=sys.stderr)
+    return True
 
 
 def settle_gitea(c, job, at):
@@ -20,6 +31,8 @@ def settle_gitea(c, job, at):
     if status != 200 or not isinstance(info, dict):
         return at["state"]
     if info.get("merged"):
+        if elsewhere(job, at, (info.get("base") or {}).get("ref"), info.get("merge_commit_sha")):
+            return at["state"]
         return gitea_pr.settle_merged(c, at, (info.get("head") or {}).get("sha", ""), info.get("merge_commit_sha"))
     if info.get("state") == "closed" and at["state"] == "pr_open":
         states.move(c, at, "kept", f"pr #{at['pr']} closed without merge")
@@ -28,16 +41,20 @@ def settle_gitea(c, job, at):
 
 
 def settle_pr(c, job, at):
-    """Read the PR state from GitHub or Gitea and move the attempt. Returns the new state."""
+    """Read the PR state from GitHub or Gitea and move the attempt, except when the PR was merged elsewhere. Returns the
+    new state."""
     if job["landing"] == "gitea":
         return settle_gitea(c, job, at)
-    code, out = pull.gh("pr", "view", str(at["pr"]), "--json", "state,headRefOid,mergeCommit",
+    code, out = pull.gh("pr", "view", str(at["pr"]), "--json", "state,headRefOid,mergeCommit,baseRefName",
                    repo=job["repo"], check=False)
     if code:
         return at["state"]
     info = json.loads(out)
     if info["state"] == "MERGED":
-        return gitea_pr.settle_merged(c, at, info["headRefOid"], (info.get("mergeCommit") or {}).get("oid"))
+        commit = (info.get("mergeCommit") or {}).get("oid")
+        if elsewhere(job, at, info.get("baseRefName"), commit):
+            return at["state"]
+        return gitea_pr.settle_merged(c, at, info["headRefOid"], commit)
     if info["state"] == "CLOSED" and at["state"] == "pr_open":
         states.move(c, at, "kept", f"pr #{at['pr']} closed without merge")
         return "kept"

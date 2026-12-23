@@ -15,8 +15,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop import cli
-from orkloop.attempt import landing, states, trial
-from orkloop.forge import gitea_pr
+from orkloop.attempt import landing, settle, states, trial
+from orkloop.forge import gitea, gitea_pr, pull
 from orkloop.plan import recheck
 from orkloop.round import inputs
 from orkloop.state import core
@@ -321,6 +321,85 @@ class Issue432Reminder(harness.Issue365Base):
         row = {"sha": "a" * 40, "good": "b" * 40, "word": "broken", "broken": "a" * 40, "why": "", "merge": 0}
         self.q("INSERT INTO checks VALUES(?, ?, 'proof-again', ?, 0, ?, '')", job, n, key, json.dumps(row))
         self.assertNotIn("not checked", self.ork("reconcile"))
+
+
+class MergedElsewhereAnswers(unittest.TestCase):
+    def test_an_answer_without_a_base_or_a_merge_commit_is_not_merged(self):
+        at = {"id": "j/T1.1", "pr": 1, "state": "pr_open"}
+        for base, shown in ((None, "it was merged into ?"), ("dev", "--base dev")):
+            github = {"state": "MERGED", "headRefOid": harness.HEAD, "baseRefName": base, "mergeCommit": None}
+            gitea_answer = {"merged": True, "head": {"sha": harness.HEAD}, "base": {"ref": base}, "merge_commit_sha": None}
+            for landing_kind in ("pr", "gitea"):
+                with self.subTest(base=base, landing=landing_kind):
+                    job = {"id": "j", "base": "main", "landing": landing_kind, "repo": "unused"}
+                    said = io.StringIO()
+                    with mock.patch.object(pull, "gh", return_value=(0, json.dumps(github))), \
+                            mock.patch.object(gitea, "Gitea") as api, contextlib.redirect_stderr(said):
+                        api.return_value.call.return_value = (200, gitea_answer)
+                        self.assertEqual(settle.settle_pr(None, job, at), "pr_open")
+                    self.assertIn(shown, said.getvalue())
+                    self.assertEqual("plan-set" in said.getvalue(), base is not None)
+
+
+class MergedElsewhere(harness.SyncBase):
+    def test_the_loop_waits_for_the_base(self):
+        """A person merges the PR into dev: the loop parks and names the ways on, and lands once dev is in main."""
+        self.gh(checks=harness.PENDING)
+        head = self.approved()[2]
+        self.drive()
+        origin = ("git", "--git-dir", self.origin)
+        harness.run(*origin, "branch", "dev", "main")
+        prs = self.prs()
+        prs["1"].update(base="dev")
+        self.gh(prs=prs)
+        self.sh(self.env["ORK_GH"], "pr", "merge", "1", "--merge", "--match-head-commit", head)
+        for _ in range(9):
+            self.advance(70)
+            self.drive()
+        said = ("it was merged into dev, and the base of job j is main: merge dev into main with a merge commit (no squash, no rebase), "
+                "or run ork plan-set j --base dev if the job belongs there, or cancel the loop and run the task again")
+        self.assertEqual((self.sql("SELECT state FROM attempts"), self.events("landed")), ([("pr_open",)], []))
+        self.assertEqual(self.loop_row()[:3], ("land", "parked", "refused-5-times"))
+        self.assertIn(said, self.events("parked")[0])
+        self.assertIn(f"j/T1.1: PR #1: {said}", self.ork("reconcile", "j"))
+        squash = harness.run(*origin, "-c", "user.name=p", "-c", "user.email=p@x", "commit-tree", "dev^{tree}", "-p", "main", "-m", "squash")
+        harness.run(*origin, "update-ref", "refs/heads/main", squash)
+        harness.run("git", "-C", self.repo, "fetch", "-q", "origin")
+        self.assertIn("j/T1.1: pr_open -> pr_open", self.ork("reconcile", "j"))
+        harness.run(*origin, "update-ref", "refs/heads/main", "dev")
+        self.scenario("distill", [{"out": harness.result(harness.LAND_DISTILL)}])
+        self.ork("loop", "resume", "L1")
+        self.drive()
+        self.assertEqual((self.sql("SELECT state FROM attempts"), len(self.events("landed"))), ([("merged",)], 1))
+
+
+class MergedElsewhereGitea(harness.GiteaBase):
+    def test_reconcile_keeps_the_attempt_open(self):
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.ork("land", aid, "--no-merge")
+        harness.run("git", "--git-dir", self.origin, "branch", "dev", "main")
+        self.gitea.prs[1]["base"] = "dev"
+        self.gitea.merge(1)
+        self.assertIn("PR #1: it was merged into dev, and the base of job j is main", self.ork("reconcile", "j"))
+        self.assertEqual(self.state(aid), "pr_open")
+        self.assertIn("PR #1 not merged: it was merged into dev", self.ork("land", aid, code=1))
+        harness.run("git", "--git-dir", self.origin, "update-ref", "refs/heads/main", "dev")
+        harness.run("git", "-C", self.repo, "fetch", "-q", "origin")
+        self.assertIn("pr_open -> merged", self.ork("reconcile", "j"))
+
+    def test_a_base_changed_in_the_last_moment(self):
+        """Gitea takes the merge after a person gave the PR another base: ork does not say MERGED. When the job gets that
+        base too, the attempt is merged."""
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        harness.run("git", "--git-dir", self.origin, "branch", "dev", "main")
+        self.gitea.hook = lambda method, path: path.endswith("/merge") and self.gitea.prs[1].update(base="dev")
+        out = self.ork("land", aid)
+        self.assertIn(f"Gitea took the merge of PR #1, but {aid} is pr_open", out)
+        self.assertNotIn("MERGED", out)
+        self.ork("plan-set", "j", "--base", "dev")
+        self.assertIn("pr_open -> merged", self.ork("reconcile", "j"))
 
 
 if __name__ == "__main__":

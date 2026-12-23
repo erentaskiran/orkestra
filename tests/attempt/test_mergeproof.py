@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop import cli
-from orkloop.attempt import mergeproof, prepare, proofs, trial as trial_mod
+from orkloop.attempt import mergeproof, prepare, proofs, states, trial as trial_mod
 from orkloop.guards import proof
 from orkloop.plan import spec
 from orkloop.state import core, schema
@@ -258,11 +258,17 @@ class Issue385GitHub(MergeBase):
         self.assertBuilt()
 
     def test_a_merge_into_another_branch(self):
+        """It does not settle the attempt; one that an older ork recorded as merged is still unproven."""
         self.queued()
         harness.run("git", "--git-dir", self.origin, "branch", "elsewhere", "main")
         self.gh(1, base="elsewhere")
         self.complete()
         merge = self.tip("elsewhere")
+        self.assertIn("it was merged into elsewhere", self.ran(0, "reconcile", "j"))
+        self.assertEqual(self.attempt()[0], "pr_open")
+        with contextlib.closing(self.connect()) as c:
+            states.move(c, core.get_attempt(c, self.aid), "merged", f"pr #1 merge {merge}")
+            c.commit()
         out = self.ran(0, "reconcile", "j")
         self.assertIn(f"S-1 is unproven: the merge commit {merge[:12]} is not on main", out.splitlines())
         self.assertEqual(self.checks("proof-merged"), [])
