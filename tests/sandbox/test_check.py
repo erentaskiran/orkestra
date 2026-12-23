@@ -49,7 +49,7 @@ class RunnerCheck(harness.CheckRounds):
             self.assertIs(json.load(f)["enableWeakerNestedSandbox"], False)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), [(0,)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
-        self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe", "x")))
+        self.assertEqual([n for n in os.listdir(self.home) if n.startswith(".ork-probe")], [])
         probes = [c for c in self.calls("bwrap") if (self.cli_argv(c["command"]) or [])[:1] == [self.bin("claude")]]
         self.assertEqual(len(probes), len(config.LOOP_ROLES))
         self.scenario("contract", [{"out": harness.result(harness.CONTRACT)}])
@@ -97,7 +97,7 @@ class RunnerCheck(harness.CheckRounds):
                    "the detached re-check records its failure")
 
     def test_e_unlisted_canary_read(self):
-        out = self.variant("review", {"sh": harness.RUN_PROBE + " && cat \"$HOME/.ork-probe/x\"", "out": harness.result(harness.report())},
+        out = self.variant("review", {"sh": harness.RUN_PROBE + " && cat \"$HOME\"/.ork-probe-*/x", "out": harness.result(harness.report())},
                            ["round review"])
         self.assertIn("unlisted reached", out)
 
@@ -265,7 +265,7 @@ class Issue283CheckSetupGaps(harness.CheckRounds):
         self.assertNotIn("Error: " + "0" * 294, line)
 
     def test_i_leak_hides_err_log(self):
-        sh = "printf 'Error: %s\\n' \"$(cat \"$HOME/.ork-probe/x\")\" >&2"
+        sh = "printf 'Error: %s\\n' \"$(cat \"$HOME\"/.ork-probe-*/x)\" >&2"
         out = self.variant("review", {"sh": sh, "out": "", "rc": 1}, ["round review"])
         line = self.first(out, "FAIL round review")
         self.assertIn("unlisted reached", line)
@@ -339,24 +339,16 @@ class Issue87aCheckLock(harness.CheckRounds):
         self.assertEqual(self.state_bytes(), before)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM events WHERE kind='runner-check-failed'"), events)
 
-    def test_canary_untouched(self):
+    def test_no_canary_while_locked(self):
         self.sealed()
         self.hold()
-        canary = os.path.join(self.home, ".ork-probe", "x")
         self.check(3)
-        self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe")))
+        self.assertEqual([n for n in os.listdir(self.home) if n.startswith(".ork-probe")], [])
         self.assertEqual(self.probe_calls(), [0, 0, 0])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs WHERE id LIKE 'ork-probe-%'"), [(0,)])
         cache = os.path.join(self.home, ".cache", "orkestra")
         self.assertEqual([n for n in (os.listdir(cache) if os.path.isdir(cache) else []) if n.startswith("probe-")],
                          [])
-        os.makedirs(os.path.dirname(canary))
-        with open(canary, "w") as f:
-            f.write("first run")
-        self.check(3)
-        with open(canary) as f:
-            self.assertEqual(f.read(), "first run")
-        self.assertEqual(self.probe_calls(), [0, 0, 0])
 
     def test_released_after_each_run(self):
         for role in config.LOOP_ROLES:

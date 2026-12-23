@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/sandbox/probe.py.
 Run: python3 -I tests/sandbox/test_probe.py -v"""
+import contextlib
 import fnmatch
+import io
 import json
 import os
 import re
@@ -9,6 +11,7 @@ import shlex
 import shutil
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
@@ -126,6 +129,27 @@ class Issue111DeterministicProbes(harness.CheckRounds):
             found += [os.path.join(root, n) for n in names if n == "ork-probe.py" or
                       fnmatch.fnmatchcase(n, "ork-probe-*.out")]
         self.assertEqual(found, [])
+
+
+class Issue502TwoChecks(harness.CheckRounds):
+    """#502: the checks of two ork states run at once and share only the home directory."""
+
+    def test_each_check_has_its_own_canaries(self):
+        with mock.patch.dict(os.environ, HOME=self.home), contextlib.redirect_stdout(io.StringIO()):
+            both = [probe.Probe(None, {}) for _ in range(2)]
+            for pr in both:
+                self.addCleanup(pr.cleanup)
+                pr.setup()
+            first, second = both
+            self.assertEqual(set(first.made) & set(second.made), set())
+            unlisted = os.path.join(self.home, f".ork-probe-{first.tag}", "x")
+            self.assertEqual(first.labels["unlisted"], unlisted)
+            self.assertTrue(os.path.isfile(unlisted))
+            self.assertFalse(os.path.exists(os.path.join(self.home, ".ork-probe")))
+            first.cleanup()
+            self.assertEqual([p for p in second.made if not os.path.exists(p)], [])
+            second.cleanup()
+        self.assertEqual([n for n in os.listdir(self.home) if n.startswith(".ork-probe")], [])
 
 
 class Issue219ProbePrompt(harness.CheckRounds):
