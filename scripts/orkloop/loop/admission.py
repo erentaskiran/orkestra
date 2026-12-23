@@ -87,7 +87,7 @@ def admit(*, mem_available_gb, psi, disk_gb, recent, cfg, starts_this_tick, post
         return False, f"psi: memory some avg10 {psi:g} > max {max_psi:g}"
     min_disk = _val(cfg, "admission.min_disk_gb")
     if disk_gb < min_disk:
-        return False, f"disk: {disk_gb:.2f} GB free < min {min_disk:g} GB"
+        return False, f"disk: {disk_gb:.2f} GB free < min {min_disk:g} GB; ork clean removes the worktrees of merged tasks"
     return True, "ok"
 
 

@@ -70,6 +70,15 @@ class PhaseTable(unittest.TestCase):
                             with self.assertRaises(core.Refused):
                                 self.go(loop, event)
 
+    def test_a_merged_loop_ends_without_its_lessons(self):
+        for event in sorted(ANYWHERE):
+            with self.subTest(event=event):
+                new = self.go(self.loop("distill"), event)
+                stays = event in ("provider-wait-max", "lost-twice", "policy", "no-sandbox", "git-tamper", "secret-in-diff",
+                                  "readonly-violation")
+                self.assertEqual((new["state"], new.get("park_reason"), new.get("lessons_lost")),
+                                 ("parked", event, None) if stays else ("done", None, event))
+
     def test_every_pair_parked_and_finished(self):
         for phase in PHASES[:-1]:
             for event in EVENTS:
@@ -164,7 +173,7 @@ class PhaseTable(unittest.TestCase):
             ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
             ("distill", "distilled", {}, {}, "done", "done", 0, 0, None),
             ("green", "green-done", {"state": "paused"}, {}, "verify", "paused", 0, 0, None),
-        ] + [(p, e, {}, {}, p, "parked", 0, 0, e) for p in PHASES[:-1] for e in sorted(ANYWHERE)]
+        ] + [(p, e, {}, {}, p, "parked", 0, 0, e) for p in PHASES[:-2] for e in sorted(ANYWHERE)]
         for phase, event, kw, cfg, *want in cases:
             with self.subTest(phase=phase, event=event, loop=kw, cfg=cfg):
                 new = self.go(self.loop(phase, **kw), event, cfg)

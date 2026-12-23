@@ -23,7 +23,7 @@ unmanaged claude processes: 0
 - `--set <key>=<value>` changes `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect` or `loop.ci.missing_min`. This also works while the loop runs or waits.
 - `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`. This also works while it is queued, runs or waits. When the task has a brief, the last passing `ork brief-check` must have seen them.
 
-**Cancel.** `ork loop cancel <L-id>` stops what is running, keeps the attempt and its worktree, and marks the loop `cancelled`.
+**Cancel.** `ork loop cancel <L-id>` stops what is running, keeps the attempt and its worktree, and marks the loop `cancelled`. ork does not close its pull request, and cancel names it: if it is still open, close it before the task runs again, or both can be merged.
 
 **Drain.** `ork loop drain` starts no queued loop while the active ones go on to `done` or `parked`. `ork loop drain --off` ends that.
 

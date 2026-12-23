@@ -170,6 +170,9 @@ def loop_apply(c, loop, new, detail=None):
     ref = f"L{loop['id']}"
     if new["phase"] != loop["phase"]:
         core.event(c, loop["job"], ref, "phase", f"{loop['phase']} -> {new['phase']}")
+    if new.get("lessons_lost") and not c.execute("SELECT 1 FROM loop_units WHERE loop=? AND role='distill' AND outcome='ok'",
+                                                 (loop["id"],)).fetchone():
+        core.event(c, loop["job"], ref, "lessons-lost", f"{new['lessons_lost']}: {detail}" if detail else new["lessons_lost"])
     if new["state"] == "parked":
         end_merge_wait(c, loop["id"])
         c.execute("UPDATE loops SET heavy_since=NULL WHERE id=?", (loop["id"],))

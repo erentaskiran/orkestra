@@ -87,7 +87,7 @@ With `loop.trial_suite=ci` the job's suite is left to the checks of the pull req
 
 **`land`** (step). Runs no suite. It lands what the trial passed as a GitHub or Gitea pull request or as a local merge, and waits for the pull request's checks and those named in `loop.ci.expect`. Failed GitHub checks are run again once. When they then pass, a `review` reads their log before the merge. When they stay red, a `green` round gets an excerpt of the log.
 
-**`distill`** (read-only round). Writes down what later tasks should know, for `lessons.md` and `reviewer.md`.
+**`distill`** (read-only round). Writes down what later tasks should know, for `lessons.md` and `reviewer.md`. The work is merged by then: when a spending or round limit is reached, the round fails twice or the worktree is gone, the loop is `done` without lessons, and `ork loop show` says why.
 
 Two more ways through:
 

@@ -161,7 +161,7 @@ class Gate(harness.Admit):
 
 class Issue433NamedLimit(harness.Admit):
     """A full disk with only queued loops: ork loops names the limit, and the user is told once."""
-    LIMIT = "disk: 5.00 GB free < min 20 GB"
+    LIMIT = "disk: 5.00 GB free < min 20 GB; ork clean removes the worktrees of merged tasks"
 
     def told(self):
         return [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
@@ -517,6 +517,28 @@ class Issue217ParkPrePass(harness.Admit):
         self.assertEqual(self.loop_row(1)[1], "running")
         self.assertEqual(self.sql("SELECT park_reason FROM loops WHERE id=1"), [(None,)])
         self.assertEqual(len(self.units(1)), 1)
+
+
+class MergedAtItsLimit(harness.Admit):
+    def test_the_loop_is_done_without_its_lessons(self):
+        """A loop in distill has merged: at a limit it ends and logs why, and nothing calls for a person."""
+        self.start(1)
+        self.sql("UPDATE loops SET phase='distill', total_rounds=12 WHERE id=1")
+        self.tick()
+        self.assertEqual(self.loop_row(1)[:3], ("done", "done", None))
+        self.assertEqual((self.events("parked"), self.units(1)), ([], []))
+        self.assertEqual(self.events("lessons-lost"),
+                         [("L1", "max-total-rounds: 12 rounds of loop.max_total_rounds 12, $0.00 of budget.loop_usd 20")])
+        self.assertEqual(self.sql("SELECT kind FROM outbox WHERE kind='notify'"), [])
+        self.assertIn("\n  merged, but its lessons are lost: max-total-rounds: 12 rounds of ", self.ork("loop", "show", "L1"))
+
+    def test_lessons_that_a_round_brought_are_not_called_lost(self):
+        self.start(1)
+        self.add_unit(1, 1, "round", "distill", 0, harness.T0 - 3600)
+        self.sql("UPDATE loops SET phase='distill', total_rounds=12, seq=1 WHERE id=1")
+        self.tick()
+        self.assertEqual((self.loop_row(1)[:2], self.events("lessons-lost")), (("done", "done"), []))
+        self.assertNotIn("lessons", self.ork("loop", "show", "L1"))
 
 
 if __name__ == "__main__":

@@ -52,6 +52,8 @@ LOOP_PARK_ANYWHERE = {
     "provider-wait-max": "provider wait > provider_wait_max_h", "failed-twice": "failed twice",
     "worktree-missing": "worktree-missing",
 }
+LESSONS_LOST = ("max-total-rounds", "loop-usd", "budget-hit-twice", "invalid-twice", "timeout-twice", "failed-twice",
+                "worktree-missing")
 
 
 def _loop_tdd(loop, cfg):
@@ -92,6 +94,7 @@ def loop_transition(loop, event, cfg):
     """Pure: the loop dict after event (a new dict; loop is not changed), or Refused (exit 3) for an
     edge design §3 does not draw. loop: phase, state, blocked_rounds, judged_at_max, open_blockers
     (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto).
+    A loop in distill has merged, so an event of LESSONS_LOST ends it without its lessons (lessons_lost) instead of parking.
     cfg: key -> value (LOOP_KEYS defaults for missing keys)."""
     phase, state = loop.get("phase"), loop.get("state")
     if phase == "done" or state in ("done", "cancelled"):
@@ -109,7 +112,9 @@ def loop_transition(loop, event, cfg):
             raise Refused(f"loop is parked in {phase}; only ork loop resume moves it")
         new.update(phase=target, state="running", park_reason=None)
         return new
-    if event in LOOP_PARK_ANYWHERE:
+    if phase == "distill" and event in LESSONS_LOST:
+        target, new["lessons_lost"] = "done", event
+    elif event in LOOP_PARK_ANYWHERE:
         target = "park:" + event
     elif (phase, event) in PHASE_EDGES:
         if event == "review-pass":
