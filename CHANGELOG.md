@@ -17,11 +17,11 @@ What you will notice:
 
 - **Landing by hand:** `ork land` and `ork reconcile` now stop when the base, a check, the pull request, the approval or a setting of the job changed since the trial, and name what changed and the command to run. Each merge takes about 2 or 3 seconds longer. (#565)
 - **Local landing:** when the base moved during the trial, ork no longer merges and reports it afterwards; it does not merge. Run `ork land` again. (#565)
-- **Resuming:** `ork loop resume --phase acceptance` is also refused for a verified head that no review has seen. (#537)
+- **Resuming:** `ork loop resume --phase acceptance` is also refused for a verified head that no review has seen, and while a review of a rerun check is due. (#537, #564)
 
 ### Changed
 
-- `ork loop resume --phase land` says and records it when no review has seen the head. (#537)
+- `ork loop resume` treats two more cases like a review that blocked, a head that no review has seen and a review that is due after a rerun of failed checks: `--phase acceptance` is refused, and `--phase land` says and records what it overrides. (#537, #564)
 - `ork reconcile` leaves a pull request to its loop while the loop still owes the review of a check that failed and passed on the rerun. For a parked loop it merges as before and says which review did not happen. (#558)
 - `ork loop runner --check` starts no model round once a probe without a model has failed. (#563)
 - More texts of a cut TLS connection count as a network error. A full quota, a read-only disk or no memory no longer do. (#562)
@@ -30,6 +30,7 @@ What you will notice:
 
 - Before a merge, ork reads the checks, the base, the pull request, the approval and the job's settings again on every way: loop, `ork land`, `ork reconcile`, GitHub, Gitea and local. (#565)
 - A loop that waits for the provider no longer parks with `loop-error`, or waits in silence, when the clock of the machine was set back. (#559)
+- The error of a broken quick check names the time limit that ended it, and the first failed rounds of the sandbox check are notified also after a failed setup. (#549, #563)
 
 ## [0.7.2] - 2026-12-23
 
