@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/brief/lint.py.
 Run: python3 -I tests/brief/test_lint.py -v"""
+import contextlib
+import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop import cli
+from orkloop.attempt import prepare
 from orkloop.brief import impact, lint
 from orkloop.guards import proof
+from orkloop.state import core
 
 
 class Issue364BriefCheck(harness.ProofBase):
@@ -510,6 +516,68 @@ class Issue450AllowLine(BriefCheck):
                       "a line; the ids are TW1, TW2, TW3, TW4, TW5, TW6, TW7, skip, suppression", out)
         self.add(brief.format("skip"))
         self.assertIn("BRIEF OK", self.ork("brief-check", "j", "1"))
+
+
+class Issue432BriefCheck(harness.Issue365Base):
+    """T1 has built S-1 and S-2; the proofs of both name src/t1.txt."""
+    ONE, TWO = "test -f src/t1.txt", "cat ./src/t1.txt"
+
+    def setUp(self):
+        super().setUp()
+        self.approved(("S-1", self.ONE), ("S-2", self.TWO))
+        self.ork("land", self.aid)
+
+    def warned(self, edit, *covers, create="none"):
+        """The lines of brief-check for T2 with this EDIT that speak of built promises."""
+        with open(self.brief, "w") as f:
+            f.write(f"ROLE: implement\nTASK: add a file\nEDIT: {edit}\nCREATE: {create}\nACCEPT: see task\n")
+        self.tracked(*covers, n=2)
+        return [line for line in self.check(n=2).splitlines() if "(built)" in line or "built promises" in line]
+
+    def test_the_warning(self):
+        both = (f"EDIT src/t1.txt: the proof of S-1 (built) runs {self.ONE}; the proof of S-2 (built) runs {self.TWO}; "
+                "keep those tests under the same names")
+        for edit in ("src/t1.txt", "src/*", "src/", "a.txt, src/t1.txt"):
+            with self.subTest(edit=edit):
+                [line] = self.warned(edit)
+                self.assertIn(both, line)
+        self.assertEqual(self.warned("a.txt"), [])
+        self.assertEqual(self.warned("a.txt", create="src/t1.txt"), [])
+
+    def test_own_open_and_many(self):
+        [line] = self.warned("src/*", ("S-1", "test -f src/t2.txt"))
+        self.assertNotIn("S-1", line)
+        names = [f"src/n{i}.txt" for i in range(7)]
+        for name in names:
+            self.commit_main(name)
+        self.q("UPDATE task_promises SET proof='true' WHERE n=1 AND promise='S-1'")
+        self.q("UPDATE checks SET key=? WHERE key=?", self.key("S-1", "true"), self.key("S-1", self.ONE))
+        many = "cat " + " ".join(names)
+        self.q("UPDATE task_promises SET proof=? WHERE n=1 AND promise='S-2'", many)
+        self.q("DELETE FROM task_promises WHERE n=2")
+        self.assertEqual(self.warned("src/*"), [])
+        self.q("UPDATE checks SET key=? WHERE key=?", self.key("S-2", many), self.key("S-2", self.TWO))
+        lines = self.warned("src/*")
+        self.assertEqual(len(lines), 6)
+        for name, line in zip(names[:5], lines):
+            self.assertIn(f"EDIT {name}: the proof of S-2 (built) runs {many}; keep", line)
+        self.assertIn("2 more EDIT files are named by proofs of built promises", lines[5])
+
+    def test_a_stopped_proof_was_seen_failing(self):
+        self.tracked(("S-3", "sleep 600"), n=2)
+        limits = []
+
+        def stopped(cmd, cwd, limit):
+            limits.append(limit)
+            raise core.Failed("the proof ran longer than 10 minutes and was stopped")
+        out = io.StringIO()
+        with (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(core, "STATE", self.env["ORK_STATE"]),
+              mock.patch.object(core, "BRIEFS", self.env["ORK_BRIEFS"]), mock.patch.object(prepare, "sh_limited", stopped),
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
+            self.assertEqual(cli.main(["brief-check", "j", "2"]), 0, out.getvalue())
+        self.assertEqual(limits, [600])
+        self.assertIn(f"PROOF S-3 on {self.base()[:12]}: $ sleep 600 -> the proof ran longer than 10 minutes", out.getvalue())
+        self.assertEqual(self.q("SELECT ok, detail FROM checks WHERE n=2 AND kind='proof-red'"), [(1, self.base())])
 
 
 if __name__ == "__main__":

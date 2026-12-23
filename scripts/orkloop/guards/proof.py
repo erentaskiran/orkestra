@@ -6,6 +6,7 @@ commit (#385).
 spec imports this module too, so neither uses the other's names while it loads."""
 import hashlib
 import re
+import shlex
 
 from ..plan import spec
 
@@ -112,6 +113,26 @@ def problems(c, job, n, text):
             out.append(f"the brief does not carry this line: {line}")
     return out + [f"the brief has a PROOF line that no --covers of the task matches: {line.rstrip()}"
                   for line in lines if PROOF_LINE.match(line) and line.rstrip() not in wanted]
+
+
+def named_files(command, tree):
+    """The files of `tree` that a word of the command names, each once: as a path, without ./ in front and ::... behind,
+    or as a dotted Python name whose longest beginning is a file."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    found = []
+    for word in words:
+        path = word.removeprefix("./").partition("::")[0]
+        names = [path]
+        if re.fullmatch(r"\w+(?:\.\w+)+", word):
+            parts = word.split(".")
+            names += ["/".join(parts[:k]) + ".py" for k in range(len(parts), 0, -1)]
+        hit = next((name for name in names if name in tree), None)
+        if hit and hit not in found:
+            found.append(hit)
+    return found
 
 
 def unseen(c, job, n):
