@@ -173,12 +173,13 @@ def recorded(c, loop, u, result, ev, st):
 
 def applied(c, loop, new, detail=None):
     """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
-    ci-missing, failed-ci or request-gap park with the detail that names the checks or the gap; a loop entering
+    ci-missing, failed-ci, request-gap or max-rounds park with the detail that names the checks, the gap or the
+    findings of the verify; a loop entering
     land has its attempt approved at verified_head (design §14: review pass and acceptance pass or off)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
-        if new.get("park_reason") in ("ci-missing", "failed-ci", "request-gap") and detail:
+        if new.get("park_reason") in ("ci-missing", "failed-ci", "request-gap", "max-rounds") and detail:
             text += f": {detail}"
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
@@ -207,6 +208,30 @@ def last_verify(c, lid):
         if rep:
             return dict(rep, dir=u["dir"])
     return None
+
+
+def failed_again(c, loop, report):
+    """Whether a failed verify report has the head and the findings of the report before it, and since then nobody wrote
+    a note, resumed the loop or changed its settings or the task, and no judge ruled: the green round after that one
+    got these findings and changed nothing, so another would not either (#526). A finding is its first line. One that
+    names no failing test (it ends in a colon) also counts the headline of its output without the numbers, which hold
+    times: another failure is new input."""
+    lid, last = loop["id"], last_verify(c, loop["id"])
+    def key(r):
+        parts = [p.partition("\n") for p in r["problems"]]
+        return r["head"], [first + (re.sub(r"\d+", "", failure.log_excerpt(rest)[0]) if first.endswith(":") else "")
+                           for first, _, rest in parts]
+    if not last or key(last) != key(report):
+        return False
+    u = c.execute("SELECT id, seq FROM loop_units WHERE dir=?", (last["dir"],)).fetchone()
+    return not c.execute(
+        "SELECT 1 FROM dossier WHERE loop=? AND section=? AND author IN (?,?) AND id>(SELECT MAX(id) FROM dossier WHERE"
+        " unit=?) UNION ALL SELECT 1 FROM events WHERE job=? AND (ref=? AND kind IN ('resumed', 'loop-config') OR ref=?"
+        " AND kind IN ('task', 'task-loop')) AND rowid>(SELECT MAX(rowid) FROM events WHERE ref=? AND kind='unit-start'"
+        " AND detail LIKE ?) UNION ALL SELECT 1 FROM loop_units WHERE loop=? AND role='judge' AND outcome='ok'"
+        " AND seq>?",
+        (lid, post.USER_SECTION, *post.NOTE_AUTHORS, u["id"], loop["job"], f"L{lid}", f"T{loop['n']}", f"L{lid}",
+         f"u{u['seq']} step verify%", lid, u["seq"])).fetchone()
 
 
 def memory(c, job):
