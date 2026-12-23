@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop import cli
 from orkloop.attempt import gate
-from orkloop.forge import gitea
+from orkloop.forge import gitea, issues
 from orkloop.loop import store
 from orkloop.state import core
 from orkloop.step import land, trial
@@ -27,8 +27,12 @@ from orkloop.step import land, trial
 
 CHECK = {"name": "CI", "state": "SUCCESS", "bucket": "pass", "link": harness._link(77, 1)}
 RUNNING = {**CHECK, "state": "IN_PROGRESS", "bucket": "pending"}
+TITLE, BODY = "Connection refused", "Keep the last line."
+CLOSED = "j/T1.1 not merged: issue #7 is closed; "
+CHANGED = "j/T1.1 not merged: the title or text of issue #7 changed since the work began; "
 STALE = {
     "checks": {"red": "failed", "running": "CI", "expected": "OTHER (expected, not posted)"},
+    "issue": {"closed": CLOSED, "edited": CHANGED, "retitled": CHANGED, "gone": "issue #7: GitHub did not answer"},
     "base": {"moved": "base moved since the trial", "rewritten": "does not hold", "suite": "SUITE"},
     "request": {"pushed": "is not the verified head", "retargeted": "it goes into dev"},
     "target": {"job_base": "now lands with", "job_landing": "now lands with"},
@@ -45,13 +49,15 @@ class Way:
     """One way to a merge. ready() brings it to the point before the command or step; go() runs that and returns what it
     said. The fact goes stale at the start of gate.last_look, so after everything else that this way reads. again: the
     command that a hand is told to run after the base moved. never: what it does not say when only a new trial or a person
-    helps: success by hand, and in a loop a refusal, of which five park it. pending: what it says while only a check runs."""
-    again = never = ""
+    helps: success by hand, and in a loop a refusal, of which five park it. pending: what it says while only a check runs.
+    refusal: what it says for a closed or changed issue, and not for one that cannot be read."""
+    again = never = refusal = ""
     pending = "."
 
     def test_every_stale_fact(self):
         self.assertEqual(list(STALE), [f.__name__ for f in gate.FACTS], "a fact of gate.FACTS needs its rows in STALE")
         self.ready()
+        self.from_issue()
         with self.kept():
             self.look(lambda: None)
             self.assertTrue(self.merged(), "nothing is stale, and it did not merge: the rows below would prove nothing")
@@ -66,6 +72,12 @@ class Way:
                     self.assertIn(said, got, f"{fact}, {name}")
                     if self.never and fact in ("base", "target"):
                         self.assertNotIn(self.never, got, f"{fact}, {name}")
+                    if fact == "issue":
+                        self.assertNotIn(TITLE, got, name)
+                        self.assertNotIn("network:", got, name)
+                        if self.refusal:
+                            self.assertIn('"event": "merge-pending"', got, name)
+                            self.assertEqual(self.refusal in got, name != "gone", got)
                     if name in ("running", "expected"):
                         self.assertRegex(got, self.pending, f"{fact}, {name}")
                     if name in ("moved", "suite"):
@@ -139,6 +151,34 @@ class Way:
         state["prs"]["1"].update(change)
         with open(path, "w") as f:
             json.dump(state, f)
+
+    def from_issue(self):
+        """Task 1 was made from issue #7, which is open and as it was."""
+        path = os.path.join(self.d, "gh.json")
+        state = json.loads(harness.read_file(path) or '{"n": 0, "prs": {}}')
+        with open(path, "w") as f:
+            json.dump({**state, "issues": {"7": {"title": TITLE, "body": BODY, "state": "OPEN"}}}, f)
+        self.db("INSERT INTO issue_runs VALUES('j', 1, 'o/r', 7, ?, ?, 'now')", BODY, issues.digest(TITLE, BODY))
+
+    def gh_issue(self, number="7", **change):
+        """Issue #7 with change; with another number gh does not find #7."""
+        path = os.path.join(self.d, "gh.json")
+        state = json.loads(harness.read_file(path))
+        state["issues"] = {number: {**state["issues"]["7"], **change}}
+        with open(path, "w") as f:
+            json.dump(state, f)
+
+    def closed(self):
+        self.gh_issue(state="CLOSED")
+
+    def edited(self):
+        self.gh_issue(body=f"{BODY} ")
+
+    def retitled(self):
+        self.gh_issue(title=f"{TITLE} ")
+
+    def gone(self):
+        self.gh_issue(number="8")
 
     def merged(self):
         if self.landing == "gitea":
@@ -309,7 +349,7 @@ class Step(Way):
 
 
 class LandStep(Step, harness.Land):
-    never = '"refusal"'
+    never = refusal = '"refusal"'
 
 
 class LandStepWaiting(LandStep):
@@ -326,6 +366,88 @@ class LandStepGitea(Step, harness.GiteaLand):
 
 class LandStepGiteaWaiting(Step, harness.GiteaLand):
     waits = True
+
+
+class IssueFact(Step, harness.Land):
+    """The fact issue where the ways above do not differ."""
+    test_every_stale_fact = None
+
+    def fact(self, aid="j/T1.1"):
+        """What the fact says of attempt aid: the reason it returns, or the Failed it raises."""
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c, \
+                mock.patch.object(core, "GH", self.env["ORK_GH"]):
+            c.row_factory = sqlite3.Row
+            try:
+                return gate.issue(c, core.get_job(c, "j"), core.get_attempt(c, aid), None, tuple)
+            except core.Failed as e:
+                return e
+
+    def test_the_order_of_the_facts(self):
+        self.assertEqual([f.__name__ for f in gate.FACTS], ["checks", "issue", "base", "request", "target", "approval"])
+
+    def test_every_attempt_of_the_task(self):
+        self.started()
+        self.from_issue()
+        self.ork("loop", "cancel", "L1")
+        self.assertEqual(self.ork("loop", "start", "j", "1").strip(), "L2")
+        self.tick()
+        self.wait_rc(2, 1)
+        self.collect(2)
+        self.ork("loop", "cancel", "L2")
+        self.ork("attempt-new", "j", "1", "--collapse")
+        self.assertEqual(self.sql("SELECT id, attempt FROM loops ORDER BY id"), [(1, "j/T1.1"), (2, "j/T1.2")])
+        self.assertIsNone(self.fact("j/T1.3"))
+        self.closed()
+        for aid in ("j/T1.1", "j/T1.2", "j/T1.3"):
+            said = self.fact(aid)
+            self.assertIsInstance(said, core.Failed)
+            self.assertTrue(str(said).startswith(f"{aid} not merged: issue #7 is closed; "), said)
+
+    def test_a_task_without_a_row_asks_nothing(self):
+        self.started()
+        self.gh()
+        self.sql("UPDATE tasks SET title='#7: t'")
+        self.assertIsNone(self.fact())
+        self.assertNotIn("issue_log", harness.read_file(self.gh_state))
+
+    def test_what_is_a_change(self):
+        self.started()
+        self.from_issue()
+        for change in ({"title": f"{TITLE} "}, {"body": f"{BODY} "}, {"title": "x"}, {"body": ""}, {"state": "CLOSED"}):
+            with self.subTest(change=change), self.kept():
+                self.gh_issue(**change)
+                said = self.fact()
+                self.assertIsInstance(said, core.Failed)
+                self.assertTrue(str(said).startswith(CLOSED if "state" in change else CHANGED), said)
+                for way in ("run ork loop resume", "run ork loop cancel"):
+                    self.assertIn(way, str(said))
+                for word in ("\n", TITLE, BODY):
+                    self.assertNotIn(word, str(said))
+        with self.kept():
+            self.gh_issue(state="LOCKED")
+            self.assertRegex(self.fact(), "^issue #7: GitHub did not answer: ")
+        harness.fakelib.write_text(os.path.join(self.d, "broken-issue-view"), "")
+        self.assertEqual(self.fact(), "issue #7: GitHub did not answer: oops")
+
+    def test_a_comment_or_label_does_not_stop_the_merge(self):
+        self.ready()
+        self.from_issue()
+        self.gh_issue(comments=["wait"], labels=["bug"], assignees=["me"])
+        self.look(lambda: None)
+        self.assertTrue(self.merged())
+
+    def test_a_change_while_github_answers_is_seen(self):
+        self.ready()
+        self.from_issue()
+        real = issues.read
+        for name, said in (("cancelled", STALE["approval"]["cancelled"]), ("moved", STALE["base"]["moved"])):
+            def read(*args, change=getattr(self, name)):
+                got = real(*args)
+                change()
+                return got
+            with self.subTest(name=name), self.kept(), mock.patch.object(issues, "read", read):
+                self.assertIn(said, self.look(lambda: None))
+                self.assertFalse(self.merged())
 
 
 def merges(node):
