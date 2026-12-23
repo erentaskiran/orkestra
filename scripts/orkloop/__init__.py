@@ -67,6 +67,7 @@ loop/waits: how long a loop waits for a merge, a provider, admission or the budg
 plan/close: the end of a job: ork close, discard, followups
 plan/jobs: ork plan-new, plan-set, plan-move, plans
 plan/notes: decisions, notes and programs
+plan/recheck: whether built promises still hold at the newest base (ork spec recheck)
 plan/runs: mode runs: ork run-start, run-note, run-show, run-end
 plan/show: ork plan-show: the whole plan as Markdown
 plan/spec: promises: ork spec, covers of a task, what is built and what is owed

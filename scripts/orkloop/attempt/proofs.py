@@ -1,9 +1,14 @@
 """The proofs of an attempt run by hand: at the base and at the head."""
+import time
+
 from . import mergeproof, prepare
 from ..guards import proof
 from ..state import core
 from .prepare import in_fresh_worktree, run_setup
 from ..state.core import record_check, sh, tail
+
+
+PROOF_LIMIT_S = 600
 
 
 def proof_base_problem(c, job, at, pid, cmd):
@@ -49,15 +54,22 @@ def proof_head_problems(job, head, proofs, results):
     return problems
 
 
-def proof_run(job, sha, cmd, held=False, limit=None):
+def proof_run(job, sha, cmd, held=False, limit=None, took=None):
     """Run one proof after SETUP in its own fresh worktree at sha: (None, exit code, output), or
     (error text, None, "") when SETUP fails. held is in_fresh_worktree's. With a limit in seconds the proof command,
-    not SETUP, is stopped after it (sh_limited)."""
+    not SETUP, is stopped after it: core.Stopped then. took gets the seconds of the proof command alone."""
     def go(wt):
         err = run_setup(job, wt)
         if err:
             return err, None, ""
-        code, out = sh(cmd, cwd=wt, check=False) if limit is None else prepare.sh_limited(cmd, wt, limit)
+        start = time.monotonic()
+        try:
+            code, out = sh(cmd, cwd=wt, check=False) if limit is None else prepare.sh_limited(cmd, wt, limit)
+        except core.Failed as e:
+            raise core.Stopped(str(e)) from None
+        finally:
+            if took is not None:
+                took.append(time.monotonic() - start)
         return None, code, out
 
     return in_fresh_worktree(job, sha, go, held=held)
