@@ -8,7 +8,7 @@ L1 rate-limit T1  review/running  rounds 4 (blocked 0)  sonnet/opus  12 min  $1.
 unmanaged claude processes: 0
 ```
 
-`ork loops` lists every loop: phase and state, rounds, models, time, spending and the last event. `ork loop show <L-id>` goes deeper: its rounds and steps with their sessions, folders, results and spending, its claims, the path of its log (the dossier) and its frozen settings. Both take `--json`.
+`ork loops` lists every loop: phase and state, the short reason of a park, rounds, models, time, spending and the last event. Its last line counts `claude` processes that ork did not start, such as your own sessions. `ork loop show <L-id>` goes deeper: why it is parked or waits for its merge, its rounds and steps with their sessions, folders, results and spending, its claims, the path of its log (the dossier) and its frozen settings. Both take `--json`.
 
 ## Steering a loop
 
@@ -37,7 +37,7 @@ A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait fo
 |---|---|
 | `waiting:admission` | memory, disk, memory pressure, or its turn |
 | `waiting:provider` | the end of a provider limit or outage |
-| `waiting:merge` | the checks, the merge, or GitHub |
+| `waiting:merge` | the checks, the merge, GitHub, or your checkout |
 | `waiting:deps` | the tasks named with `--after` to merge |
 | `waiting:brief-check` | you |
 | `heavy-wait <n> min` | a place to run its suite |
@@ -45,7 +45,7 @@ A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait fo
 
 - **`waiting:admission`** is followed in brackets by the limit and the measured value.
 - **`waiting:provider`** tries again by itself, less and less often. When the message of the limit names a reset time, no loop starts a round before it. The loop parks after `loop.provider_wait_max_h`. When the provider refuses the agent token, or `loop.auth_token_file` is empty, missing or not readable, the loop waits until the file is right, without a time limit. These waits and an outage count apart: each has its own notification, and only an outage can park the loop.
-- **`waiting:merge`** also covers GitHub being down and an ended login of `gh` or git. The loop parks after `loop.merge_wait_max_h`.
+- **`waiting:merge`** also covers GitHub being down, an ended login of `gh` or git, and, with a [local merge](landing.md#local-local), a checkout of yours that is not ready. The loop parks after `loop.merge_wait_max_h`.
 - **`waiting:brief-check`** means that the brief or `ACCEPT` of a queued loop changed after its last passing check. Run `ork brief-check <job> <n>`.
 - **`heavy-wait`** is the wait for a place under `loop.max_heavy`, or for the merge of another loop that would make this loop's trial useless.
 
@@ -78,7 +78,7 @@ A loop parks, with a `park_reason`, when it meets
 - an expected check that never appeared (`ci-missing`);
 - a landing that failed.
 
-The notification says why it parked. Read `ork loop show <L-id>` and the dossier, answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
+The notification says why it parked, and so do `ork loop show <L-id>` and a line in the output of the runner. The dossier has the questions and findings. Answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
 
 **Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, a time in which systemd started nothing, and an `ork.db` that was locked for a moment (`loop-error`). `ork loop cancel` or `ork loop drain` stops that. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
 
@@ -89,6 +89,6 @@ These also need you:
 - a task for a promise that is `broken`;
 - a damaged `ork.db`, see [exit code 65](cli.md#exit-code-65).
 
-Set `notify.cmd` to hear of parks, broken promises, and waits longer than `notify.wait_hours` (default `2`).
+No notification reaches you until you set `notify.cmd`. With it you hear of parks, broken promises, and waits longer than `notify.wait_hours` (default `2`).
 
 While `notify.cmd` fails, a notification waits and is sent when the command works again; ork tries every 30 minutes, more often at first and once a day after about three days. What waited arrives in one message. Meanwhile the last line of `ork loops` says that notifications do not work, why, how many wait and since when. The command has 60 seconds; then ork ends it, which counts as a failure. A message that alone keeps failing while later ones arrive is given up: an `outbox-failed` notification has the start of its text.
