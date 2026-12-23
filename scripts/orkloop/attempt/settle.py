@@ -93,7 +93,7 @@ def settle_jobs(c, jobs):
                 if at["state"] != "pr_open":
                     continue
                 try:
-                    how, pending = pull.pr_merge(c, job, at, method, expect=landing.hand_expect(c, at),
+                    how, pending = pull.pr_merge(c, job, at, method, expect=landing.expect_now(c, at),
                                             before_merge=lambda: trial.trial_gate(c, verify.attempt_job(c, job, aid), at))
                 except (Failed, Refused) as e:
                     print(e)

@@ -196,10 +196,8 @@ def _trial_suite_ok(value):
 def expected_checks(cfg):
     """The check names of loop.ci.expect in cfg (key -> value): split at ";", stripped, without empty names and
     repeats; unset, empty or no key: []."""
-    value = cfg.get("loop.ci.expect", "unset")
-    if value == "unset":
-        return []
-    return list(dict.fromkeys(x for x in (name.strip() for name in value.split(";")) if x))
+    names = (name.strip() for name in cfg.get("loop.ci.expect", "").split(";"))
+    return list(dict.fromkeys(x for x in names if x not in ("", "unset")))
 
 
 def not_posted(name):

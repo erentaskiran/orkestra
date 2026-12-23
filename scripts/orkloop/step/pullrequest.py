@@ -50,7 +50,7 @@ def _cmd_land(c, ctx, at, seen):
     squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
         core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
-                              trial=_check(c, ctx, seen), auto=False, expect=expected_checks(ctx["cfg"]))
+                              trial=_check(c, ctx, seen), auto=False, loop=ctx["loop"])
     try:
         with contextlib.redirect_stdout(out):
             landing.cmd_land(args)
@@ -254,7 +254,7 @@ def _unread(verdict):
     read."""
     detail = str(verdict.get("detail"))
     return verdict.get("event") == "trial-due" or detail.startswith("network: ") or "did not answer" in detail \
-        or "PR head ? is not" in detail
+        or "PR head ? " in detail
 
 
 def _ci_missing(c, ctx, at, pending, detail):
@@ -294,10 +294,11 @@ def _github(c, ctx, job, at, seen):
     verified head passed), the newest base re-read under the repo lock right before gh pr merge: a base that moved
     since the trial step leaves the PR open (merge-pending) and the next land step gives trial-due. After a trial that
     left the suite to the PR's checks (#342) these are read before the base: when they do not prove the merge the
-    verdict is trial-due, and merge-pending when GitHub did not answer."""
+    verdict is trial-due, and merge-pending when GitHub did not answer. The expected names are those the loop has under
+    the locks, also when it was cancelled meanwhile (#424)."""
     def before_merge():
         ci = trial._left_to_ci(c, ctx)
-        unproven = trial._ci_unproven(ctx, job, at) if ci else None
+        unproven = trial._ci_unproven(names, job, at) if ci else None
         if unproven:
             seen.update(kind="ci-unproven" if unproven[1] else "ci-unread", info=unproven[0])
             return unproven[0]
@@ -311,9 +312,10 @@ def _github(c, ctx, job, at, seen):
     try:
         with core.locked(job["repo"]):
             with core.locked():
+                names = landing.expect_now(c, at, ctx["loop"])
                 how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
                                                else "--merge", before_merge=before_merge, auto=False,
-                                               expect=expected_checks(ctx["cfg"]))
+                                               expect=names)
     except core.ChecksFailed as e:
         failed = _ci_failed(c, ctx, e)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)

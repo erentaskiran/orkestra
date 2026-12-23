@@ -45,7 +45,7 @@ class Issue506PullRequests(unittest.TestCase):
             answer = answers["run" if a[0] == "run" else a[1]]
             return answer if isinstance(answer, tuple) else (0, json.dumps(answer))
         with mock.patch.object(pull, "gh", gh):
-            got = trial._ci_unproven({"cfg": {"loop.ci.expect": "CI"}}, {"repo": "/r", "base": "release"}, self.AT)
+            got = trial._ci_unproven(["CI"],{"repo": "/r", "base": "release"}, self.AT)
         return got, calls
 
     def test_each_answer(self):

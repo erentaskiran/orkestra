@@ -529,7 +529,8 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
                 answer = [{"databaseId": r["id"]} for r in runs if all(r[key] == v for key, v in want.items())]
             return 0, json.dumps(answer)
         with mock.patch.object(pull, "gh", gh):
-            got = trial._ci_unproven({"cfg": {"loop.ci.expect": expect}}, {"repo": "/r", "base": "main"}, self.AT)
+            got = trial._ci_unproven(config.expected_checks({"loop.ci.expect": expect}),
+                                     {"repo": "/r", "base": "main"}, self.AT)
         return got, calls
 
     def test_d_what_proves_the_merge(self):

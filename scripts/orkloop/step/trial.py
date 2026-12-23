@@ -147,13 +147,12 @@ def _ci_can_prove(ctx, job, at, base):
     return _gh_list(job, "run", "list", "--commit", head, "--limit", "1", "--json", "databaseId") == []
 
 
-def _ci_unproven(ctx, job, at):
-    """None when the checks of loop.ci.expect prove the merge of the attempt's PR (#342): each name has an entry on
-    the PR, and every entry of it passed in a run of this head and branch for the event pull_request, and each pull
-    request of the branch, open or closed, goes into the job's base (#506: a run does not say for which of them it
-    was). These are read last, so that they hold the pull request of every run read before. Else (reason, whether
-    GitHub could be read)."""
-    names = expected_checks(ctx["cfg"])
+def _ci_unproven(names, job, at):
+    """None when the checks called names (those of loop.ci.expect) prove the merge of the attempt's PR (#342): each has
+    an entry on the PR, and every entry of it passed in a run of this head and branch for the event pull_request, and
+    each pull request of the branch, open or closed, goes into the job's base (#506: a run does not say for which of
+    them it was). These are read last, so that they hold the pull request of every run read before. Else (reason,
+    whether GitHub could be read)."""
     if not names:
         return "loop.ci.expect names no check", True
     checks = _gh_list(job, "pr", "checks", str(at["pr"]), "--json", "name,bucket,link")
