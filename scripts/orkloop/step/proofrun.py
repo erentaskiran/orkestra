@@ -19,6 +19,15 @@ PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no tes
 BWRAP_LINE = re.compile(r"bwrap: .*")
 NOT_STARTED = re.compile(r"^(?:sh|bwrap): .*", re.M)
 PYTHON_M = re.compile(r"\s*(python(?:3(?:\.\d+)?)?(?:\s+-(?:[WX]\s*[\w.:=,]+|[bBdEiIOPqsSuvx]+))*)\s+-m\s+([^\W\d]\w*)(?=[\s;|&<>]|\Z)")
+SHELL_SAYS = re.compile(r"""^(?:
+    (?:(?:[^:\n]*/)?(?:ba|da|z)?sh:\ (?:(?:-c|eval|command\ substitution):\ )*(?:(?:line\ )?\d+:\ )?
+      |[^:\n]+:\ (?:(?:-c|eval|command\ substitution):\ )*(?:line\ )?\d+:\ )
+    (?:[Ss]yntax\ error(?:\ near|\ in|:)|unexpected\ EOF|(?:exec:\ )?(?:[^:\n]|:(?!\ ))+:\ (?:(?:command\ )?not\ found\r?$
+      |Permission\ denied|No\ such\ file|Is\ a\ directory|cannot\ execute|[^:\n]+:\ bad\ interpreter))
+    |(?:(?:[^:\n]*/)?zsh:(?:\d+:)?|[^:\n]+:\d+:)\ (?:command\ not\ found:|permission\ denied:|no\ such\ file\ or\ directory:
+      |exec\ format\ error:|parse\ error(?:\ near|:)|unmatched\ |[^:\n]+:\ bad\ interpreter:)).*""", re.M | re.X)
+STARTS_M = re.compile(r"""(?<![\w.-])python[\w.]*["']?(?:(?:\\?\s)+-(?:[bBdEiIOPqRsSuvx]*[WX]\s*(?:"[^"]*"|'[^']*'|\S+)
+    |[bBdEiIOPqRsSuvx]+|-check-hash-based-pycs\s+\w+))*(?:\\?\s)+-[bBdEiIOPqRsSuvx]*m(?:\\?\s)*[\\"']*([\w.-]+)""", re.X)
 MISSING = 93
 FIND = f"import importlib.util, sys; sys.exit({MISSING} if importlib.util.find_spec(sys.argv[1]) is None else 0)"
 CANNOT_START = """The commands of these criteria cannot start in this loop, so no round could judge them. Start a test runner the way the SUITE does: {suite}
@@ -235,15 +244,29 @@ def _command_output(u, k):
     return (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or "")
 
 
-def _not_run(d, rc):
-    """Why the step command with folder d and exit code rc did not run (#626), so that its output refutes nothing, or
-    None. A pipe can hide the exit code: then only a line of the shell or the sandbox, or the kernel's kill, tells."""
+def _module_line(cmd, output):
+    """The line of output in which Python has no module that cmd starts with `-m`, or none of its parents (#637)."""
+    names = set()
+    for module in STARTS_M.findall(cmd):
+        parts = module.split(".")
+        names |= {".".join(parts[:n]) for n in range(1, len(parts) + 1)} | {f"{module}.__main__"}
+    if not names:
+        return None
+    found = "|".join(map(re.escape, names))
+    return re.search(rf"^.*(?:No module named|while trying to find) '?(?:{found})(?![\w.-]).*", output, re.M)
+
+
+def _not_run(d, rc, cmd):
+    """Why the step command cmd with folder d and exit code rc did not run (#626), so that its output refutes nothing,
+    or None. A pipe can hide the exit code: then only a line of the shell, the sandbox or Python (#637), or the kernel's
+    kill, tells."""
     if rc is None:
         return "it left no exit code"
     if rc >= 124:
         return f"exit {rc}"
-    line = NOT_STARTED.search("\n".join(store.loop_read(d, name) or "" for name in ("out.json", "err.log")))
-    return systemd.memory_kill(d) or (line and line.group(0)[:200])
+    output = "\n".join(store.loop_read(d, name) or "" for name in ("out.json", "err.log"))
+    line = NOT_STARTED.search(output) or SHELL_SAYS.search(output) or _module_line(cmd, output)
+    return systemd.memory_kill(d) or (line and line.group(0)[:200].rstrip())
 
 
 def _rerun_findings(ctx, trial, findings, dismissed):
@@ -255,7 +278,7 @@ def _rerun_findings(ctx, trial, findings, dismissed):
         k, rc = redphase.step_cmd(ctx, "proofs", trial, cmd)
         if f["proof"]["expect"] in _command_output(ctx["unit"], k):
             continue
-        why = _not_run(os.path.join(ctx["unit"]["dir"], f"c{k}"), rc)
+        why = _not_run(os.path.join(ctx["unit"]["dir"], f"c{k}"), rc, cmd)
         if why:
             stands.append(f"{f['id']}: {why}")
         else:
