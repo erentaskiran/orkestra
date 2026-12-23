@@ -12,9 +12,9 @@ from . import alive, backup, heavy, places, post, queue, resume, start as start_
 from ..claims import claimflow
 from ..round import launch
 from ..sandbox import check
-from ..state import core, integrity, schema
+from ..state import briefs, core, integrity, schema
 from .control import LIVE_STATES
-from .queue import deps_waiting, entry_gate, loop_begin, loop_create, loop_promote, queued_loops
+from .queue import deps_waiting, entry_gate, loop_begin, loop_create, loop_promote, queued_loops, start_waits
 from .store import loop_clock, loop_epoch, loop_live, loop_profile, loop_read
 from .systemd import loop_waiting_job
 from ..round.collect import loop_collect
@@ -146,6 +146,27 @@ def gate_notice(c, mark):
     post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
 
 
+def brief_tell(c, lid, job, text):
+    """The brief-unchecked event and its notify row."""
+    core.event(c, job, f"L{lid}", "brief-unchecked", text)
+    notify(c, lid, "brief-unchecked", text)
+
+
+def brief_notice(c):
+    """Tell the user once per queued loop and brief that only a brief-check keeps the loop from its start
+    (queue.start_waits, #426). The state lock is taken only to write."""
+    for lid in queued_loops(c):
+        loop = c.execute("SELECT l.job, l.n, t.accept, t.brief_text FROM loops l JOIN tasks t ON t.job=l.job AND t.n=l.n"
+                         " WHERE l.id=?", (lid,)).fetchone()
+        if not loop or start_waits(c, loop["job"], loop["n"]) != "brief-check":
+            continue
+        text = (f"L{lid} {loop['job']} T{loop['n']} does not start: its brief or ACCEPT "
+                f"({briefs.brief_key(loop['brief_text'], loop['accept'])}) has no passing brief-check: run ork "
+                f"brief-check {loop['job']} {loop['n']}")
+        if not c.execute("SELECT 1 FROM events WHERE kind='brief-unchecked' AND detail=?", (text,)).fetchone():
+            tick_guard(c, "queue", brief_tell, lid, loop["job"], text)
+
+
 def start_jobs_tell(c, text):
     """The start-jobs-waiting event and its notify row; True, so tick_guard can tell that both were written."""
     core.event(c, None, "runner", "start-jobs-waiting", text)
@@ -224,6 +245,7 @@ def loop_tick():
         post_guard(c, post.post_collect, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
+        brief_notice(c)
         tick_guard(c, "slice", waits.slice_ensure, prof)
         for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission',"
                                 " 'waiting:merge') OR (state='running' AND phase='land' AND wait_kind='merge'"
@@ -305,7 +327,7 @@ def loop_tick():
             if lid in skip:
                 continue
             blocked = c.execute("SELECT job, n FROM loops WHERE id=?", (lid,)).fetchone()
-            if blocked and deps_waiting(c, blocked["job"], blocked["n"]):
+            if blocked and start_waits(c, blocked["job"], blocked["n"]):
                 continue
             before = seq(lid)
             if light:
