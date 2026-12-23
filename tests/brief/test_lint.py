@@ -507,6 +507,31 @@ class Issue241BriefContradiction(BriefCheck):
                 self.assertEqual(lint.land_text_part(cmd), want)
 
 
+class Issue608Names(BriefCheck):
+    def commit_names(self, *names):
+        for name in names:
+            path = os.path.join(os.fsencode(self.repo), os.fsencode(name))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("t\n")
+        harness.run("git", "-C", self.repo, "add", "."); harness.run("git", "-C", self.repo, "commit", "-qm", "names")
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", "main")
+
+    def test_names_that_git_quotes_or_that_hold_a_space_pass(self):
+        self.commit_names("ü.txt", "ü/x.txt", "a b.txt", b"\xff.txt")
+        self.add("ROLE: implement\nTASK: x\nEDIT: ü.txt, ü/x.txt, a b.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1")
+        self.assertIn("BRIEF OK", out)
+        self.assertNotIn("does not exist", out)
+
+    def test_a_missing_non_ascii_name_is_still_refused(self):
+        self.commit_names("ü.txt")
+        self.add("ROLE: implement\nTASK: x\nEDIT: ü.txt, ö.txt\nCREATE: src/t1.txt\nACCEPT: x\n")
+        out = self.ork("brief-check", "j", "1", code=1)
+        self.assertIn("EDIT ö.txt does not exist", out)
+        self.assertNotIn("EDIT ü.txt does not exist", out)
+
+
 class Issue450AllowLine(BriefCheck):
     def test_an_unknown_id_is_a_problem(self):
         brief = "ROLE: implement\nTASK: x\nEDIT: src/m.txt\nCREATE: src/t1.txt\nALLOW: {} src/m.txt\nACCEPT: x\n"

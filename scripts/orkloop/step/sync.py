@@ -70,7 +70,8 @@ def step_sync(c, ctx):
         p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "--no-log", "-m", f"Merge {job['base']} {base[:12]}",
                       "-m", f"L{lid} u{u['seq']} sync", base)
         if p.returncode:
-            files = _sync_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            names = _sync_git(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")
+            files = [f for f in names if f]
             if not files:
                 _sync_git(wt, "merge", "--abort")
                 out = "; ".join(x.strip() for x in (p.stdout + p.stderr).splitlines() if x.strip())
