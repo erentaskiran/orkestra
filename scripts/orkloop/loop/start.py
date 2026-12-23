@@ -9,7 +9,7 @@ from ..step import steps
 from .phase import loop_transition
 from .queue import refusal, refused_flag
 from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
-from ..round.collect import loop_park_due
+from ..round.collect import loop_park_due, loop_spent
 from ..round.launch import LOOP_PHASE_ROLE
 
 
@@ -111,7 +111,7 @@ def loop_park_check(c, lid):
     park = loop_park_due(loop, cfg)
     if not park:
         return False
-    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg))
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), park, cfg), loop_spent(loop, cfg))
     c.execute("UPDATE loops SET wait_since=NULL, wait_kind=NULL WHERE id=?", (lid,))
     return True
 

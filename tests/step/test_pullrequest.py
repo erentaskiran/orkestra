@@ -157,8 +157,8 @@ class Issue245GitHub(Loop, harness.Land):
         self.gh(checks=[check(A, "fail", "FAILURE")])
         self.assertEqual(self.step(60)["event"], "land-ci-failed")
         self.assertEqual(self.loop_row()[:3], ("land", "parked", "failed-ci"))
-        self.assertEqual(self.events("parked"), ["failed-ci"])
-        self.assertEqual([r["text"] for r in self.notify_rows()], ["L1 j T1 parked in land: failed-ci"])
+        self.assertEqual(self.events("parked"), ["failed-ci: PR #1 checks failed: test (3.14) 1/3"])
+        self.assertEqual([r["text"] for r in self.notify_rows()], ["L1 j T1 parked in land: failed-ci: PR #1 checks failed: test (3.14) 1/3"])
 
     def test_time_without_the_runner_does_not_count(self):
         self.waits_for_b()

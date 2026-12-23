@@ -108,7 +108,7 @@ def merge_expired(c, loop):
     cfg = loop_cfg(c, loop)
     if alive.waited(c, loop_epoch(loop["wait_since"])) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
         return False
-    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg))
+    loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg), merge_why(c, loop["id"]))
     return True
 
 
@@ -190,7 +190,7 @@ def provider_wait(c, loop, prof):
     first = next(r[1] for r in rounds if r[3]) if refused else outage[-1][1]
     cfg = loop_cfg(c, loop)
     if not refused and alive.waited(c, first) > float(cfg["loop.provider_wait_max_h"]) * 3600:
-        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg))
+        loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "provider-wait-max", cfg), why)
         return
     wait_long(c, loop, "provider", first, prof, why)
     backoff = min(60 * 2 ** (len(rounds) - 1), 3600)

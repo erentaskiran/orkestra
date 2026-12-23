@@ -267,7 +267,8 @@ class Issue535TwoCauses(harness.Admit):
     """#535: a refused token and an outage in one wait: each has its own start, its own notification and its own limit."""
     REFUSED = dict(harness.PROVIDER, api_error_status=401, terminal_reason="api_error", result="401 OAuth token has expired")
     DOWN = dict(harness.PROVIDER, api_error_status=503, terminal_reason="api_error", result="down")
-    TOLD = {"token": "loop.auth_token_file needs a new token", "outage": "api_error_status 503", "park": "provider-wait-max"}
+    TOLD = {"park": "provider-wait-max: api_error_status 503", "token": "loop.auth_token_file needs a new token",
+            "outage": "api_error_status 503"}
 
     def told(self, since=0):
         """The cause that each notification after outbox row since names."""

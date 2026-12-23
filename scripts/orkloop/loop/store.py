@@ -2,15 +2,19 @@
 import calendar
 import json
 import os
+import re
 import time
 
 from . import post
+from ..claims import claims
 from ..round import inputs
 from ..state import core
 from ..state.config import LOOP_KEYS
 
 
 LOOP_TS = "%Y-%m-%dT%H:%M:%SZ"
+WHY_CHARS = 600
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def loop_clock():
@@ -146,9 +150,19 @@ def loop_state(c, loop, cfg):
     return d
 
 
+def why_line(text):
+    """text for a person's eyes: one line of at most WHY_CHARS without colours, control characters and secrets. An agent may have
+    written it, and a NUL byte would keep notify.cmd from starting. A character that nobody sees is dropped, not turned into
+    a space, so that it cannot hide a token by cutting it in two."""
+    text = "".join(ch if ch.isprintable() else " " if ch.isspace() else "" for ch in ANSI.sub("", text or ""))
+    text = claims.hide_tokens(" ".join(text.split()))
+    return text if len(text) <= WHY_CHARS else text[:WHY_CHARS] + " ..."
+
+
 def loop_apply(c, loop, new, detail=None):
-    """Write a loop_transition result back to the loops row, with its phase and parked events. A detail is
-    appended to the parked event's text; park_reason itself stays the bare reason."""
+    """Write a loop_transition result back to the loops row, with its phase and parked events. detail says why the
+    loop parks: the parked event and the notification hold its why_line; park_reason itself stays the bare reason."""
+    detail = why_line(detail)
     c.execute("UPDATE loops SET phase=?, state=?, blocked_rounds=?, judged_at_max=?, open_blockers=?, park_reason=?,"
               " updated=? WHERE id=?", (new["phase"], new["state"], new.get("blocked_rounds") or 0,
                                         new.get("judged_at_max") or 0, json.dumps(new["open_blockers"]),
@@ -183,7 +197,7 @@ def loop_park(c, lid, reason, detail):
     if reason == "loop-error":
         core.event(c, job, f"L{lid}", "loop-error", detail)
         if not told:
-            last = (detail.strip().splitlines() or [""])[-1]
+            last = why_line((detail.strip().splitlines() or [""])[-1])
             post.outbox_add(c, "notify", lid, {"loop": lid, "reason": reason, "at": loop_ts(loop_clock()),
                                                     "text": f"L{lid} {job} T{row['n']} parked: {reason}: {last}"})
     core.event(c, job, f"L{lid}", "parked", f"{reason}: {detail}")

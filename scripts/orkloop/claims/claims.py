@@ -125,10 +125,12 @@ SECRET_RES = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+    re.compile(r"(?:[A-Za-z0-9+/=]{1,80}\s+){0,3}-----END [A-Z ]*PRIVATE KEY-----"),
 ]
 KEYED_SECRET_RES = [
     re.compile(r"(?i)(\bauthorization:\s*(?:token|bearer|basic)\s+)\S+"),
     re.compile(r"(\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)[A-Z0-9_]*=)\S+"),
+    re.compile(r"(://)[^/\s]+(?=@)"),
 ]
 PATH_TAIL = r"""[^\s'"`<>()\[\]{},;]*"""
 HOME_PATH_RE = re.compile(r"/home/[^/\s'\"`<>()\[\]{},;]+(?:/" + PATH_TAIL + r")?|(?<![\w.~/-])~/" + PATH_TAIL)
@@ -137,6 +139,15 @@ MIN_NOTE = 12
 
 def _norm(line):
     return " ".join(line.split()).casefold()
+
+
+def hide_tokens(text):
+    """text without token-shaped strings and the credentials of a URL."""
+    for rx in SECRET_RES:
+        text = rx.sub("[redacted]", text)
+    for rx in KEYED_SECRET_RES:
+        text = rx.sub(r"\1[redacted]", text)
+    return text
 
 
 def redact(text, *, home, memory_root, secrets, user_note_lines, paths=()):
@@ -153,11 +164,8 @@ def redact(text, *, home, memory_root, secrets, user_note_lines, paths=()):
     text = "\n".join(lines)
     for s in sorted((s for s in secrets if s and s.strip()), key=len, reverse=True):
         text = text.replace(s.strip(), "[redacted]")
-    for rx in SECRET_RES:
-        text = rx.sub("[redacted]", text)
-    for rx in KEYED_SECRET_RES:
-        text = rx.sub(r"\1[redacted]", text)
-    roots = [(memory_root, "<memory>")] + [(p, "<path>") for p in sorted(paths, key=len, reverse=True)]
+    text = hide_tokens(text)
+    roots =[(memory_root, "<memory>")] + [(p, "<path>") for p in sorted(paths, key=len, reverse=True)]
     for root, mark in roots + [(home, "<path>")]:
         root = (root or "").rstrip("/")
         if root:

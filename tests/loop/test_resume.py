@@ -299,7 +299,7 @@ class Issue119AutoResume(harness.Rounds):
         [(seq,)] = self.sql("SELECT MAX(seq) FROM loop_units WHERE loop IS NULL")
         self.wait_rc(0, seq)
         self.assertEqual(harness.read_file(log).splitlines(),
-                         ["L1 j T1 parked in green: lost-twice",
+                         ["L1 j T1 parked in green: lost-twice: u2 green: no rc and the scope is gone",
                           "L1 j T1 resumed by itself in green after lost-twice: 1 of 5, waited 10 min"])
 
 

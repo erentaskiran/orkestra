@@ -172,18 +172,17 @@ def recorded(c, loop, u, result, ev, st):
 
 
 def applied(c, loop, new, detail=None):
-    """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3), for a
-    ci-missing, failed-ci, request-gap or max-rounds park with the detail that names the checks, the gap or the
-    findings of the verify; a loop entering
-    land has its attempt approved at verified_head (design §14: review pass and acceptance pass or off)."""
+    """After loop_apply wrote a transition: a newly parked loop gets one notify row (E4, A2, Q9; O3) with
+    detail, which says why; a loop entering land has its attempt approved at verified_head (design §14: review pass and
+    acceptance pass or off)."""
     lid = loop["id"]
     if new["state"] == "parked" and loop["state"] != "parked":
         text = f"L{lid} {loop['job']} T{loop['n']} parked in {new['phase']}: {new.get('park_reason')}"
-        if new.get("park_reason") in ("ci-missing", "failed-ci", "request-gap", "max-rounds") and detail:
+        if detail:
             text += f": {detail}"
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
-            text += "; open blockers: " + ", ".join(map(str, ids))
+            text += "; open blockers: " + store.why_line(", ".join(map(str, ids)))
         post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
     if new["phase"] == "done" and loop["phase"] != "done":
         post.render_row(c, lid, {"loop": lid}, once=True)
