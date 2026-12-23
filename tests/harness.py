@@ -652,7 +652,7 @@ class Rounds(LoopJob):
     def start(self, n=1, phase=None, *sets):
         """`ork loop start`, then the loop put in phase (default contract: past its start step, which needs a
         preflight; tests of the start step pass phase "start")."""
-        lid = int(self.ork("loop", "start", "j", str(n), *sets).strip()[1:])
+        lid = int(self.ork("loop", "start", "j", str(n), *sets).split()[0][1:])
         self.sql("UPDATE loops SET phase=? WHERE id=?", phase or "contract", lid)
         return lid
 
