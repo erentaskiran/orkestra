@@ -32,6 +32,7 @@ GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--c
 GIT_SCOPE_PROSE = re.compile(r"\bgit\s+(?:status|diff)(?![\w-])", re.I)
 REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
 REF_SUFFIX = re.compile(r"[\^~:]|@\{")
+ONLY_WHEN_SET = ("resolve", "went_away")
 GIT_SEPARATORS = ("|", "||", "&&", ";", "&")
 BACKTICKED = re.compile(r"`([^`]+)`")
 LAND_TEXT = re.compile(r"\b(?:commit|PR|pull request|squash|merge)(?:\s*/\s*(?:commit|PR))?\s+"
@@ -358,6 +359,7 @@ PROMPT_SECTIONS = (
     ("hidden_per_test", "HIDDEN RESULTS PER TEST", {"review"}),
     ("hidden_per_criterion", "HIDDEN RESULTS PER CRITERION", {"green", "acceptance"}),
     ("diff", "DIFF", {"review"}),
+    ("went_away", "SUITE FAILURES THAT WENT AWAY", {"review"}),
     ("changed_files", "CHANGED FILES AND CONTRACT COMMAND OUTPUT", {"acceptance"}),
     ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
     ("findings", "FINDINGS TO ADDRESS", {"green"}),
@@ -491,7 +493,7 @@ def build_prompt(role, inputs, budget):
     contract command output to head and tail with a marker. Still over budget: Refused."""
     stem = loop_role(role)
     head = f"RULES: orkestra-loop-v1 · ROLE {stem} · LOOP L{inputs['loop']} · UNIT u{inputs['unit']}"
-    rows = [(k, h) for k, h, roles in PROMPT_SECTIONS if stem in roles and (k != "resolve" or inputs.get(k))]
+    rows = [(k, h) for k, h, roles in PROMPT_SECTIONS if stem in roles and (k not in ONLY_WHEN_SET or inputs.get(k))]
     fixed = head + "\n\n" + role_text(stem)
 
     def render(trim):
