@@ -9,7 +9,7 @@ section for the tagged version as the GitHub release notes.
 
 ## [0.7.5] - 2026-12-24
 
-A blocking review finding or a broken setup can no longer get lost in projects that need a virtual environment or `node_modules`. Loops go on by themselves after more kinds of outages. `ork issue <n>` is new, as a trial.
+A blocking review finding stands when the command that proves it could not run, for example in projects that need a virtual environment or `node_modules`. Loops go on by themselves after more kinds of outages, and one loop that waits for GitHub no longer holds the others. `ork issue <n>` is new, as a trial.
 
 ### Upgrading
 
@@ -24,7 +24,8 @@ ork log -n 100000 | grep -E 'step proofs .* [1-9][0-9]* proof\(s\) dismissed'
 What you will notice:
 
 - **A missing agent token:** while the file of `loop.auth_token_file` is missing, empty or unreadable, loops wait and go on within about an hour after you repaired it. Before, they parked. (#625)
-- **`ork loop resume --phase acceptance`:** it is refused while the last review of the commit says block, also when a judge round overruled the block. `--phase land` says and records that you override it. (#621)
+- **`ork loop resume --phase acceptance`:** it is refused while the last review of the commit says block, also when a judge round overruled the block. `--phase land` says and records that you override it, once `ork verify <attempt>` has passed after the block. (#621)
+- **`watchdog.wake`:** ork ends this command after six hours, and `notify.cmd` after 60 seconds. Before, they had no limit. (#619, #636)
 
 ### Added
 
@@ -34,10 +35,13 @@ What you will notice:
 
 - While `notify.cmd` fails, notifications wait and arrive in one message when it works again, and `ork loops` says that notifications do not work. (#619)
 - Every call to GitHub and every git command that talks to the remote has a time limit, so a server that accepts the connection and stays silent no longer holds a loop. After a merge command that failed or was cut off, ork reads the pull request before it calls it not merged. (#622)
+- `ork land`, `ork reconcile` and the merge of a loop ask GitHub or Gitea without the lock that all loops and commands share, so nothing else waits while the server is silent. Directly before the merge ork compares again what a command may have changed meanwhile. (#633)
+- A local merge is made in a temporary worktree, where your git hooks run, and your checkout then only moves forward to it. A program that is installed only in your checkout is not there: a hook that needs it fails, and the loop parks with its text. (#614)
 
 ### Fixed
 
-- The commands of review findings and contract criteria run after the setup command of the job. Before, `.venv` or `node_modules` was missing there, the command failed, and ork dismissed the finding as not proven: the loop could merge past it. A finding now also stands when its command is not found, times out or is killed. (#626)
+- The commands of review findings and contract criteria run after the setup command of the job. Before, `.venv` or `node_modules` was missing there, the command failed, and ork dismissed the finding as not proven: the loop could merge past it. A finding now also stands when its command times out, is killed or does not find its program or its Python module. (#626, #637)
+- A git hook that refuses a local merge no longer leaves a half-made merge in your checkout. (#614)
 - A contract whose test command cannot start on your machine, such as `python -m pytest` where only `pytest` is installed, is written again before any work starts. Before, the loop parked after the work was done. (#623)
 - The dossier of a task with a very long title is written; the title is cut only in the file name. (#617)
 
