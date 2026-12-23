@@ -12,7 +12,7 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 ## Merging
 
 - **A later merge can break a `built` promise.** ork finds that only after a merge that went through ork, and does not hold the merge back.
-- **A rewritten base needs you.** When someone takes a commit out of the base branch with a force push, ork merges no attempt that stands on that commit. The loop parks and names the commit: put it back and resume, or cancel the loop and enqueue the task again. ork checks this only when it merges, so an auto-merge that a person or an older ork queued on GitHub is not covered.
+- **A rewritten base needs you.** When someone takes a commit out of the base branch with a force push, ork merges no attempt that stands on that commit. The loop parks and names the commit: put it back and resume, or cancel the loop and enqueue the task again. ork checks this only when it merges, so an auto-merge that a person or an older ork queued on GitHub is not covered. Neither is a branch into which an agent itself merged the commit.
 - **A GitHub check that fails and then passes** gets a review before the merge only when GitHub still has the log of the failed job. Without a log the loop merges.
 - **Scope is checked only with a brief.** Without `EDIT` and `CREATE` lines ork does not know which files belong to a task. Protected files are checked in any case.
 - **Only known formats of secrets are found** in a diff, see [the sandbox](how-it-works.md#the-sandbox).
@@ -23,6 +23,7 @@ A loop does not go on by itself, even after the cause is gone, when
 
 - the sandbox check that the runner repeats after an update of `claude` keeps failing;
 - it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`;
+- the git server is reached over SSH, accepts the connection and does not answer for an hour. Over HTTP the wait ends after 5 minutes;
 - systemd starts nothing for a while, and the loop had used its five automatic resumes before;
 - a git process that was killed left a lock file behind.
 

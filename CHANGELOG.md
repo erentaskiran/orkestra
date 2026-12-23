@@ -9,7 +9,7 @@ section for the tagged version as the GitHub release notes.
 
 ## [0.7.2] - 2026-12-23
 
-Loops go on by themselves after more kinds of trouble: a cut connection, a long systemd outage, a missing token file, a sandbox check that failed once. No way of merging brings a commit back that was taken out of the base, or passes a review that blocked without your recorded decision. A job can name a fast check, such as a linter, that runs before the tests.
+Loops go on by themselves after more kinds of trouble: a cut connection, a long systemd outage, a missing token file, a sandbox check that failed once. ork merges no attempt that was made from a commit taken out of the base, and passes a review that blocked only with your recorded decision. A job can name a fast check, such as a linter, that runs before the tests.
 
 ### Upgrading
 
@@ -22,7 +22,7 @@ What you will notice:
 
 ### Added
 
-- `loop.quick_check`: a fast command of the job, such as a linter. `green` rounds are told to run it, and `verify` runs it before the tests and sends findings back at once. Unset by default. (#549)
+- `loop.quick_check`: a fast command of the job, such as a linter. `green` rounds are told to run it, and `verify` runs it before the tests and sends findings back at once. It must not change files. Unset by default. (#549)
 
 ### Changed
 
@@ -35,7 +35,7 @@ What you will notice:
 
 ### Fixed
 
-- ork merges no attempt whose base commit was taken out of the base branch, on any way of landing. Before, the merge brought the commit back. (#556)
+- ork merges no attempt whose base commit was taken out of the base branch, on any way of landing. Before, the merge brought the commit back. A branch into which an agent itself merged such a commit is not recognised. (#556)
 - On Gitea, ork refuses a pull request that goes into another base than that of its job, as on GitHub. With a GitHub merge queue it no longer reports a queued pull request as merged. (#507)
 - The notification of a park is no longer lost when systemd starts no units for more than about half an hour. (#541)
 - `ork loop runner --check` no longer fails when the small model only claims that a write succeeded and the disk proves that nothing was written. (#540)
