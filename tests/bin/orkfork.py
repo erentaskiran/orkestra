@@ -141,6 +141,7 @@ class Client:
     def run(self, argv, env, timeout=None, code=None):
         """ork.py with argv; with code, this Python text, which sees argv as sys.argv[1:]."""
         cmd = [sys.executable, ORK, *argv] if code is None else [sys.executable, "-I", "-c", code, *argv]
+        sys.audit("orkfork.run")
         with self.lock:
             if not self.cold(env):
                 d = tempfile.mkdtemp(prefix="orkfork-")
