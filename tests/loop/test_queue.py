@@ -336,8 +336,8 @@ class Issue126EnqueueGates(harness.EntryGate, harness.Queue):
         self.assertEqual(self.sql("SELECT brief_text FROM tasks WHERE job='j' AND n IN (1, 2)"), [(None,), (None,)])
         self.assertEqual(len(self.rows(1)[0]), 1)
         self.assertEqual(len(self.rows(2)[0]), 1)
-        self.assertEqual(self.ork("loop", "start", "j", "3", "--set", "loop.context_budget=abc").strip(), "L3")
-        self.assertEqual(self.enqueue(4, "--set", "loop.context_budget=abc"), 4)
+        self.assertEqual(self.ork("loop", "start", "j", "3", "--set", "loop.context_budget=1").strip(), "L3")
+        self.assertEqual(self.enqueue(4, "--set", "loop.context_budget=1"), 4)
 
     def test_a_brief_without_a_scope_path_is_refused(self):
         self.brief(5, edit="none")
@@ -350,7 +350,10 @@ class Issue126EnqueueGates(harness.EntryGate, harness.Queue):
 
     def test_b_budget_that_is_not_an_integer_is_refused(self):
         self.brief(5)
-        self.refused(5, "loop.context_budget is not an integer: abc", sets=["loop.context_budget=abc"])
+        out = self.ork("loop", "enqueue", "j", "5", "--set", "loop.context_budget=abc", code=2)
+        self.assertIn("loop.context_budget must be", out)
+        self.sql("UPDATE tasks SET loop_config=? WHERE n=5", json.dumps({"loop.context_budget": "abc"}))
+        self.refused(5, "loop.context_budget is not an integer: abc")
 
     def test_c_unchecked_brief_is_refused(self):
         self.brief(5, check=None)
@@ -558,7 +561,7 @@ class Issue368GateSettings(harness.EntryGate, harness.Queue):
         self.brief(5)
         for key in self.KEYS:
             with self.subTest(key=key):
-                self.plan("--loop", f"{key}=changed")
+                self.plan("--loop", f"{key}={'0.9' if key in ('loop.hidden_ratio', 'loop.mutation.min_score') else 'changed'}")
                 self.refused(5, self.line(key))
                 self.check()
                 self.enters()

@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/state/config.py.
 Run: python3 -I tests/state/test_config.py -v"""
 import os
+import re
 import sqlite3
 import sys
 import unittest
@@ -69,7 +70,9 @@ TABLE = [
 CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7",
            "loop.trial_suite": "moved", "loop.unit_memory_max": "8G", "loop.round_timeout_min": "30",
            "loop.step_timeout_min": "30", "loop.provider_wait_max_h": "3", "loop.merge_wait_max_h": "3",
-           "notify.wait_hours": "3"}
+           "notify.wait_hours": "3", "admission.slice_max": "50%"}
+CHECKED.update((k, "1") for k, d, _, _ in TABLE if k not in CHECKED and (
+    re.fullmatch(r"[0-9.]+", d) or k in ("loop.parallel", "budget.daily_usd", "budget.daily_tokens")))
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}
@@ -110,7 +113,7 @@ class ConfigLevels(harness.LoopJob):
         self.assertEqual(self.cfg(*start), want("S"))
         out = self.ork("loop", "config", "j", "1", "--set", "loop.tdd=off")
         self.assertIn("loop.tdd = off  (S)\n", out)
-        self.assertIn("loop.parallel = P:loop.parallel  (P)\n", out)
+        self.assertIn("notify.cmd = P:notify.cmd  (P)\n", out)
 
     def test_job_level_before_task_level(self):
         self.ork("plan-set", "j", "--loop", "loop.max_rounds=4")
@@ -285,6 +288,79 @@ class Issue322TimeLimits(harness.LoopJob):
                     self.assertIn("at least 1 second", self.ork(*setter[:-1], setter[-1].format(value), code=2))
         self.assertEqual(self.cfg(), before)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loops"), [(0,)])
+
+
+class NumericKeys(harness.LoopJob):
+    """Every key that the runner reads as a number refuses a value that is none."""
+
+    WHOLE = ("loop.escalate_after", "loop.max_rounds", "loop.max_syncs", "loop.max_total_rounds", "loop.context_budget",
+             "loop.claim_budget", "loop.claim_depth", "loop.max_auto_tasks_per_day", "memory.max_lines",
+             "admission.max_starts_per_tick")
+    WORDS = {"loop.parallel": ("none",), "budget.daily_usd": ("unset",), "budget.daily_tokens": ("unset",),
+             "budget.loop_usd": ("unset", "none"), "admission.min_mem_gb": ("unset",), "admission.max_psi": ("unset",),
+             "admission.min_disk_gb": ("unset",), "admission.slice_max": ("unset", "60%", "10737418240")}
+    LIMITS = ("limit.collapse_lines", "limit.fix_lines", "watchdog.stale_minutes")
+
+    def refuses(self, key, *values):
+        for value in values:
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(core.Usage, f"^{key} must be .*, got '{value}'$"):
+                config.check_value(key, value)
+
+    def test_a_key_with_a_number_as_its_default_takes_only_numbers(self):
+        for key, (default, _, _, _) in config.LOOP_KEYS.items():
+            if re.fullmatch(r"[0-9.]+", default) or key in self.WORDS:
+                for value in (default, *self.WORDS.get(key, ())):
+                    config.check_value(key, value)
+                self.refuses(key, "abc", "", "-5", "nan", "inf", "1e308")
+
+    def test_the_kinds(self):
+        for key in self.WHOLE:
+            config.check_value(key, "0")
+            config.check_value(key, "999999999")
+            self.refuses(key, "2.5", "none", "unset")
+        for key in ("loop.hidden_ratio", "loop.mutation.min_score"):
+            config.check_value(key, "1")
+            self.refuses(key, "1.1", "60%")
+        for key, good, bad in (("loop.tick_s", "0.05", "0"), ("loop.parallel", "0", "unset"),
+                               ("budget.daily_usd", "0.2", "none"), ("admission.settle_s", "0", "unset"),
+                               ("admission.slice_max", "100%", "8G"), ("admission.slice_max", "12.5%", "0%")):
+            config.check_value(key, good)
+            self.refuses(key, bad)
+
+    def test_every_setter_refuses(self):
+        before = self.cfg()
+        for setter in (("config-set", "loop.max_rounds", "abc"),
+                       ("plan-set", "j", "--loop", "loop.max_rounds=abc"),
+                       ("task-set", "j", "1", "--loop", "loop.max_rounds=abc"),
+                       ("loop", "config", "j", "1", "--set", "loop.max_rounds=abc"),
+                       ("loop", "start", "j", "1", "--set", "loop.max_rounds=abc"),
+                       ("loop", "enqueue", "j", "1", "--set", "loop.max_rounds=abc")):
+            with self.subTest(setter=setter):
+                out = self.ork(*setter, code=2)
+                self.assertIn("loop.max_rounds must be", out)
+                self.assertIn("got 'abc'", out)
+        self.assertEqual(self.cfg(), before)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loops"), [(0,)])
+
+    def test_a_stored_value_still_loads(self):
+        self.sql("INSERT INTO config VALUES('loop.max_rounds', 'abc', 'old')")
+        self.assertEqual(self.cfg()["loop.max_rounds"], {"value": "abc", "level": "P"})
+        self.assertIn("must be a whole number", self.ork("config-set", "loop.max_rounds", "abd", code=2))
+        self.assertEqual(self.cfg()["loop.max_rounds"], {"value": "abc", "level": "P"})
+
+    def test_the_limits_of_the_profile(self):
+        for key in self.LIMITS:
+            self.assertIn(f"{key} must be", self.ork("config-set", key, "abc", code=2))
+            self.refuses(key, "abc", "", "2.5", "nan", "inf")
+            for value in ("0", "40"):
+                config.check_value(key, value)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM config"), [(0,)])
+        c = sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        for key in self.LIMITS:
+            self.sql("INSERT INTO config VALUES(?, 'abc', 'old')", key)
+            self.assertEqual(core.limit(c, key), core.LIMIT_DEFAULTS[key])
 
 
 if __name__ == "__main__":
