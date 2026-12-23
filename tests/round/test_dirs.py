@@ -663,6 +663,21 @@ class Issue299RoundTmpTooLong(harness.CheckRounds):
         out = self.check(1)
         self.line(out, "FAIL")
 
+    def test_c2_a_probe_needs_no_longer_tmpdir_than_a_round(self):
+        """Else the check fails for a user whose home has a long path, although their rounds would run; round-tmp judges
+        the longest path of a round, so it covers the probes too."""
+        self.sealed()
+        self.env["ORK_TEST_TMPDIR_MAX"] = "4096"
+        self.check(0)
+        used = {c["role"]: c["env"]["CLAUDE_CODE_TMPDIR"] for c in self.calls("claude") if "PROBE " in c["prompt"]}
+        self.assertEqual(set(used), {f"probe-{role}" for role in config.LOOP_ROLES})
+        for role, path in used.items():
+            root, longest = ((self.hidden_root(), "L99999/.tmp/cli") if role == "probe-red" else
+                             (self.cache_root(), "L99999/claim99999-99/cli"))
+            self.assertTrue(path.startswith(root + os.sep), path)
+            self.assertLessEqual(self.blen(path), self.blen(os.path.join(root, longest)), role)
+        self.assertEqual([p for p in map(os.path.dirname, used.values()) if os.path.exists(p)], [])
+
     def test_d_launch_is_refused(self):
         cache = os.path.join(self.d, "c" * 80)
         self.env["ORK_AGENT_CACHE"] = cache
