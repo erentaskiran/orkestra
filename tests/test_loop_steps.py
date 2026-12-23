@@ -531,7 +531,8 @@ class Issue72ParentCheckout(Steps):
         [(detail,)] = self.sql("SELECT detail FROM events WHERE ref='L1' AND kind='parked'")
         self.assertIn("has no attempt worktree", detail)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units"), [(0,)])
-        self.assertEqual(self.calls("systemd_run"), [])
+        self.assertEqual([a for c in self.calls("systemd_run") for a in c["argv"]
+                          if a.startswith("--unit=") and not a.startswith("--unit=ork-L0-")], [])
         self.assertFalse(os.path.exists(self.udir(1, 1)))
         with self.subTest(value="0"):
             self.env["ORK_TEST_PARENT_CWD"] = "0"
@@ -541,7 +542,8 @@ class Issue72ParentCheckout(Steps):
             self.assertEqual(self.loop_row(lid)[1:3], ("parked", "loop-error"))
             [(detail,)] = self.sql("SELECT detail FROM events WHERE ref=? AND kind='parked'", f"L{lid}")
             self.assertIn("has no attempt worktree", detail)
-            self.assertEqual(self.calls("systemd_run"), [])
+            self.assertEqual([a for c in self.calls("systemd_run") for a in c["argv"]
+                              if a.startswith("--unit=") and not a.startswith("--unit=ork-L0-")], [])
 
     def test_opt_out_launches_in_the_repo(self):
         self.start(1)

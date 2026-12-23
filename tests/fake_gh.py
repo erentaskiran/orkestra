@@ -26,8 +26,6 @@ import json, os, subprocess, sys, tempfile, time
 HOME = os.path.dirname(os.path.abspath(sys.argv[0]))
 STATE = os.environ.get("FAKE_GH_STATE", os.path.join(HOME, "gh.json"))
 ORIGIN = os.environ.get("FAKE_ORIGIN", os.path.join(HOME, "origin.git"))
-if os.path.exists(os.path.join(HOME, "broken-" + "-".join(sys.argv[1:3]))):
-    sys.exit("oops")
 
 
 def load():
@@ -65,6 +63,9 @@ def opt(args, name):
 
 
 def main(a):
+    if os.path.exists(os.path.join(HOME, "broken-" + "-".join(a[:2]))):
+        print("oops", file=sys.stderr)
+        return 1
     s = load()
     if a[:2] == ["auth", "status"]:
         return 0

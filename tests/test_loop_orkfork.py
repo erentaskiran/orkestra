@@ -677,7 +677,6 @@ def way(args, **k):
 """
 
 
-@unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
 class Issue344ForkedDoubles(Sim):
     """#344: a double that a forked ork call starts is a fork that looks like an exec."""
     TEXT = """import json, os, signal, subprocess, sys
@@ -770,10 +769,9 @@ print(bad)
 
     def test_what_a_fork_cannot_give_is_a_real_start(self):
         real, plain = self.bin("fake_loginctl.py"), os.path.join(self.d, "fake_plain.py")
-        link, shut = os.path.join(self.d, "linked"), os.path.join(self.d, "shut")
+        link = os.path.join(self.d, "linked")
         os.symlink(real, link)
         shutil.copy(real, plain)
-        os.mkdir(shut)
         text = SPY + textwrap.dedent("""
             import threading
             real, plain, link, ork, missing = sys.argv[1:]
@@ -838,7 +836,6 @@ print(bad)
                 self.assertEqual({**forked, "ts": 0}, {**cold, "ts": 0})
 
 
-@unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
 class Issue344StartUpVariables(Forked):
     """#344: a double is forked only when an interpreter started with its variables would come up like the caller."""
     SETS = ({}, {"LC_CTYPE": "C.UTF-8"}, {"LANG": "C.UTF-8"}, {"LANG": "tr_TR.UTF-8"}, {"LC_ALL": "C"},
@@ -941,7 +938,6 @@ class Issue344FakeGh(unittest.TestCase):
 class Issue344Callers(unittest.TestCase):
     """#344: the set-ups' gh, the claude on PATH and the dry live harness start no interpreter they can do without."""
 
-    @unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
     def test_gh_of_the_set_ups_is_a_link_that_forks(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("ORK_TEST_SPAWN", None)
@@ -985,6 +981,7 @@ class Issue344Callers(unittest.TestCase):
                     words = [sys.executable, scenarios.ORK, "loop", "show"]
                     self.assertEqual(cold.call_args_list, [mock.call(words, env=ctx.env, timeout=7)] * 3)
                     self.assertEqual(forked.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

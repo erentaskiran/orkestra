@@ -27,7 +27,7 @@ from _frozen_importlib_external import SourceFileLoader, spec_from_file_location
 HERE = os.path.dirname(os.path.realpath(__file__))
 GH = os.path.join(os.path.dirname(HERE), "fake_gh.py")
 LIBRARY = sys.path[1:]
-ORK =os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "ork.py")
+ORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "ork.py")
 PRELOAD = ("argparse", "ast", "base64", "calendar", "contextlib", "datetime", "errno", "fcntl", "fnmatch", "glob",
            "hashlib", "hmac", "http.client", "io", "posixpath", "pwd", "random", "re", "secrets", "shlex", "socket",
            "sqlite3", "ssl", "stat", "string", "unicodedata", "urllib.error", "urllib.parse", "urllib.request", "uuid",
@@ -239,7 +239,7 @@ class ForkPopen(subprocess.Popen):
             try:
                 self.pid = os.fork()
                 if self.pid == 0:
-                    forked_child(script, *words, cwd, start_new_session, (p2cread, c2pwrite, errwrite), mask)
+                    live(forked_child, script, *words, cwd, start_new_session, (p2cread, c2pwrite, errwrite), mask)
                 self._child_created = True
             finally:
                 os.close(held)
@@ -250,50 +250,56 @@ class ForkPopen(subprocess.Popen):
             os.close(ready)
 
 
-def forked_child(script, argv, env, cwd, new_session, fds, mask):
-    """The child of ForkPopen. It never returns. What the caller holds stays referenced, so that nothing of it is
-    finalized here; what an exec would have ended is ended. The caller waits until its descriptors are closed."""
+def live(child, *args):
+    """The whole life of a forked process: run child(*args) and leave with the exit code it returns. This never
+    returns, so nothing the parent holds is finalized here."""
     code = SETUP_FAILED
     try:
-        import atexit
-        gc.freeze()
-        if new_session:
-            os.setsid()
-        reset_signals()
-        fds = [fd if fd == -1 or fd > 2 else fcntl.fcntl(fd, fcntl.F_DUPFD, 3) for fd in fds]
-        for target, fd in enumerate(fds):
-            if fd != -1:
-                os.dup2(fd, target)
-        for fd in map(int, os.listdir("/proc/self/fd")):
-            if fd > 2:
-                os.closerange(fd, fd + 1)
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        kept.append((subprocess._active, sys.excepthook))
-        subprocess._active, sys.excepthook = [], sys.__excepthook__
-        atexit._clear()
-        started = startup_vars(env)
-        added = COERCION if not started else COERCED if started == STARTED else {}
-        os.environ.clear()
-        os.environ.update({**env, **added})
-        sys.start_env = env
-        tempfile.tempdir = None
-        time.tzset()
-        with contextlib.suppress(_locale.Error):
-            _locale.setlocale(_locale.LC_CTYPE, "")
-        in_c = _locale.setlocale(_locale.LC_CTYPE) in C_LOCALES
-        encoding, errors = ("utf-8", "surrogateescape") if in_c else (sys.__stdout__.encoding, "strict")
-        if cwd is not None:
-            os.chdir(cwd)
-        kept.append({n: sys.modules.pop(n) for n in list(sys.modules)
-                     if n == "__main__" or n.startswith("fake") or of_ork(n)})
-        sys.path[:] = [os.path.dirname(script), *LIBRARY]
-        sys.dont_write_bytecode = bool(sys.flags.dont_write_bytecode)
-        code = run_child(script, argv, None, [("stdin", (encoding, errors)), ("stdout", (encoding, errors)),
-                                              ("stderr", (encoding, "backslashreplace"))])
+        code = child(*args)
     except BaseException as e:
         os.write(2, f"orkfork: {type(e).__name__}: {e}\n".encode())
     finally:
         os._exit(code & 0xFF)
+
+
+def forked_child(script, argv, env, cwd, new_session, fds, mask):
+    """The child of ForkPopen; its exit code. What the caller holds stays referenced, so that nothing of it is
+    finalized here; what an exec would have ended is ended. The caller waits until its descriptors are closed."""
+    import atexit
+    gc.freeze()
+    if new_session:
+        os.setsid()
+    reset_signals()
+    fds = [fd if fd == -1 or fd > 2 else fcntl.fcntl(fd, fcntl.F_DUPFD, 3) for fd in fds]
+    for target, fd in enumerate(fds):
+        if fd != -1:
+            os.dup2(fd, target)
+    for fd in map(int, os.listdir("/proc/self/fd")):
+        if fd > 2:
+            os.closerange(fd, fd + 1)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    kept.append((subprocess._active, sys.excepthook))
+    subprocess._active, sys.excepthook = [], sys.__excepthook__
+    atexit._clear()
+    started = startup_vars(env)
+    added = COERCION if not started else COERCED if started == STARTED else {}
+    os.environ.clear()
+    os.environ.update({**env, **added})
+    sys.start_env = env
+    tempfile.tempdir = None
+    time.tzset()
+    with contextlib.suppress(_locale.Error):
+        _locale.setlocale(_locale.LC_CTYPE, "")
+    in_c = _locale.setlocale(_locale.LC_CTYPE) in C_LOCALES
+    encoding, errors = ("utf-8", "surrogateescape") if in_c else (sys.__stdout__.encoding, "strict")
+    if cwd is not None:
+        os.chdir(cwd)
+    kept.append({n: sys.modules.pop(n) for n in list(sys.modules)
+                 if n == "__main__" or n.startswith("fake") or of_ork(n)})
+    sys.path[:] = [os.path.dirname(script), *LIBRARY]
+    sys.dont_write_bytecode = bool(sys.flags.dont_write_bytecode)
+    return run_child(script, argv, None, [("stdin", (encoding, errors)), ("stdout", (encoding, errors)),
+                                          ("stderr", (encoding, "backslashreplace"))])
 
 
 def reset_signals():
@@ -409,26 +415,20 @@ def finish(code):
 
 
 def call_child(request, ork, formats):
-    """The forked child. It never returns."""
-    code = SETUP_FAILED
-    try:
-        fds = [os.open(os.devnull, os.O_RDONLY)] + [os.open(request[k], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                                                    for k in ("out", "err")]
-        for target, fd in enumerate(fds):
-            os.dup2(fd, target)
-        for fd in fds:
-            if fd > 2:
-                os.close(fd)
-        os.environ.clear()
-        os.environ.update(request["env"])
-        time.tzset()
-        os.chdir(request["cwd"])
-        sys.meta_path.insert(0, KeptFinder(os.path.dirname(ork)))
-        code = run_child(ork, [ork if request["code"] is None else "-c", *request["argv"]], request["code"], formats)
-    except BaseException as e:
-        os.write(2, f"orkfork: {type(e).__name__}: {e}\n".encode())
-    finally:
-        os._exit(code & 0xFF)
+    """The child of the server, one call; its exit code."""
+    fds = [os.open(os.devnull, os.O_RDONLY)] + [os.open(request[k], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                                                for k in ("out", "err")]
+    for target, fd in enumerate(fds):
+        os.dup2(fd, target)
+    for fd in fds:
+        if fd > 2:
+            os.close(fd)
+    os.environ.clear()
+    os.environ.update(request["env"])
+    time.tzset()
+    os.chdir(request["cwd"])
+    sys.meta_path.insert(0, KeptFinder(os.path.dirname(ork)))
+    return run_child(ork, [ork if request["code"] is None else "-c", *request["argv"]], request["code"], formats)
 
 
 def warm(ork):
@@ -472,7 +472,7 @@ def serve(ork):
         sys.stderr.flush()
         pid = os.fork()
         if pid == 0:
-            call_child(request, ork, formats)
+            live(call_child, request, ork, formats)
         pidfd = os.pidfd_open(pid)
         while pidfd not in select.select([0, pidfd], [], [])[0]:
             part = os.read(0, 65536)
