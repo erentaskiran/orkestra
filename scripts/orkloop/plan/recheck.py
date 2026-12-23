@@ -70,9 +70,12 @@ def holding(c, p):
 
 
 def candidates(c, repo=None):
-    """What a check needs of every built or broken promise (of one repository), the one checked longest ago first: a
-    dict with promise, repo, job, n, command, text (of its row), row, due and merged (its own merged event as a dict)."""
+    """What a check needs of every built or broken promise (of one repository), those never checked first, then the one
+    checked longest ago: a dict with promise, repo, job, n, command, text (of its row), row, due and merged (its own
+    merged event as a dict). Each check writes its row anew, so the rowids of the rows are in the order of the checks."""
     out, keys = [], {}
+    checked = {(r["job"], r["n"], r["key"]): r["at"]
+               for r in c.execute("SELECT rowid AS at, job, n, key FROM checks WHERE kind=?", (KIND,)).fetchall()}
     for root in [repo] if repo else spec.repos(c):
         for _, promises in spec.promises_in(c, root):
             for p, word, _ in promises:
@@ -83,7 +86,7 @@ def candidates(c, repo=None):
                 out.append({"promise": p["id"], "repo": root, "job": link["job"], "n": link["n"], "command": link["proof"],
                             "text": text, "row": row, "due": is_due(c, p, merge, link, row, keys),
                             "merged": {k: merge[k] for k in ("at", "head", "detail")}})
-    return sorted(out, key=lambda x: x["row"].get("merge") or x["merged"]["at"])
+    return sorted(out, key=lambda x: (checked.get((x["job"], x["n"], proof.key(x["promise"], x["command"])), 0), x["merged"]["at"]))
 
 
 def judge(run, sha, good, limit, broken=False):

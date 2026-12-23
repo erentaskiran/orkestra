@@ -265,12 +265,18 @@ class Issue432Rules(Again):
                 recheck.cmd_recheck(argparse.Namespace(repo=None))
             self.assertEqual(out.getvalue(), "S-1 was not checked: git fetch failed: no\nS-4 built: j T1\n")
             self.assertEqual(self.q("SELECT key FROM checks WHERE kind='proof-again'"), [(self.key("S-4", self.command),)])
-            self.merge("src/b.txt")
             self.assertEqual([x["promise"] for x in recheck.candidates(c)], ["S-1", "S-4"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                recheck.cmd_recheck(argparse.Namespace(repo=self.repo))
+            self.assertEqual(out.getvalue(), "S-1 built: j T1\n")
+            self.assertEqual([x["promise"] for x in recheck.candidates(c)], ["S-4", "S-1"])
+            self.merge("src/b.txt")
+            self.assertEqual([x["promise"] for x in recheck.candidates(c)], ["S-4", "S-1"])
             with contextlib.redirect_stdout(io.StringIO()):
                 with mock.patch.object(recheck, "candidates", lambda *a, real=recheck.candidates: real(*a)[:1]):
                     recheck.cmd_recheck(argparse.Namespace(repo=self.repo))
-            self.assertEqual([x["promise"] for x in recheck.candidates(c)], ["S-4", "S-1"])
+            self.assertEqual([x["promise"] for x in recheck.candidates(c)], ["S-1", "S-4"])
 
     def test_no_base_no_answer_and_the_limit(self):
         with self.inside() as c:
