@@ -40,11 +40,13 @@ A setting can come from four levels. A later one wins:
 | `loop.tdd` | `auto` | P J T S |
 | `loop.suite_junit_cmd` | unset | P J |
 | `loop.hidden_ratio` | `0.3` | P J T S |
+| `loop.quick_check` | unset | P J |
 | `loop.canary_template` | `pytest` | P J |
 | `loop.test_globs` | common test paths | P J |
 | `loop.protected_globs` | common config files | P J |
 
-- The first three belong to the [test-first mode](how-it-works.md#test-first-mode).
+- `loop.tdd`, `loop.suite_junit_cmd` and `loop.hidden_ratio` belong to the [test-first mode](how-it-works.md#test-first-mode).
+- `loop.quick_check` is a fast command such as a linter. `green` is told to run it, and `verify` runs it before the tests, without network and for at most 10 minutes. `{base}` in it becomes the base commit. Exit `0` passes, and exit `1` with output sends the loop back to `green` with that output. Any other end, also exit `1` without output, means that the command itself is broken: after a second try the loop parks. The command can only look, because the worktree is read-only for it: name `ruff check`, not `ruff check --fix`. Its tool must be inside the step sandbox, for example as a real file in a directory of `loop.step_path`.
 - `loop.canary_template` is the test that proves that your test runner notices a failure: `pytest` or `unittest`.
 - `green` may not edit files under `loop.test_globs` when TDD is on, and never those under `loop.protected_globs`: build and test configuration, manifests, lockfiles, CI, and instruction files for agents.
 
@@ -76,7 +78,7 @@ A setting can come from four levels. A later one wins:
 `moved` and `ci` have two conditions:
 
 - The named checks run the whole suite on the merge commit of a `pull_request` event. ork cannot see whether they do.
-- The base branch is never force-pushed. With any other base branch keep `always`, and read [the limit about a rewritten base](limits.md#merging).
+- The base branch is never force-pushed. With any other base branch keep `always`, and read [what happens to a rewritten base](limits.md#merging).
 
 With `moved` and `ci` the suite still runs on this machine before the merge when a named check was skipped, the base moved, the pull request changes `.github/`, or its branch also has a pull request into another base.
 

@@ -4,6 +4,7 @@ Run: python3 -I tests/scripts/test_hook.py -v"""
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,14 @@ class PreCommit(unittest.TestCase):
         os.remove(os.path.join(self.bin, "ruff"))
         self.assertEqual(self.loop()[0], 2)
         self.assertEqual(self.run_(".githooks/pre-commit", "no-such-commit")[0], 2)
+
+    def test_a_name_that_is_no_file_is_not_opened(self):
+        """The sandbox of a round puts a device over files such as .bash_profile, and git still lists them."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(os.path.join(self.d, "s"))
+        os.symlink(os.path.join(self.d, "s"), os.path.join(self.repo, ".bash_profile"))
+        self.assertIn(".bash_profile", self.git("status", "--short")[1])
+        self.assertEqual(self.loop(), (0, ""))
 
 
 if __name__ == "__main__":

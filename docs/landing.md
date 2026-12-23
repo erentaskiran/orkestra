@@ -18,11 +18,11 @@ After the trial, `ork land` pushes the branch, opens the pull request and looks 
 
 - **A check is red, or the pull request goes into another base than the job's:** it refuses (exit `1`).
 - **Checks are pending, or one from `loop.ci.expect` is missing:** the pull request stays open (`pr_open`). A loop tries again from `waiting:merge`; by hand, `ork reconcile` finishes it.
-- **All checks passed:** it merges exactly the commit it checked. When GitHub refuses the direct merge, it asks GitHub to merge as soon as it can (auto-merge).
+- **All checks passed:** it merges exactly the commit it checked. It never asks GitHub for an auto-merge: when GitHub refuses the merge, `ork land` exits `1` with GitHub's reason and the pull request stays open. With a merge queue, ork reports the merge only when GitHub has done it.
 
 ## Gitea
 
-`ork` talks to Gitea with Python's standard library. It opens the pull request, checks statuses and reviews itself, and merges only the commit it checked. It never uses Gitea's auto-merge and refuses `--squash`.
+`ork` talks to Gitea with Python's standard library. It opens the pull request, checks statuses and reviews itself, and merges only the commit it checked. It never uses Gitea's auto-merge, refuses `--squash`, and refuses a pull request that goes into another base than the job's.
 
 ### Set it up
 

@@ -18,7 +18,7 @@ unmanaged claude processes: 0
 
 **Resume.** `ork loop resume <L-id>` continues a paused or parked loop.
 
-- `--phase <phase>` goes back to an earlier phase that the loop had reached.
+- `--phase <phase>` goes back to an earlier phase that the loop had reached. After a review that blocked, `--phase acceptance` is refused. `--phase land` merges all the same, as your decision: ork prints what it overrides and records it.
 - `--add-rounds <n>` raises a round limit that a parked loop has reached. Without it, resuming gives one more round.
 - `--set <key>=<value>` changes `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect` or `loop.ci.missing_min`. This also works while the loop runs or waits.
 - `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`. This also works while it is queued, runs or waits. When the task has a brief, the last passing `ork brief-check` must have seen them.
@@ -44,7 +44,7 @@ A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait fo
 | `budget-stop` | the next day: a daily limit is reached |
 
 - **`waiting:admission`** is followed in brackets by the limit and the measured value.
-- **`waiting:provider`** tries again by itself, less and less often. When the message of the limit names a reset time, no loop starts a round before it. The loop parks after `loop.provider_wait_max_h`. When the provider refuses the agent token, the loop waits for a new one in `loop.auth_token_file`, without a time limit. That wait and an outage count apart: each has its own notification, and only an outage can park the loop.
+- **`waiting:provider`** tries again by itself, less and less often. When the message of the limit names a reset time, no loop starts a round before it. The loop parks after `loop.provider_wait_max_h`. When the provider refuses the agent token, or `loop.auth_token_file` is empty, missing or not readable, the loop waits until the file is right, without a time limit. These waits and an outage count apart: each has its own notification, and only an outage can park the loop.
 - **`waiting:merge`** also covers GitHub being down and an ended login of `gh` or git. The loop parks after `loop.merge_wait_max_h`.
 - **`waiting:brief-check`** means that the brief or `ACCEPT` of a queued loop changed after its last passing check. Run `ork brief-check <job> <n>`.
 - **`heavy-wait`** is the wait for a place under `loop.max_heavy`, or for the merge of another loop that would make this loop's trial useless.
@@ -61,9 +61,9 @@ A loop parks, with a `park_reason`, when it meets
 - an expected check that never appeared (`ci-missing`);
 - a landing that failed.
 
-Read `ork loop show <L-id>` and the dossier, answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
+The notification says why it parked. Read `ork loop show <L-id>` and the dossier, answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
 
-**Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, and an `ork.db` that was locked for a moment (`loop-error`). `ork loop cancel` or `ork loop drain` stops that. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
+**Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, a time in which systemd started nothing, and an `ork.db` that was locked for a moment (`loop-error`). `ork loop cancel` or `ork loop drain` stops that. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
 
 These also need you:
 

@@ -12,12 +12,8 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 ## Merging
 
 - **A later merge can break a `built` promise.** ork finds that only after a merge that went through ork, and does not hold the merge back.
-- **A rewritten base comes back.** When someone force-pushes the base branch while a pull request waits, the merge brings the removed commits back, because the branch still holds them. Pause the loops before you rewrite a base.
-- **Resuming past a review that blocked.** `ork loop resume <L-id> --phase acceptance` or `--phase land` can merge a change whose latest review blocked it. Use `--phase review` or `--phase green` ([#494](https://github.com/erentaskiran/orkestra/issues/494)).
-- **An auto-merge stays queued.** When `ork land`, run by hand, queued one on GitHub, a later review that blocks does not take it back ([#507](https://github.com/erentaskiran/orkestra/issues/507)).
-- **A moved Gitea pull request.** It can merge without a trial on the base it lands on, when a person moves it or changes the job's base with `ork plan-set <job> --base <other>`. Do that only while no pull request is open (also #507).
+- **A rewritten base needs you.** When someone takes a commit out of the base branch with a force push, ork merges no attempt that stands on that commit. The loop parks and names the commit: put it back and resume, or cancel the loop and enqueue the task again. ork checks this only when it merges, so an auto-merge that a person or an older ork queued on GitHub is not covered. Neither is a branch into which an agent itself merged the commit.
 - **A GitHub check that fails and then passes** gets a review before the merge only when GitHub still has the log of the failed job. Without a log the loop merges.
-
 - **Scope is checked only with a brief.** Without `EDIT` and `CREATE` lines ork does not know which files belong to a task. Protected files are checked in any case.
 - **Only known formats of secrets are found** in a diff, see [the sandbox](how-it-works.md#the-sandbox).
 
@@ -25,11 +21,10 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 
 A loop does not go on by itself, even after the cause is gone, when
 
-- the sandbox check that the runner repeats after an update of `claude` fails. No loop starts until `ork loop runner --check` passes;
-- the connection to the git server is cut in the middle of a transfer, twice in a row. ork knows an unreachable server, but not this;
-- the git server accepts connections and does not answer for an hour;
-- systemd starts nothing for more than about half an hour;
-- the token file is empty or cannot be read. A token that the provider refuses is different: for that the loop waits;
+- the sandbox check that the runner repeats after an update of `claude` keeps failing;
+- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`;
+- the git server is reached over SSH, accepts the connection and does not answer for an hour. Over HTTP the wait ends after 5 minutes;
+- systemd starts nothing for a while, and the loop had used its five automatic resumes before;
 - a git process that was killed left a lock file behind.
 
 Fix the cause, then run `ork loop resume <L-id>`.
