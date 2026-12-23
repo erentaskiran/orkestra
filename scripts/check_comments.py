@@ -59,7 +59,7 @@ def check(path, text):
 
 
 def git(*a):
-    return subprocess.run(["git", *a], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *a], check=True, capture_output=True, text=True, errors="replace").stdout
 
 
 def main(argv):
