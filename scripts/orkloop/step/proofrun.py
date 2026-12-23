@@ -14,15 +14,16 @@ from .failure import failure_text
 
 CHECKS_FILE = "checks.json"
 PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
-BWRAP_LINE = re.compile(r"^bwrap: .*", re.M)
+BWRAP_LINE = re.compile(r"bwrap: .*")
 
 
 def run_proof(c, ctx, repo, sha, cmd):
     """One promise proof alone (#366): SETUP, then cmd as a suite step command, in a fresh trial worktree
     STATE/trial/L<id>p at sha. (error or None, k of the last step command, exit code, output, whether the environment
     dirs changed). The error covers every way in which the proof could not run, so that its exit code says nothing
-    about the promise: SETUP failed, no exit code, killed (137), or the sandbox did not start. An exit 124 is a
-    result: a proof can have its own timeout. The caller holds no lock."""
+    about the promise: SETUP failed, no exit code, killed (137), or the sandbox did not start (bwrap's
+    line comes before all other output). An exit 124 is a result: a proof can have its own timeout. The caller holds no
+    lock."""
     with verify.trial(repo, ctx["loop"]["id"], sha, "p") as t:
         err = redphase.setup_trial(c, ctx, t)
         if err:
@@ -31,15 +32,15 @@ def run_proof(c, ctx, repo, sha, cmd):
         k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
         tampered = mutation.env_hash(t) != before
     d = os.path.join(ctx["unit"]["dir"], f"c{k}")
-    errors = store.loop_read(d, "err.log") or ""
-    no_sandbox = BWRAP_LINE.search(errors) if rc else None
+    printed, errors = (store.loop_read(d, name) or "" for name in ("out.json", "err.log"))
+    no_sandbox = BWRAP_LINE.match(errors) if rc and not printed else None
     if rc is None:
         err = f"it left no exit code; see {d}"
     elif rc == 137:
         err = f"it was killed (exit 137); see {d}"
     elif no_sandbox:
         err = f"the sandbox did not start (exit {rc}): {no_sandbox.group(0)}"
-    return err, k, rc, (store.loop_read(d, "out.json") or "") + "\n" + errors, tampered
+    return err, k, rc, printed + "\n" + errors, tampered
 
 
 def proof_red(c, ctx, repo, base, pid, cmd):

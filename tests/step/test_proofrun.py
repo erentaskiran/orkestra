@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -14,7 +15,7 @@ import harness
 from orkloop.guards import proof
 from orkloop.loop import tick
 from orkloop.state import core
-from orkloop.step import proofrun, redphase, verify
+from orkloop.step import proofrun, redphase, trial, verify
 
 
 ACCEPT, SUITE = "test -d src && echo accept-ran", "test -d src && echo suite-ran"
@@ -225,6 +226,47 @@ class Issue366Verify(harness.Proofs, harness.Flow):
         self.assertEqual((k, rc, out.strip(), tampered), (1, None, "", False))
 
 
+class Issue388ProofRun(unittest.TestCase):
+    """#388: what one run of a proof says, without a loop."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = d.name
+        self.ctx = {"loop": {"id": 1, "job": "j", "n": 1}, "unit": {"dir": self.d}, "k": 0}
+
+    def run_proof(self, rc, out, err):
+        """The error and the output of run_proof for a command that printed out and err and ended with rc."""
+        c1 = os.path.join(self.d, "c1")
+        os.makedirs(c1, exist_ok=True)
+        for name, text in (("out.json", out), ("err.log", err)):
+            with open(os.path.join(c1, name), "w") as f:
+                f.write(text)
+        with mock.patch.object(verify, "trial", lambda *a: contextlib.nullcontext(self.d)), \
+                mock.patch.object(redphase, "setup_trial", return_value=None), \
+                mock.patch.object(redphase, "step_cmd", return_value=(1, rc)):
+            error, _k, code, text, _tampered = proofrun.run_proof(None, self.ctx, self.d, harness.OTHER, "make p")
+        self.assertEqual((code, text), (rc, f"{out}\n{err}"))
+        return error
+
+    def test_only_a_bwrap_line_before_all_other_output_means_no_sandbox(self):
+        self.assertEqual(self.run_proof(1, "", "bwrap: no userns\n"),
+                         "the sandbox did not start (exit 1): bwrap: no userns")
+        for rc, out, err in ((1, "", "FAIL: test_a\nbwrap: no userns\n"), (1, "ran\n", "bwrap: no userns\n"),
+                             (0, "", "bwrap: no userns\n")):
+            with self.subTest(rc=rc, out=out, err=err):
+                self.assertIsNone(self.run_proof(rc, out, err), "a run of the command was read as a sandbox that did "
+                                  "not start, which parks the loop")
+
+    def test_only_a_proof_that_passed_lets_the_trial_pass(self):
+        skipped = "Ran 2 tests in 0.1s\n\nOK (skipped=2)\n"
+        with mock.patch.object(proof, "proofs", return_value=[("S-1", "make p")]), \
+                mock.patch.object(proofrun, "run_proof", return_value=(None, 3, 0, skipped, False)):
+            ok, info, blame, kind = trial._trial_proofs(None, self.ctx, {"repo": self.d}, harness.OTHER)
+        self.assertEqual((ok, blame, kind), (False, "sync", "proof"))
+        self.assertIn("the proof of S-1 does not pass on the newest base (exit 0)", info)
+
+
 class Issue366Trial(harness.Proofs, harness.SyncBase):
     FIRST = "test -f src/land.txt"
     SECOND = "echo wants-unbroken; test -f src/land.txt && test ! -e broken.txt"
@@ -319,7 +361,7 @@ class Issue366Trial(harness.Proofs, harness.SyncBase):
     def test_trial_leftovers_keep_the_named_trials_of_an_open_unit(self):
         self.approved()
         root = os.path.join(self.state_dir, "trial")
-        for name in ("L1", "L1p", "L7p"):
+        for name in ("L1", "L1h", "L1p", "L7h", "L7p"):
             os.makedirs(os.path.join(root, name))
         self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, unit, dir, started) VALUES(1, 9, 'step', 'verify',"
                  " 'verify', 'ork-L1-u9', ?, '2100-01-01T00:00:00Z')", self.udir(1, 9))
@@ -327,10 +369,10 @@ class Issue366Trial(harness.Proofs, harness.SyncBase):
         self.addCleanup(c.close)
         c.row_factory = sqlite3.Row
         with mock.patch.object(core, "STATE", self.state_dir):
-            self.assertEqual(tick.trial_leftovers(c), ["L7p"])
-            self.assertEqual(sorted(os.listdir(root)), ["L1", "L1p"])
+            self.assertEqual(tick.trial_leftovers(c), ["L7h", "L7p"])
+            self.assertEqual(sorted(os.listdir(root)), ["L1", "L1h", "L1p"])
             c.execute("UPDATE loop_units SET outcome='ok' WHERE seq=9")
-            self.assertEqual(tick.trial_leftovers(c), ["L1", "L1p"])
+            self.assertEqual(tick.trial_leftovers(c), ["L1", "L1h", "L1p"])
 
 
 if __name__ == "__main__":

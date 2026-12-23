@@ -5,6 +5,7 @@ import inspect
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
@@ -143,6 +144,29 @@ class Issue365Land(harness.Issue365Base):
         with self.assertRaisesRegex(core.Refused, "changed while the trial merge ran: live"):
             trial_mod.trial_gate(c, job, at, changing)
         self.assertEqual(calls, [(job, at["head"])] * 2)
+
+
+class Issue384EveryProof(unittest.TestCase):
+    def test_the_second_proof_decides_too(self):
+        """trial_merge at a merge whose suite passes, with the proof runs given: each proof must pass."""
+        job, ran = {"suite": ""}, []
+
+        def proof_run(_job, sha, cmd, held=False):
+            ran.append((sha, cmd, held))
+            return None, 0 if cmd == "good" else 1, f"{cmd} ran"
+
+        with (mock.patch.object(trial_mod.tree_mod, "fresh_base", return_value="base"),
+              mock.patch.object(trial_mod, "in_fresh_worktree", lambda _job, _sha, go, held: go("wt")),
+              mock.patch.object(trial_mod, "sh", return_value=(0, "")),
+              mock.patch.object(trial_mod, "git", return_value="merged\ntree"),
+              mock.patch.object(trial_mod, "run_setup", return_value=None),
+              mock.patch.object(trial_mod.proofs_mod, "proof_run", proof_run)):
+            self.assertEqual(trial_mod.trial_merge(job, "head", [("S-1", "good")] * 2), (True, "tree", None))
+            ran.clear()
+            ok, info, blame = trial_mod.trial_merge(job, "head", [("S-1", "good"), ("S-2", "bad")])
+        self.assertEqual((ok, blame), (False, "attempt"))
+        self.assertIn("the proof of S-2 failed on the newest base:\n$ bad\nbad ran", info)
+        self.assertEqual(ran, [("merged", "good", True), ("merged", "bad", True)])
 
 
 if __name__ == "__main__":
