@@ -836,6 +836,217 @@ print(bad)
                 self.assertEqual({**forked, "ts": 0}, {**cold, "ts": 0})
 
 
+class Issue344ForkedSteps(Sim):
+    """#344: a loop step that a forked ork call starts is forks of the fork server down to `ork.py loop step`, with the
+    session, environment and files that the real shell gives it."""
+    HEAD = """import json, os, subprocess, sys, time
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import fakelib, ork
+d, cwd, timeout_bin = sys.argv[3:6]
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "prompt.txt"), "w") as f:
+    f.write("asked")
+env = {k: v for k, v in os.environ.items() if k.startswith("ORK_") or k in ("HOME", "PATH")}
+def wrapped(*argv, **more):
+    return ork.units.loop_wrapper(dict(env, LANG="C.UTF-8", **more), d, cwd, timeout_bin, 60, argv)
+def launch(*argv):
+    ork.units.loop_spawn([os.environ["ORK_SYSTEMD_RUN"], "--user", "--scope", "--unit=u1", *wrapped(*argv)], d)
+"""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ORK_TEST_SPAWN", None)
+
+    def text(self, unit, code, *args, cold=False, cwd=None):
+        """Run HEAD and code with a unit dir of this name; (its result, the unit dir)."""
+        d = os.path.join(self.d, unit)
+        args = [os.path.dirname(ORK), test_loop.BIN, d, cwd or self.repo, self.bin("fake_timeout.py"), *args]
+        code = self.HEAD + textwrap.dedent(code)
+        p = (subprocess.run([sys.executable, "-I", "-c", code, *args], env=self.env, capture_output=True, text=True)
+             if cold else orkfork.run(args, self.env, code=code))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p, d
+
+    def ended(self, d):
+        self.until(lambda: test_loop.read_file(os.path.join(d, "rc")) == "0\n", "the step's exit code 0")
+
+    def test_wrapper_is_the_loops(self):
+        p = orkfork.run([os.path.dirname(ORK)], self.env,
+                        code="import sys; sys.path.insert(0, sys.argv[1]); import ork; print(ork.units.LOOP_WRAPPER)")
+        self.assertEqual(p.stdout, orkfork.WRAPPER + "\n",
+                         "copy the new text of LOOP_WRAPPER to WRAPPER in tests/bin/orkfork.py and do in wrapper() what "
+                         "it says; until then every step of the suite is a cold start")
+
+    def test_a_step_is_forks_of_the_server_in_sessions_of_their_own(self):
+        p, d = self.text("u1", """
+            with ork.locked():
+                launch(sys.executable, ork.__file__, "plan-new", "x", "--id", "x")
+                end, pids = time.time() + 20, []
+                while len(pids) < 3 and time.time() < end:
+                    time.sleep(0.02)
+                    pids = sorted(fakelib.tree(fakelib.load("units.json").get("u1", {}).get("pgid")))
+                rows = []
+                for pid in pids:
+                    with open(f"/proc/{pid}/cmdline") as f:
+                        rows.append([f.read().split(chr(0))[1:3], os.getsid(pid) != os.getsid(0)])
+            print(json.dumps(rows))
+            """)
+        self.assertEqual(json.loads(p.stdout), [[[orkfork.__file__, "--serve"], True]] * 3, p.stderr)
+        self.ended(d)
+        self.assertRegex(self.ork("plans"), r"\bx\b")
+
+    def test_the_wrapper_leaves_what_the_shell_leaves(self):
+        own = test_loop.read_file("/proc/self/cgroup").strip().split(":", 2)[2]
+        commands = ((3, ["sh", "-c", "cat; echo err >&2; pwd; ulimit -c; exit 3"]), (137, ["sh", "-c", "kill -9 $$"]),
+                    (127, ["no-such-program"]), (0, ["true"]))
+        for root, peak in (("with peak", "77\n"), ("it's \"without\"", "")):
+            self.env["ORK_CGROUP_ROOT"] = os.path.join(self.d, root)
+            os.makedirs(self.env["ORK_CGROUP_ROOT"] + own, exist_ok=True)
+            if peak:
+                with open(os.path.join(self.env["ORK_CGROUP_ROOT"] + own, "memory.peak"), "w") as f:
+                    f.write(peak)
+            for rc, command in commands:
+                with self.subTest(root=root, command=command):
+                    got = []
+                    for way in ("cold", "forked"):
+                        p, d = self.text(f"{way}-{rc}-{len(peak)}", "print(subprocess.run(wrapped(*sys.argv[6:])).returncode)",
+                                         *command, cold=way == "cold")
+                        files = {}
+                        for name in sorted(os.listdir(d)):
+                            with open(os.path.join(d, name)) as f:
+                                files[name] = f.read()
+                        got.append([p.stdout, files])
+                    self.assertEqual(got[1], got[0])
+                    self.assertEqual(got[1][0], "0\n")
+                    self.assertEqual((got[1][1]["rc"], got[1][1]["peak"]), (f"{rc}\n", peak))
+                    if rc == 3:
+                        self.assertEqual((got[1][1]["out.json"], got[1][1]["err.log"]), (f"asked{self.repo}\n0\n", "err\n"))
+
+    def test_the_wrapper_without_a_prompt_or_a_timeout(self):
+        """The exit code for a missing prompt is the shell's own for a failed redirection, 1 in bash and 2 in dash (sh on
+        Ubuntu), and ork reads it only as not 0. So that case asks for a number other than 0 and compares no value."""
+        for name, rc in (("prompt", "not 0"), ("timeout", "127\n"), ("directory", "126\n")):
+            with self.subTest(missing=name):
+                got = []
+                for way in ("cold", "forked"):
+                    p, d = self.text(f"{way}-{name}", """
+                        if sys.argv[6] == "prompt":
+                            os.unlink(os.path.join(d, "prompt.txt"))
+                        else:
+                            timeout_bin = os.path.join(d, "none") if sys.argv[6] == "timeout" else d
+                        print(subprocess.run(wrapped("true")).returncode)
+                        """, name, cold=way == "cold")
+                    code = test_loop.read_file(os.path.join(d, "rc"))
+                    if name == "prompt" and re.fullmatch(r"[1-9][0-9]*\n", code):
+                        code = "not 0"
+                    got.append([p.stdout, sorted(os.listdir(d)), code,
+                                bool(test_loop.read_file(os.path.join(d, "err.log")))])
+                self.assertEqual(got[1], got[0])
+                self.assertEqual(got[1][2], rc)
+
+    def test_the_environment_is_the_list_alone(self):
+        self.env["ONLY_CALLER"] = "1"
+        p, _ = self.text("u1", """
+            words = wrapped("sh", "-c", 'echo "$BOTH-$ONLY_CALLER"', BOTH="a=b c")
+            print(json.dumps([subprocess.run(words).returncode, dict(env, LANG="C.UTF-8", BOTH="a=b c")]))
+            """)
+        code, want = json.loads(p.stdout)
+        self.assertEqual(code, 0)
+        self.assertEqual([c["env"] for c in self.calls("timeout")], [want])
+        self.assertNotIn("ONLY_CALLER", want)
+        self.assertEqual(test_loop.read_file(os.path.join(self.d, "u1", "out.json")), "a=b c-\n")
+
+    def test_only_the_known_text_in_a_known_place_is_forked(self):
+        p, _ = self.text("u1", SPY + textwrap.dedent("""
+            def changed(change):
+                words = wrapped(timeout_bin, "60")
+                at = words.index("-c") + 1
+                words[at] = change(words[at])
+                return words
+            quoted = ork.units.shlex.quote(os.environ["ORK_CGROUP_ROOT"])
+            rows = {"itself": way(wrapped(timeout_bin, "60")), "same": way(changed(str))}
+            for name, change in (("added", lambda t: t + "; true"), ("first", lambda t: "true; " + t),
+                                 ("limit", lambda t: t.replace("30s", "31s")), ("other", lambda t: "true"),
+                                 ("empty", lambda t: ""), ("root", lambda t: t.replace(quoted, quoted + " /x")),
+                                 ("command", lambda t: t.replace(quoted, "$(pwd)")),
+                                 ("open quote", lambda t: t.replace(quoted, "'")),
+                                 ("no root", lambda t: t.replace(quoted, ""))):
+                rows[name] = way(changed(change))
+            rows["option"] = way(["env", "-i", "-u", "A", *wrapped("true")[2:]])
+            rows["short"] = way(wrapped("true")[:-2])
+            rows["not empty"] = way(["env", *wrapped("true")[2:]])
+            rows["language"] = way(wrapped("true", LC_ALL="C"))
+            rows["ork"] = way([sys.executable, ork.__file__, "plans"])
+            cwd = os.path.join(d, "none")
+            rows["no directory"] = way(wrapped("true"))
+            print(json.dumps(rows))
+            """))
+        rows = json.loads(p.stdout)
+        self.assertEqual({n: code for n, (way, code) in rows.items() if way == "fork"}, {"itself": 0, "same": 0}, FORKS)
+        self.assertEqual(len(rows), 17)
+
+    def test_a_start_with_other_outputs_stays_the_callers_child(self):
+        p, _ = self.text("u1", """
+            args = [os.environ["ORK_BWRAP"], "--", "/bin/sh", "-c", "cat; exit 7"]
+            rows = {}
+            os.chdir(d)
+            with open("one", "a") as one, open("two", "a") as two:
+                for name, stdin, out, err in (("null", None, subprocess.DEVNULL, subprocess.DEVNULL), ("two", None, one, two),
+                                              ("pipe", None, subprocess.PIPE, subprocess.STDOUT), ("inherited", None, one, None),
+                                              ("input", subprocess.PIPE, one, one)):
+                    p = subprocess.Popen(args, stdin=stdin, stdout=out, stderr=err, start_new_session=True)
+                    own = os.getpgid(p.pid) == p.pid
+                    p.communicate(b"read" if stdin else None)
+                    rows[name] = [p.returncode, own]
+                p = subprocess.Popen(args, stdout=one, stderr=one)
+                rows["no session"] = [p.wait(), True]
+            with open("one") as f:
+                print(json.dumps([rows, f.read()]))
+            """)
+        rows, text = json.loads(p.stdout)
+        self.assertEqual(rows, dict.fromkeys(("null", "two", "pipe", "inherited", "input", "no session"), [7, True]))
+        self.assertEqual(text, "read")
+
+    WAITING = 'launch("sh", "-c", "until [ -e go ]; do sleep 0.02; done")'
+
+    def go(self, d):
+        self.assertFalse(os.path.exists(os.path.join(d, "rc")))
+        with open(os.path.join(self.repo, "go"), "w"):
+            pass
+        self.ended(d)
+
+    def test_a_call_does_not_wait_for_what_it_launched(self):
+        _, d = self.text("u1", self.WAITING)
+        unit = self.until(lambda: self.state("units.json").get("u1"), "the unit")
+        self.assertEqual(orkfork.run([], self.env, code="print(1)").stdout, "1\n")
+        parent = [unit["pgid"]]
+        for _ in range(2):
+            with open(f"/proc/{parent[-1]}/stat") as f:
+                parent.append(int(f.read().rsplit(")", 1)[1].split()[1]))
+        self.assertNotEqual(parent[1], orkfork.CLIENT.server.pid)
+        self.assertNotIn(parent[2], (orkfork.CLIENT.server.pid, os.getpid()))
+        self.go(d)
+
+    def test_a_launch_outlives_a_server_that_ends_at_once(self):
+        for n in range(3):
+            _, d = self.text(f"u{n}", self.WAITING)
+            orkfork.CLIENT.stop()
+            self.until(lambda: test_loop.read_file(os.path.join(self.fake, "log", "timeout.jsonl")).count("\n") == n + 1,
+                       "the launch")
+            self.go(d)
+            os.unlink(os.path.join(self.repo, "go"))
+
+    def test_a_launch_leaves_no_file_behind(self):
+        self.env["TMPDIR"] = os.path.join(self.d, "tmp")
+        os.mkdir(self.env["TMPDIR"])
+        _, d = self.text("u1", 'launch("true")')
+        self.ended(d)
+        self.assertEqual(os.listdir(self.env["TMPDIR"]), [])
+
+
 class Issue344StartUpVariables(Forked):
     """#344: a double is forked only when an interpreter started with its variables would come up like the caller."""
     SETS = ({}, {"LC_CTYPE": "C.UTF-8"}, {"LANG": "C.UTF-8"}, {"LANG": "tr_TR.UTF-8"}, {"LC_ALL": "C"},

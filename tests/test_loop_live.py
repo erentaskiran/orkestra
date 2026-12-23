@@ -2,7 +2,8 @@
 """Tests for the live release harness tests/live/run.sh (issue #98b), driven with --dry only: the same harness code
 against the SIM fakes in tests/bin, no network, no token, no real systemd. The live run itself is the user's.
 Run: python3 -I tests/test_loop_live.py -v"""
-import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
+import contextlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
+from unittest import mock
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,15 +58,30 @@ class Harness(unittest.TestCase):
             return [n for n, u in json.load(f).items() if u.get("ActiveState") == "active"]
 
     def mentions(self, run):
-        found = []
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    if run["tmp"].encode() in f.read():
-                        found.append(pid)
-            except OSError:
-                pass
-        return found
+        """The processes with the run's temp dir in their command line, or with their directory or an open file in it: a
+        fork of the fork server has the server's command line."""
+        return [pid for pid in filter(str.isdigit, os.listdir("/proc"))
+                if self.names(pid, run["tmp"]) or self.is_inside(pid, run["tmp"])]
+
+    @staticmethod
+    def names(pid, tmp):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return tmp.encode() in f.read()
+        except OSError:
+            return False
+
+    @staticmethod
+    def is_inside(pid, tmp):
+        links = [f"/proc/{pid}/cwd"]
+        with contextlib.suppress(OSError):
+            links += [f"/proc/{pid}/fd/{fd}" for fd in os.listdir(f"/proc/{pid}/fd")]
+        for link in links:
+            with contextlib.suppress(OSError):
+                path = os.readlink(link).removesuffix(" (deleted)")
+                if f"{path}/".startswith((f"{tmp}/", f"{os.path.realpath(tmp)}/")):
+                    return True
+        return False
 
     def registry(self, run):
         with open(os.path.join(run["tmp"], "cleanup.json")) as f:
@@ -77,6 +93,52 @@ class Harness(unittest.TestCase):
             return c.execute(query).fetchall()
         finally:
             c.close()
+
+
+class Issue344Mentions(Harness):
+    """#344: the leak check sees a process that has the temp dir only as its directory or in an open file."""
+
+    def sleeper(self, **how):
+        p = subprocess.Popen(["sleep", "60"], **how)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=self.root, prefix="run-")
+        self.run_ = {"tmp": self.tmp}
+        beside = f"{self.tmp}-beside"
+        os.mkdir(beside)
+        self.sleeper(cwd=beside)
+        with open(os.path.join(self.tmp, "log"), "w") as f:
+            self.sleepers = [self.sleeper(cwd=self.tmp), self.sleeper(cwd="/", stdout=f)]
+
+    def pids(self):
+        return sorted(str(p.pid) for p in self.sleepers)
+
+    def test_a_directory_and_an_open_file_are_seen_until_the_end(self):
+        self.assertEqual(sorted(self.mentions(self.run_)), self.pids())
+        shutil.rmtree(self.tmp)
+        self.assertEqual(sorted(self.mentions(self.run_)), self.pids())
+        for p in self.sleepers:
+            p.kill()
+            p.wait()
+        self.assertEqual(self.mentions(self.run_), [])
+
+    def test_what_is_gone_or_unreadable_is_skipped(self):
+        first, second = (str(p.pid) for p in self.sleepers)
+        for error in (FileNotFoundError, PermissionError):
+            for name in ("readlink", "listdir"):
+                for gone, left in ((first, second), (second, first)):
+                    with self.subTest(error=error.__name__, name=name, gone=gone):
+                        real = getattr(os, name)
+
+                        def fail(path, *a, **k):
+                            if str(path).startswith(f"/proc/{gone}/"):
+                                raise error(path)
+                            return real(path, *a, **k)
+                        with mock.patch.object(os, name, fail):
+                            self.assertIn(left, self.mentions(self.run_))
 
 
 class Issue98LiveHarnessDry(Harness):

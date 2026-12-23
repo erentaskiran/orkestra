@@ -6,7 +6,8 @@ ork's standard library modules loaded and its code compiled; each call is a chil
 __main__ from the start. With code=TEXT the child runs that Python text instead, like `python3 -I -c TEXT ARGV`; the
 text can import ork. ORK_TEST_SPAWN=1, a call with other start-up variables than the server's, and a system without
 pidfd use a cold start. The server ends at end of file on its stdin, that is when the test process dies, and takes a
-running call with it. In a call subprocess.Popen is ForkPopen, which forks for the doubles of the tests (#344)."""
+running call with it. In a call subprocess.Popen is ForkPopen, which forks for the doubles of the tests (#344). What a
+call starts detached, the server starts for it, so that a loop step is a fork down to `ork.py loop step`."""
 import _locale
 import contextlib
 import fcntl
@@ -14,8 +15,10 @@ import gc
 import json
 import os
 import select
+import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +38,11 @@ PRELOAD = ("argparse", "ast", "base64", "calendar", "contextlib", "datetime", "e
 SETUP_FAILED = 70
 FLUSH_FAILED = 120
 STOP_WAIT = 5
+LAST_LAUNCH_WAIT = 1
+WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
+           '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
+           'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
+           'echo $r >"$D/rc"')
 COERCION = {"LC_CTYPE": "C.UTF-8"}
 UTF8 = ({}, COERCION, {"LANG": "C.UTF-8"})
 C_LOCALES = ("C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8")
@@ -57,6 +65,8 @@ def first_env():
 STARTED = startup_vars(first_env())
 COERCED = {k: v for k, v in startup_vars(os.environ).items() if k not in STARTED}
 kept = []
+used = False
+launch = None
 
 
 class Client:
@@ -195,15 +205,45 @@ def exec_strings(args, env):
     return args, env
 
 
-def fork_target(path):
-    """The script when path starts a double, else None. ork.py stays a cold start: SQLite does not survive a fork of a
-    process that has had ork.db open."""
+def fork_target(args, env):
+    """(script, its sys.argv, its environment) when args start a double or ork.py, (wrapper, its arguments, its
+    environment) when they are the loop's wrapper, else None. ork.py stays a cold start in a process that has run ork:
+    SQLite does not survive a fork of a process that has had ork.db open."""
+    if args[0] == sys.executable and args[1:2] == [ORK]:
+        return None if used else (ORK, args[1:], env)
+    if args[:2] == ["env", "-i"]:
+        return wrapper_target(args)
+    path = args[0]
     if not os.path.isabs(path) or not os.access(path, os.X_OK):
         return None
     script = os.path.realpath(path)
     name = os.path.basename(script)
     is_double = script == GH or os.path.dirname(script) == HERE and name.startswith("fake_") and name.endswith(".py")
-    return script if is_double else None
+    return (script, args, env) if is_double else None
+
+
+def wrapper_target(args):
+    """fork_target for `env -i K=V ... sh -c <WRAPPER with a quoted cgroup path> sh D W TO T argv...` with a W that can
+    be entered. Any other text is None, so that a change of the wrapper is not hidden by wrapper()."""
+    at = 2
+    while at < len(args) and args[at].find("=") > 0 and not args[at].startswith("-"):
+        at += 1
+    if args[at:at + 2] != ["sh", "-c"] or args[at + 3:at + 4] != ["sh"] or len(args) < at + 8:
+        return None
+    text, words = args[at + 2], args[at + 4:]
+    head, tail = WRAPPER.split("{cgroup}")
+    quoted = text[len(head):len(text) - len(tail)]
+    try:
+        cgroup = "".join(shlex.split(quoted))
+    except ValueError:
+        return None
+    if text != head + shlex.quote(cgroup) + tail or not enterable(words[1]):
+        return None
+    return wrapper, [cgroup, *words], dict(a.split("=", 1) for a in args[2:at])
+
+
+def enterable(path):
+    return os.path.isdir(path) and os.access(path, os.X_OK)
 
 
 def same_start(env):
@@ -212,9 +252,10 @@ def same_start(env):
 
 
 class ForkPopen(subprocess.Popen):
-    """subprocess.Popen that forks for a double instead of starting an interpreter for it. The child is a child of the
-    caller with the session, directory, environment and descriptors it asked for, as after an exec. What a fork cannot
-    give is a real start."""
+    """subprocess.Popen that forks for a double, the loop's wrapper and ork.py instead of starting them. The child is a
+    child of the caller with the session, directory, environment and descriptors it asked for, as after an exec. What a
+    fork cannot give is a real start. What nobody waits for (is_launch) is started by the server; the child then only
+    asks for that."""
 
     def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags,
                        shell, p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite, restore_signals, gid, gids, uid,
@@ -222,10 +263,10 @@ class ForkPopen(subprocess.Popen):
         plain = (close_fds and not (shell or executable or preexec_fn or pass_fds)
                  and gid is None and gids is None and uid is None and umask == -1 and all(x == -1 for x in rest)
                  and threading.active_count() == 1
-                 and (cwd is None or os.path.isdir(cwd) and os.access(cwd, os.X_OK)))
+                 and (cwd is None or enterable(cwd)))
         words = exec_strings(args, os.environ if env is None else env) if plain else None
-        script = fork_target(words[0][0]) if words and same_start(words[1]) else None
-        if script is None:
+        target = fork_target(*words) if words else None
+        if target is None or not same_start(target[2]):
             return super()._execute_child(
                 args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, p2cread,
                 p2cwrite, c2pread, c2pwrite, errread, errwrite, restore_signals, gid, gids, uid, umask,
@@ -239,7 +280,10 @@ class ForkPopen(subprocess.Popen):
             try:
                 self.pid = os.fork()
                 if self.pid == 0:
-                    live(forked_child, script, *words, cwd, start_new_session, (p2cread, c2pwrite, errwrite), mask)
+                    fds = p2cread, c2pwrite, errwrite
+                    if start_new_session and target[0] is not wrapper and is_launch(*fds):
+                        live(ask_launch, *target, cwd, errwrite)
+                    live(forked_child, *target, cwd, start_new_session, fds, mask)
                 self._child_created = True
             finally:
                 os.close(held)
@@ -248,6 +292,53 @@ class ForkPopen(subprocess.Popen):
             os.read(ready, 1)
         finally:
             os.close(ready)
+
+
+def is_launch(stdin, stdout, stderr):
+    """Whether a start in a session of its own with these descriptors is one that nobody waits for, like
+    units.loop_spawn: nothing to read, and one regular file for both outputs."""
+    if launch is None or -1 in (stdout, stderr):
+        return False
+    out = os.fstat(stdout)
+    return (stat.S_ISREG(out.st_mode) and os.path.samestat(out, os.fstat(stderr))
+            and os.path.samestat(os.fstat(0 if stdin == -1 else stdin), os.stat(os.devnull)))
+
+
+def ask_launch(script, argv, env, cwd, log):
+    """The child of ForkPopen for a launch: ask the server for it. The caller waits for the end of this process, so the
+    server has the name before the call ends. The request goes through a file, because an environment can be longer than
+    what a pipe takes in one piece."""
+    fd, path = tempfile.mkstemp(prefix="orkfork-")
+    with open(fd, "w") as f:
+        json.dump({"script": script, "argv": argv, "env": env, "cwd": os.path.join(os.getcwd(), cwd or "."),
+                   "log": os.readlink(f"/proc/self/fd/{log}")}, f)
+    os.write(launch, os.fsencode(path) + b"\n")
+    return 0
+
+
+def start_launches(launches):
+    """Start in the server what ork calls have asked for; False at the end of the pipe."""
+    names = os.read(launches, 65536)
+    for path in names.splitlines():
+        pid = os.fork()
+        if pid == 0:
+            live(launched, path)
+        os.waitpid(pid, 0)
+    return bool(names)
+
+
+def launched(path):
+    """The child of the server for one launch. Its own child runs the script, so that init takes that over."""
+    if os.fork():
+        return 0
+    with open(path) as f:
+        request = json.load(f)
+    os.unlink(path)
+    log = os.open(request["log"], os.O_WRONLY | os.O_APPEND)
+    fds = os.open(os.devnull, os.O_RDONLY), log, log
+    sys.meta_path.insert(0, KeptFinder(os.path.dirname(ORK)))
+    return forked_child(request["script"], request["argv"], request["env"], request["cwd"], True, fds,
+                        signal.pthread_sigmask(signal.SIG_BLOCK, ()))
 
 
 def live(child, *args):
@@ -266,6 +357,8 @@ def forked_child(script, argv, env, cwd, new_session, fds, mask):
     """The child of ForkPopen; its exit code. What the caller holds stays referenced, so that nothing of it is
     finalized here; what an exec would have ended is ended. The caller waits until its descriptors are closed."""
     import atexit
+    global launch
+    launch = None
     gc.freeze()
     if new_session:
         os.setsid()
@@ -296,10 +389,39 @@ def forked_child(script, argv, env, cwd, new_session, fds, mask):
         os.chdir(cwd)
     kept.append({n: sys.modules.pop(n) for n in list(sys.modules)
                  if n == "__main__" or n.startswith("fake") or of_ork(n)})
+    if script is wrapper:
+        return wrapper(*argv)
     sys.path[:] = [os.path.dirname(script), *LIBRARY]
     sys.dont_write_bytecode = bool(sys.flags.dont_write_bytecode)
     return run_child(script, argv, None, [("stdin", (encoding, errors)), ("stdout", (encoding, errors)),
                                           ("stderr", (encoding, "backslashreplace"))])
+
+
+def wrapper(cgroup, d, cwd, timeout_bin, limit, *argv):
+    """What WRAPPER does, in a forked process, so that the step behind it is a fork too; its exit code."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.chdir(cwd)
+    code = 1
+    try:
+        with (open(f"{d}/prompt.txt", "rb") as prompt, open(f"{d}/out.json", "wb") as out,
+              open(f"{d}/err.log", "wb") as err):
+            try:
+                code = ForkPopen([timeout_bin, "--kill-after=30s", limit, *argv], env=sys.start_env, stdin=prompt,
+                                 stdout=out, stderr=err).wait()
+            except OSError as e:
+                err.write(f"sh: {timeout_bin}: {e.strerror}\n".encode(errors="surrogateescape"))
+                code = 127 if isinstance(e, FileNotFoundError) else 126
+    except OSError as e:
+        os.write(2, f"sh: {e.filename}: {e.strerror}\n".encode(errors="surrogateescape"))
+    with open(f"{d}/peak", "wb") as peak, contextlib.suppress(OSError):
+        with open("/proc/self/cgroup") as f:
+            own = "\n".join(line.split(":")[2] for line in f.read().splitlines())
+        with open(f"{cgroup}{own}/memory.peak", "rb") as f:
+            peak.write(f.read())
+    with open(f"{d}/rc", "w") as f:
+        f.write(f"{code if code >= 0 else 128 - code}\n")
+    return 0
 
 
 def reset_signals():
@@ -322,6 +444,8 @@ def reset_signals():
 def run_child(script, argv, text, formats):
     """Run script, or text, as the program of this forked process, on new streams over descriptors 0 to 2; its exit
     code."""
+    global used
+    used = used or text is not None or script == ORK
     kept.append((sys.stdin, sys.stdout, sys.stderr, sys.__stdin__, sys.__stdout__, sys.__stderr__))
     for fd, (name, (encoding, errors)) in enumerate(formats):
         stream = open(fd, "w" if fd else "r", encoding=encoding, errors=errors, closefd=False,
@@ -451,7 +575,22 @@ def warm(ork):
 
 
 def serve(ork):
-    """The server: one JSON request per line on stdin, one {"rc": n} per line on stdout, until end of file."""
+    """The server until end of file on stdin. What a call asked for just before that is still started: its caller was
+    told that it runs."""
+    global ORK, launch
+    ORK = ork
+    launches, launch = os.pipe()
+    try:
+        serve_calls(ork, launches)
+    finally:
+        os.close(launch)
+        while select.select([launches], [], [], LAST_LAUNCH_WAIT)[0] and start_launches(launches):
+            pass
+
+
+def serve_calls(ork, launches):
+    """One JSON request per line on stdin, one {"rc": n} per line on stdout. A call's answer goes before the launches
+    that wait, and these go before the next call."""
     for name in PRELOAD:
         __import__(name)
     sys.path[0] = os.path.dirname(ork)
@@ -461,6 +600,11 @@ def serve(ork):
     warm(ork)
     while True:
         while b"\n" not in buffer:
+            ready = select.select([0, launches], [], [])[0]
+            if launches in ready:
+                start_launches(launches)
+            if 0 not in ready:
+                continue
             part = os.read(0, 65536)
             if not part:
                 return
@@ -474,7 +618,11 @@ def serve(ork):
         if pid == 0:
             live(call_child, request, ork, formats)
         pidfd = os.pidfd_open(pid)
-        while pidfd not in select.select([0, pidfd], [], [])[0]:
+        while pidfd not in (ready := select.select([0, pidfd, launches], [], [])[0]):
+            if launches in ready:
+                start_launches(launches)
+            if 0 not in ready:
+                continue
             part = os.read(0, 65536)
             if not part:
                 os.kill(pid, signal.SIGKILL)
