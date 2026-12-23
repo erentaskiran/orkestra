@@ -530,11 +530,12 @@ print(json.dumps(check.cli_identity(check.profile_cfg(ork.db()))))
         self.write("orkloop/part.py", PART + "import re\nNAME = re.compile('only-in-part-[0-9]+')\n")
         text = textwrap.dedent("""
             import re, sys
-            real, seen = re._compiler.compile, []
+            compiler = getattr(re, "_compiler", None) or re.sre_compile  # 3.10 has no re._compiler
+            real, seen = compiler.compile, []
             def count(p, flags=0):
                 seen.append(p)
                 return real(p, flags)
-            re._compiler.compile = count
+            compiler.compile = count
             sys.path.insert(0, sys.argv[1])
             import ork
             re.compile("only-in-text")
