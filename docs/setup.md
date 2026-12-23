@@ -114,7 +114,7 @@ A loop does not see the environment that is active in your shell. Let the setup 
 ork plan-set rate-limit --setup "python3 -m venv .venv && .venv/bin/pip install -q pytest" --suite ".venv/bin/pytest -q"
 ```
 
-Write `.venv/bin/pytest` in `--accept` too, and `.venv/` into `.gitignore`. `ork preflight` and `ork brief-check` warn when a loop would not find the program that a command starts with. A loop whose checks would need such a program does not start.
+Write `.venv/bin/pytest` in `--accept` too, and `.venv/` into `.gitignore`. `ork preflight` and `ork brief-check` warn when a loop would not find the program that a command starts with. A loop whose checks would need such a program does not start; with `loop.trial_suite=ci` that looks at `--accept` only.
 
 A longer task gets a text file, the **brief**: `ork task-add <job> <n> --brief <file>`. Run `ork brief-check <job> <n>` before you start its loop. [Specs and promises](specs.md#example) shows one.
 

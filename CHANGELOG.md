@@ -19,7 +19,7 @@ What you will notice:
 
 - **`ork land`:** it now exits 1 when it did not merge because a new trial or another base is needed. Before, it exited 0 on GitHub. Waiting for checks still exits 0. (#578)
 - **Local landing:** a loop that finds your checkout on another branch or with uncommitted files waits and tells you, instead of parking. (#591)
-- **Programs only in your shell:** a loop whose suite or `ACCEPT` starts with a program that is not on `loop.step_path`, such as `pytest` from an activated virtual environment, does not start. Before, it failed after the first paid rounds. (#587)
+- **Programs only in your shell:** a loop whose suite or `ACCEPT` starts with a program that is not on `loop.step_path`, such as `pytest` from an activated virtual environment, does not start. Before, it failed after the first paid rounds. With `loop.trial_suite=ci` only `ACCEPT` is looked at. (#587)
 - **An `ORK_STATE` of your own:** the names of the runner and notify services now have a tag. Install the units again with the command that `ork loop runner --units` prints last; it also removes the old service. (#224)
 
 ### Added
@@ -32,7 +32,7 @@ What you will notice:
 - `ork loop show` prints why a loop is parked or waits for its merge, `ork loops` the short reason, and the runner one line when a loop parks. (#588)
 - `ork preflight` and `ork brief-check` warn when a command starts with a program that a loop does not find. (#587)
 - `install.sh` looks for what `ork loop` needs and names the next step. `--uninstall` exits 0 and names what it leaves, with the command that removes it. (#585)
-- `ork loop resume --phase acceptance` is also refused after a block that a person recorded with `ork review`; `--phase land` says and records what it overrides. A running or paused loop does not land past such a block. (#576)
+- `ork loop resume --phase acceptance` is also refused after a block that a person recorded with `ork review`; `--phase land` says and records what it overrides, once `ork verify <attempt>` has passed after the block. A running or paused loop does not land past such a block. (#576)
 - A loop that has merged ends as `done` without its lessons when it reaches a limit or its last round fails. Before, it parked. (#593)
 - `ork loop cancel` names the pull request that it leaves open, and a full disk names `ork clean`. (#593)
 - Ctrl-C ends a working runner with one line and exit code 130 instead of a traceback. (#597)

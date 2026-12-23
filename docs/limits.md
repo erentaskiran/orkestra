@@ -16,6 +16,7 @@ What ork does not do, or gets wrong today. Validate every machine with `ork loop
 - **A GitHub check that fails and then passes** gets a review before the merge only when GitHub still has the log of the failed job. Without a log the loop merges.
 - **Scope is checked only with a brief.** Without `EDIT` and `CREATE` lines ork does not know which files belong to a task. Protected files are checked in any case.
 - **Only known formats of secrets are found** in a diff, see [the sandbox](how-it-works.md#the-sandbox).
+- **A git hook that refuses a local merge.** When a `commit-msg` or `pre-merge-commit` hook of your repository refuses a local merge, ork leaves the started merge in your checkout, and the loop says that you have uncommitted changes. `git merge --continue` finishes it once the hook passes; `git merge --abort` takes it back, but the loop tries again ([#614](https://github.com/erentaskiran/orkestra/issues/614)).
 
 ## Going on without you
 
