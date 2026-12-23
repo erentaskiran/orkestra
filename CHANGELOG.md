@@ -19,6 +19,8 @@ What you will notice:
 
 - **Landing by hand:** `ork land` no longer asks GitHub for an auto-merge. When GitHub refuses the merge, it exits 1 and the pull request stays open; run `ork reconcile` later. `ork reconcile` names pull requests that an older ork queued. (#507)
 - **Resuming:** `ork loop resume --phase acceptance` is refused after a review that blocked. (#494)
+- **Token file:** an empty or missing one no longer parks a loop within minutes. The queue waits, and the first notification comes after `notify.wait_hours` (2 hours by default). (#548)
+- **A base that people rebase:** loops that stand on a commit which is gone from it now park. (#556)
 
 ### Added
 
