@@ -4,7 +4,7 @@ import re
 
 from . import commit, mutation, redphase, start, steps, verify
 from ..guards import proof as proof_mod
-from ..loop import store
+from ..loop import store, systemd
 from ..round import collect, inputs
 from ..state import core
 from ..round.prompt import review_verdict
@@ -15,6 +15,7 @@ from .failure import failure_text
 CHECKS_FILE = "checks.json"
 PROOF_FAULTS = {"failed": "failed", "skipped": "has only skipped tests", "no test": "ran no test"}
 BWRAP_LINE = re.compile(r"bwrap: .*")
+NOT_STARTED = re.compile(r"^(?:sh|bwrap): .*", re.M)
 
 
 def run_proof(c, ctx, repo, sha, cmd, limit_min=None):
@@ -155,12 +156,42 @@ def _command_output(u, k):
     return (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or "")
 
 
+def _not_run(d, rc):
+    """Why the step command with folder d and exit code rc did not run (#626), so that its output refutes nothing, or
+    None. A pipe can hide the exit code: then only a line of the shell or the sandbox, or the kernel's kill, tells."""
+    if rc is None:
+        return "it left no exit code"
+    if rc >= 124:
+        return f"exit {rc}"
+    line = NOT_STARTED.search("\n".join(store.loop_read(d, name) or "" for name in ("out.json", "err.log")))
+    return systemd.memory_kill(d) or (line and line.group(0)[:200])
+
+
+def _rerun_findings(ctx, trial, findings, dismissed):
+    """Run the command proof of each finding in trial; one that ran and whose output lacks `expect` goes to dismissed.
+    What stands because its command could not run, as "<id>: <reason>"."""
+    stands = []
+    for f in findings:
+        cmd = f["proof"]["cmd"]
+        k, rc = redphase.step_cmd(ctx, "proofs", trial, cmd)
+        if f["proof"]["expect"] in _command_output(ctx["unit"], k):
+            continue
+        why = _not_run(os.path.join(ctx["unit"]["dir"], f"c{k}"), rc)
+        if why:
+            stands.append(f"{f['id']}: {why}")
+        else:
+            dismissed[f["id"]] = f"the output of `{cmd}` (exit {rc}) lacks the expected text"
+    return stands
+
+
 def step_proofs(c, ctx):
     """After an accepted review's collect: re-run each command proof of a blocker in the step sandbox with the
     trial bound read-only (R3; a run whose output lacks `expect` dismisses it) and, when the review passed and
     acceptance is on, run each `cmd` criterion's first backticked span of `how` (D10) for acceptance (A1), with
     {base} replaced by the attempt's base commit (#221); a `cmd`
-    criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event."""
+    criterion with no backticked span is not run (it counts as manual) and gets a cmd-not-run event. SETUP runs before
+    the first command (#626); when it fails, no command of a finding runs, each of these findings stands, and the
+    acceptance round is told."""
     loop, u, cfg = ctx["loop"], ctx["unit"], ctx["cfg"]
     lid = loop["id"]
     rnd = start.held_round(c, u)
@@ -181,20 +212,18 @@ def step_proofs(c, ctx):
                 criteria.append((k["id"], m.group(1).replace("{base}", base)))
             elif k["proof"] == "cmd":
                 bare.append(k["id"])
-    outputs, n = [], 0
+    outputs, stands, no_setup = [], [], None
     if reruns or criteria:
         head = loop["verified_head"] or steps.step_git(ctx["wt"], "rev-parse", "HEAD").strip()
         with verify.trial(core.get_job(c, loop["job"])["repo"], lid, head) as t:
-            for f in reruns:
-                n += 1
-                rc = steps.step_command(ctx, n, "proofs", t, f["proof"]["cmd"])
-                if f["proof"]["expect"] not in _command_output(u, n):
-                    dismissed[f["id"]] = f"the output of `{f['proof']['cmd']}` (exit {rc}) lacks the expected text"
+            no_setup = redphase.setup_trial(c, ctx, t)
+            if no_setup:
+                reruns = []
+            stands = _rerun_findings(ctx, t, reruns, dismissed)
             if passed():
                 for kid, cmd in criteria:
-                    n += 1
-                    rc = steps.step_command(ctx, n, "proofs", t, cmd)
-                    outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, n), 40)}\nexit: {rc}")
+                    k, rc = redphase.step_cmd(ctx, "proofs", t, cmd)
+                    outputs.append(f"{kid} $ {cmd}\n{core.tail(_command_output(u, k), 40)}\nexit: {rc}")
     if not passed():
         bare = []
     if bare:
@@ -206,6 +235,11 @@ def step_proofs(c, ctx):
             c.commit()
     verify._write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
     with open(os.path.join(u["dir"], inputs.OUTPUT_FILE), "w") as f:
-        f.write("\n\n".join(outputs))
-    return {"event": "pass", "detail": f"{len(reruns)} command proof(s) re-run, {len(dismissed)} proof(s) "
-                                       f"dismissed; {len(outputs)} contract command(s) run"}
+        f.write("\n\n".join(([f"{no_setup}, so what it makes is missing for these commands"] if no_setup else []) + outputs))
+    detail = [f"{len(reruns) - len(stands)} command proof(s) re-run, {len(dismissed)} proof(s) dismissed",
+              f"{len(outputs)} contract command(s) run"]
+    if no_setup:
+        detail.append(f"{no_setup}, so no command proof ran")
+    if stands:
+        detail.append("these findings stand, as their command could not run: " + ", ".join(stands))
+    return {"event": "pass", "detail": "; ".join(detail)}
