@@ -40,7 +40,7 @@ What you will notice:
 
 ### Fixed
 
-- The commands of review findings and contract criteria run after the setup command of the job. Before, `.venv` or `node_modules` was missing there, the command failed, and ork dismissed the finding as not proven: the loop could merge past it. A finding now also stands when its command times out, is killed or, as far as ork can see it in the output, does not find its program or its Python module; [the limits](docs/limits.md#merging) name what it cannot see. (#626, #637)
+- The commands of review findings and contract criteria run after the setup command of the job. Before, `.venv` or `node_modules` was missing there, the command failed, and ork dismissed the finding as not proven: the loop could merge past it. A finding now also stands when its command times out, is killed or, as far as ork can see it in the output, does not find its program or its Python module; `docs/limits.md` names what it cannot see. (#626, #637)
 - A `pre-merge-commit` or `commit-msg` hook that refuses a local merge no longer leaves a half-made merge in your checkout. (#614)
 - With `commit.gpgsign=true` every trial merge failed and was reported as a conflict. ork does not sign the trial merge any more, and calls only a real conflict a conflict; otherwise it shows what git said, and the attempt stays approved. (#616)
 - A contract whose test command cannot start on your machine, such as `python -m pytest` where only `pytest` is installed, is written again before any work starts. Before, the loop parked after the work was done. (#623)
