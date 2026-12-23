@@ -8,8 +8,10 @@ import shlex
 import shutil
 
 from . import redphase, steps
-from ..attempt import create
+from ..attempt import create, gate
 from ..loop import store
+from ..loop.issue import run_of
+from ..plan import tasks
 from ..round import dirs
 from ..state import core
 from ..guards.guards import parse_junit
@@ -70,8 +72,31 @@ def trial_worktree(repo, lid, sha, name=""):
         drop()
 
 
+def _issue_refusal(c, loop):
+    """Why loop may not start on the GitHub issue its task was made from, None when it may: the issue is not as it was, or
+    another task of the same issue is at work in an older loop or by hand, or was made later and is merged. Of two live
+    loops only the younger gives way. Failed when the issue cannot be read."""
+    row = run_of(c, loop["job"], loop["n"])
+    if row is None:
+        return None
+    why = gate.issue_moved(core.get_job(c, loop["job"])["repo"], row)
+    if why:
+        return why
+    for other in c.execute("SELECT o.job, o.n, (COALESCE(o.created, ''), o.rowid) > (COALESCE(m.created, ''), m.rowid) AS later"
+                           " FROM issue_runs m JOIN issue_runs o ON o.repo=m.repo AND o.number=m.number AND o.rowid<>m.rowid"
+                           " WHERE m.job=? AND m.n=? ORDER BY o.rowid", (loop["job"], loop["n"])).fetchall():
+        what = f"issue #{row['number']}: {other['job']} T{other['n']}, another task of it,"
+        work = tasks.live_work(c, other["job"], other["n"])
+        if work and not (work[1:].isdecimal() and int(work[1:]) > loop["id"]):
+            return f"{what} is at work in {work}; run ork loop resume once that has ended without a merge, or run ork loop cancel"
+        if other["later"] and core.task_merged(c, other["job"], other["n"]):
+            return f"{what} was made later and is merged; run ork loop cancel"
+    return None
+
+
 def step_start(c, ctx):
-    """Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
+    """The GitHub issue of the task is asked for first, also by a re-run (_issue_refusal).
+    Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
     attempt's base, after the loop's SETUP when it has one (a SETUP failure fails the step). The baseline's failing
@@ -79,6 +104,9 @@ def step_start(c, ctx):
     loop.tdd auto turns TDD off, with one tdd-off event (_tdd_off)."""
     loop, u = ctx["loop"], ctx["unit"]
     lid, aid = loop["id"], loop["attempt"]
+    refusal = _issue_refusal(c, loop)
+    if refusal:
+        return {"event": "start-refused", "detail": refusal}
     if aid and core.get_attempt(c, aid)["state"] == "planned":
         aid = None
     if not aid:
