@@ -9,8 +9,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.brief import lint
 from orkloop.guards import proof
 from orkloop.plan import spec
+from orkloop.state import core
 
 
 class Issue235NothingRan(harness.Flow):
@@ -92,6 +94,7 @@ OUTPUTS = {
         "Ran 1 test in 0.000s\n\nOK (skipped=3)",
         "======= 1 skipped, 4 deselected in 0.01s =======",
         "======= 4 deselected, 1 xfailed in 0.01s =======",
+        "======= 4 deselected, 1 xpassed in 0.01s =======",
         "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.00s",
         "=== RUN   TestS\n--- SKIP: TestS (0.00s)\nPASS\nok  \tx\t0.001s",
     ],
@@ -121,6 +124,8 @@ OUTPUTS = {
     "failed": [
         "Ran 1 test in 0.000s\n\nFAILED (failures=1)",
         "=== 1 failed, 1 passed in 0.02s ===",
+        "=== 1 passed, 1 error in 0.02s ===",
+        "=== 1 passed, 2 errors in 0.02s ===",
         "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
         "--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\ty\t0.002s\nFAIL",
     ],
@@ -148,6 +153,27 @@ class Issue364Passed(unittest.TestCase):
         for output in ("", None, "built 3 files", *(x for group in OUTPUTS.values() for x in group)):
             self.assertEqual(proof.result(1, output), "failed", repr(output))
             self.assertFalse(proof.passed(1, output))
+
+
+class Issue380OutputAndFlags(unittest.TestCase):
+    def test_a_byte_that_is_no_text_does_not_stop_a_check(self):
+        self.assertEqual(core.sh(r"printf 'a\377b'; exit 3", check=False), (3, "a\ufffdb"))
+        self.assertTrue(proof.passed(*core.sh(r"printf '\377\nRan 1 test in 0.000s\n\nOK\n'")))
+
+    def test_a_failed_command_shows_the_replaced_byte(self):
+        with self.assertRaises(core.Failed) as caught:
+            core.sh(r"printf 'a\377b'; exit 3")
+        self.assertIn("command failed (3)", str(caught.exception))
+        self.assertIn("a\ufffdb", str(caught.exception))
+
+    def test_text_that_is_not_ascii_is_unchanged(self):
+        self.assertEqual(core.sh(["printf", "Taşkıran ✓"], check=False), (0, "Taşkıran ✓"))
+
+    def test_the_go_flags_that_show_skipped_tests(self):
+        for flag, hides in (("-v", False), ("-v=true", False), ("-test.v", False), ("-test.v=true", False), ("", True),
+                            ("-v=false", True), ("-v -json", True), ("-v --json", True), ("-v -json=true", True),
+                            ("-v --json=true", True)):
+            self.assertIs(lint.go_test_hides_skips(f"go test {flag} ./..."), hides, flag)
 
 
 NOT_RED = "its proof was not seen failing on the base"
