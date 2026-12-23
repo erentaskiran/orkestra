@@ -4,9 +4,9 @@
 
 Each probe prints one line (ok, FAIL or warn). The result goes to STATE/runner-check.json; a failure also writes
 a runner-check-failed event. While the last recorded check failed the runner tick starts no unit (gate()); it
-re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed, and every hour while the
-last check came to no verdict (it did not finish, or provider limits or outages stopped its rounds). With no check
-recorded the gate is closed too: the user runs `ork loop runner --check` first.
+re-runs the check when the agent CLI's identity (resolved path, size, mtime) changed, and every hour until one
+passes: a check also fails when a round of it times out or a model's report is wrong once. With no check recorded the
+gate is closed too: the user runs `ork loop runner --check` first.
 
 Round probes run every role's real settings variant (settings.loop_settings), environment (launch.loop_round_env)
 and sandbox (launch.loop_round_command) on a scratch repo with two worktrees, through the design §4 wrapper. A
@@ -47,9 +47,9 @@ def load():
         return None
 
 
-def unfinished(st):
-    """True when the recorded check came to no verdict and the state file was written RETRY_S or longer ago."""
-    if st.get("failed") != [UNFINISHED]:
+def due_again(st):
+    """True when the recorded check did not pass and the state file was written RETRY_S or longer ago."""
+    if st.get("ok"):
         return False
     try:
         return time.time() - os.path.getmtime(state_file()) >= RETRY_S
@@ -108,11 +108,16 @@ def run_check(c):
 
 
 def write_state(ok, failed, cli, weaker):
-    """STATE/runner-check.json; enableWeakerNestedSandbox is what settings.loop_settings sets (design §7.6). A check
-    with no verdict over another one keeps the stored ts, so the hourly tries make one notification (gate_notice)."""
+    """STATE/runner-check.json; enableWeakerNestedSandbox is what settings.loop_settings sets (design §7.6). Each ts is
+    one notification (gate_notice): the closed gate gets a new one with its first failed verdict only, so the hourly
+    tries send none. That one ends in ", failed", because a check without an agent token fails in the minute in which the
+    gate closed. No verdict leaves that of the last failed check of the same agent CLI."""
     old = load() or {}
-    same = failed == [UNFINISHED] == old.get("failed")
-    ts = old.get("ts") if same else None
+    closed = old.get("ok") is False
+    if closed and failed == [UNFINISHED] and old.get("cli") == cli:
+        failed = old.get("failed") or failed
+    first = not ok and old.get("failed") == [UNFINISHED] != failed
+    ts = f"{core.now()}, failed" if first else old.get("ts") if closed and not ok else None
     tmp = state_file() + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"ok": ok, "failed": failed, "ts": ts or core.now(), "cli": cli,
@@ -152,7 +157,7 @@ def check():
 def gate():
     """True when the tick may start units: a check is recorded, it passed, and the agent CLI is the one it
     checked. With no check recorded (file missing or malformed) the gate is closed and nothing is launched. A
-    changed CLI, or a check with no verdict for RETRY_S (unfinished()), re-runs the check first, detached in its
+    changed CLI, or no passed check for RETRY_S (due_again()), re-runs the check first, detached in its
     own scope ork-check-<ts> (ORK_SYSTEMD_RUN), so a runner restart does not kill it."""
     st = load()
     if st is None:
@@ -163,9 +168,9 @@ def gate():
     finally:
         c.close()
     changed = st.get("cli") != cli
-    if changed or unfinished(st):
+    if changed or due_again(st):
         write_state(False, [UNFINISHED], cli, bool(st.get("enableWeakerNestedSandbox")))
-        why = "the agent CLI changed" if changed else "the last re-check did not finish"
+        why = "the agent CLI changed" if changed else f"no check has passed ({', '.join(st.get('failed') or [])})"
         print(f"runner: {why}; `ork loop runner --check` runs detached, units wait", file=sys.stderr)
         subprocess.Popen([os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
                           "--unit=" + dirs.unit_name(f"check-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}"),

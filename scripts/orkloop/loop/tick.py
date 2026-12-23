@@ -140,11 +140,14 @@ def gate_closed():
 
 
 def gate_notice(c, mark):
-    """One runner-gate-closed event and notify row per mark (a post step sends the row on a later tick)."""
+    """One runner-gate-closed event and notify row per mark (a post step sends the row on a later tick). The row names the
+    probes that failed: behind a closed gate no loop runs, so none can say that, for example, the agent token is gone."""
     if c.execute("SELECT 1 FROM events WHERE kind='runner-gate-closed' AND detail=?", (mark,)).fetchone():
         return
     core.event(c, None, "runner", "runner-gate-closed", mark)
-    post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
+    failed = (check.load() or {}).get("failed") or []
+    why = "" if failed in ([], [check.UNFINISHED]) else f"; it failed: {', '.join(failed)}"
+    post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}{why}"})
 
 
 def brief_notice(c, lid):
