@@ -15,7 +15,12 @@ a backoff (runner.merge_wait). A merge refusal ork cannot classify is a merge-pe
 text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
 left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
-(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci.
+(`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again parks failed-ci, except
+while flow.suite_waits is true (below).
+
+With loop.trial_suite=ci (#344) the trials are as with moved (below), and verify leaves the suite to the PR's checks
+too (flow.suite_waits). While it does, checks that stay red after the one rerun give land-suite-red: the loop syncs,
+and from then on its verify runs the suite here, and checks that are red again park failed-ci.
 
 With loop.trial_suite=moved (#342) the trial before the push of a new head to a GitHub PR makes the trial merge and
 runs the promise proofs, but neither SETUP nor the suite, and its probe holds `"ci": true`. The land step then only
@@ -186,7 +191,7 @@ def _ci_can_prove(ctx, job, at, base):
     suite out (#342). The caller read base before this call: a head without a run that is not on its branch yet gets
     its runs after the push, so on base or a later tip. An answer of gh that fails or cannot be read is no proof; a
     git call that fails raises."""
-    if ctx["cfg"].get("loop.trial_suite", "always") != "moved" or job["landing"] != "pr" \
+    if ctx["cfg"].get("loop.trial_suite", "always") not in ("moved", "ci") or job["landing"] != "pr" \
             or at["state"] != "approved" or not expected_checks(ctx["cfg"]):
         return False
     repo, head = job["repo"], at["head"]
@@ -346,10 +351,18 @@ def _ids(pattern, link):
     return m.group(1) if m else None
 
 
+def _ci_failed(c, ctx, err):
+    """The verdict for failed checks of a PR: land-suite-red while verify leaves the SUITE to them (flow.suite_waits),
+    so that the loop syncs and runs it, else land-ci-failed."""
+    event = "land-suite-red" if flow.suite_waits(c, ctx["loop"], ctx["cfg"]) else "land-ci-failed"
+    return {"event": event, "detail": str(err)}
+
+
 def _ci_rerun(c, ctx, job, at, verdict):
-    """One rerun of the failed jobs per head: the verdict is a land-ci-failed one, the result is that verdict, or
-    merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). No gh call runs under a
-    lock."""
+    """One rerun of the failed jobs per head: the verdict is one of _ci_failed, the result is that verdict, or
+    merge-pending after `gh run rerun <run id> --failed` (a ci-rerun event, a PR comment). The same head red again
+    gives the verdict: land-ci-failed parks failed-ci, land-suite-red (loop.trial_suite=ci) leads to a sync and a
+    verify that runs the SUITE. No gh call runs under a lock."""
     loop, n, head = ctx["loop"], at["pr"], at["head"]
     ref = f"L{loop['id']}"
     code, out = ORK["gh"]("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
@@ -399,8 +412,9 @@ def _ci_rerun(c, ctx, job, at, verdict):
         core.event(c, loop["job"], ref, "ci-rerun",
                    f"{head} {', '.join(names)}: runs {ids} jobs {', '.join(done_jobs)}")
         c.commit()
+    then = "runs the suite itself" if verdict["event"] == "land-suite-red" else "parks failed-ci"
     text = (f"ork loop {ref}: CI failed on {head[:12]} ({', '.join(names)}). Reran the failed jobs once (runs {ids}). "
-            "If they pass, this was a flaky failure; if they fail again, the loop parks failed-ci.")
+            f"If they pass, this was a flaky failure; if they fail again, the loop {then}.")
     ORK["gh"]("pr", "comment", str(n), "--body", text, repo=job["repo"], check=False)
     return {"event": "merge-pending", "detail": f"ci-rerun: PR #{n} {', '.join(names)} failed on {head[:12]}; "
                                                  f"reran runs {ids} once"}
@@ -472,7 +486,7 @@ def _github(c, ctx, job, at, seen):
                                                else "--merge", before_merge=before_merge, auto=False,
                                                expect=expected_checks(ctx["cfg"]))
     except core.ChecksFailed as e:
-        failed = {"event": "land-ci-failed", "detail": str(e)}
+        failed = _ci_failed(c, ctx, e)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
     except core.Failed as e:
         return _network_verdict(str(e)) or _refusal(c, ctx["unit"], core.tail(str(e), 1))
@@ -533,7 +547,7 @@ def _land(c, ctx):
         if pending or missing:
             return _ci_missing(c, ctx, at, pending, core.tail(str(err), 1))
     if isinstance(err, core.ChecksFailed):
-        failed = {"event": "land-ci-failed", "detail": str(err)}
+        failed = _ci_failed(c, ctx, err)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
     return _network_verdict(str(err)) or _refusal(c, u, core.tail(str(err), 1))
 
@@ -614,7 +628,7 @@ def step_trial(c, ctx):
     trial, and the land step settles it. Else the newest base is read under the repo lock and a trial runs only
     when (head, base, SUITE, SETUP) differ from loops.merge_probe, which a passed trial stores unless the loop
     took another SUITE or SETUP while it ran (#368: the land step then asks for a new trial). With
-    loop.trial_suite=moved the trial of an approved attempt can leave the suite to the PR's checks (_ci_can_prove);
+    loop.trial_suite=moved or ci the trial of an approved attempt can leave the suite to the PR's checks (_ci_can_prove);
     on a pr_open attempt with the probe of such a trial the full trial always runs (#342). Verdicts: trial-pass,
     land-conflict and land-suite-red (these two end the merge wait). A SETUP failure fails the step. A trial that
     failed on a SUITE or SETUP the loop no longer has is trial-pass too, with nothing stored (#415). A transient

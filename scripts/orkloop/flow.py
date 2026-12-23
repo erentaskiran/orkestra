@@ -10,6 +10,7 @@ import subprocess
 from collections import Counter
 
 from . import core, post, proof, steps, tdd, units
+from .config import expected_checks
 from .guards import (ADVISORY_TRIPWIRES, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, changed_protected,
                      match_globs, parse_junit, skip_hits, suppression_hits, tripwires)
 from .isolation import git_safe_args, worktree_pointer_ok
@@ -327,6 +328,19 @@ def record_green(c, loop, proofs, head):
         ORK["record_check"](c, loop["job"], loop["n"], "proof-green", proof.key(pid, cmd), True, head)
 
 
+def suite_waits(c, loop, cfg):
+    """Whether the loop's verify leaves the SUITE to the PR's checks (#344): loop.trial_suite is ci, the job lands with
+    pull requests, loop.ci.expect names a check, loop.suite_junit_cmd is unset, the task has an ACCEPT and the loop
+    has no sync step. A config without loop.trial_suite counts as always."""
+    if cfg.get("loop.trial_suite", "always") != "ci" or not expected_checks(cfg) \
+            or cfg.get("loop.suite_junit_cmd", "unset") not in ("", "unset") \
+            or core.get_job(c, loop["job"])["landing"] != "pr":
+        return False
+    [accept] = c.execute("SELECT accept FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
+    return bool((accept or "").strip()) and not c.execute(
+        "SELECT 1 FROM loop_units WHERE loop=? AND kind='step' AND role='sync'", (loop["id"],)).fetchone()
+
+
 def step_verify(c, ctx):
     """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
@@ -338,7 +352,9 @@ def step_verify(c, ctx):
     trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
     (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
     reasons go to the dossier's Rounds (D9) and a verified, approved or pr_open attempt is live again (#361); a
-    wrong canary, a changed environment or a T12 hit is also a tampered event."""
+    wrong canary, a changed environment or a T12 hit is also a tampered event.
+    With loop.trial_suite=ci (#344) the SUITE is left to the PR's checks while suite_waits is true; all other checks
+    run here as before. After a sync, such as the one that follows checks that stay red, the SUITE runs here."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
     if not worktree_pointer_ok(wt, ctx["common"]):
@@ -513,10 +529,11 @@ def failure_text(what, rc, cmd, out):
 def _suite_accept(c, ctx, repo, head, accept, ran):
     """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the loop's SUITE, as cmd_verify runs them, each a
     suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
-    problems, a failed command's with its output. Appends each command's name to ran."""
+    problems, a failed command's with its output. Appends each command's name to ran. While suite_waits is true
+    (loop.trial_suite=ci) the SUITE is left out, as the PR's checks run it."""
     lid, out = ctx["loop"]["id"], []
-    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", ctx["cfg"]["job.suite"]))
-            if (v or "").strip()]
+    suite = "" if suite_waits(c, ctx["loop"], ctx["cfg"]) else ctx["cfg"]["job.suite"]
+    cmds = [(n, v.strip()) for n, v in (("ACCEPT", accept), ("SUITE", suite)) if (v or "").strip()]
     if not cmds:
         return ["nothing ran: the task has no ACCEPT and the loop no SUITE"]
     with trial(repo, lid, head) as t:
