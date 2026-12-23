@@ -7,6 +7,8 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-23
+
 Loops go on by themselves after more kinds of trouble: a cut connection, a long systemd outage, a missing token file, a sandbox check that failed once. No way of merging brings a commit back that was taken out of the base, or passes a review that blocked without your recorded decision. A job can name a fast check, such as a linter, that runs before the tests.
 
 ### Upgrading
@@ -501,7 +503,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/erentaskiran/orkestra/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/erentaskiran/orkestra/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/erentaskiran/orkestra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/erentaskiran/orkestra/compare/v0.5.0...v0.6.0
