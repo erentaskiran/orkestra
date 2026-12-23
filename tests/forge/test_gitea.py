@@ -381,6 +381,34 @@ class GiteaGate(harness.GiteaBase):
         self.not_merged(at)
 
 
+class Issue507GiteaOtherBase(harness.GiteaBase):
+    def test_a_pull_request_into_another_base_is_not_merged(self):
+        """The base is another one before the land, then a person changes it while the trial runs."""
+        self.task(1)
+        aid = self.through_review(1)["attempt"]
+        self.assertIn("open, not merged", self.ork("land", aid, "--no-merge"))
+        before, pr = self.main_sha(), self.gitea.prs[1]
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", "main:refs/heads/dev")
+        said = "PR #1 not merged: it goes into dev, and the base of job j is main"
+        pr["base"] = "dev"
+        self.assertIn(said, self.ork("land", aid, code=1))
+        pr["base"] = None
+        self.assertIn("PR #1 not merged: it goes into ?, and", self.ork("land", aid, code=1))
+        pr["base"] = "main"
+        reads = []
+
+        def moved(method, path):
+            if method == "GET" and path.endswith("/pulls/1"):
+                reads.append(path)
+                pr["base"] = "main" if len(reads) == 1 else "dev"
+        self.gitea.hook = moved
+        self.assertIn(said, self.ork("land", aid, code=1))
+        self.gitea.hook = None
+        self.assertEqual((self.state(aid), pr["merged"], self.main_sha()), ("pr_open", False, before))
+        pr["base"] = "main"
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("land", aid))
+
+
 class GiteaCredential(harness.Base):
     """ork.py git-credential answers git for GITEA_URL's host only; plan-set installs it."""
     URL, HOST, TOKEN = "https://git.example.test", "git.example.test", "s3cret-token"

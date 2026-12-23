@@ -127,11 +127,11 @@ class PRFlow(harness.Base):
         self.assertTrue(ran[0].startswith(os.path.join(trial, "p")), ran)
         self.assertEqual(os.listdir(trial), [])
 
-    def test_crash_between_auto_merge_and_clean(self):
+    def test_a_refused_merge_that_a_person_did_is_settled_and_cleaned(self):
         self.env["FAKE_GH_REQUIRE_CHECKS"] = "1"
         self.task(1)
         at = self.through_review(1)
-        self.assertIn("auto-merge", self.ork("land", at["attempt"]))
+        self.assertIn("PR #1 not merged", self.ork("land", at["attempt"], code=1))
         self.assertIn("pr_open -> pr_open", self.ork("reconcile", "j"))
         subprocess.run([sys.executable, os.path.join(harness.HERE, "fake_gh.py"), "complete", "1"],
                        env=self.env, check=True)

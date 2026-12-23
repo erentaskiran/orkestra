@@ -136,10 +136,10 @@ class Issue385GitHub(MergeBase):
         return self.tip()
 
     def queued(self, *args, covers=None):
-        """T1 landed with auto-merge, which GitHub has not done yet."""
+        """T1 landed, but GitHub refused the merge: its PR is open."""
         self.gh(require_checks=True)
         self.approved(*(covers or [("S-1", self.command)]))
-        self.assertIn("set to auto-merge", self.ork("land", self.aid, *args))
+        self.assertIn("PR #1 not merged", self.ork("land", self.aid, *args, code=1))
 
     def pushed_on_create(self, name):
         """The base gets this file between the trial and the merge of ork land."""
@@ -148,7 +148,7 @@ class Issue385GitHub(MergeBase):
             f"git clone -q {shlex.quote(self.origin)} {other} && cd {other} && echo x > {name} && git add {name} && "
             "git commit -qm late && git push -q origin main")
 
-    def test_auto_merge_after_the_base_broke_the_proof(self):
+    def test_a_merge_by_a_person_after_the_base_broke_the_proof(self):
         self.queued()
         self.push_main("src/late1.txt", "x\n")
         merge = self.complete()
@@ -719,10 +719,10 @@ class Issue418ReconcileHang(MergeBase):
         return self.tip()
 
     def queued(self):
-        """T1 of j set to auto-merge, which GitHub has not done yet."""
+        """T1 of j landed, but GitHub refused the merge: its PR is open."""
         self.gh(require_checks=True)
         self.approved(("S-1", self.command))
-        self.assertIn("set to auto-merge", self.ork("land", self.aid))
+        self.assertIn("PR #1 not merged", self.ork("land", self.aid, code=1))
 
     def owed(self):
         """j's PR is merged on a moved base, so the proof of S-1 is owed at the merge commit."""
@@ -737,7 +737,7 @@ class Issue418ReconcileHang(MergeBase):
         self.ork("plan-move", "k", "next")
         self.ork("preflight", "k")
 
-    def landed_k(self, n=1, covers=(), args=("--no-merge",)):
+    def landed_k(self, n=1, covers=(), args=("--no-merge",), code=0):
         """T<n> of job k with a PR; its attempt."""
         brief = self.path_of(f"brief-k{n}.md")
         with open(brief, "w") as f:
@@ -751,7 +751,7 @@ class Issue418ReconcileHang(MergeBase):
         self.work(at["wt"], f"src/k{n}.txt")
         self.ork("verify", at["attempt"])
         self.review(at["attempt"], "--round", "1", "--verdict", "pass")
-        self.ork("land", at["attempt"], *args)
+        self.ork("land", at["attempt"], *args, code=code)
         return at
 
     @contextlib.contextmanager
@@ -858,7 +858,7 @@ class Issue418ReconcileHang(MergeBase):
         self.queued()
         self.second_job()
         second = "test -f src/k1.txt"
-        at = self.landed_k(covers=[("S-2", second)], args=())
+        at = self.landed_k(covers=[("S-2", second)], args=(), code=1)
         self.push_main("src/other.txt", "x\n")
         first = self.merge(1)
         merge = self.merge(2)
