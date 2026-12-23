@@ -116,6 +116,20 @@ def deps_waiting(c, job, n):
     return [d for d in deps if not core.task_merged(c, job, d)]
 
 
+def start_waits(c, job, n):
+    """What keeps the queued loop of task <job> T<n> from its start: "deps" (deps_waiting), "brief-check" when the brief
+    or ACCEPT changed since its last passing brief-check (#426), else None. A task approved from a claim never had a
+    brief-check and needs none."""
+    if deps_waiting(c, job, n):
+        return "deps"
+    task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    if not task or not task["brief_text"] or core.check_passed(
+            c, job, n, "brief", briefs.brief_key(task["brief_text"], task["accept"])):
+        return None
+    had = c.execute("SELECT 1 FROM checks WHERE job=? AND n=? AND kind='brief' AND ok=1", (job, n)).fetchone()
+    return "brief-check" if had else None
+
+
 def gate_values(jrow, cfg):
     """What a brief-check saw beside the brief and ACCEPT: the job's SUITE and SETUP and the effective value of
     every GATE_KEYS setting of cfg (loop_config)."""
@@ -152,13 +166,13 @@ def seen_problems(c, job, n, digest, values, start):
 
 
 def entry_problems(c, job, n, start):
-    """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, over
-    half of loop.context_budget or without a passing brief-check, a brief, ACCEPT, SUITE, SETUP or gate setting
-    that is not what the last passing brief-check saw, covers that the brief or the promises do not match, a proof
-    not seen failing on the base, and nothing to verify. Empty when the task enters, and when the job or task is
-    missing (loop_create then raises Usage)."""
+    """What keeps task <job> T<n> from entering the loop queue or starting: a brief without a scope path, with a
+    file that is not the stored text, over half of loop.context_budget or without a passing brief-check, a brief,
+    ACCEPT, SUITE, SETUP or gate setting that is not what the last passing brief-check saw, covers that the brief or
+    the promises do not match, a proof not seen failing on the base, and nothing to verify. Empty when the task
+    enters, and when the job or task is missing (loop_create then raises Usage)."""
     jrow = c.execute("SELECT suite, setup FROM jobs WHERE id=?", (job,)).fetchone()
-    task = c.execute("SELECT accept, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
+    task = c.execute("SELECT accept, brief, brief_text FROM tasks WHERE job=? AND n=?", (job, n)).fetchone()
     if not jrow or not task:
         return []
     cfg = loop_config(c, job, n, start)
@@ -167,6 +181,7 @@ def entry_problems(c, job, n, start):
     if text:
         if not briefs.brief_paths(text):
             problems.append("the brief has no EDIT: or CREATE: path")
+        problems += briefs.file_problems(job, n, task["brief"], text)
         budget = cfg["loop.context_budget"][0]
         try:
             loop_brief_check(text, int(budget))
