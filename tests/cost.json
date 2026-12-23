@@ -1,0 +1,27 @@
+{
+  "limit": 200,
+  "classes": {
+    "attempt/test_landing.PRFlow": 230,
+    "attempt/test_mergeproof.Issue385GitHub": 420,
+    "attempt/test_mergeproof.Issue418ReconcileHang": 420,
+    "attempt/test_trial.Issue365Land": 210,
+    "attempt/test_verify.Issue365Verify": 270,
+    "brief/test_lint.Issue364BriefCheck": 220,
+    "forge/test_gitea.GiteaFlow": 230,
+    "forge/test_gitea.GiteaGate": 230,
+    "loop/test_alive.Issue244MergeAlive": 260,
+    "loop/test_places.Issue341Places": 400,
+    "loop/test_queue.Issue368GateSettings": 330,
+    "plan/test_spec.Issue363State": 300,
+    "state/test_config.ConfigLevels": 270,
+    "step/test_land.Issue375ReconcileLive": 220,
+    "step/test_proofrun.Issue366Verify": 390,
+    "step/test_pullrequest.GitHub": 220,
+    "step/test_pullrequest.Issue245GitHub": 450,
+    "step/test_redphase.Issue273BaselineTests": 240,
+    "step/test_redphase.Issue279ScopeTests": 220,
+    "step/test_trial.Issue340TrialStep": 310,
+    "step/test_trial.Issue342ModeMoved": 510,
+    "step/test_verify.Issue344SuiteInCi": 240
+  }
+}

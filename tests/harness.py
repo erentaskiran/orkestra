@@ -1,5 +1,10 @@
 """The one shared module of the tests: the repositories, the SIM harness (Sim) and the base classes and
-helpers that more than one test file uses. It has no tests. A test file imports this module and no other test file."""
+helpers that more than one test file uses. It has no tests. A test file imports this module and no other test file.
+
+How to write a cheap test: a rule is a function, so import it and call it. A command: derive from Sim, LoopJob, Rounds or
+an area's class (not from a class with tests, they would run again) and use self.ork, which forks. A whole loop only when
+the outcome needs several steps, with several cases in one loop, and self.set_clock in place of a sleep. A new Python
+process only for what a fork cannot show. check_cost holds each class to its number in tests/cost.json."""
 import calendar
 import contextlib
 import errno
@@ -48,6 +53,68 @@ def _wait_seconds(text, default=60):
 
 
 WAIT = _wait_seconds(os.environ.get("ORK_TEST_WAIT"))
+
+
+with open(os.path.join(HERE, "cost.json"), encoding="utf-8") as f:
+    COST = json.load(f)
+TOO_EXPENSIVE = """{name} is too expensive: {count} ork calls and new Python processes so far, {allowed} allowed. By \
+test: {tests}.
+Make it cheaper: import the function and call it; check several cases in one loop; put set-up calls together in \
+self.orks; use orkfork.run(args, env, code=TEXT) in place of a new Python process.
+Still too many: put the new tests into a class of their own, which may spend {limit}. Raise the number in \
+tests/cost.json only when your brief names that file in EDIT or CREATE: the count of the last message like this plus a \
+tenth, rounded up to the next 10."""
+spent, running = {}, []
+
+
+def cost_name(cls):
+    """<folder>/<file>.<class>, the name of a test class in cost.json, however the file was started."""
+    return f"{os.path.relpath(os.path.abspath(sys.modules[cls.__module__].__file__), HERE)[:-3]}.{cls.__qualname__}"
+
+
+def starts_python(words):
+    """Whether a command starts a Python program; the fork server, one for each test process, is left out."""
+    words = [os.fsdecode(w) for w in ([words] if isinstance(words, (str, bytes, os.PathLike)) else words)]
+    name = os.path.basename(words[0])
+    return "--serve" not in words and (name.startswith("python") or name.endswith(".py"))
+
+
+def count_cost(event, args):
+    """The audit hook: note the ork calls and new Python processes of the running test."""
+    if running and (event == "orkfork.run" or event == "subprocess.Popen" and starts_python(args[1])):
+        name, test = running[-1]
+        tests = spent.setdefault(name, {})
+        tests[test] = tests.get(test, 0) + 1
+
+
+def forks():
+    """Whether ork calls are forks here; else each one is a new process and nothing is checked."""
+    return os.environ.get("ORK_TEST_SPAWN") != "1" and hasattr(os, "pidfd_open")
+
+
+def check_cost(case):
+    """Fail the test with which its class goes over the number that cost.json allows. Counts are the same on a busy and on
+    an idle machine; seconds are not."""
+    name = cost_name(type(case))
+    tests = sorted(spent.get(name, {}).items(), key=lambda x: -x[1])
+    count, allowed = sum(n for _, n in tests), COST["classes"].get(name, COST["limit"])
+    if count > allowed and forks():
+        case.fail(TOO_EXPENSIVE.format(name=name, count=count, allowed=allowed, limit=COST["limit"],
+                                       tests=", ".join(f"{test} {n}" for test, n in tests[:8])))
+
+
+def run_counted(case, result=None):
+    """unittest.TestCase.run, with the cost of the class checked after tearDown and the other cleanups."""
+    case.addCleanup(check_cost, case)
+    running.append((cost_name(type(case)), case._testMethodName))
+    try:
+        return plain_run(case, result)
+    finally:
+        running.pop()
+
+
+plain_run, unittest.TestCase.run = unittest.TestCase.run, run_counted
+sys.addaudithook(count_cost)
 
 
 def run(*a, cwd=None):
