@@ -80,8 +80,8 @@ def ready(c, loop):
 
 def probe(c, prof):
     """Start a post step without a row when a parked loop waits for nothing but proven and no post step began in the last
-    PROBE_S. The outbox gives up after 5 tries, so in a longer outage nothing else starts a unit; a resume as the try
-    would use up one of the loop's MAX."""
+    PROBE_S. Without a pending outbox row nothing else starts a unit; a resume as the try would use up one of the loop's
+    MAX."""
     late = store.loop_ts(store.loop_clock() - PROBE_S)
     if post.post_open(c) or c.execute("SELECT 1 FROM loop_units WHERE loop IS NULL AND role='post' AND started>?",
                                       (late,)).fetchone():
