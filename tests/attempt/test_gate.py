@@ -42,7 +42,8 @@ STALE = {
 NO_PULL_REQUEST = ("checks", "request")
 MERGES = {"attempt/landing.try_land": 2, "attempt/landing.gitea_land": 1, "attempt/settle.settle_jobs": 1,
           "step/pullrequest._github": 1}
-ELSEWHERE = {"forge/pull.pr_merge": 1, "attempt/trial.trial_merge": 1, "step/trial.loop_trial": 1, "step/sync.step_sync": 2}
+ELSEWHERE = {"forge/pull.pr_merge": 1, "attempt/trial.trial_merge": 1, "attempt/landing.merge_apart": 1,
+             "step/trial.loop_trial": 1, "step/sync.step_sync": 2}
 
 
 class Way:

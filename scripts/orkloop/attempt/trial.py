@@ -1,6 +1,7 @@
 """The trial merge on the newest base and its gate."""
 from . import mergeproof, proofs as proofs_mod, states, tree as tree_mod, verify
 from ..guards import proof
+from ..sandbox.isolation import git_safe_args
 from ..state import core
 from .prepare import in_fresh_worktree, run_setup
 from ..state.core import Failed, Refused, get_attempt, git, record_check, sh, tail
@@ -8,14 +9,14 @@ from ..state.core import Failed, Refused, get_attempt, git, record_check, sh, ta
 
 def trial_merge(job, head, proofs=(), base=None):
     """Merge head onto base (none given: the newest one) in a throwaway worktree and run SETUP and the suite, then
-    each of proofs ((promise, command) pairs) in its own fresh worktree at the merge commit.
+    each of proofs ((promise, command) pairs) in its own fresh worktree at the merge commit. The user's hooks do not run.
     Returns (ok, info, blame): info is the tree id of the merge commit when it passed, else what failed; blame is
     "attempt" (conflict, red suite, a proof that does not pass) or "env" (SETUP). The caller holds the job's repo
     lock."""
     base = base or tree_mod.fresh_base(job)
 
     def go(wt):
-        code, out = sh(["git", "-C", wt, "-c", "user.name=ork", "-c", "user.email=ork@localhost",
+        code, out = sh(["git", *git_safe_args(), "-C", wt, "-c", "user.name=ork", "-c", "user.email=ork@localhost",
                         "merge", "--no-ff", "--no-edit", head], check=False)
         if code:
             return False, "conflict with the newest base:\n" + tail(out), "attempt"

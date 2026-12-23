@@ -60,7 +60,7 @@ All of these must hold for the exact commit:
 
 ## Local (`local`)
 
-After the trial, `ork` merges with `git merge --no-ff` into the local base branch. It does not push.
+After the trial, `ork` makes the merge commit with `git merge --no-ff` in a temporary worktree, where your git hooks run. It then only fast-forwards your checkout, and with it the local base branch, to that commit; when a hook refuses, the checkout stays as it was. It does not push.
 
 The checkout of your repository must be on the base branch, without uncommitted or untracked files. An ignored file is no problem unless the merge would overwrite it. When the checkout is not ready, a loop waits with the merge (`waiting:merge`), says what to do in one notification, and goes on by itself once it is ready. Like every wait for a merge, it parks after `loop.merge_wait_max_h`. `ork land` refuses instead (exit `3`).
 

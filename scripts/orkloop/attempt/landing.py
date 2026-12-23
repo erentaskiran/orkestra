@@ -1,15 +1,16 @@
 """Ork land: trial, then PR and merge, Gitea merge or local merge."""
+import os
 import re
 
-from . import gate, mergeproof, settle, states, trial as trial_mod, verify
+from . import gate, mergeproof, settle, states, tree, trial as trial_mod, verify
 from ..forge import gitea, pull
 from ..loop import store
 from ..plan import recheck
 from ..state import core, schema
-from .tree import not_ready
+from .prepare import in_fresh_worktree
 from ..forge.gitea import gate_problem, gitea_gates, message
 from ..state.config import expected_checks, loop_config
-from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git
+from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git, sh
 
 
 def land_body(job, at, t):
@@ -54,6 +55,40 @@ def cmd_land(a):
         print(line)
 
 
+def one_line(out):
+    """The end of a command's output in one line: the error of a failed step keeps only the last 3 lines."""
+    return " | ".join(line.strip() for line in core.tail(out).splitlines() if line.strip()) or "nothing"
+
+
+def not_merged(text):
+    """Failed(text) that no loop takes for a network error, whatever a hook printed into text."""
+    e = Failed(text)
+    e.no_network = True
+    return e
+
+
+def merge_apart(job, at, base, message):
+    """The commit that merges the head of attempt at into base, made in a throwaway worktree with the hooks that git uses
+    in the user's checkout, which stays as it is (#614); base itself when it holds the head already. The hooks folder is
+    given as an absolute path: a relative core.hooksPath is not found from the worktree when git ignores that folder. The
+    caller holds the job's repo lock."""
+    repo = job["repo"]
+    hooks = os.path.join(repo, git(repo, "rev-parse", "--git-path", "hooks"))
+
+    def go(wt):
+        code, out = sh(["git", "-C", wt, "-c", f"core.hooksPath={hooks}", "merge", "--no-ff", "-m", message, at["head"]],
+                       check=False)
+        if code:
+            raise not_merged(
+                f"{at['id']} not merged: git or a hook refused the merge (exit {code}). It ran in a temporary worktree; the "
+                f"checkout {repo} is as it was, and the attempt stays approved.\nTo merge by hand, run git merge --no-ff "
+                f"{at['branch']} in the checkout, then ork loop resume <L-id>, or ork land {at['id']} when no loop has it.\n"
+                f"git and the hook said: {one_line(out)}")
+        return git(wt, "rev-parse", "HEAD")
+
+    return in_fresh_worktree(job, base, go, held=True)
+
+
 def try_land(a):
     c0 = schema.db()
     job0 = get_job(c0, get_attempt(c0, a.id)["job"])
@@ -91,14 +126,23 @@ def try_land(a):
         title = f"{job['id']}: T{at['n']} {t['title']}"
         if job["landing"] == "local":
             repo = job["repo"]
-            busy = not_ready(job, at["head"])
+            busy = tree.not_ready(job, at["head"])
             if busy:
                 raise Refused(busy)
-            why = gate.last_look(c, job, at, tried)
+            base = tree.fresh_base(job)
+            why = tried(base)
+            if not why:
+                merge = merge_apart(job, at, base, f"Merge {title}")
+                busy = tree.not_ready(job, at["head"])
+                if busy:
+                    raise Refused(busy)
+                why = gate.last_look(c, job, at, tried)
             if why:
                 raise Failed(f"{a.id} not merged: {why}; it stays approved")
-            git(repo, "merge", "--no-ff", "-m", f"Merge {title}", at["head"])
-            merge = git(repo, "rev-parse", "HEAD")
+            code, out = sh(["git", "-C", repo, "merge", "--ff-only", merge], check=False)
+            if code or sh(["git", "-C", repo, "merge-base", "--is-ancestor", merge, f"refs/heads/{job['base']}"], check=False)[0]:
+                raise not_merged(f"{a.id} not merged: {job['base']} in {repo} did not move to the merge commit {merge}; "
+                                 f"it stays approved. git said: {one_line(out)}")
             c.execute("UPDATE attempts SET head=? WHERE id=?", (at["head"], a.id))
             states.move(c, at, "merged", f"local merge {merge}")
             c.commit()
