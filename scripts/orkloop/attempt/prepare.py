@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+from ..sandbox.isolation import git_safe_args
 from ..state import core
 from ..state.core import Failed, git, sh, tail
 
@@ -31,13 +32,13 @@ def in_fresh_worktree(job, base, fn, held=False):
     """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP. It lives under STATE/trial/
     (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone.
     Unless held, the add and the remove+prune each run under the job's repo lock and fn(wt) runs unlocked;
-    held means the caller already holds that repo lock."""
+    held means the caller already holds that repo lock. The add runs none of the user's hooks (#614)."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     os.makedirs(root, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"p{os.getpid()}-", dir=root) as d:
         wt = os.path.join(d, "wt")
         with contextlib.nullcontext() if held else core.locked(job["repo"]):
-            git(job["repo"], "worktree", "add", "-q", "--detach", wt, base)
+            git(job["repo"], *git_safe_args(), "worktree", "add", "-q", "--detach", wt, base)
         try:
             return fn(wt)
         finally:
