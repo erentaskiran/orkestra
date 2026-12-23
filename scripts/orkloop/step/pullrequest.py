@@ -32,6 +32,7 @@ CUT = (
     "unexpected eof while reading", "unexpected eof\n", "unexpected eof)", '": EOF', "Send failure", "Recv failure", "Connection closed by",
     "end of response with", "Remote end closed connection", "IncompleteRead", ": timed out",
     "unexpected_eof_while_reading", "urlopen error timed out", "broken pipe", "SSL_ERROR_SYSCALL", "non-properly terminated",
+    "invalid character '<' looking for beginning of value",
 )
 REFUSED = re.compile(r"returned error: 4(?!08|29)|HTTP 4(?!08|29)\d\d|remote rejected|(?<=\s)denied(?![-/\w])|No space left"
                      r"|Disk quota exceeded|Read-only file system|Out of memory|Cannot allocate memory", re.I)
