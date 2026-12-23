@@ -69,7 +69,7 @@ It then runs 8 real rounds with Claude Haiku on a scratch repository, one per ro
 
 If a probe fails, the runner starts nothing until a new `--check` passes.
 
-When the `claude` binary changes later, the runner checks again by itself and holds new work until that check passes. When it does not finish, or a provider limit stops it, the runner tries again every hour.
+When the `claude` binary changes later, the runner checks again by itself and holds new work until that check passes. Until then it tries again about once an hour. You get one notification when the hold starts and one that names the probes that failed.
 
 ## Run it as a service
 

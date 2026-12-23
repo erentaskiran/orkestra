@@ -7,6 +7,37 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+Loops go on by themselves after more kinds of trouble: a cut connection, a long systemd outage, a missing token file, a sandbox check that failed once. No way of merging brings a commit back that was taken out of the base, or passes a review that blocked without your recorded decision. A job can name a fast check, such as a linter, that runs before the tests.
+
+### Upgrading
+
+From 0.7.1: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database and the systemd units stay as they are.
+
+What you will notice:
+
+- **Landing by hand:** `ork land` no longer asks GitHub for an auto-merge. When GitHub refuses the merge, it exits 1 and the pull request stays open; run `ork reconcile` later. `ork reconcile` names pull requests that an older ork queued. (#507)
+- **Resuming:** `ork loop resume --phase acceptance` is refused after a review that blocked. (#494)
+
+### Added
+
+- `loop.quick_check`: a fast command of the job, such as a linter. `green` rounds are told to run it, and `verify` runs it before the tests and sends findings back at once. Unset by default. (#549)
+
+### Changed
+
+- The notification of a parked loop says why it parked: the question, the error, the finding or the limit. (#544)
+- While `loop.auth_token_file` is empty, missing or not readable, loops wait and go on within an hour after it is right. Before, each loop parked. (#548)
+- When the sandbox check that follows an update of `claude` fails, the runner repeats it about once an hour until it passes. Before, nothing started until you ran `ork loop runner --check`. (#543)
+- A connection to the forge that is cut counts as a network error: the loop tries again. A git transfer over HTTP that moves no byte for 5 minutes ends. Set `GIT_HTTP_LOW_SPEED_TIME` and `GIT_HTTP_LOW_SPEED_LIMIT` for the runner to change that. (#542)
+- After a time in which systemd started no units, parked loops resume by themselves, however long it was. (#545)
+- `ork loop resume --phase land` after a review that blocked says and records that it overrides the block. (#494)
+
+### Fixed
+
+- ork merges no attempt whose base commit was taken out of the base branch, on any way of landing. Before, the merge brought the commit back. (@@DBASE@@)
+- On Gitea, ork refuses a pull request that goes into another base than that of its job, as on GitHub. With a GitHub merge queue it no longer reports a queued pull request as merged. (#507)
+- The notification of a park is no longer lost when systemd starts no units for more than about half an hour. (#541)
+- `ork loop runner --check` no longer fails when the small model only claims that a write succeeded and the disk proves that nothing was written. (#540)
+
 ## [0.7.1] - 2026-12-23
 
 A refused agent token, or a login of `gh` or git that ends while a loop lands, no longer parks the loop within minutes: it waits, tells you why, and goes on when you have fixed it. Built promises are checked again after later merges, and one that no longer holds is shown as `broken`. A GitHub check that failed and passed on the rerun now gets a review before the merge.

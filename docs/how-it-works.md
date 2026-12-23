@@ -69,6 +69,7 @@ flowchart TD
 
 - a clean tree, and only files that the brief names under `EDIT` and `CREATE`;
 - protected files, signs of tampering, and secrets in the diff;
+- the job's quick check, such as a linter, when `loop.quick_check` is set. It runs before the tests, so its findings go back to `green` at once;
 - the visible and hidden tests, and the mutation score when it is set up;
 - the proof of each [promise](specs.md), alone in a fresh worktree.
 
