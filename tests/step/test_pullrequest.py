@@ -228,7 +228,7 @@ class Issue245GitHub(Loop, harness.Land):
     def test_unreadable_answers_keep_the_time(self):
         self.waits_for_b()
         flag = self.broken("view")
-        self.assertIn("PR head ? is not", self.step(60)["detail"])
+        self.assertIn("PR head ? (oops) is not", self.step(60)["detail"])
         os.remove(flag)
         flag = self.broken("checks")
         self.assertIn("did not answer", self.step(60)["detail"])
@@ -1042,6 +1042,8 @@ PATTERNS = (
     "Temporary failure in name resolution", "Name or service not known", "Network is unreachable",
     "No route to host", "error connecting to", "no such host", "Bad Gateway", "Service Unavailable",
     "Gateway Timeout", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit", "i/o timeout",
+    "HTTP 500", "Bad credentials", "gh auth login", "Authentication failed for", "could not read Username",
+    "could not read Password",
 )
 SHIM = """#!/bin/sh
 D=%s

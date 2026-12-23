@@ -7,9 +7,9 @@ from .control import LIVE_STATES
 from .listing import budget_today, spend_day
 from .phase import loop_transition
 from .queue import frozen, refusal
-from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
+from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_read, loop_state, loop_ts
 from .systemd import loop_systemctl
-from ..round.collect import TOKEN_REFUSED
+from ..round.collect import TOKEN_REFUSED, loop_json
 
 
 MERGE_BACKOFF_MAX = 60
@@ -69,9 +69,18 @@ def slice_ensure(c, prof):
         raise RuntimeError("; ".join(failed))
 
 
+def merge_why(c, lid):
+    """What the loop's last land or trial step says it waits for: the last line of its detail, or ""."""
+    last = c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
+                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    verdict = loop_json(loop_read(last["dir"], "out.json") or "") if last else None
+    return core.tail(str((verdict or {}).get("detail") or ""), 1)
+
+
 def wait_long(c, loop, kind, since, prof, why=""):
     """Q7, O3: a wait longer than notify.wait_hours notifies once (marked by its wait-long event). A wait for admission
-    names the limit (queue.refusal), any other the caller's why; without a loop it is the wait of the queued loops."""
+    names the limit (queue.refusal), a merge wait the last step's detail (merge_why), any other the caller's why;
+    without a loop it is the wait of the queued loops."""
     hours = float(loop_live(prof, "notify.wait_hours"))
     if loop_clock() - since <= hours * 3600:
         return
@@ -81,6 +90,8 @@ def wait_long(c, loop, kind, since, prof, why=""):
         return
     if kind == "admission" and refusal():
         why = refusal()[1]
+    if kind == "merge":
+        why = merge_why(c, lid)
     core.event(c, job, ref, "wait-long", mark)
     tick_mod.notify(c, lid, "wait-long", f"{ref} {kind} wait over {hours:g} h (since {loop_ts(since)})"
                     + (f": {why}" if why else ""))
