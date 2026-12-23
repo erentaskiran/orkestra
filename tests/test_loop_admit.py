@@ -21,8 +21,7 @@ class Admit(test_loop.Rounds):
     def setUp(self):
         super().setUp()
         self.sql("DELETE FROM config WHERE key='admission.reserve_gb'")
-        for n in range(2, 11):
-            self.ork("task-add", "j", str(n), "--title", f"t{n}", "--accept", "true")
+        self.orks(*(["task-add", "j", str(n), "--title", f"t{n}", "--accept", "true"] for n in range(2, 11)))
 
     def prof(self, **kv):
         for k, v in kv.items():

@@ -3,9 +3,11 @@
 run(argv, env, timeout) answers like subprocess.run([sys.executable, ORK, *argv], env=env, capture_output=True,
 text=True, timeout=timeout). The first call starts `orkfork.py --serve ORK`, one server per test process, which has
 ork's standard library modules loaded and its code compiled; each call is a child forked from it that runs ork.py as
-__main__ from the start. ORK_TEST_SPAWN=1, a call with other start-up variables than the server's, and a system
-without pidfd use a cold start. The server ends at end of file on its stdin, that is when the test process dies, and
-takes a running call with it."""
+__main__ from the start. With code=TEXT the child runs that Python text instead, like `python3 -I -c TEXT ARGV`; the
+text can import ork. ORK_TEST_SPAWN=1, a call with other start-up variables than the server's, and a system without
+pidfd use a cold start. The server ends at end of file on its stdin, that is when the test process dies, and takes a
+running call with it."""
+import gc
 import json
 import os
 import select
@@ -102,8 +104,9 @@ class Client:
             self.stop()
             raise
 
-    def run(self, argv, env, timeout=None):
-        cmd = [sys.executable, ORK, *argv]
+    def run(self, argv, env, timeout=None, code=None):
+        """ork.py with argv; with code, this Python text, which sees argv as sys.argv[1:]."""
+        cmd = [sys.executable, ORK, *argv] if code is None else [sys.executable, "-I", "-c", code, *argv]
         with self.lock:
             if not self.cold(env):
                 d = tempfile.mkdtemp(prefix="orkfork-")
@@ -111,8 +114,8 @@ class Client:
                     paths = [os.path.join(d, name) for name in ("out", "err")]
                     for path in paths:
                         open(path, "w").close()
-                    rc = self.ask({"argv": list(argv), "env": dict(env), "cwd": os.getcwd(), "out": paths[0],
-                                   "err": paths[1]}, timeout)
+                    rc = self.ask({"argv": list(argv), "env": dict(env), "cwd": os.getcwd(), "code": code,
+                                   "out": paths[0], "err": paths[1]}, timeout)
                     texts = []
                     for path in paths:
                         with open(path) as f:
@@ -134,13 +137,15 @@ class KeptLoader(SourceFileLoader):
 
 
 class KeptFinder:
-    """Finds orkloop and its modules beside ork.py, for the files whose code is kept."""
+    """Finds ork, orkloop and its modules, for the files whose code is kept."""
 
     def __init__(self, scripts):
-        self.package = os.path.join(scripts, "orkloop")
+        self.ork, self.package = os.path.join(scripts, "ork.py"), os.path.join(scripts, "orkloop")
 
     def find_spec(self, name, path=None, target=None):
-        if name == "orkloop":
+        if name == "ork":
+            file, where = self.ork, None
+        elif name == "orkloop":
             file, where = os.path.join(self.package, "__init__.py"), [self.package]
         elif name.startswith("orkloop.") and name.count(".") == 1:
             file, where = os.path.join(self.package, name[8:] + ".py"), None
@@ -152,7 +157,8 @@ class KeptFinder:
 
 
 def refresh(ork, seen):
-    """Compile ork.py and orkloop/*.py where they are new or changed; drop what is gone, unreadable or broken."""
+    """Load the code of ork.py and orkloop/*.py: from __pycache__ when a file is new here, compiled when it changed or
+    was broken. Drop what is gone, unreadable or broken."""
     package = os.path.join(os.path.dirname(ork), "orkloop")
     try:
         files = [ork] + [os.path.join(package, n) for n in sorted(os.listdir(package)) if n.endswith(".py")]
@@ -165,23 +171,26 @@ def refresh(ork, seen):
         try:
             st = os.stat(path)
             mark = (st.st_mtime_ns, st.st_size)
-            if seen.get(path) != mark:
-                KeptLoader.kept.pop(path, None)
+            if path not in seen:
+                KeptLoader.kept[path] = SourceFileLoader("kept", path).get_code("kept")
+            elif seen[path] != mark:
                 with open(path, "rb") as f:
                     KeptLoader.kept[path] = compile(f.read(), path, "exec", dont_inherit=True)
-                seen[path] = mark
+            seen[path] = mark
         except (OSError, SyntaxError, ValueError):
-            seen.pop(path, None)
+            seen[path] = None
             KeptLoader.kept.pop(path, None)
 
 
-def run_main(ork):
-    """Run ork.py as __main__; (exit code, whether to leave by SIGINT)."""
+def run_main(ork, text=None):
+    """Run ork.py, or text, as __main__; (exit code, whether to leave by SIGINT)."""
     main = types.ModuleType("__main__")
-    main.__file__, main.__builtins__ = ork, __builtins__
+    main.__builtins__ = __builtins__
+    if text is None:
+        main.__file__ = ork
     sys.modules["__main__"] = main
     try:
-        code = KeptLoader.kept.get(ork)
+        code = KeptLoader.kept.get(ork) if text is None else compile(text, "<string>", "exec", dont_inherit=True)
         if code is None:
             with open(ork, "rb") as f:
                 code = compile(f.read(), ork, "exec", dont_inherit=True)
@@ -198,14 +207,18 @@ def run_main(ork):
     return 0, False
 
 
+def of_ork(name):
+    """Whether a module is ork, orkloop or a module of orkloop."""
+    return name.split(".")[0] in ("ork", "orkloop")
+
+
 def finish(code):
     """What an interpreter does at its end, as far as ork can tell: exit handlers, closed files, flushed streams."""
     import atexit
-    import gc
     import threading
     threading._shutdown()
     atexit._run_exitfuncs()
-    for name in [n for n in sys.modules if n in ("__main__", "orkloop") or n.startswith("orkloop.")]:
+    for name in [n for n in sys.modules if n == "__main__" or of_ork(n)]:
         sys.modules[name].__dict__.clear()
     gc.collect()
     for stream in (sys.stdout, sys.stderr):
@@ -237,9 +250,9 @@ def call_child(request, ork, formats):
                           buffering=1 if fd == 2 else -1)
             setattr(sys, name, stream)
             setattr(sys, f"__{name}__", stream)
-        sys.argv = [ork, *request["argv"]]
+        sys.argv = [ork if request["code"] is None else "-c", *request["argv"]]
         sys.meta_path.insert(0, KeptFinder(os.path.dirname(ork)))
-        code, interrupted = run_main(ork)
+        code, interrupted = run_main(ork, request["code"])
         code = finish(code)
         if interrupted:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -250,6 +263,25 @@ def call_child(request, ork, formats):
         os._exit(code & 0xFF)
 
 
+def warm(ork):
+    """Import ork once in the server and drop its modules again. What stays: the compiled patterns in the cache of re
+    and the modules argparse loads for its first parser. Then freeze what the server holds, so that the collection at
+    the end of a call looks only at what the call made."""
+    finder, path = KeptFinder(os.path.dirname(ork)), sys.path[:]
+    sys.meta_path.insert(0, finder)
+    try:
+        __import__("ork")
+        sys.modules["argparse"].ArgumentParser(prog="ork").format_usage()
+    except Exception:
+        pass
+    sys.meta_path.remove(finder)
+    sys.path[:] = path
+    for name in [n for n in sys.modules if of_ork(n)]:
+        del sys.modules[name]
+    gc.collect()
+    gc.freeze()
+
+
 def serve(ork):
     """The server: one JSON request per line on stdin, one {"rc": n} per line on stdout, until end of file."""
     for name in PRELOAD:
@@ -257,6 +289,8 @@ def serve(ork):
     sys.path[0] = os.path.dirname(ork)
     formats = [(n, (getattr(sys, n).encoding, getattr(sys, n).errors)) for n in ("stdin", "stdout", "stderr")]
     seen, buffer = {}, b""
+    refresh(ork, seen)
+    warm(ork)
     while True:
         while b"\n" not in buffer:
             part = os.read(0, 65536)

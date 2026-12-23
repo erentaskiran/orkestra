@@ -3,7 +3,7 @@
 PreCompact hook works for them, the admission settle reserve counts them, and the forge_post duplicate paths
 (a Gitea comment, the verdict's ref) are covered.
 Run: python3 -I tests/test_loop_claimverify.py -v"""
-import json, os, subprocess, sys, time, unittest
+import json, os, sys, time, unittest
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,7 +14,7 @@ import ork
 from orkloop import units
 from orkloop.prompt import schema_errors
 import test_loop_claimflow as cf
-from test_loop import read_file, run
+from test_loop import orkfork, read_file, run
 from test_loop_claimflow import TITLE, claim, verdict
 
 ORK = os.path.join(ROOT, "scripts", "ork.py")
@@ -48,8 +48,7 @@ class Issue99ClaimVerifyRounds(cf.Claims):
                         " WHERE role='claim_verify' ORDER BY id")
 
     def recent(self):
-        p = subprocess.run([sys.executable, "-I", "-c", RECENT, os.path.join(ROOT, "scripts")], env=self.env,
-                           capture_output=True, text=True)
+        p = orkfork.run([os.path.join(ROOT, "scripts")], self.env, code=RECENT)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
