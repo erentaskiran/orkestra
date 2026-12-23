@@ -154,7 +154,7 @@ class RoundArgv(unittest.TestCase):
         self.assertEqual(a.count("--setenv"), 2)
 
     def test_writable_roles(self):
-        for role in ("red", "green"):
+        for role in ("red", "green", "brief"):
             a = rnd(role)
             self.assertIn(("/w/tree", "/w/tree"), triples(a, "--bind"), role)
             self.assertNotIn(("/w/tree", "/w/tree"), triples(a, "--ro-bind"), role)
@@ -576,7 +576,7 @@ class Issue81RoundArgv(harness.CheckRounds, harness.Claims):
             schema=prompt.load_schema(role), hidden_dir=hidden))
         self.assertEqual(self.arg(call, "--model"), model)
         self.assertEqual("--add-dir" in self.recorded(call), role == "red")
-        self.assertEqual(self.arg(call, "--permission-mode"), "acceptEdits" if role in ("red", "green") else "dontAsk")
+        self.assertEqual(self.arg(call, "--permission-mode"), "acceptEdits" if role in ("red", "green", "brief") else "dontAsk")
 
     def test_signature(self):
         params = list(inspect.signature(launch.round_argv).parameters.values())
@@ -593,7 +593,7 @@ class Issue81RoundArgv(harness.CheckRounds, harness.Claims):
                 argv = launch.round_argv(cfg, role, model="m", effort="e", session="s", settings="/c/settings.json",
                                         budget_usd="2", schema=schema, hidden_dir=hidden)
                 self.assertTrue(all(isinstance(a, str) for a in argv))
-                mode = "acceptEdits" if role in ("red", "green") else "dontAsk"
+                mode = "acceptEdits" if role in ("red", "green", "brief") else "dontAsk"
                 want = (["claude", "--x", "1"] if role == "green" else ["claude"]) + [
                     "-p", "--model", "m", "--effort", "e", "--session-id", "s", "--output-format", "json",
                     "--json-schema", json.dumps(schema), "--settings", "/c/settings.json", "--setting-sources",
