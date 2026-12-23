@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.round import prompt
+from orkloop.state import core
 
 
 class Issue234RunnerBuild(harness.Steps):
@@ -143,6 +145,46 @@ class Issue234RunnerBuild(harness.Steps):
         for name, hits in found.items():
             self.assertEqual(len(hits), 1, name)
             self.assertIn("runner_build", hits[0].split(")")[0], name)
+
+
+class Issue376InheritedGit(harness.SpecBase):
+    """ork started by a git hook of another repository: its variables name that repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = os.path.join(self.d, "other")
+        harness.run("git", "init", "-q", "-b", "main", self.other)
+        self.git = os.path.join(self.other, ".git")
+
+    def test_a_spec_is_stored_for_the_named_repository(self):
+        self.env.update(GIT_DIR=self.git)
+        self.new("A")
+        self.env.update(GIT_WORK_TREE=self.other, GIT_COMMON_DIR=self.git)
+        self.new("B")
+        self.assertEqual(self.q("SELECT DISTINCT repo FROM specs"), [(os.path.realpath(self.repo),)])
+
+    def test_an_attempt_gets_its_worktree_from_the_repository_of_its_job(self):
+        index = os.path.join(self.git, "index")
+        self.env.update(GIT_DIR=self.git, GIT_WORK_TREE=self.other, GIT_INDEX_FILE=index,
+                        GIT_OBJECT_DIRECTORY=os.path.join(self.git, "objects"), GIT_NAMESPACE="n")
+        self.task(1)
+        wt = self.start(1)["wt"]
+        self.assertIn(wt, harness.run("git", "-C", self.repo, "worktree", "list", "--porcelain"))
+        self.assertEqual(harness.run("git", "-C", wt, "status", "--porcelain"), "")
+        self.assertFalse(os.path.exists(index))
+
+    def test_the_names_of_a_repository_go_and_the_settings_of_the_user_stay(self):
+        gone = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"]
+        kept = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_GLOBAL",
+                "GIT_CEILING_DIRECTORIES"]
+        with mock.patch.dict(os.environ, dict.fromkeys(gone + kept, "x")):
+            core.load_env(core.ORK_SCRIPT)
+            self.assertEqual([name for name in gone + kept if name in os.environ], kept)
+        for name in gone:
+            with mock.patch.dict(os.environ, {name: "x"}):
+                core.load_env(core.ORK_SCRIPT)
+                self.assertNotIn(name, os.environ)
 
 
 if __name__ == "__main__":
