@@ -207,6 +207,13 @@ class Issue365Rules(unittest.TestCase):
         self.record(1)
         self.assertIs(self.seen(), True)
 
+    def test_recorded_ignores_another_job_or_task(self):
+        for other in ({"job": "k"}, {"n": 2}):
+            self.record(1, **other)
+            self.assertFalse(proof.recorded(self.c, "j", 1, "proof-red", "S-1", "make a"), other)
+        self.record(0)
+        self.assertTrue(proof.recorded(self.c, "j", 1, "proof-red", "S-1", "make a"))
+
     def test_unseen_ignores_another_job_or_task(self):
         self.c.execute("INSERT INTO task_promises VALUES('j',1,'S-1','make a')")
         message = ["the proof of S-1 was not seen failing on the base: run ork brief-check j 1"]
