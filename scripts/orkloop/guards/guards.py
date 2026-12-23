@@ -168,7 +168,7 @@ def _glob_re(glob):
         else:
             parts.append(re.escape(g[i]))
             i += 1
-    return re.compile("".join(parts) + r"\Z")
+    return re.compile("".join(parts) + r"\Z", re.S)
 
 
 def match_globs(path, globs):

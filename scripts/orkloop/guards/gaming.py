@@ -37,9 +37,9 @@ def conflict_marker_files(wt, names):
 
 
 def diff_names(wt, a, b):
-    """Every path `git diff --name-status -M a..b` names, both sides of a rename."""
-    status = steps.step_git(wt, "diff", "--name-status", "-M", f"{a}..{b}")
-    return {p for line in status.splitlines() for p in line.split("\t")[1:]}
+    """Every path that differs between a and b, both sides of a rename, as it is: without -z git quotes a name that is not
+    ASCII, and `".github/\\303\\274.yml"` matches no glob (#599)."""
+    return set(filter(None, steps.step_git(wt, "diff", "--name-only", "--no-renames", "-z", f"{a}..{b}").split("\0")))
 
 
 def base_only_files(wt, since, base, head):
