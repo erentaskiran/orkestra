@@ -262,13 +262,13 @@ def cmd_loop_cancel(a):
                 detail += f"; attempt {at['id']} kept"
             except Refused as e:
                 detail += f"; attempt {at['id']} stays {at['state']} ({e})"
-        units = [u["unit"] for u in c.execute("SELECT unit FROM loop_units WHERE loop=? AND outcome IS NULL"
-                                              " AND unit IS NOT NULL", (lid,))]
+        units = c.execute("SELECT unit, dir FROM loop_units WHERE loop=? AND outcome IS NULL AND unit IS NOT NULL",
+                          (lid,)).fetchall()
         core.event(c, loop["job"], ref, "cancelled", detail)
         c.commit()
-    for unit in units:
-        systemd.loop_systemctl("stop", f"{unit}.scope", unit)
-    print(f"{ref} cancelled" + (f"; stopped {', '.join(units)}" if units else ""))
+    said = [f"stopped {u['unit']}" if systemd.loop_stop(u["unit"], u["dir"]) else
+            f"systemd does not know {u['unit']}, which ended or did not start in time" for u in units]
+    print("; ".join([f"{ref} cancelled", *said]))
 
 
 def cmd_loop_drain(a):
