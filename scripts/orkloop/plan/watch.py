@@ -11,6 +11,7 @@ from ..state.core import Failed, SKILL_DIR, limit, minutes_between, now, sh, tai
 
 
 PROTOCOL = "orkestra-v4"
+WAKE_LIMIT_S = 60
 
 
 def stall_report(c, stale):
@@ -69,7 +70,8 @@ def cmd_watchdog(a):
                 core.event(c, None, "watchdog", "watchdog-wake", "; ".join(lines)[:300])
                 c.commit()
     if wake_cmd:
-        code, out = sh(wake_cmd, check=False, env=dict(os.environ, ORK_WATCHDOG_REASON="; ".join(lines)))
+        code, out = sh(wake_cmd, check=False, env=dict(os.environ, ORK_WATCHDOG_REASON="; ".join(lines)),
+                       limit=WAKE_LIMIT_S)
         woke = f"wake command exit {code}" + (f": {tail(out, 3)}" if code else "")
     print("\n".join(lines))
     if woke:

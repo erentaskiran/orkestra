@@ -10,17 +10,22 @@ from ..state.core import Failed, get_attempt, git, sh, tail
 
 CHECKS = "waiting for checks: "
 QUEUED = "GitHub took the merge, but the PR is not merged yet (a merge queue?)"
+GH_LIMIT_S = 60
+LOG_LIMIT_S = 600
 
 
 def gh(*args, repo=None, check=True):
-    return sh([core.GH, *args], cwd=repo, check=check)
+    return sh([core.GH, *args], cwd=repo, check=check, limit=GH_LIMIT_S)
 
 
 def failed_log(repo, jid):
     """(log, error) of the failed steps of the Actions job jid: error is what gh said and log "" when it gave none.
     Bytes that are not UTF-8 are replaced: a job may print anything."""
-    p = subprocess.run([core.GH, "run", "view", "--job", jid, "--log-failed"], cwd=repo, stdin=subprocess.DEVNULL,
-                       capture_output=True, encoding="utf-8", errors="replace")
+    try:
+        p = subprocess.run([core.GH, "run", "view", "--job", jid, "--log-failed"], cwd=repo, stdin=subprocess.DEVNULL,
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=LOG_LIMIT_S)
+    except subprocess.TimeoutExpired:
+        return "", f"gh run view gave no answer in {LOG_LIMIT_S:g} s"
     return ("", p.stderr or p.stdout) if p.returncode else (p.stdout, "")
 
 
@@ -104,6 +109,8 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
     names, "stopped" with the reason of before_merge, or "merged". Failed checks, a moved head or a refused merge are
     Failed, logged as merge-refused.
+    After a gh pr merge that did not end with success the PR is read once, because GitHub may have merged it. When it is
+    not merged and gh pr merge was cut off, that is not known for sure: merge-waiting and Failed.
     A refused merge is never queued with --auto: GitHub would merge later without a look at the base and at a review
     that blocked meanwhile (#507). gh's advice to add --auto or --admin is left out, because it goes around the checks
     of ork. Where the base has a merge queue gh exits 0 with the PR still open: that is "waiting" too. A PR that
@@ -136,13 +143,16 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
         return ("waiting" if wait.startswith(CHECKS) else "stopped"), [wait.removeprefix(CHECKS)]
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
-    if code:
-        out = "\n".join(x for x in out.splitlines() if "add the `--" not in x)
-        core.event(c, job["id"], at["id"], "merge-refused", tail(out, 3))
-        c.commit()
-        raise Failed(f"PR #{at['pr']} not merged; ork reconcile asks again:\n{tail(out)}")
     settle.settle_pr(c, job, get_attempt(c, at["id"]))
     at = get_attempt(c, at["id"])
+    if code and at["state"] not in ("merged", "kept"):
+        cut = code == core.NO_ANSWER
+        out = "\n".join(x for x in out.splitlines() if "add the `--" not in x)
+        why = f"it is not known whether PR #{at['pr']} was merged" if cut else f"PR #{at['pr']} not merged"
+        core.event(c, job["id"], at["id"], "merge-waiting" if cut else "merge-refused",
+                   f"{why}: {out}" if cut else tail(out, 3))
+        c.commit()
+        raise Failed(f"{why}; ork reconcile asks again:\n{tail(out)}")
     if at["state"] == "pr_open":
         core.event(c, job["id"], at["id"], "merge-waiting", QUEUED)
     c.commit()

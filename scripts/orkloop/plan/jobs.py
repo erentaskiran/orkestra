@@ -9,13 +9,16 @@ from ..state import core, schema
 from ..attempt.tree import merge_count
 from ..forge.gitea import install_credential_helper, is_gitea
 from ..state.config import loop_sets
-from ..state.core import Refused, Usage, get_job, git, now, sh, slug
+from ..state.core import Failed, Refused, Usage, get_job, git, now, sh, slug
 
 
 def detect_landing(repo):
     url = git(repo, "remote", "get-url", "origin", check=False)
     if "github.com" in url:
-        return "pr" if pull.gh("auth", "status", check=False)[0] == 0 else "local"
+        code, out = pull.gh("auth", "status", check=False)
+        if code == core.NO_ANSWER:
+            raise Failed(f"{out}, so the landing is not known: give --landing pr or --landing local")
+        return "pr" if code == 0 else "local"
     return "gitea" if is_gitea(repo) else "local"
 
 

@@ -72,7 +72,7 @@ class Way:
                         self.assertIn(self.again, got)
 
     def look(self, stale):
-        real, looks, run, http = gate.last_look, [], subprocess.run, gitea.http_json
+        real, looks, popen, http = gate.last_look, [], subprocess.Popen, gitea.http_json
         self.next = []
 
         def last_look(*args, **kwargs):
@@ -84,14 +84,14 @@ class Way:
 
         def ran(cmd, *args, **kwargs):
             self.next.append(cmd)
-            return run(cmd, *args, **kwargs)
+            return popen(cmd, *args, **kwargs)
 
         def asked(method, url, *args, **kwargs):
             self.next.append(url.split("/"))
             return http(method, url, *args, **kwargs)
         out = io.StringIO()
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(gate, "last_look", last_look), \
-                mock.patch.object(subprocess, "run", ran), mock.patch.object(gitea, "http_json", asked), \
+                mock.patch.object(subprocess, "Popen", ran), mock.patch.object(gitea, "http_json", asked), \
                 mock.patch.multiple(core, STATE=self.env["ORK_STATE"], GH=self.env["ORK_GH"], WT_ROOT=self.env["ORK_WORKTREES"],
                                     GITEA_ENV=self.env.get("ORK_GITEA_ENV")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), warnings.catch_warnings():
