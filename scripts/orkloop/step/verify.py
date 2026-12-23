@@ -125,6 +125,7 @@ def step_verify(c, ctx):
     nothing (_only_green_since_log): verify-unchanged leads back to land, without another review."""
     loop, u, cfg, wt = ctx["loop"], ctx["unit"], ctx["cfg"], ctx["wt"]
     lid = loop["id"]
+    seen = c.execute("SELECT MAX(id) FROM dossier WHERE loop=?", (lid,)).fetchone()[0] or 0
     if not worktree_pointer_ok(wt, ctx["common"]):
         return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
     at = core.get_attempt(c, loop["attempt"])
@@ -214,7 +215,7 @@ def step_verify(c, ctx):
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
     report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory,
               "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
-              "stat": steps.step_git(wt, "diff", "--stat", rng)}
+              "stat": steps.step_git(wt, "diff", "--stat", rng), "seen": seen}
     _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE), report)
     with core.locked():
         if core.get_attempt(c, at["id"])["state"] == "merged":

@@ -211,8 +211,8 @@ def last_verify(c, lid):
 
 
 def failed_again(c, loop, report):
-    """Whether a failed verify report has the head and the findings of the report before it, and since then nobody wrote
-    a note, resumed the loop or changed its settings or the task, and no judge ruled: the green round after that one
+    """Whether a failed verify report has the head and the findings of the report before it, and since that verify started
+    nobody wrote a note, resumed the loop or changed its settings or the task, and no judge ruled: the green round after that one
     got these findings and changed nothing, so another would not either (#526). A finding is its first line. One that
     names no failing test (it ends in a colon) also counts the headline of its output without the numbers, which hold
     times: another failure is new input."""
@@ -223,15 +223,14 @@ def failed_again(c, loop, report):
                            for first, _, rest in parts]
     if not last or key(last) != key(report):
         return False
-    u = c.execute("SELECT id, seq FROM loop_units WHERE dir=?", (last["dir"],)).fetchone()
+    u = c.execute("SELECT seq FROM loop_units WHERE dir=?", (last["dir"],)).fetchone()
     return not c.execute(
-        "SELECT 1 FROM dossier WHERE loop=? AND section=? AND author IN (?,?) AND id>(SELECT MAX(id) FROM dossier WHERE"
-        " unit=?) UNION ALL SELECT 1 FROM events WHERE job=? AND (ref=? AND kind IN ('resumed', 'loop-config') OR ref=?"
-        " AND kind IN ('task', 'task-loop')) AND rowid>(SELECT MAX(rowid) FROM events WHERE ref=? AND kind='unit-start'"
-        " AND detail LIKE ?) UNION ALL SELECT 1 FROM loop_units WHERE loop=? AND role='judge' AND outcome='ok'"
-        " AND seq>?",
-        (lid, post.USER_SECTION, *post.NOTE_AUTHORS, u["id"], loop["job"], f"L{lid}", f"T{loop['n']}", f"L{lid}",
-         f"u{u['seq']} step verify%", lid, u["seq"])).fetchone()
+        "SELECT 1 FROM dossier WHERE loop=? AND section=? AND author IN (?,?) AND id>? UNION ALL SELECT 1 FROM events"
+        " WHERE job=? AND (ref=? AND kind IN ('resumed', 'loop-config') OR ref=? AND kind IN ('task', 'task-loop')) AND"
+        " rowid>(SELECT MAX(rowid) FROM events WHERE ref=? AND kind='unit-start' AND detail LIKE ?) UNION ALL SELECT 1"
+        " FROM loop_units WHERE loop=? AND role='judge' AND outcome='ok' AND seq>?",
+        (lid, post.USER_SECTION, *post.NOTE_AUTHORS, last.get("seen", 0), loop["job"], f"L{lid}", f"T{loop['n']}",
+         f"L{lid}", f"u{u['seq']} step verify%", lid, u["seq"])).fetchone()
 
 
 def memory(c, job):
