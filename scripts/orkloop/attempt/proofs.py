@@ -1,8 +1,8 @@
 """The proofs of an attempt run by hand: at the base and at the head."""
-from . import mergeproof, setup
+from . import mergeproof, prepare
 from ..guards import proof
 from ..state import core
-from .setup import in_fresh_worktree, run_setup
+from .prepare import in_fresh_worktree, run_setup
 from ..state.core import record_check, sh, tail
 
 
@@ -57,7 +57,7 @@ def proof_run(job, sha, cmd, held=False, limit=None):
         err = run_setup(job, wt)
         if err:
             return err, None, ""
-        code, out = sh(cmd, cwd=wt, check=False) if limit is None else setup.sh_limited(cmd, wt, limit)
+        code, out = sh(cmd, cwd=wt, check=False) if limit is None else prepare.sh_limited(cmd, wt, limit)
         return None, code, out
 
     return in_fresh_worktree(job, sha, go, held=held)

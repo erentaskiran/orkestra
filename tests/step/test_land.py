@@ -16,7 +16,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.attempt import settle, setup
+from orkloop.attempt import prepare, settle
 from orkloop.forge import gitea, gitea_pr, pull
 from orkloop.guards import proof
 from orkloop.state import core
@@ -492,7 +492,7 @@ class Issue76LandingHelpers(harness.Land):
                     samples.append(pad + form + pad)
         for s in samples:
             want = None if s is None or s.strip().lower() in ("", "none", "-", "n/a") else s.strip()
-            self.assertEqual(setup.setup_cmd({"setup": s}), want, repr(s))
+            self.assertEqual(prepare.setup_cmd({"setup": s}), want, repr(s))
 
     def test_checks_failed_is_a_failed(self):
         self.assertTrue(issubclass(core.ChecksFailed, core.Failed))

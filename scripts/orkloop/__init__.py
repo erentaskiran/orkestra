@@ -25,10 +25,10 @@ attempt/create: a new attempt and its worktree (ork attempt-new, attempt-set, at
 attempt/landing: ork land: trial, then PR and merge, Gitea merge or local merge
 attempt/mergeproof: the promise proofs owed at a merge commit
 attempt/preflight: ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt
+attempt/prepare: fresh worktrees, the job's SETUP, and commands with a time limit
 attempt/proofs: the proofs of an attempt run by hand: at the base and at the head
 attempt/review: ork review: the rounds of a hand review and their limit
 attempt/settle: reads the PR of an attempt and moves the attempt (ork reconcile)
-attempt/setup: fresh worktrees, the job's SETUP, and commands with a time limit
 attempt/states: the attempt states, the moves between them, unverify, unapprove
 attempt/tree: git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count
 attempt/trial: the trial merge on the newest base and its gate

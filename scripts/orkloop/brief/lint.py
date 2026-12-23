@@ -11,7 +11,7 @@ from ..plan import spec
 from ..state import core, schema
 from ..attempt.preflight import report
 from ..attempt.proofs import proof_run
-from ..attempt.setup import in_fresh_worktree, run_setup
+from ..attempt.prepare import in_fresh_worktree, run_setup
 from ..attempt.tree import base_ref
 from .impact import brief_changes, pinned_tests
 from ..guards.guards import match_globs

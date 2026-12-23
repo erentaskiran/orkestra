@@ -3,7 +3,7 @@ import os
 
 from ..state import core, schema
 from ..attempt.review import review_round
-from ..attempt.setup import setup_cmd
+from ..attempt.prepare import setup_cmd
 from ..state.briefs import brief_file, brief_hash, brief_key
 from ..state.core import Refused, SKILL_DIR, Usage, check_passed, get_attempt, get_job, now
 

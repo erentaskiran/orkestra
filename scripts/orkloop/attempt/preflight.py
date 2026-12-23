@@ -1,7 +1,7 @@
 """Ork preflight: identity, access, SETUP and SUITE on the base before a job's first attempt."""
 from ..forge import gitea, pull
 from ..state import core, schema
-from .setup import in_fresh_worktree, run_setup
+from .prepare import in_fresh_worktree, run_setup
 from .tree import base_ref
 from ..state.briefs import brief_paths
 from ..state.core import Failed, Refused, Usage, get_job, git, record_check, sh, tail
