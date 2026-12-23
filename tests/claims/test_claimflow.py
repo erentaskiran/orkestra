@@ -1128,6 +1128,8 @@ class Issue99ClaimVerifyRounds(harness.Claims):
         self.assertEqual(sorted(r), sorted(("claim", "try", "model", "session", "config_dir", "outcome", "usd",
                                             "tokens", "peak_bytes", "started", "ended", "compacted")))
         self.assertEqual((r["claim"], r["try"], r["outcome"], r["model"], r["session"]), (1, 1, "ok", model, session))
+        [call] = [x for x in self.calls("systemd_run") if x["unit"] == unit]
+        self.assertEqual((call["properties"]["MemoryMax"], call["properties"]["MemorySwapMax"]), ("25%", "0"))
         self.assertEqual(r["config_dir"], os.path.join(self.d, "sess", "L1", "claim1-1"))
         self.assertEqual((r["started"], r["ended"], r["compacted"]), (started, ended, 0))
         self.assertEqual([u["role"] for u in show["units"]], ["contract"])

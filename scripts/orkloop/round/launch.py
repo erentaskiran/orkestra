@@ -25,7 +25,8 @@ LOOP_WRITE_ROLES = ("red", "green")
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
                 '"$TO" --kill-after=30s "$T" "$@" <"$D/prompt.txt" >"$D/out.json" 2>"$D/err.log"; r=$?; '
-                'cat {cgroup}"$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$D/peak" 2>/dev/null; '
+                'C={cgroup}"$(cut -d: -f3 /proc/self/cgroup)"; cat "$C/memory.peak" >"$D/peak" 2>/dev/null; '
+                'cat "$C/memory.max" "$C/memory.events" >"$D/memory" 2>/dev/null; '
                 'echo $r >"$D/rc"')
 ROUND_TOKEN_FD = 'exec 3<"$1" || { echo "ork: cannot open the agent token file" >&2; exit 125; }; shift; exec "$@"'
 ROUND_TOKEN_EXEC = ('read -r CLAUDE_CODE_OAUTH_TOKEN <&3; exec 3<&-; [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || '
@@ -291,6 +292,7 @@ def loop_launch(c, loop, cfg, role, retry):
             f.write(h or git_config_hash(steps.loop_common(c, loop)) + "\n")
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            *systemd.memory_args(cfg),
             *loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t,
                          loop_round_command(argv, c=c, loop=loop, cfg=cfg, role=role, wt=wt, tmp=tmp, C=C,
                                             env=env))]

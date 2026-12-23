@@ -70,7 +70,7 @@ def unit_launch(cfg, lid, seq, kind, record):
         pass
     argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", f"L{lid}", kind, "--unit", str(seq)]
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
-            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg),
             *launch.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
     record(D, unit)
     systemd.loop_spawn(srun, D)
@@ -82,13 +82,13 @@ def unit_outcome(D, rc, verdict):
     anything else -> failed with the tail of D/err.log."""
     code = int(rc) if rc.lstrip("-").isdigit() else None
     if code in (124, 137):
-        return "timeout", f"timeout(1) exit {code}"
+        return systemd.memory_outcome(D, "timeout", f"timeout(1) exit {code}")
     if code == 0 and not verdict:
         return "ok", None
     result = collect.loop_json(store.loop_read(D, "out.json") or "") if code == 0 else None
     if result and isinstance(result.get("event"), str):
         return "ok", result.get("detail") if result["event"] != "pass" else None
-    return "failed", f"exit {rc}; {core.tail(store.loop_read(D, 'err.log') or '', 3)}"
+    return systemd.memory_outcome(D, "failed", f"exit {rc}; {core.tail(store.loop_read(D, 'err.log') or '', 3)}")
 
 
 def step_launch(c, loop, cfg, kind, retry):
@@ -146,7 +146,9 @@ def step_due(c, loop):
 
 def step_command(ctx, k, kind, trial, command, junit_dir=None):
     """Run one step command (design §4, §7.3) and return its exit code (None without rc): a scope in ork.slice
-    bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox."""
+    bound to the step's scope, the wrapper writing D/c<k>/{out.json, err.log, peak, rc}, the step sandbox.
+    A command that failed after the kernel killed one of its processes for memory fails the step and is no verdict
+    on the code (#455); a mutation run is judged by its score, because a mutant may eat all memory."""
     cfg, u = ctx["cfg"], ctx["unit"]
     Dk = os.path.join(u["dir"], f"c{k}")
     shutil.rmtree(Dk, ignore_errors=True)
@@ -163,9 +165,14 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
                          bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
-            "-p", f"RuntimeMaxSec={t + 60}",
+            "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg),
             *launch.loop_wrapper(step_env(cfg, ctx["loop"]["id"]), Dk, trial, cfg["loop.timeout_bin"], t,
                                 bw + [command])]
     subprocess.run(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rc = (store.loop_read(Dk, "rc") or "").strip()
+    if not rc:
+        systemd.memory_gone(f"{u['unit']}-c{k}", Dk)
+    killed = systemd.memory_kill(Dk)
+    if killed and rc != "0" and kind != "mutation":
+        raise core.Failed(f"{kind} command c{k} exit {rc or '-'}: {killed}")
     return int(rc) if rc.lstrip("-").isdigit() else None

@@ -34,6 +34,7 @@ TABLE = [
     ("loop.max_rounds", "3", "PJTS", False), ("loop.max_syncs", "2", "PJTS", False),
     ("loop.max_total_rounds", "12", "PJTS", False),
     ("loop.round_timeout_min", "120", "PJTS", False), ("loop.step_timeout_min", "60", "PJTS", False),
+    ("loop.unit_memory_max", "25%", "PJTS", False),
     ("loop.provider_wait_max_h", "6", "PJT", False), ("loop.merge_wait_max_h", "24", "PJT", False),
     ("loop.ci.expect", "unset", "PJTS", False), ("loop.ci.missing_min", "60", "PJTS", False),
     ("loop.timeout_bin", "/usr/bin/timeout", "P", False), ("loop.tdd", "auto", "PJTS", False),
@@ -66,7 +67,7 @@ TABLE = [
     ("notify.cmd", "unset", "P", True), ("notify.wait_hours", "2", "P", True),
 ]
 CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7",
-           "loop.trial_suite": "moved"}
+           "loop.trial_suite": "moved", "loop.unit_memory_max": "8G"}
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
            "T": lambda k, v: ("task-set", "j", "1", "--loop", f"{k}={v}"),
            "S": lambda k, v: ("loop", "config", "j", "1", "--set", f"{k}={v}")}

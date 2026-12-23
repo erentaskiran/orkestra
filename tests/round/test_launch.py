@@ -67,7 +67,8 @@ class UnitLaunch(harness.Rounds):
             settings = json.load(f)
         self.assertEqual(settings["sandbox"]["filesystem"]["allowWrite"], [cache])
         self.assertIn(f"Write(/{self.repo}/**)", settings["permissions"]["deny"])
-        self.assertEqual(sorted(os.listdir(D)), ["err.log", "out.json", "peak", "prompt.txt", "rc", "systemd-run.err"])
+        self.assertEqual(sorted(os.listdir(D)), ["err.log", "memory", "out.json", "peak", "prompt.txt", "rc",
+                                                 "systemd-run.err"])
         self.assertTrue(c["prompt"].startswith("RULES: orkestra-loop-v1 · ROLE contract · LOOP L1 · UNIT u1\n"))
         with open(os.path.join(D, "prompt.txt")) as f:
             self.assertEqual(f.read(), c["prompt"])

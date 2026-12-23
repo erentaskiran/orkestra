@@ -16,9 +16,9 @@ def args_loop_resume(ls):
     y.add_argument("--phase", help="parked loop: re-enter this phase (one it has reached)")
     y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
                    " enough for one more round)")
-    y.add_argument("--set", action="append", metavar="K=V", help="raise a time limit, loop.round_timeout_min or"
-                   " loop.step_timeout_min, or correct loop.ci.expect or loop.ci.missing_min (repeatable); on a"
-                   " running or waiting loop it changes nothing else")
+    y.add_argument("--set", action="append", metavar="K=V", help="raise a limit, loop.round_timeout_min,"
+                   " loop.step_timeout_min or loop.unit_memory_max, or correct loop.ci.expect or loop.ci.missing_min"
+                   " (repeatable); on a running or waiting loop it changes nothing else")
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")
@@ -38,20 +38,21 @@ def args_loop_drain(ls):
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 VERIFY_AHEAD = (*LOOP_PHASES[:LOOP_PHASES.index("verify") + 1], "judge")
-RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.ci.expect", "loop.ci.missing_min")
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.unit_memory_max", "loop.ci.expect",
+                   "loop.ci.missing_min")
 TAKEN = "has the job's SUITE and SETUP"
 
 
 def resume_sets(pairs):
     """The --set pairs of `ork loop resume`, all checked before any is used: unknown key, a time limit that is
-    not a number above 0 or under 1 second, a bad loop.ci.missing_min or a key given more than once -> Usage, a
-    known key that is neither a time limit nor a loop.ci key -> Refused."""
+    not a number above 0 or under 1 second, a value that loop_sets refuses or a key given more than once -> Usage,
+    a known key outside RESUME_SET_KEYS -> Refused."""
     sets = loop_sets(pairs, "S")
     for key, value in sets.items():
         if key not in RESUME_SET_KEYS:
             raise Refused(f"{key} cannot be set by resume; only {', '.join(RESUME_SET_KEYS[:-1])} and "
                           f"{RESUME_SET_KEYS[-1]}")
-        if key.startswith("loop.ci."):
+        if not key.endswith("_timeout_min"):
             continue
         try:
             number = float(value)
@@ -59,7 +60,7 @@ def resume_sets(pairs):
             number = 0.0
         if not 0 < number < float("inf"):
             raise Usage(f"{key} needs a number above 0, got {value!r}")
-        if key.endswith("_timeout_min") and number * 60 < 1:
+        if number * 60 < 1:
             raise Usage(f"{key} needs at least 1 second (1/60 minute), got {value!r}")
     keys = [pair.partition("=")[0] for pair in pairs or ()]
     for key in keys:
@@ -136,7 +137,7 @@ def cmd_loop_resume(a):
             if a.phase or a.add_rounds is not None:
                 raise Refused(f"{ref} is {loop['state']}; " + (
                     "--take-job-suite changes its SUITE and SETUP" if a.take_job_suite else
-                    "--set alone changes its time limits and loop.ci keys") + ", not --phase or --add-rounds")
+                    "--set alone changes its limits and loop.ci keys") + ", not --phase or --add-rounds")
             config = json.loads(loop["config"])
             changed = apply_sets(config, sets) + (take_job(c, loop, config) if a.take_job_suite else [])
             if changed:

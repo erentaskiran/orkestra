@@ -23,7 +23,8 @@ class StartStep(harness.Steps):
         calls = {c["unit"]: c for c in self.calls("systemd_run")}
         self.assertEqual(sorted(calls), ["ork-L1-u1", "ork-L1-u1-c1"])
         sup, cmd = calls["ork-L1-u1"], calls["ork-L1-u1-c1"]
-        self.assertEqual((sup["slice"], sup["properties"]), ("orksteps.slice", {"RuntimeMaxSec": str(60 * 60 + 60)}))
+        self.assertEqual((sup["slice"], sup["properties"]), ("orksteps.slice", {
+            "RuntimeMaxSec": str(60 * 60 + 60), "MemoryMax": "25%", "MemorySwapMax": "0", "OOMPolicy": "continue"}))
         env, rest = self.wrapper_env(sup)
         self.assertFalse([k for k in env if k.startswith(("CLAUDE_", "ORK_ROUND"))], env)
         tmp = os.path.join(self.state_dir, "tmp", "L1")

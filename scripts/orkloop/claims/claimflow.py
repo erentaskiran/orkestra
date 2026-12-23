@@ -707,6 +707,7 @@ def verify_start(c, cid, prof):
         json.dump(settings, f, indent=1)
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}",
+            *systemd.memory_args(cfg),
             *launch.loop_wrapper(env, D, wt, cfg["loop.timeout_bin"], t,
                                 launch.loop_round_command(argv, c=c, loop=loop, cfg=cfg, role=ROLE, wt=wt, tmp=cache,
                                                          C=C, env=env))]
@@ -736,6 +737,7 @@ def verify_collect(c, prof):
             code = int(rc) if rc.lstrip("-").isdigit() else None
             outcome, r, err = collect.classify_round(store.loop_read(D, "out.json"), store.loop_read(D, "err.log"),
                                                    code)
+            outcome, err = systemd.memory_outcome(D, outcome, err)
             usd, tokens = collect.loop_usage(r)
             if outcome == "ok":
                 result = r["structured_output"]
