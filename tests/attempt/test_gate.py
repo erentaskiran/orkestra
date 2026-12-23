@@ -44,8 +44,10 @@ ELSEWHERE = {"forge/pull.pr_merge": 1, "attempt/trial.trial_merge": 1, "step/tri
 class Way:
     """One way to a merge. ready() brings it to the point before the command or step; go() runs that and returns what it
     said. The fact goes stale at the start of gate.last_look, so after everything else that this way reads. again: the
-    command that a hand is told to run after the base moved."""
-    again = ""
+    command that a hand is told to run after the base moved. never: what it does not say when only a new trial or a person
+    helps: success by hand, and in a loop a refusal, of which five park it. pending: what it says while only a check runs."""
+    again = never = ""
+    pending = "."
 
     def test_every_stale_fact(self):
         self.assertEqual(list(STALE), [f.__name__ for f in gate.FACTS], "a fact of gate.FACTS needs its rows in STALE")
@@ -62,6 +64,10 @@ class Way:
                     got = self.look(getattr(self, name))
                     self.assertFalse(self.merged(), f"merged although a fact was out of date: {fact}, {name}: {got}")
                     self.assertIn(said, got, f"{fact}, {name}")
+                    if self.never and fact in ("base", "target"):
+                        self.assertNotIn(self.never, got, f"{fact}, {name}")
+                    if name in ("running", "expected"):
+                        self.assertRegex(got, self.pending, f"{fact}, {name}")
                     if name in ("moved", "suite"):
                         self.assertIn(self.again, got)
 
@@ -212,7 +218,7 @@ class Way:
 
 class Hand(Way):
     command = ("land", "j/T1.1")
-    again = "run ork land j/T1.1 for a new trial"
+    again, never = "run ork land j/T1.1 for a new trial", "exit 0"
 
     def ready(self):
         self.task(1)
@@ -227,7 +233,7 @@ class Hand(Way):
 
 
 class LandByHand(Hand, harness.Base):
-    again = "run ork reconcile j for a new trial"
+    again, pending = "run ork reconcile j for a new trial", "^exit 0 PR #1 open, waiting for checks: "
 
 
 class LandByHandLocal(Hand, harness.Base):
@@ -245,6 +251,7 @@ class LandByHandGiteaAgain(Hand, harness.GiteaBase):
 
 class Reconcile(Hand, harness.Base):
     command = ("reconcile", "j")
+    never = ""
     again = "run ork reconcile j for a new trial"
 
     def first(self):
@@ -302,10 +309,10 @@ class Step(Way):
 
 
 class LandStep(Step, harness.Land):
-    pass
+    never = '"refusal"'
 
 
-class LandStepWaiting(Step, harness.Land):
+class LandStepWaiting(LandStep):
     waits = True
 
 

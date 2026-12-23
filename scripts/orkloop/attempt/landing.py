@@ -120,8 +120,10 @@ def try_land(a):
         c.commit()
         how, pending = pull.pr_merge(c, job, at, method, expect=expect(),
                                      before_merge=lambda: gate.last_look(c, job, at, tried, expect))
+        if how == "stopped" and not getattr(a, "trial", None):
+            raise Failed(pull.pr_waiting(at, how, pending))
         if how != "merged":
-            print(pull.pr_waiting(at, pending))
+            print(pull.pr_waiting(at, how, pending))
             return
     print(f"MERGED {a.id} as PR #{at['pr']}")
 
@@ -135,7 +137,7 @@ def gitea_same(c, job, at, api):
     if sha != at["head"]:
         why = f"PR head {sha[:12] or '?'} (HTTP {status}) is not the verified head {at['head'][:12]}"
     elif base != job["base"]:
-        why = f"it goes into {base or '?'}, and the base of job {job['id']} is {job['base']}"
+        why = pull.other_base(job, at, base)
     else:
         return
     core.event(c, job["id"], at["id"], "merge-refused", why)

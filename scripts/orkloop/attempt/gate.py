@@ -13,7 +13,7 @@ def checks(_c, job, at, _tried, expect):
     pending, failed = pull.pr_checks(job, at, expect())
     if failed:
         raise core.ChecksFailed(f"PR #{at['pr']} checks failed: {', '.join(failed)}")
-    return ", ".join(pending)
+    return pull.CHECKS + ", ".join(pending) if pending else None
 
 
 def base(_c, job, at, tried, _expect):
@@ -31,12 +31,14 @@ def request(c, job, at, _tried, _expect):
         pull.pr_same(job, at)
 
 
-def target(c, job, _at, _tried, _expect):
+def target(c, job, at, _tried, _expect):
     """The job still lands the same way into the same base."""
     now = core.get_job(c, job["id"])
-    if (now["landing"], now["base"]) != (job["landing"], job["base"]):
-        return f"job {job['id']} now lands with {now['landing']} into {now['base']}"
-    return None
+    if (now["landing"], now["base"]) == (job["landing"], job["base"]):
+        return None
+    again = f"ork land {at['id']}" if now["landing"] == "gitea" or not at["pr"] else f"ork reconcile {job['id']}"
+    first = f"{pull.base_ways(now, at, job['base'])}, then " if at["pr"] and now["base"] != job["base"] else ""
+    return f"job {job['id']} now lands with {now['landing']} into {now['base']}; {first}run {again}"
 
 
 def approval(c, _job, at, _tried, _expect):

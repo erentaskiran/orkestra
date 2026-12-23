@@ -8,6 +8,7 @@ from ..state.config import not_posted
 from ..state.core import Failed, get_attempt, git, sh, tail
 
 
+CHECKS = "waiting for checks: "
 QUEUED = "GitHub took the merge, but the PR is not merged yet (a merge queue?)"
 
 
@@ -42,7 +43,17 @@ def pr_same(job, at):
         shown = sha[:12] or f"? ({first_line(out)})"
         raise Failed(f"PR #{n} not merged: PR head {shown} is not the verified head {at['head'][:12]}")
     if base != job["base"]:
-        raise Failed(f"PR #{n} not merged: it goes into {base}, and the base of job {job['id']} is {job['base']}")
+        raise Failed(f"PR #{n} not merged: {other_base(job, at, base)}")
+
+
+def base_ways(job, at, base):
+    """What a person can change when the PR goes into base and job lands into another one."""
+    return f"change the base of PR #{at['pr']} to {job['base']}" + (f" or run ork plan-set {job['id']} --base {base}" if base else "")
+
+
+def other_base(job, at, base):
+    """Why a PR into base, None when the forge did not name it, is not merged for job, and the ways on."""
+    return f"it goes into {base or '?'}, and the base of job {job['id']} is {job['base']}; {base_ways(job, at, base)}"
 
 
 def pr_checks(job, at, expect=()):
@@ -79,14 +90,16 @@ def pr_checks(job, at, expect=()):
 def pr_merge(c, job, at, method, *, before_merge, expect=()):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
-    names, or "merged". Failed checks, a moved head or a refused merge are Failed, logged as merge-refused.
+    names, "stopped" with the reason of before_merge, or "merged". Failed checks, a moved head or a refused merge are
+    Failed, logged as merge-refused.
     A refused merge is never queued with --auto: GitHub would merge later without a look at the base and at a review
     that blocked meanwhile (#507). gh's advice to add --auto or --admin is left out, because it goes around the checks
     of ork. Where the base has a merge queue gh exits 0 with the PR still open: that is "waiting" too. A PR that
     was closed meanwhile is Failed.
     before_merge runs once no check is pending or failed, directly before gh pr merge, and ends with attempt/gate's
     last_look, because a trial in it can take minutes. A non-empty str it returns is a reason to wait: merge-waiting,
-    ("waiting", [reason]), no gh pr merge. A Failed out of it is logged like the others."""
+    ("stopped", [reason]), or "waiting" with the names when a check became pending again, no gh pr merge. A Failed out of
+    it is logged like the others."""
     try:
         pending, failed = pr_checks(job, at, expect)
         if failed:
@@ -96,7 +109,7 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
         c.commit()
         raise
     if pending:
-        core.event(c, job["id"], at["id"], "merge-waiting", f"waiting for checks: {', '.join(pending)}")
+        core.event(c, job["id"], at["id"], "merge-waiting", CHECKS + ", ".join(pending))
         c.commit()
         return "waiting", pending
     try:
@@ -108,7 +121,7 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
     if wait:
         core.event(c, job["id"], at["id"], "merge-waiting", wait)
         c.commit()
-        return "waiting", [wait]
+        return ("waiting" if wait.startswith(CHECKS) else "stopped"), [wait.removeprefix(CHECKS)]
     args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]
     code, out = gh(*args, repo=job["repo"], check=False)
     if code:
@@ -126,6 +139,6 @@ def pr_merge(c, job, at, method, *, before_merge, expect=()):
     return ("waiting", [QUEUED]) if at["state"] == "pr_open" else ("merged", [])
 
 
-def pr_waiting(at, pending):
+def pr_waiting(at, how, pending):
     """The line ork land and ork reconcile print for a PR pr_merge left open."""
-    return f"PR #{at['pr']} open, waiting for checks: {', '.join(pending)}"
+    return f"PR #{at['pr']} open, {'not merged: ' if how == 'stopped' else CHECKS}{', '.join(pending)}"
