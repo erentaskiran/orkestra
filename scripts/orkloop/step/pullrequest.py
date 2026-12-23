@@ -404,4 +404,4 @@ def _github(c, ctx, job, at, seen, asked=False):
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
             "; its checks ran the suite on the merge" if seen.get("ci") else ""))
-    return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, pending))
+    return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, how, pending))

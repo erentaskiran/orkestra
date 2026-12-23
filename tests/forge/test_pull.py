@@ -4,6 +4,7 @@ Run: python3 -I tests/forge/test_pull.py -v"""
 import contextlib
 import json
 import os
+import shlex
 import sqlite3
 import sys
 import unittest
@@ -147,7 +148,7 @@ class Issue507OtherBase(harness.Base):
     def test_an_answer_without_the_base_is_refused(self):
         job, at = {"repo": "/r", "id": "j", "base": "main"}, {"pr": 4, "head": "a" * 40}
         with mock.patch.object(pull, "gh", return_value=(0, json.dumps({"headRefOid": at["head"]}))), \
-                self.assertRaisesRegex(pull.Failed, "it goes into None, and the base of job j is main"):
+                self.assertRaisesRegex(pull.Failed, "it goes into \\?, and the base of job j is main"):
             pull.pr_checks(job, at)
 
 
@@ -190,6 +191,37 @@ class Issue507NoAutoMerge(harness.Base):
             c.commit()
         self.assertIn("gh pr merge 1 --disable-auto takes it back", self.ork("reconcile", "j"))
         self.gh(merge_queue=False)
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+
+
+class Issue578NotMerged(harness.Base):
+    """#578: what `ork land` says when a fact changed during its trial, and that what it says leads to the merge."""
+
+    def land(self, change):
+        """The first line that ork land prints with exit 1 when the shell command change runs once, in the suite of its trial."""
+        self.task(1)
+        aid, once = self.through_review(1)["attempt"], os.path.join(self.d, "once")
+        self.ork("plan-set", "j", "--suite", f"test -e {once} || {{ touch {once}; {change}; }}")
+        return self.ork("land", aid, code=1).splitlines()[0]
+
+    def test_the_base_moved(self):
+        git = f"git -C {self.origin} -c user.name=o -c user.email=o@x"
+        said = self.land(f"{git} update-ref refs/heads/main $({git} commit-tree 'main^{{tree}}' -p main -m other)")
+        self.assertRegex(said, "PR #1 open, not merged: base moved since the trial: .*; run ork reconcile j for a new trial$")
+        self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
+
+    def test_the_job_got_another_base(self):
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", "main:refs/heads/dev")
+        code = f"import sqlite3; c = sqlite3.connect('{self.env['ORK_STATE']}/ork.db'); c.execute('UPDATE jobs SET base=\\'dev\\''); c.commit()"
+        said = self.land(f"{sys.executable} -I -c {shlex.quote(code)}")
+        ways = "change the base of PR #1 to dev or run ork plan-set j --base main"
+        self.assertTrue(said.endswith(f"PR #1 open, not merged: job j now lands with pr into dev; {ways}, then run ork reconcile j"), said)
+        self.assertIn(f"PR #1 not merged: it goes into main, and the base of job j is dev; {ways}\n", self.ork("reconcile", "j"))
+        path = os.path.join(self.d, "gh.json")
+        state = json.loads(harness.read_file(path))
+        state["prs"]["1"]["base"] = "dev"
+        with open(path, "w") as f:
+            json.dump(state, f)
         self.assertIn("MERGED j/T1.1 as PR #1", self.ork("reconcile", "j"))
 
 

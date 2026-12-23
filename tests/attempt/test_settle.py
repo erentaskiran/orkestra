@@ -236,7 +236,7 @@ class Issue558OwedReview(harness.RepairRedCI):
                 if said == without:
                     self.assertEqual([ref for ref, _ in events], [aid])
                     self.assertIn(events[0][1] + "\n", out)
-                    self.assertIn("(test (3.14)), because L1 is parked in review and has not done it", out)
+                    self.assertIn(f"(test (3.14)) at {head[:12]}, because L1 is parked in review and has not done it", out)
                 else:
                     self.assertEqual(events, [])
                     self.assertNotIn("without", out)
@@ -247,6 +247,29 @@ class Issue558OwedReview(harness.RepairRedCI):
             self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', 'L1', 'ci-rerun', ?)", f"{head} t: runs 77 jobs 1")
             self.assertIn("PR #1 not merged", self.reconcile(False)[0])
             self.assertEqual((self.sql("SELECT ref FROM events WHERE kind='review-skipped'"), self.prs()["1"]["state"]), ([], "OPEN"))
+
+    def test_a_merge_queue_records_the_skipped_review_once_per_head(self):
+        """#578: GitHub's queue holds the PR over several calls of ork reconcile."""
+        aid, wt, old = self.approved()
+        [(branch,)] = self.sql("SELECT branch FROM attempts")
+        self.gh(n=1, merge_queue="OPEN", prs={"1": {"base": "main", "head": branch, "state": "OPEN", "checks": harness.GREEN}})
+        self.sql("UPDATE attempts SET pr=1, state='pr_open', collapsed=NULL")
+        self.sql("UPDATE loops SET phase='review', state='parked'")
+        self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', ?, 'merge-asked', '--merge')", aid)
+        harness.run("git", "-C", wt, "commit", "-q", "--allow-empty", "-m", "a repair")
+        new = harness.run("git", "-C", wt, "rev-parse", "HEAD")
+        want = []
+        for head, queue in ((old, "OPEN"), (old, "OPEN"), (new, "OPEN"), (new, None)):
+            harness.run("git", "-C", wt, "push", "-q", "origin", f"{head}:refs/heads/{branch}")
+            self.sql("UPDATE attempts SET head=?", head)
+            self.sql("INSERT INTO events(ts, job, ref, kind, detail) VALUES('t', 'j', 'L1', 'ci-rerun', ?)", f"{head} t: runs 77 jobs 1")
+            self.gh(merge_queue=queue)
+            out = self.reconcile(False)[0]
+            self.assertIn(f"on the rerun (t) at {head[:12]}, because L1 is parked", out)
+            want += [head[:12]] * (head[:12] not in want)
+            events = self.sql("SELECT detail FROM events WHERE kind='review-skipped' ORDER BY rowid")
+            self.assertEqual([d.split(" at ")[1][:12] for (d,) in events], want)
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
 
     def reconcile(self, resumed):
         """(what ork reconcile prints, how many trials it runs); resumed: the parked loop runs again when the trial ends."""

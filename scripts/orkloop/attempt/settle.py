@@ -74,7 +74,8 @@ def skipped_review(c, at):
     names = loop and pullrequest.review_owed(c, loop["id"], at["head"])
     if not names:
         return None
-    ref, review = f"L{loop['id']}", f"the review of the checks that failed and passed on the rerun ({names})"
+    ref = f"L{loop['id']}"
+    review = f"the review of the checks that failed and passed on the rerun ({names}) at {at['head'][:12]}"
     if loop["state"] == "parked":
         return f"PR #{at['pr']}: merging without {review}, because {ref} is parked in {loop['phase']} and has not done it"
     raise Refused(f"PR #{at['pr']} left to {ref}, which is {loop['state']} in {loop['phase']}: {review} has not ended"
@@ -133,10 +134,11 @@ def settle_jobs(c, jobs):
                 except (Failed, Refused) as e:
                     print(e)
                     continue
-                if skipped:
+                if skipped and not c.execute("SELECT 1 FROM events WHERE ref=? AND kind='review-skipped' AND detail=?",
+                                             (aid, skipped)).fetchone():
                     core.event(c, job["id"], aid, "review-skipped", skipped)
                     c.commit()
-                print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, pending))
+                print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, how, pending))
         with repo_locks(c, job["id"]), core.locked():
             for at in c.execute("SELECT * FROM attempts WHERE job=? AND state IN "
                                 "('merged','superseded','discarded')", (job["id"],)).fetchall():
