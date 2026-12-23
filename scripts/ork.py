@@ -2971,12 +2971,68 @@ def round_guard(argv):
         raise Refused(f"`ork {name}` from an agent round (ORK_ROUND) against its own state dir {STATE} (S2)")
 
 
+class Later:
+    """Stands in for a parser that is not made yet: it stores the calls made on it, and build() repeats them, in
+    order, on the real object. What a call returns is a Later too, built on what the real call returned."""
+
+    def __init__(self, **kwargs):
+        self.kwargs, self.calls = kwargs, []
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            later = Later()
+            self.calls.append((name, args, kwargs, later))
+            return later
+        return call
+
+    def build(self, real):
+        for name, args, kwargs, later in self.calls:
+            later.build(getattr(real, name)(*args, **kwargs))
+
+
+class Subcommands(argparse._SubParsersAction):
+    """Knows the name and help of every subcommand, and makes the parser of one only when it is chosen."""
+
+    def add_parser(self, name, **kwargs):
+        if "help" in kwargs:
+            self._choices_actions.append(self._ChoicesPseudoAction(name, (), kwargs.pop("help")))
+        self._name_parser_map[name] = later = Later(**kwargs)
+        return later
+
+    def made(self, name):
+        """The real parser of `name`. argparse refuses a name it has, so it adds this one to an empty map; the full
+        map keeps its order."""
+        names = self._name_parser_map
+        later = names[name]
+        if isinstance(later, Later):
+            self._name_parser_map = {}
+            try:
+                names[name] = super().add_parser(name, **later.kwargs)
+            finally:
+                self._name_parser_map = names
+            later.build(names[name])
+        return names[name]
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if values[0] in self._name_parser_map:
+            self.made(values[0])
+        super().__call__(parser, namespace, values, option_string)
+
+
+class Parser(argparse.ArgumentParser):
+    """An ArgumentParser with Subcommands; argparse gives the subparsers the same class."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.register("action", "parsers", Subcommands)
+
+
 def main(argv=None):
     try:
         round_guard(sys.argv[1:] if argv is None else argv)
     except Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr); return 3
-    p = argparse.ArgumentParser(prog="ork", description=__doc__.split("\n\n")[0])
+    p = Parser(prog="ork", description=__doc__.split("\n\n")[0])
     s = p.add_subparsers(dest="cmd", required=True)
 
     x = s.add_parser("plan-new", help="new job as a draft plan")
