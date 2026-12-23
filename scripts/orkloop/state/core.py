@@ -30,9 +30,9 @@ def minutes_between(a, b):
 
 
 def sh(cmd, cwd=None, check=True, env=None):
-    """Run a command (list or shell string). Returns (code, stdout+stderr)."""
+    """Run a command (list or shell string). Returns (code, stdout+stderr); a byte that is no text becomes U+FFFD."""
     p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), env=env,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if check and p.returncode != 0:
         shown = cmd if isinstance(cmd, str) else " ".join(shlex.quote(c) for c in cmd)
         raise Failed(f"command failed ({p.returncode}): {shown}\n{tail(p.stdout)}")
