@@ -16,7 +16,8 @@ runs are synced by the next post step (M9).
 An attempt is counted when a row is handed to a post step (attempts + 1, next_at = now + 1, 2, 4, 8 min), so a
 step that dies or is killed still backs off. A failed row (in the step, or left pending by a step whose unit
 ended without rc 0) is retried at its next_at; after the 5th attempt it is failed, with one outbox-failed
-notification (for a sync row: memory.sync_cmd failed 5 times in a row)."""
+notification (for a sync row: memory.sync_cmd failed 5 times in a row). A step that systemd never started is no
+attempt (never_started, #541): its rows wait, with a try at least every UNSTARTED_S, until systemd starts units."""
 import fcntl
 import hmac
 import json
@@ -65,6 +66,7 @@ def args_memory_reject(ms):
 
 
 MAX_ATTEMPTS = 5
+UNSTARTED_S = 1800
 RESULT_HOOKS = []
 OUTBOX_KINDS = {}
 OUTBOX_FAILED = {}
@@ -233,9 +235,25 @@ def row_failed(c, r, detail):
     outbox_add(c, "notify", r["loop"], {"reason": reason, "outbox_failed": r["id"]})
 
 
+def never_started(D, outcome):
+    """Whether the command of a collected unit never ran: the wrapper opens D/out.json before it starts the command."""
+    return outcome == "lost" and not os.path.exists(os.path.join(D, "out.json"))
+
+
+def give_back(c, u, ids):
+    """Take back the attempt that claim counted on the rows of post step u, which never started. Their next try is 1, 2,
+    4, ... min after u's start, at most UNSTARTED_S, by the number of post steps lost in a row."""
+    lost = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop IS NULL AND role='post' AND outcome='lost' AND id>"
+                     "(SELECT COALESCE(MAX(id), 0) FROM loop_units WHERE loop IS NULL AND role='post'"
+                     " AND outcome<>'lost')").fetchone()[0]
+    at = store.loop_ts(store.loop_epoch(u["started"]) + min(UNSTARTED_S, 60 * 2 ** min(lost - 1, 10)))
+    for i in ids:
+        c.execute("UPDATE outbox SET attempts=attempts-1, next_at=? WHERE id=? AND state='pending'", (at, i))
+
+
 def post_collect(c, prof):
     """Collect the open post step (design §15), as after.step_collect_unit does for a loop's step. A step that
-    did not end with rc 0 fails each row it was handed and did not finish."""
+    did not end with rc 0 fails each row it was handed and did not finish, unless it never started (give_back)."""
     for u in post_open(c):
         D, rc = u["dir"], (store.loop_read(u["dir"], "rc") or "").strip()
         if not rc:
@@ -251,8 +269,12 @@ def post_collect(c, prof):
         core.event(c, None, "post", kind, f"u{u['seq']} step post {outcome}" + (f": {err}" if err else ""))
         if outcome == "ok":
             continue
+        handed = json.loads(store.loop_read(D, "rows.json") or "[]")
+        if never_started(D, outcome):
+            give_back(c, u, handed)
+            continue
         handled = set((store.loop_read(D, "handled") or "").split())
-        for i in json.loads(store.loop_read(D, "rows.json") or "[]"):
+        for i in handed:
             r = c.execute("SELECT * FROM outbox WHERE id=?", (i,)).fetchone()
             if r is not None and r["state"] == "pending" and str(i) not in handled:
                 row_failed(c, r, f"post step u{u['seq']} {outcome}: {err}")
