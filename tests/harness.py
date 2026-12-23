@@ -607,7 +607,7 @@ def all_inputs(**over):
         "hidden_per_criterion": [{"criterion": mk("hidden_crit"), "failed": 2, "source": mk("hidden_source")}],
         "diff": {"base": "abc", "text": mk("diff"), "stat": "", "files": []},
         "changed_files": {"files": [mk("changed")], "output": mk("output")},
-        "resolve": mk("resolve"),
+        "quick_check": mk("quick_check"), "resolve": mk("resolve"),
         "findings": [{"id": "F1", "blocks": True, "criterion": "K1", "text": mk("findings"),
                       "hidden": mk("hidden_source")}],
         "dispute": [{"finding": "F1", "dispute": mk("dispute"), "evidence": "e"}],

@@ -100,6 +100,7 @@ step/land: the land step
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
 step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks
+step/quick: the quick check: loop.quick_check, a project's linter, before ACCEPT and the suite, and what green is told of it
 step/recheck: the recheck step: checks one built promise at the newest base
 step/redphase: the red round's tests: staging, setup step, redcheck step
 step/start: the start step and the trial worktree

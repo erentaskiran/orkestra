@@ -68,6 +68,10 @@ def _loop_keys():
         "loop.timeout_bin": ("/usr/bin/timeout", "P", False, "absolute path of timeout(1)"),
         "loop.tdd": ("auto", "PJTS", False, "auto | on | off: red before green"),
         "loop.suite_junit_cmd": ("unset", "PJ", False, "suite command writing JUnit to {junit}"),
+        "loop.quick_check": ("unset", "PJ", False,
+                             "a fast check such as a linter, run by green rounds and first in verify, for at most 10 "
+                             "minutes, without network; {base} is the attempt's base commit; exit 0 passes, 1 is a "
+                             "finding, anything else means that the check is broken and fails the step"),
         "loop.canary_template": ("pytest", "PJ", False, "canary test template"),
         "loop.setup_keep": (".venv/, node_modules/, target/", "PJ", False, "kept by the cleanup after red"),
         "loop.hidden_ratio": ("0.3", "PJTS", False, "minimum share of hidden tests"),

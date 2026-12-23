@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 
-from . import mutation, proofrun, redphase, start, steps
+from . import mutation, proofrun, quick, redphase, start, steps
 from ..attempt import states, verify
 from ..guards import gaming, t12
 from ..loop import store
@@ -112,7 +112,7 @@ def step_verify(c, ctx):
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
-    trial worktree in the step sandbox (SETUP first, the environment hash around the suite, with TDD on a canary
+    trial worktree in the step sandbox (SETUP first, then the quick check, whose finding ends the run there, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
     trial; the mutation run (T8); last, when all of that passed, each promise proof at head alone in its own trial
     (proofs_head). Pass: loops.verified_head, a proof-green row per proof and the attempt verified at head. Fail: the
@@ -183,7 +183,7 @@ def step_verify(c, ctx):
         if os.path.exists(junit):
             os.remove(junit)
         with trial(repo, lid, head) as t:
-            err = redphase.setup_trial(c, ctx, t)
+            err = redphase.setup_trial(c, ctx, t) or quick.finding(c, ctx, t)
             if not err:
                 before = mutation.env_hash(t)
                 can = mutation.canaries(cfg, t, mutation.canary_dir(cfg, lid, red.get("tests") or ())) if red else None
@@ -252,8 +252,8 @@ RAN_ZERO = re.compile(r"^Ran 0 tests\b.*$", re.M)
 
 def _suite_accept(c, ctx, repo, head, accept, ran):
     """Without loop.suite_junit_cmd (#88): the task's ACCEPT and the loop's SUITE, as cmd_verify runs them, each a
-    suite step command on a fresh trial worktree at head (SETUP first, the environment hash around them); the
-    problems, a failed command's with its output. Appends each command's name to ran. While suite_waits is true
+    suite step command on a fresh trial worktree at head (SETUP and the quick check first, the environment hash around
+    them); the problems, a failed command's with its output. Appends each command's name to ran. While suite_waits is true
     (loop.trial_suite=ci) the SUITE is left out, as the PR's checks run it."""
     lid, out = ctx["loop"]["id"], []
     suite = "" if proofrun.suite_waits(c, ctx["loop"], ctx["cfg"]) else ctx["cfg"]["job.suite"]
@@ -261,7 +261,7 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
     if not cmds:
         return ["nothing ran: the task has no ACCEPT and the loop no SUITE"]
     with trial(repo, lid, head) as t:
-        err = redphase.setup_trial(c, ctx, t)
+        err = redphase.setup_trial(c, ctx, t) or quick.finding(c, ctx, t)
         if err:
             return [err]
         before = mutation.env_hash(t)
