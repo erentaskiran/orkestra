@@ -926,7 +926,9 @@ def launch(*argv):
                         self.assertEqual((got[1][1]["out.json"], got[1][1]["err.log"]), (f"asked{self.repo}\n0\n", "err\n"))
 
     def test_the_wrapper_without_a_prompt_or_a_timeout(self):
-        for name, rc in (("prompt", "1\n"), ("timeout", "127\n"), ("directory", "126\n")):
+        """The exit code for a missing prompt is the shell's own for a failed redirection, 1 in bash and 2 in dash (sh on
+        Ubuntu), and ork reads it only as not 0. So that case asks for a number other than 0 and compares no value."""
+        for name, rc in (("prompt", "not 0"), ("timeout", "127\n"), ("directory", "126\n")):
             with self.subTest(missing=name):
                 got = []
                 for way in ("cold", "forked"):
@@ -937,7 +939,10 @@ def launch(*argv):
                             timeout_bin = os.path.join(d, "none") if sys.argv[6] == "timeout" else d
                         print(subprocess.run(wrapped("true")).returncode)
                         """, name, cold=way == "cold")
-                    got.append([p.stdout, sorted(os.listdir(d)), test_loop.read_file(os.path.join(d, "rc")),
+                    code = test_loop.read_file(os.path.join(d, "rc"))
+                    if name == "prompt" and re.fullmatch(r"[1-9][0-9]*\n", code):
+                        code = "not 0"
+                    got.append([p.stdout, sorted(os.listdir(d)), code,
                                 bool(test_loop.read_file(os.path.join(d, "err.log")))])
                 self.assertEqual(got[1], got[0])
                 self.assertEqual(got[1][2], rc)
