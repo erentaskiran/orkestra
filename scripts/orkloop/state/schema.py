@@ -72,6 +72,8 @@ def db():
       ask TEXT CHECK(ask IN ('add','drop','accept')), ask_why TEXT, replaces TEXT);
     CREATE TABLE IF NOT EXISTS task_promises(job TEXT NOT NULL, n INTEGER NOT NULL,
       promise TEXT NOT NULL REFERENCES promises(id), proof TEXT NOT NULL, PRIMARY KEY(job, n, promise));
+    CREATE TABLE IF NOT EXISTS issue_runs(job TEXT NOT NULL, n INTEGER NOT NULL, repo TEXT NOT NULL,
+      number INTEGER NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL, created TEXT, PRIMARY KEY(job, n));
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
                        ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config"),
