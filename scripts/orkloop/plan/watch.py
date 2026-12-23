@@ -11,7 +11,7 @@ from ..state.core import Failed, SKILL_DIR, limit, minutes_between, now, sh, tai
 
 
 PROTOCOL = "orkestra-v4"
-WAKE_LIMIT_S = 60
+WAKE_LIMIT_S = 21600
 
 
 def stall_report(c, stale):
