@@ -820,7 +820,7 @@ class Issue418ReconcileHang(MergeBase):
                   f"{shlex.quote(os.path.join(self.state_dir, 'ork.db'))} > {shlex.quote(self.path_of('seen'))}")
         self.ran(1, "reconcile")
         self.assertEqual(harness.read_file(self.path_of("seen")), "cleaned\n")
-        self.assertBuilt()
+        self.assertBuilt("j T1 (not checked since the last merge)")
 
     def test_the_limit(self):
         self.assertEqual(mergeproof.MERGE_PROOF_LIMIT_S, 1800)

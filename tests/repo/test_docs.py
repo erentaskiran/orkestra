@@ -192,9 +192,9 @@ class DocsCoverSpecsAndLoops(unittest.TestCase):
             self.names_call(text, "spec", sub)
         self.names_call(text, "task-add", flag="--covers")
         code = [flat(span) for span in split_code(text)[1]]
-        for word in ("built", "unproven", "stalled", "needs a look", "part", "manual"):
+        for word in ("built", "broken", "unproven", "stalled", "needs a look", "part", "manual"):
             self.assertIn(word, code)
-        for word in ("built", "unproven", "stalled", "needs a look"):
+        for word in ("built", "broken", "unproven", "stalled", "needs a look"):
             self.assertIn(word, spec.STATUSES)
         self.has("only the user approves", text)
 

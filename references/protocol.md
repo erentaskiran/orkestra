@@ -454,10 +454,14 @@ normal. Offer a spec, do not start one unasked.
    base by now, ask the user to accept it. `stalled`: nothing moves its task now; the
    line names the cause. `needs a look`: a `manual` promise merged; ask the
    user to look, then `ORK spec accept <ID> --why '<what they said>'` and approve as in 2.
-   A promise that holds already goes the same way, once it is approved.
+   A promise that holds already goes the same way, once it is approved. `broken`: a later
+   merge made the proof fail. After merges, `ORK spec recheck <repo>` runs the proofs of
+   built promises again at the newest base.
 6. **Before new work**, `ORK spec gaps <repo>` lists every promise that is neither done
    nor queued nor in work, and exits 1 when there is one. Tell the user, and plan the
-   approved ones without a task first unless they say otherwise.
+   approved ones without a task first unless they say otherwise. A `broken` promise needs a
+   new task that covers it; when only a stale SETUP made it fail, `ORK plan-set <job>
+   --setup '<command>'` and `ORK spec recheck <repo>` make it `built` again.
 
 ## 9. Loops
 

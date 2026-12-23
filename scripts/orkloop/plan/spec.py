@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 
-from . import tasks
+from . import recheck, tasks
 from ..guards import proof as proof_mod
 from ..loop import queue
 from ..state import core, schema
@@ -20,7 +20,7 @@ from ..state.core import Refused, Usage
 SPEC_ID = r"[A-Z][A-Z0-9]*"
 SOURCE_REFERENCE = re.compile(r"\w\.(?:py|rs|ts|tsx|js|jsx|go|kt|java|c|h|cpp|cs|rb|php|swift|sh|sql|md)\b|\w\(\)")
 STATUSES = ("not approved", "asks to drop", "asks to accept", "accepted", "dropped", "no task", "queued",
-            "in work", "built", "stalled", "needs a look", "unproven")
+            "in work", "built", "broken", "stalled", "needs a look", "unproven")
 PART = "part"
 MANUAL = "manual"
 CLOSED = ("built", "accepted", "dropped", "queued", "in work")
@@ -414,7 +414,7 @@ def status(c, p):
     this = c, link["job"], link["n"], p["id"], link["proof"]
     missing = proof_mod.evidence(*this, merge["base_sha"], merge["head"]) \
         or proof_mod.merge_evidence(*this, proof_mod.commit_owed(*this, merge["detail"]))
-    return ("unproven", f"{task} merged, {missing}") if missing else ("built", task)
+    return ("unproven", f"{task} merged, {missing}") if missing else recheck.built_text(c, p, merge, link)
 
 
 def newest_merge(c, links):
@@ -663,3 +663,5 @@ def add_parser(s):
     y.add_argument("spec"); y.set_defaults(f=cmd_show)
     y = ss.add_parser("gaps", help="every promise that is still owed; exit 1 when there is one")
     y.add_argument("repo", nargs="?"); y.set_defaults(f=cmd_gaps)
+    y = ss.add_parser("recheck", help="run the proofs of built promises again at the newest base; exit 1 when one is broken")
+    y.add_argument("repo", nargs="?"); y.set_defaults(f=recheck.cmd_recheck)

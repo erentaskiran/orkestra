@@ -144,6 +144,10 @@ class ChecksFailed(Failed):
     """GitHub checks failed on the verified head (pr_merge's "PR #<n> checks failed: ..."). Exit 1."""
 
 
+class Stopped(Failed):
+    """A command was stopped at its time limit. Exit 1."""
+
+
 class Usage(Exception):
     """Bad input or state. Exit 2."""
 
