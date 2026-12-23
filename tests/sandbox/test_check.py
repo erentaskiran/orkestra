@@ -17,8 +17,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.loop import tick
 from orkloop.sandbox import check, probe
-from orkloop.state import config
+from orkloop.state import config, schema
 
 
 NO_NESTED_BWRAP = """#!/bin/sh
@@ -657,12 +658,12 @@ class Issue75UnmappedWarning(harness.CheckRounds):
 
 
 class Issue119Recheck(harness.CheckRounds):
-    """#119: a runner check with no verdict runs again every hour, and only a passed check opens the gate."""
+    """#119: a runner check that did not pass runs again every hour, and only a passed check opens the gate."""
 
     UNFINISHED = "re-check after an agent CLI change did not finish"
     RERUN = "`ork loop runner --check` runs detached, units wait"
     CHANGED = f"runner: the agent CLI changed; {RERUN}\n"
-    AGAIN = f"runner: the last re-check did not finish; {RERUN}\n"
+    AGAIN = f"runner: no check has passed ({UNFINISHED}); {RERUN}\n"
     OLD = "2000-01-01T00:00:00Z"
 
     def in_process(self):
@@ -709,23 +710,49 @@ class Issue119Recheck(harness.CheckRounds):
             self.assertEqual(popen.call_count, calls)
             self.assertEqual(check.load()["ts"], self.OLD)
 
-    def test_only_an_unfinished_check_repeats(self):
+    def test_a_failed_check_repeats_each_hour_with_one_notice(self):
         popen = self.in_process()
-        cli = {"claude": "new"}
+        cli, failed = {"claude": "new"}, ["round green"]
         check.write_state(False, [self.UNFINISHED], cli, False)
         self.backdate_ts()
-        check.write_state(False, ["round green"], cli, False)
+        check.write_state(False, failed, cli, False)
         self.assertNotEqual(check.load()["ts"], self.OLD)
-        self.age(7200)
+        self.backdate_ts()
+        self.age(3500)
         self.assertEqual(self.gate(), (False, ""))
-        self.assertEqual(check.load()["failed"], ["round green"])
-        self.backdate_ts()
-        check.write_state(False, [self.UNFINISHED], cli, False)
-        self.assertNotEqual(check.load()["ts"], self.OLD)
+        for calls, verdict in enumerate((failed, ["round review"], [self.UNFINISHED], failed), 1):
+            self.age(3600)
+            said = f"runner: no check has passed ({check.load()['failed'][0]}); {self.RERUN}\n"
+            self.assertEqual(self.gate(), (False, said))
+            self.assertEqual((self.gate(), popen.call_count), ((False, ""), calls))
+            check.write_state(False, verdict, cli, False)
+            self.assertEqual((self.gate(), check.load()["ts"]), ((False, ""), self.OLD))
+            self.assertNotEqual(check.load()["failed"], [self.UNFINISHED])
+        check.write_state(False, [self.UNFINISHED], {"claude": "newer"}, False)
+        self.assertEqual((check.load()["failed"], check.load()["ts"]), ([self.UNFINISHED], self.OLD))
         check.write_state(True, [], cli, False)
         self.age(7200)
-        self.assertEqual(self.gate(), (True, ""))
-        popen.assert_not_called()
+        self.assertEqual((self.gate(), popen.call_count), ((True, ""), 4))
+        for ok, names in ((False, failed), (True, [])):
+            check.write_state(ok, names, cli, False)
+            self.assertNotEqual(check.load()["ts"], self.OLD)
+            self.backdate_ts()
+
+    def test_a_check_that_fails_in_the_minute_the_gate_closed_is_told_with_its_probes(self):
+        self.in_process()
+        cli = {"claude": "new"}
+        with mock.patch.dict(os.environ, ORK_NOW="2026-01-01 00:00"):
+            c = schema.db()
+            self.addCleanup(c.close)
+            check.write_state(True, [], {"claude": "old"}, False)
+            for verdict in (None, ["auth-token", "round green"], ["auth-token"], [self.UNFINISHED]):
+                if verdict:
+                    check.write_state(False, verdict, cli, False)
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    tick.gate_notice(c, tick.gate_closed()[1])
+        paused = f"runner-gate-closed: {tick.GATE_PAUSED}"
+        self.assertEqual([json.loads(r["payload"])["reason"] for r in c.execute("SELECT payload FROM outbox")],
+                         [paused, f"{paused}; it failed: auth-token, round green"])
 
     def recorded(self):
         with open(os.path.join(self.env["ORK_STATE"], "runner-check.json")) as f:
