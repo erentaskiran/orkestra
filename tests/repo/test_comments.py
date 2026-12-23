@@ -43,6 +43,16 @@ class NoComments(unittest.TestCase):
         self.assertEqual(self.lint("a.sh", "#!/bin/sh\necho '# no' \"a # b\" ${#x} $#\n").returncode, 0)
         self.assertEqual(self.lint("a.txt", "# not code\n").returncode, 0)
 
+    def test_a_staged_image_does_not_stop_the_hook(self):
+        d = tempfile.mkdtemp(prefix="ork-comments-")
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "a.png"), "wb") as f:
+            f.write(b"\x89PNG\xff")
+        for argv in (["git", "init", "-q"], ["git", "add", "a.png"]):
+            subprocess.run(argv, cwd=d, check=True)
+        r = subprocess.run([sys.executable, self.CHECK, "--staged"], cwd=d, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

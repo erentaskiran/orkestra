@@ -163,7 +163,8 @@ def _build_git(*args) -> str | None:
     """Stdout of a read-only git call on SKILL_DIR, or None on any failure (OSError, timeout, non-zero exit)."""
     try:
         r = subprocess.run(["git", "--no-optional-locks", *git_safe_args(), "-C", SKILL_DIR, *args],
-                           capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+                           capture_output=True, text=True, errors="replace", timeout=10,
+                           stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return r.stdout if r.returncode == 0 else None

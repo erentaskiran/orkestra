@@ -16,7 +16,7 @@ MEMORY_RAISE = f"raise {MEMORY_KEY} (ork loop resume L<id> --set {MEMORY_KEY}=<s
 def loop_systemctl(*args):
     """systemctl --user with the 10 s timeout of design §1 (TimeoutExpired is transient for Q8)."""
     p = subprocess.run([os.environ.get("ORK_SYSTEMCTL", "systemctl"), "--user", *args], capture_output=True,
-                       text=True, timeout=10)
+                       text=True, errors="replace", timeout=10)
     return p.returncode, p.stdout
 
 

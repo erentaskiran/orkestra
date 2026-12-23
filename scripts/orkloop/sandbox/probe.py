@@ -323,7 +323,7 @@ class Probe:
     def lingering(self):
         user = pwd.getpwuid(os.getuid()).pw_name
         p = subprocess.run([os.environ.get("ORK_LOGINCTL", "loginctl"), "show-user", user, "-p", "Linger",
-                            "--value"], capture_output=True, text=True, timeout=10)
+                            "--value"], capture_output=True, text=True, errors="replace", timeout=10)
         ok = p.returncode == 0 and p.stdout.strip() == "yes"
         self.line("ok" if ok else "FAIL", "lingering", p.stdout.strip() or p.stderr.strip() or f"exit {p.returncode}")
 
@@ -331,7 +331,7 @@ class Probe:
         bw = os.environ.get("ORK_BWRAP", "bwrap")
         try:
             p = subprocess.run([bw, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
-                                "--", "true"], capture_output=True, text=True, timeout=30)
+                                "--", "true"], capture_output=True, text=True, errors="replace", timeout=30)
             ok, detail = p.returncode == 0, f"{bw} exit {p.returncode} {p.stderr.strip()}".strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             ok, detail = False, f"{bw}: {e}"
@@ -366,7 +366,7 @@ class Probe:
                                 "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL", "--ro-bind", "/", "/",
                                 "--dev", "/dev", "--proc", "/proc", "--",
                                 bw, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-pid", "--",
-                                "true"], capture_output=True, text=True, timeout=30)
+                                "true"], capture_output=True, text=True, errors="replace", timeout=30)
             ok, detail = p.returncode == 0, f"exit {p.returncode} {p.stderr.strip()}".strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             ok, detail = False, str(e)
@@ -441,7 +441,7 @@ class Probe:
         """The kernel-layer probes (check_probe.py) in the bwrap argv of the role's probe round."""
         try:
             p = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                               timeout=KERNEL_TIMEOUT_S)
+                               errors="replace", timeout=KERNEL_TIMEOUT_S)
             out, rc = p.stdout + p.stderr, p.returncode
         except (OSError, subprocess.TimeoutExpired):
             out, rc = "", None
@@ -644,7 +644,7 @@ class Probe:
         command = f"python3 -I -c {shlex.quote(STEP_PROBE)} {shlex.quote(spec)}  # ork-probe-step {kind}"
         try:
             p = subprocess.run(bw + [command], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                               timeout=300)
+                               errors="replace", timeout=300)
             out, rc = p.stdout + p.stderr, p.returncode
         except (OSError, subprocess.TimeoutExpired) as e:
             out, rc = str(e), None
