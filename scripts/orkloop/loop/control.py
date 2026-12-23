@@ -220,8 +220,9 @@ def cmd_loop_drain(a):
     with core.locked():
         c = schema.db()
         os.makedirs(os.path.dirname(queue.drain_flag()), exist_ok=True)
-        with open(queue.drain_flag(), "w") as f:
-            f.write(core.now())
+        if not queue.draining():
+            with open(queue.drain_flag(), "w") as f:
+                f.write(core.now())
         q = len(queue.queued_loops(c))
         marks = ",".join("?" * len(LIVE_STATES))
         r = c.execute(f"SELECT COUNT(*) FROM loops WHERE state IN ({marks})", LIVE_STATES).fetchone()[0]

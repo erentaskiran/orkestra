@@ -182,6 +182,26 @@ class RunnerRecovery(harness.Rounds):
         self.assertEqual(self.loop_row(1)[:3], ("contract", "parked", "loop-error"))
 
 
+class UnreadableTask(harness.Queue):
+    def test_a_queued_loop_whose_task_cannot_be_read_parks_alone(self):
+        bad, good = self.enqueue(2, "--prio", "5"), self.enqueue(3)
+        self.sql("UPDATE tasks SET after='x' WHERE n=2")
+        out = self.tick(post=False)
+        self.assertIn(f"L{bad}: parked loop-error: ValueError: invalid literal for int()", out)
+        self.assertEqual(self.loop_row(bad)[1:3], ("parked", "loop-error"))
+        self.assertEqual(self.unit_loops(), [good])
+
+    def test_every_unreadable_queued_loop_parks_once(self):
+        self.hold_start_steps()
+        first, good, last = self.enqueue(2), self.enqueue(3), self.enqueue(4)
+        self.sql("UPDATE tasks SET after='x' WHERE n IN (2, 4)")
+        self.tick(post=False)
+        later = self.tick(post=False)
+        self.assertEqual([self.loop_row(lid)[1:3] for lid in (first, last)], [("parked", "loop-error")] * 2)
+        self.assertNotEqual(self.loop_row(good)[1], "parked")
+        self.assertNotIn("parked loop-error", later)
+
+
 class Issue91GateClosedWithoutCheck(harness.Queue):
     """Issue #91 (design §7.5): with no runner check recorded the tick starts no unit and says why."""
 

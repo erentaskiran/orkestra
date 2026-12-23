@@ -147,25 +147,20 @@ def gate_notice(c, mark):
     post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}"})
 
 
-def brief_tell(c, lid, job, text):
-    """The brief-unchecked event and its notify row."""
-    core.event(c, job, f"L{lid}", "brief-unchecked", text)
-    notify(c, lid, "brief-unchecked", text)
-
-
-def brief_notice(c):
-    """Tell the user once per queued loop and brief that only a brief-check keeps the loop from its start
-    (queue.start_waits, #426). The state lock is taken only to write."""
-    for lid in queued_loops(c):
-        loop = c.execute("SELECT l.job, l.n, t.accept, t.brief_text FROM loops l JOIN tasks t ON t.job=l.job AND t.n=l.n"
-                         " WHERE l.id=?", (lid,)).fetchone()
-        if not loop or start_waits(c, loop["job"], loop["n"]) != "brief-check":
-            continue
-        text = (f"L{lid} {loop['job']} T{loop['n']} does not start: its brief or ACCEPT "
-                f"({briefs.brief_key(loop['brief_text'], loop['accept'])}) has no passing brief-check: run ork "
-                f"brief-check {loop['job']} {loop['n']}")
-        if not c.execute("SELECT 1 FROM events WHERE kind='brief-unchecked' AND detail=?", (text,)).fetchone():
-            tick_guard(c, "queue", brief_tell, lid, loop["job"], text)
+def brief_notice(c, lid):
+    """Tell the user once per brief that only a brief-check keeps queued loop L<lid> from its start (queue.start_waits,
+    #426). Run under loop_guard, before start_waits is asked again without one: a loop whose task cannot be read parks
+    here and the tick goes on."""
+    loop = c.execute("SELECT l.job, l.n, t.accept, t.brief_text FROM loops l JOIN tasks t ON t.job=l.job AND t.n=l.n"
+                     " WHERE l.id=? AND l.state='queued'", (lid,)).fetchone()
+    if not loop or start_waits(c, loop["job"], loop["n"]) != "brief-check":
+        return
+    text = (f"L{lid} {loop['job']} T{loop['n']} does not start: its brief or ACCEPT "
+            f"({briefs.brief_key(loop['brief_text'], loop['accept'])}) has no passing brief-check: run ork "
+            f"brief-check {loop['job']} {loop['n']}")
+    if not c.execute("SELECT 1 FROM events WHERE kind='brief-unchecked' AND detail=?", (text,)).fetchone():
+        core.event(c, loop["job"], f"L{lid}", "brief-unchecked", text)
+        notify(c, lid, "brief-unchecked", text)
 
 
 def start_jobs_tell(c, text):
@@ -241,7 +236,8 @@ def loop_tick():
     start jobs (start_jobs_notice); then, while loop.parallel and
     admission.max_starts_per_tick allow and admission (§7.4) passes, the next unit of each started loop, then
     claim-verify rounds (I2), then queued loops by queue priority, unless a drain is on (queued loops only), a
-    daily budget is hit or a loop waits on a provider (B1). With the gate open and neither of those two, the
+    daily budget is hit or a loop waits on a provider (B1). While the drain of a restored ork.db is on
+    (queue.restored), no claim-verify round starts and no outbox row of the copy is handed over. With the gate open and neither of those two, the
     parked loops that are due resume by themselves (resume.run, #119). Over-limit round loops are parked before
     admission and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
@@ -258,7 +254,8 @@ def loop_tick():
         post_guard(c, post.post_collect, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
-        brief_notice(c)
+        for lid in queued_loops(c):
+            loop_guard(c, lid, brief_notice)
         tick_guard(c, "slice", waits.slice_ensure, prof)
         for (lid,) in c.execute("SELECT id FROM loops WHERE state IN ('waiting:provider', 'waiting:admission',"
                                 " 'waiting:merge') OR (state='running' AND phase='land' AND wait_kind='merge'"
@@ -268,7 +265,8 @@ def loop_tick():
         stop_new = tick_guard(c, "budget", waits.budget_check, default=True) or waits.provider_waiting(c)
         start_jobs_notice(c, prof)
         closed = gate_closed()
-        post_guard(c, lambda c, prof: post.post_start(c, prof, closed=closed is not None), prof)
+        restored = queue.restored()
+        post_guard(c, lambda c, prof: post.post_start(c, prof, closed is not None, restored), prof)
         if closed is not None:
             line, mark = closed
             tick_guard(c, "gate-notice", gate_notice, mark)
@@ -325,8 +323,8 @@ def loop_tick():
             starts += seq(lid) != before
             if out.get("refused"):
                 break
-        for cid in [] if stop_new or out.get("refused") else tick_guard(c, "claims", claimflow.verify_due,
-                                                                       default=[]):
+        for cid in [] if stop_new or restored is not None or out.get("refused") else tick_guard(
+                c, "claims", claimflow.verify_due, default=[]):
             if full():
                 break
             ok, reason = tick_guard(c, "admission", start_mod.admit_unit, prof, meas, starts, default=ADMISSION_ERROR)

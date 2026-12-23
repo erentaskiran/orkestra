@@ -47,15 +47,17 @@ def daily_copy(c):
 def hold_restored():
     """When ork.db is a daily copy that was put back (COPY_MARK), let none of its loops start by itself (#413): turn
     the drain on, pause every live loop, tell the user and take the mark away. The loops are as they were at the time
-    of the copy, so some may have been cancelled or merged after it."""
+    of the copy, so some may have been cancelled or merged after it. The drain names the copy's last outbox row: what
+    the copy still had to send or to verify may be done already, and waits for the end of the drain (queue.restored)."""
     with core.locked():
         c = schema.db()
         try:
             if c.execute("PRAGMA user_version").fetchone()[0] != COPY_MARK:
                 return
+            [last] = c.execute("SELECT COALESCE(MAX(id), 0) FROM outbox").fetchone()
             os.makedirs(os.path.dirname(queue.drain_flag()), exist_ok=True)
             with open(queue.drain_flag(), "w") as f:
-                f.write(core.now())
+                f.write(f"{core.now()} restored {last}")
             marks = ",".join("?" * len(control.LIVE_STATES))
             live = c.execute(f"SELECT id, job, state FROM loops WHERE state IN ({marks}) ORDER BY id",
                              control.LIVE_STATES).fetchall()
@@ -64,9 +66,9 @@ def hold_restored():
             c.execute(f"UPDATE loops SET state='paused', heavy_since=NULL, updated=? WHERE state IN ({marks})",
                       (core.now(), *control.LIVE_STATES))
             ids = ", ".join(f"L{loop['id']}" for loop in live) or "no loop"
-            text = (f"ork.db is a restored copy: the queue is drained, paused: {ids}. Cancel what was cancelled or "
-                    "merged after the copy (ork loop cancel L<id>), resume the rest (ork loop resume L<id>), then "
-                    "ork loop drain --off")
+            text = (f"ork.db is a restored copy: the queue is drained, its unsent rows and claim checks wait, paused: "
+                    f"{ids}. Cancel what was cancelled or merged after the copy (ork loop cancel L<id>), resume the "
+                    "rest (ork loop resume L<id>), then ork loop drain --off")
             core.event(c, None, "runner", "restored-copy", text)
             post.outbox_add(c, "notify", None, {"reason": text})
             c.execute("PRAGMA user_version=0")
