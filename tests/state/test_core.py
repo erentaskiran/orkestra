@@ -260,7 +260,7 @@ class Issue534OldGit(unittest.TestCase):
         self.assertEqual([why for _, why in result.skipped], ["the maintenance of this git has no task worktree-prune"] * 2)
 
     def test_they_fail_when_the_task_fails_or_no_maintenance_runs(self):
-        for answer, message in (("echo 'fatal: broken' >&2; exit 128", "fatal: broken"), (":", "False is not true")):
+        for answer, message in (("echo 'fatal: broken' >&2; exit 128", "fatal: broken"), ("exit 0", "False is not true")):
             result = self.kept(answer)
             self.assertEqual((result.skipped, len(result.failures), result.errors), ([], 2, []), answer)
             self.assertIn(message, result.failures[0][1])
