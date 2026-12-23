@@ -73,7 +73,7 @@ def cmd_verify(a):
     wt = at["wt"]
     head = git(wt, "rev-parse", "HEAD")
     problems = tree_problems(lambda *args: sh(["git", "-C", wt, *args], check=False), at, head)
-    changed = git(wt, "diff", "--name-only", at["base_sha"], head).splitlines()
+    changed = git(wt, "diff", "--name-only", "--no-renames", at["base_sha"], head).splitlines()
     if a.brief:
         text = given
     elif t["brief_text"]:
