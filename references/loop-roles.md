@@ -72,7 +72,10 @@ read-only: you cannot change the worktree.
    checks it). Put the details in `how`: what the test asserts, the exact command and expected result, the
    output to observe, or the manual check. For `cmd`, put the exact command in backticks in `how` (for
    example: run `pytest -q tests/test_x.py`, expect 3 passed); ork runs the first backticked span for
-   acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`. A criterion
+   acceptance. A `cmd` criterion with no backticked command is not run and counts as `manual`. Start a test
+   runner the way the SUITE and the ACCEPT at the end of BRIEF do (`pytest ...` there means `pytest ...` here,
+   not `python -m pytest ...`): another way may not exist on this machine, and then no round can judge the
+   criterion. A criterion
    that existing behaviour stays unchanged may be proved by an existing test that passes today: name that
    test in `how`. When a command needs the base commit, write `{base}` (for example
    `git show {base}:<path>`), never the base branch's name or `origin/<branch>`: ork puts the loop's base

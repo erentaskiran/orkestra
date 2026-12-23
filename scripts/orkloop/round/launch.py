@@ -168,9 +168,16 @@ def no_brief(role, accept, base):
     return "\n\n".join(filter(None, ("This task has no brief.", must, NO_BRIEF[role].replace("{base}", base or "{base}"))))
 
 
+def runner_examples(suite, accept):
+    """How the loop and the task start their tests, for the contract round (#623)."""
+    known = [f"{name}:\n$ {cmd.strip()}" for name, cmd in (("SUITE", suite), ("ACCEPT", accept)) if (cmd or "").strip()]
+    return "\n".join(["ork: a criterion starts a test runner the way these commands do (contract rule 5).", *known]) if known else ""
+
+
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
-    commit (#221); a retry of an invalid result appends its validation errors (L4)."""
+    commit (#221); the contract round also gets runner_examples; a retry of an invalid result appends its validation
+    errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
               "hidden_dir": dirs_mod.loop_hidden(loop["id"]),
@@ -184,6 +191,8 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
         inputs["brief"] += (f"\n\n{TDD_OFF}green rule 2 does not cover the test "
                             "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
                             "verify accepts them. Every other protected file stays off limits.")
+    if role == "contract":
+        inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], runner_examples(cfg["job.suite"], task["accept"]))))
     if role == "green":
         inputs["resolve"] = resolve_text(c, loop)
         inputs["quick_check"] = quick.note(cfg, base)
