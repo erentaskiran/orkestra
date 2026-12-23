@@ -6,7 +6,7 @@ from ..forge import gitea, pull
 from ..loop import store
 from ..plan import recheck
 from ..state import core, schema
-from .tree import snap
+from .tree import not_ready
 from ..forge.gitea import gate_problem, gitea_gates, message
 from ..state.config import expected_checks, loop_config
 from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git
@@ -81,10 +81,9 @@ def try_land(a):
         title = f"{job['id']}: T{at['n']} {t['title']}"
         if job["landing"] == "local":
             repo = job["repo"]
-            if git(repo, "branch", "--show-current") != job["base"]:
-                raise Refused(f"parent checkout is not on {job['base']}")
-            if snap(repo) != git(repo, "rev-parse", "HEAD^{tree}"):
-                raise Refused("parent checkout has uncommitted changes")
+            busy = not_ready(job)
+            if busy:
+                raise Refused(busy)
             why = gate.last_look(c, job, at, tried)
             if why:
                 raise Failed(f"{a.id} not merged: {why}; it stays approved")

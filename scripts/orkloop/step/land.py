@@ -16,7 +16,8 @@ The land step never waits: its verdict `merge-pending` puts the loop in waiting:
 a backoff (waits.merge_wait). A merge refusal ork cannot classify is a merge-pending verdict carrying the refusal
 text; the 5th identical one in a row parks the loop (land-refused). A transient network or forge error (a failed
 fetch, push or gh call) is a merge-pending verdict with the detail `network: <first matching line>`: the attempt is
-left as it is and the merge wait re-runs the step. On a GitHub PR, failed checks of a head are rerun once
+left as it is and the merge wait re-runs the step. So is a local merge while the user's checkout is not on the base
+branch or not clean (tree.not_ready). On a GitHub PR, failed checks of a head are rerun once
 (`gh run rerun --failed`, a ci-rerun event) and the step waits; the same head red again gives land-ci-red with the
 excerpt of the failed jobs' logs (#463): the attempt is live again and a green round gets it, as a blocked round; with
 none left the loop parks failed-ci. A head that this green round left unchanged comes back without a review and parks
@@ -49,7 +50,7 @@ import subprocess
 from . import pullrequest, trial
 from ..attempt import states, tree
 from ..forge import gitea
-from ..loop import store
+from ..loop import post, store
 from ..state import core
 from ..state.config import LOOP_KEYS, expected_checks
 
@@ -76,15 +77,18 @@ def _land(c, ctx):
     github = at["state"] == "pr_open" and job["landing"] != "gitea"
     gated = at["state"] == "pr_open" and job["landing"] == "gitea" and any(
         gitea.gitea_gates(gitea.Gitea(job["repo"]), at["pr"], at["head"], expected_checks(ctx["cfg"]))[3:])
+    busy = tree.not_ready(job) if job["landing"] == "local" else ""
     if not gated:
         with core.locked(job["repo"]):
             base = tree.fresh_base(job)
         why = trial._moved(c, ctx, job, at["head"], base)
-        if why is not None:
+        if why is not None and not (busy and loop["merge_probe"]):
             return {"event": "trial-due", "detail": why if why == UNTRIED else
                     f"no passed trial of {at['head'][:12]} on {base[:12]} (gates None)"}
     if github:
         return pullrequest._github(c, ctx, job, at, seen)
+    if busy:
+        return _busy(c, loop, busy)
     err, printed = pullrequest._cmd_land(c, ctx, at, seen)
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
@@ -106,6 +110,20 @@ def _land(c, ctx):
         failed = pullrequest._ci_failed(c, ctx, err)
         return failed if job["landing"] == "gitea" else pullrequest._ci_rerun(c, ctx, job, at, failed)
     return pullrequest._network_verdict(str(err)) or pullrequest._refusal(c, u, core.tail(str(err), 1))
+
+
+def _busy(c, loop, why):
+    """The merge-pending verdict of a local merge that waits for the user's own checkout. The user is told at once, and
+    once until the loop parks, because nobody else can end this wait."""
+    text = f"L{loop['id']} {loop['job']} T{loop['n']} waits with its merge: {why}; the loop then goes on by itself"
+    with core.locked():
+        last = c.execute("SELECT kind FROM events WHERE kind IN ('checkout-busy', 'parked') AND ref=? ORDER BY rowid DESC"
+                         " LIMIT 1", (f"L{loop['id']}",)).fetchone()
+        if not last or last["kind"] == "parked":
+            core.event(c, loop["job"], f"L{loop['id']}", "checkout-busy", why)
+            post.outbox_add(c, "notify", loop["id"], {"loop": loop["id"], "reason": "checkout-busy", "text": text})
+        c.commit()
+    return {"event": "merge-pending", "detail": why}
 
 
 def _transient(e):

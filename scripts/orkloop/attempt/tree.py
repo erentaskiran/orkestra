@@ -1,9 +1,14 @@
 """Git facts of a checkout: snapshot, dirty parent, fresh base, changed lines, merge count."""
 import os
+import re
 import tempfile
 
 from ..state import core
 from ..state.core import git, sh, task_merged
+
+NAMES = 3
+STATUS = ("--no-optional-locks", "-c", "core.quotepath=off", "status", "--porcelain", "--no-renames",
+          "--untracked-files=normal", "--ignore-submodules=dirty")
 
 
 def changed_lines(wt, old, new):
@@ -41,6 +46,22 @@ def parent_dirty(repo):
         meta, path = line.split("\t", 1)
         out[path] = meta.split()[3]
     return out
+
+
+def not_ready(job):
+    """What keeps ork from a local merge into the checkout of job's repository, "" when nothing: git merges into the
+    branch that is checked out there, and would mix the merge with changes that are not committed. git status also sees
+    a change that is only staged, and stores no file of the user in the repository."""
+    repo = job["repo"]
+    branch = git(repo, "branch", "--show-current")
+    if branch != job["base"]:
+        return f"the checkout {repo} is not on {job['base']} but on {branch or 'no branch'}: check out {job['base']} there"
+    names = re.findall(r"(?m)^ ?[MTADRCU?]{1,2} +(.+)$", git(repo, *STATUS))
+    if not names:
+        return ""
+    more = f" and {len(names) - NAMES} more" if len(names) > NAMES else ""
+    return (f"the checkout {repo} has changes that are not committed ({', '.join(names[:NAMES])}{more}): commit them or "
+            "take them out of it")
 
 
 def base_ref(job):

@@ -231,12 +231,18 @@ def refused(c, prof, reason):
         tick_guard(c, "admission", waits.wait_long, None, "admission", since, prof)
 
 
+TOLD = {}
+
+
 def tell(c, since):
     """Say on stderr, for a runner in a terminal, what happened to a loop after event since that a person must know. A
-    loop-error is said where it happens (loop_guard)."""
-    for r in c.execute("SELECT ref, kind, detail FROM events WHERE kind='parked' AND detail NOT LIKE 'loop-error%'"
+    loop-error is said where it happens (loop_guard). A step writes its event between two ticks, so the next tick of this
+    process goes on where this one ended (TOLD)."""
+    TOLD["since"] = since
+    for r in c.execute("SELECT rowid, ref, kind, detail FROM events WHERE kind IN ('parked', 'checkout-busy') AND detail NOT LIKE 'loop-error%'"
                        " AND rowid>? ORDER BY rowid", (since,)).fetchall():
         print(f"{r['ref']} {r['kind']}: {park_why(r['detail'])}; ork loop show {r['ref']} says more", file=sys.stderr)
+        TOLD["since"] = r["rowid"]
 
 
 def loop_tick():
@@ -257,7 +263,7 @@ def loop_tick():
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
     before the post step starts. The very last start is a check of a built promise (recheck.start, #432)."""
     c = schema.db()
-    since = c.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0
+    since = TOLD.get("since", c.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
     try:
         prof = loop_profile(c)
         alive.tick(c, prof)
@@ -420,7 +426,9 @@ def cmd_loop_start(a):
         lid, _ = loop_create(c, a.job, a.n, start, "running")
         loop_begin(c, lid)
         c.commit()
-    print(f"L{lid}")
+        job = core.get_job(c, a.job)
+    print(f"L{lid}", flush=True)
+    queue.tell_busy(job)
 
 
 LOOP_TRANSIENT_TICKS = 3

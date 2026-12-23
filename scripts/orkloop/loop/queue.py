@@ -5,8 +5,10 @@ and the loop summary that `ork loops --json` and `ork loop show --json` share (d
 import json
 import os
 import re
+import sys
 
 from . import control, store
+from ..attempt import tree
 from ..attempt.prepare import path_problems
 from ..guards import proof
 from ..state import briefs, core, schema
@@ -236,6 +238,14 @@ def entry_gate(c, job, n, start):
         raise Refused(f"{job} T{n} cannot enter the loop:\n- " + "\n- ".join(problems))
 
 
+def tell_busy(job):
+    """Say on stderr when a local merge would have to wait for the user's checkout as it is now (tree.not_ready). No
+    refusal: the user may work there while the loop runs."""
+    busy = tree.not_ready(job) if job["landing"] == "local" and job["repo"] else ""
+    if busy:
+        print(f"note: ork merges into this checkout at the end, and waits while {busy}", file=sys.stderr)
+
+
 def cmd_loop_enqueue(a):
     start = loop_sets(a.set, "S")
     with core.locked():
@@ -245,7 +255,9 @@ def cmd_loop_enqueue(a):
         c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,?,?)", (a.job, a.n, a.prio, core.now()))
         core.event(c, a.job, f"L{lid}", "loop-enqueued", f"T{a.n} prio {a.prio}")
         c.commit()
-    print(f"L{lid}")
+        job = core.get_job(c, a.job)
+    print(f"L{lid}", flush=True)
+    tell_busy(job)
 
 
 def cmd_loop_pause(a):
