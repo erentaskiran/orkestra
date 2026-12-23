@@ -266,13 +266,13 @@ class TimeLimit(unittest.TestCase):
                 self.assertEqual(state, "pr_open")
                 self.assertIn("it is not known whether PR #1 was merged", result)
                 self.assertEqual(pullrequest._network(result), text)
-                self.assertEqual([kind for kind, _ in events], ["merge-waiting"])
+                self.assertEqual([kind for kind, _ in events], ["merge-called", "merge-waiting"])
                 self.assertNotIn("not merged", result + events[0][1])
 
     def test_a_refused_merge_of_an_open_pr_keeps_its_text(self):
         result, state, events = self.merge((1, "no\nadd the `--auto` flag"), self.view("OPEN"))
         self.assertEqual((result, state), ("PR #1 not merged; ork reconcile asks again:\nno", "pr_open"))
-        self.assertEqual(events, [("merge-refused", "no")])
+        self.assertEqual(events, [("merge-called", f"PR #1 at {'a' * 40}"), ("merge-refused", "no")])
 
     def test_detect_landing_does_not_guess_after_a_cut(self):
         self.patch(jobs, "git", mock.Mock(return_value="git@github.com:o/r.git"))
