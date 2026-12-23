@@ -748,6 +748,7 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
 
     def stored_light_probe(self):
         self.begin()
+        self.newer = harness.run("git", "-C", self.wt, "commit-tree", "HEAD^{tree}", "-p", self.start_base, "-m", "newer")
         c = self.db()
         loop = c.execute("SELECT * FROM loops").fetchone()
         cfg = store.loop_cfg(c, loop)
@@ -756,9 +757,9 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
 
     def test_j_a_light_probe_counts_only_for_pull_requests(self):
         c, ctx = self.stored_light_probe()
-        moved = lambda how, base: trial._moved(c, ctx, {"landing": how}, self.head, base)
+        moved = lambda how, base: trial._moved(c, ctx, {"landing": how, "repo": self.repo}, self.head, base)
         self.assertIsNone(moved("pr", self.start_base))
-        self.assertIn("base moved", moved("pr", "1" * 40))
+        self.assertIn("base moved", moved("pr", self.newer))
         for how in ("local", "gitea"):
             self.assertIsInstance(moved(how, self.start_base), str)
 
@@ -773,7 +774,7 @@ class Issue342ModeMoved(harness.Proofs, harness.SyncBase):
                 if a[:2] == ("pr", "checks"):
                     return 0, json.dumps([check()])
                 if moves:
-                    base[0] = "1" * 40
+                    base[0] = self.newer
                 return 0, json.dumps([{"databaseId": 7, "number": at["pr"], "baseRefName": "main"}])
 
             def fresh_base(job):

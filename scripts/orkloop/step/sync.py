@@ -51,6 +51,7 @@ def step_sync(c, ctx):
     job = core.get_job(c, loop["job"])
     with core.locked(job["repo"]):
         base = tree.fresh_base(job)
+        tree.on_base(job, at, base)
         if not worktree_pointer_ok(wt, ctx["common"]):
             return {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
         head = _sync_git(wt, "rev-parse", "HEAD").stdout.strip()
