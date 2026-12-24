@@ -32,7 +32,7 @@ def owed(c, aid=None):
     no index, in every tick."""
     marks, unfit = ",".join("?" * len(LOST)), ",".join("?" * len(UNFIT))
     return c.execute(
-        "WITH e AS MATERIALIZED (SELECT ref,"
+        "WITH e AS (SELECT ref,"
         " MAX(CASE WHEN kind IN (?, ?, 'merge-waiting') THEN rowid END) AS at,"
         " MAX(CASE WHEN kind=? THEN rowid END) AS auto,"
         " MAX(CASE WHEN kind IN ('merged', ?) THEN rowid END) AS ended,"

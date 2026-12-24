@@ -104,7 +104,7 @@ class Issue701ProposedAlready(harness.Claims):
             with self.subTest(role=role, room="none"):
                 self.assertEqual(text, bare[role])
 
-    def test_a_claim_verify_round_sees_the_other_claims(self):
+    def test_a_claim_verify_round_does_not_see_the_other_claims(self):
         titles = "Parser drops the last line", "Runner forgets the wait"
         self.scenario("claim-verify", [harness.verdict("rejected"), harness.verdict("rejected")])
         self.proposed(*(harness.claim(title=t) for t in titles))
@@ -114,7 +114,8 @@ class Issue701ProposedAlready(harness.Claims):
         for other in titles:
             with self.subTest(other=other):
                 [text] = [p for p in prompts if f"\ntitle: {other}\n" not in p]
-                self.assertIn(other, section(text) or f"no section {NAME} among {headings(text)}")
+                self.assertIsNone(section(text), f"the section {NAME} is among {headings(text)}")
+                self.assertNotIn(other, text)
 
 
 if __name__ == "__main__":
