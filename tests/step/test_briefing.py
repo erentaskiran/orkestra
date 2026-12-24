@@ -102,10 +102,10 @@ class BriefRound(harness.Land):
         self.ork("loop", "resume", "L1")
         self.drive(stop_at=5)
         self.assertEqual((self.loop_row()[0], self.task()), ("brief", (None, "true", None)))
-        self.drive(stop_at=11)
+        self.drive(stop_at=12)
         self.assertEqual(self.roles(), [
-            ("start", "ok"), ("brief", "ok"), ("commit", "ok"), ("brief", "ok"), ("commit", "ok"), ("contract", "ok"),
-            ("collect", "ok"), ("green", "ok"), ("commit", "ok"), ("verify", "ok"), ("review", None)])
+            ("start", "ok"), ("brief", "ok"), ("commit", "ok"), ("brief", "ok"), ("commit", "ok"), ("briefcheck", "ok"),
+            ("contract", "ok"), ("collect", "ok"), ("green", "ok"), ("commit", "ok"), ("verify", "ok"), ("review", None)])
         [sha] = self.brief_commits()
         self.assertEqual((self.red_head(), self.git("rev-parse", f"{sha}^", wt=wt)), (sha, base))
         self.assertEqual(self.git("diff", "--name-only", base, sha, wt=wt), TEST)
@@ -179,10 +179,11 @@ class BriefRound(harness.Land):
 
     def test_a_later_round_changes_or_drops_its_earlier_test(self):
         one, two = "tests/test_one.py", "tests/test_two.py"
-        self.scenario("brief", [harness.brief_round({"tests": [name]}, write={path: text}) for name, path, text in (
-            (one, one, "first\n"), (f"./{one}", one, "second\n"), (two, two, "third\n"))])
+        self.scenario("brief", [
+            harness.brief_round({"tests": [name], "accept": f"python3 -I {path}"}, write={path: harness.BRIEF_TEST.replace("SetsX", word)})
+            for name, path, word in ((one, one, "First"), (f"./{one}", one, "Second"), (two, two, "Third"))])
         self.from_issue("--set", "loop.max_total_rounds=1")
-        for k, (path, text) in enumerate(((one, "first"), (one, "second"), (two, "third")), 1):
+        for k, (path, word) in enumerate(((one, "First"), (one, "Second"), (two, "Third")), 1):
             if k > 1:
                 self.ork("loop", "resume", "L1", "--phase", "brief")
             self.drive()
@@ -191,7 +192,7 @@ class BriefRound(harness.Land):
             shas = self.brief_commits()
             self.assertEqual((len(shas), shas[-1], self.red_head()), (k, self.git("rev-parse", "HEAD", wt=wt), shas[-1]))
             self.assertEqual(self.git("diff", "--name-only", base, "HEAD", wt=wt), path)
-            self.assertEqual(self.git("show", f"HEAD:{path}", wt=wt), text)
+            self.assertEqual(self.git("show", f"HEAD:{path}", wt=wt), harness.BRIEF_TEST.replace("SetsX", word).strip())
             self.assertIn(f"FIXED TESTS: {path}", self.task()[0].splitlines())
         self.assertFalse(os.path.exists(os.path.join(wt, one)))
 
@@ -218,9 +219,9 @@ class BriefRound(harness.Land):
         os.remove(marker)
         self.assertEqual((self.brief_commits(), self.red_head()), ([], None))
         self.assertTrue(os.path.exists(os.path.join(wt, "build")))
-        self.drive(stop_at=6)
+        self.drive(stop_at=7)
         self.assertEqual(self.roles(), [("start", "ok"), ("brief", "lost"), ("brief", "ok"), ("commit", "lost"),
-                                        ("commit", "ok"), ("contract", None)])
+                                        ("commit", "ok"), ("briefcheck", "ok"), ("contract", None)])
         head = self.git("rev-parse", "HEAD", wt=wt)
         self.assertEqual((self.brief_commits(), self.red_head(), self.git("rev-parse", "HEAD^", wt=wt)), ([head], head, base))
         self.assertEqual(self.git("diff", "--name-only", base, head, wt=wt), TEST)

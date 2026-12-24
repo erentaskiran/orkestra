@@ -182,8 +182,8 @@ ASKED = "An earlier brief round of this loop asked these questions. The answers 
 
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
-    commit (#221); the contract round also gets runner_examples, a brief round the questions of earlier ones; a retry of an invalid result appends its validation
-    errors (L4)."""
+    commit (#221); the contract round also gets runner_examples, a brief round the questions of earlier ones and the brief
+    that briefcheck refused last (briefing.refused); a retry of an invalid result appends its validation errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
               "hidden_dir": dirs_mod.loop_hidden(loop["id"]),
@@ -201,9 +201,10 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
                                 "yourself; verify accepts them. Every other protected file stays off limits.")
         if fixed:
             inputs["brief"] += "\n\n" + FIXED.format(", ".join(f"`{p}`" for p in fixed))
-    asked = inputs["dossier"]["Open questions"] if role == "brief" else ()
-    if asked:
-        inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], ASKED + "\n" + "\n".join(f"- {q}" for q in asked))))
+    if role == "brief":
+        asked = [f"- {q}" for q in inputs["dossier"]["Open questions"]]
+        inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], briefing.refused(c, loop["id"], retry),
+                                                    "\n".join([ASKED, *asked] if asked else []))))
     if role == "contract":
         inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], runner_examples(cfg["job.suite"], task["accept"]))))
     if role == "green":
@@ -414,11 +415,14 @@ def loop_launch(c, loop, cfg, role, retry):
 
 def round_steps(loop, u):
     """The steps a finished round of a loop with an attempt waits for, in order, before the loop moves on:
-    commit after an accepted green (L8) or brief result, whatever its status; commit, setup and redcheck after an accepted red result (§3,
-    §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4), and proofs after an
-    accepted review's collect (R3, A1)."""
+    commit after an accepted green (L8) or brief result, whatever its status, and briefcheck after that of a brief while the
+    loop is in phase brief, because an older ork went on to contract without it; commit, setup and redcheck after an
+    accepted red result (§3, §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4), and
+    proofs after an accepted review's collect (R3, A1)."""
     if not loop["attempt"]:
         return ()
+    if u["role"] == loop["phase"] == "brief" and u["outcome"] == "ok":
+        return ("commit", "briefcheck")
     if u["role"] in ("green", "brief") and u["outcome"] == "ok":
         return ("commit",)
     if u["role"] == "red" and u["outcome"] == "ok":

@@ -30,7 +30,8 @@ REFUSED: rate-limit T1 already has a live loop L1
 ```mermaid
 flowchart TD
     Start["start"] --> Contract["contract"]
-    Start -- "from ork issue" --> Brief["brief"] --> Contract
+    Start -- "from ork issue" --> Brief["brief"] --> Briefcheck["briefcheck"] -- "pass" --> Contract
+    Briefcheck -- "refused once" --> Brief
     Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
     Red --> Green
     Contract -- "TDD off" --> Green
@@ -61,6 +62,8 @@ flowchart TD
 **`start`** (step). Makes the worktree. With `loop.suite_junit_cmd` set, it also runs the job's setup command, where a failure fails the step, and records which tests pass before the change.
 
 **`brief`** (round, only in a loop of `ork issue`). Turns the issue into a brief with an acceptance test. ork commits only the new test files that the round names, removes everything else that it left in the worktree, and stores the brief and its `ACCEPT` in the task. A question parks the loop as `question`. An issue that is no work for a loop, for example because it is solved already, parks it as `not-for-a-loop` with the reason.
+
+**`briefcheck`** (step in the phase `brief`). Checks the brief before any work starts. It refuses a test that `verify` would refuse later, when `green` can no longer repair it, and runs each command of `ACCEPT` twice on the base: both times a test must fail. A test that passes, is skipped, does not load or runs into the time limit is no such failure. A refusal goes back to the `brief` round with all reasons and the output of the refused run. A second refusal parks the loop as `invalid-twice`, and the message names the reasons.
 
 **`contract`** (read-only round). Turns your request and the brief into numbered criteria that can be checked (`K1`, `K2`, …), and lists the packages the change needs.
 

@@ -20,10 +20,21 @@ STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation", "worktree-mi
 
 
 def red_refused(u):
-    """A redcheck step that refused red's result (REFUSED, exit 3: T3, T4, T10). Re-running the step would refuse
-    the same result, so it is not retried: step_after makes the red round invalid and red runs again."""
-    return (u["kind"] == "step" and u["role"] == "redcheck" and u["outcome"] == "failed"
+    """A redcheck step that refused red's result (REFUSED, exit 3: T3, T4, T10), or a briefcheck step that refused a brief.
+    Re-running the step would refuse the same result, so it is not retried: step_after makes the round invalid, and it
+    runs again."""
+    return (u["kind"] == "step" and u["role"] in ("redcheck", "briefcheck") and u["outcome"] == "failed"
             and (store.loop_read(u["dir"], "rc") or "").strip() == "3")
+
+
+def refusal(u):
+    """The error that the round gets which step u refused: for a brief the whole text with every reason and its output
+    (briefing.step_briefcheck), for red the last lines."""
+    text = store.loop_read(u["dir"], "err.log") or ""
+    if u["role"] == "briefcheck":
+        return f"the briefcheck step u{u['seq']} refused this brief.\n{text.strip()}"
+    return (f"the redcheck step u{u['seq']} refused this result: {core.tail(text, 3)}\nReturn every test in tests[], those "
+            "already committed included: the redcheck reads only the latest red result.")
 
 
 def refuse_round(c, loop, rnd, err):
@@ -67,7 +78,8 @@ def step_after(c, lid, u, outcome, result):
     """Advance the loop with a collected step: `pass` releases the round it follows (collect.loop_after);
     start's events and the parking verdicts go to the phase table; lost, timeout and failed are retried once,
     except a redcheck refusal (red_refused): the red round it checked becomes invalid with the refusal as its
-    error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice. A commit step
+    error, so red is retried once with the gap in its prompt (L4) and a second refusal parks invalid-twice. A briefcheck
+    refusal does the same to the brief round. A commit step
     without a token (provider-limit) makes the loop wait, and then it runs again (steps.step_retry). A contract that the
     collect step refused (#623) becomes invalid too, and launch.loop_start_next retries its round."""
     loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
@@ -79,10 +91,7 @@ def step_after(c, lid, u, outcome, result):
     detail = None
     if red_refused(u):
         rnd = start.held_round(c, u)
-        refusal = core.tail(store.loop_read(u["dir"], "err.log") or "", 3)
-        err = (f"the redcheck step u{u['seq']} refused this result: {refusal}\nReturn every test in tests[], those "
-               "already committed included: the redcheck reads only the latest red result.")
-        refuse_round(c, loop, rnd, err)
+        refuse_round(c, loop, rnd, refusal(u))
         collect.loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (rnd["id"],)).fetchone(),
                          "invalid", None)
         return
