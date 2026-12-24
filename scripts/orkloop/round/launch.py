@@ -393,7 +393,8 @@ def loop_launch(c, loop, cfg, role, retry):
     if role == "red":
         os.makedirs(dirs_mod.loop_hidden(lid), mode=0o700, exist_ok=True)
         shutil.rmtree(tmp, ignore_errors=True)
-    for p in (D, C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
+    dirs_mod.fresh_unit_dir(D)
+    for p in (C, *(os.path.join(tmp, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w") as f:
         f.write(prompt)

@@ -58,14 +58,15 @@ def step_timeout(cfg):
 
 
 def unit_launch(cfg, lid, seq, kind, record):
-    """Launch step unit u<seq> of loop L<lid> (L0 for a post step, None for a recheck): make its D and cache
+    """Launch step unit u<seq> of loop L<lid> (L0 for a post step, None for a recheck): make its D anew and its cache
     dirs, write the empty prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the
     supervisor detached in orksteps.slice."""
     D = dirs.loop_unit_paths(lid, seq)[0]
     unit, t = dirs.unit_name(f"{dirs.owner(lid)}-u{seq}"), step_timeout(cfg)
     env = step_env(cfg, lid)
-    for p in (D, *(env[k] for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"))):
-        os.makedirs(p, exist_ok=True)
+    dirs.fresh_unit_dir(D)
+    for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"):
+        os.makedirs(env[k], exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w"):
         pass
     argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", dirs.owner(lid), kind, "--unit", str(seq)]

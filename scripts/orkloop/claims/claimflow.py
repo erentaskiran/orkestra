@@ -709,7 +709,8 @@ def verify_start(c, cid, prof):
                             settings=os.path.join(C, "settings.json"), budget_usd=cfg["budget.round_usd"],
                             schema=load_schema(ROLE))
     t = int(float(cfg["loop.round_timeout_min"]) * 60)
-    for p in (D, C, *(os.path.join(cache, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
+    dirs.fresh_unit_dir(D)
+    for p in (C, *(os.path.join(cache, x) for x in ("cli", "tmp", "pip", "uv", "npm"))):
         os.makedirs(p, exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w") as f:
         f.write(prompt)

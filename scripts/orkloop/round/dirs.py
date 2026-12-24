@@ -2,6 +2,8 @@
 import hashlib
 import os
 import re
+import secrets
+import shutil
 
 from ..loop import store
 from ..state import core
@@ -167,3 +169,17 @@ def loop_unit_paths(lid, seq):
     return (os.path.join(os.path.abspath(core.STATE), "loops", owner(lid), f"u{seq}"),
             os.path.join(store.loop_sess(), owner(lid), f"u{seq}"),
             os.path.join(loop_cache_root(), owner(lid), f"u{seq}"))
+
+
+def fresh_unit_dir(D):
+    """Make D, the folder of a new unit, empty. An earlier unit may have left it, after an older ork.db was put back
+    (#675): it is renamed away first, which works also when nothing in it can be changed, and then removed as far as it
+    can be."""
+    aside = f"{D}.old-{secrets.token_hex(4)}"
+    try:
+        os.rename(D, aside)
+    except FileNotFoundError:
+        pass
+    else:
+        shutil.rmtree(aside, ignore_errors=True)
+    os.makedirs(D)
