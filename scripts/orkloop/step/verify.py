@@ -244,7 +244,7 @@ def step_verify(c, ctx):
     with open(os.path.join(u["dir"], inputs.DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
     report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory,
-              "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
+              "files": list(filter(None, steps.step_git(wt, "diff", "--name-only", "-z", rng).split("\0"))),
               "stat": steps.step_git(wt, "diff", "--stat", rng), "seen": seen}
     _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE), report)
     with core.locked():
