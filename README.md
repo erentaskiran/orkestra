@@ -65,6 +65,16 @@ Tests run in fresh copies of the repository, without untracked folders such as `
 
 Without a pull request, `ork` merges into your own checkout. Commit or remove your own changes there and stay on the base branch; otherwise the loop waits with the merge and tells you.
 
+### From a GitHub issue
+
+When the job lands with GitHub pull requests, a small bug needs no task text. ork writes the brief and the acceptance test itself, and has a second agent attack both before any code is written:
+
+```bash
+ork issue 42 --job rate-limit           # an open issue that you opened
+```
+
+`ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
+
 Run `ork loops` in a second terminal to see what the loop is doing. To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 
 ## How it works

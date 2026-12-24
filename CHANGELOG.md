@@ -7,6 +7,49 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+**From an issue to a merged pull request.** `ork issue <n>` now writes its own brief and acceptance test, has both attacked by a second agent before any code is written, asks on the issue when something is unclear, and says there how it ended. `ork issue watch` takes new issues by itself. It is still a trial for small bugs.
+
+### Upgrading
+
+From 0.7.5: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database and the systemd units stay as they are.
+
+What you will notice:
+
+- **`ork issue` writes in public:** it comments on the issue, at most once of each kind in each loop: its questions, its reason not to work on it, and the merge. It also pushes one small ref for each issue it works on, `refs/ork/issues/<n>`, and deletes it at the end. Normal clones and fetches do not get these refs.
+- **More rounds before the code:** a loop of `ork issue` may use 18 rounds instead of 12, because the brief is checked first. Tasks with a brief of your own run as before.
+- **A loop of `ork issue` that 0.7.5 had queued** gets the brief, but no attack on it, and keeps 12 rounds. For both, cancel it and run `ork issue` again.
+- **A setup that never worked:** a loop whose suite runs on your machine does not start when a program of the suite is not found. (#615)
+
+### Added
+
+- **A brief before the code:** a loop of `ork issue` starts with a round that proves the problem and writes the requirements and the acceptance test. ork runs that test twice on the present code: it has to fail both times, and for a real failed test. (#648, #654)
+- **An attack on the brief:** a fresh round looks for gaps in the brief and its test and gives at least three wrong solutions; ork runs the test on each. The first findings all go back to the brief. After that only one that blocks does; the others go on as open cases, which the contract, the review and the last check have to settle. (#655, #659, #669)
+- **A test that passes only sometimes** is looked for before the code: both rounds are told to run the acceptance test eight times with a right solution, each time in a new read-only copy. That finds many such tests, not all. When a loop asks a question after its brief, the message also says how to start again if the fixed test is wrong. (#672)
+- **The test stays as it is:** the round that writes the code cannot change, rename or delete it. (#650)
+- **Questions on the issue:** when the issue is unclear, ork asks one to three questions there. Answer in a comment; ork reads it within about ten minutes and goes on. When the issue is no work for a loop, ork writes its reason and evidence and leaves the issue open. (#663, #665)
+- **A comment after the merge** names the pull request and the test that failed before and passes now. ork does not write a comment that would hold a token of a known form, a path below `/home`, in your own home folder or in ork's own folders, a mail address or your user name (from four letters, unless the files of the repository hold it already), and tells you. The pull request of such a task does not show its test command. (#657, #684)
+- **One ork for each issue:** ork claims an issue at `origin` before it starts, so a second machine is refused, and neither pushes nor starts a merge once another ork has the claim. `ork issue take <n>` moves a claim by hand. (#658, #662)
+- **`ork issue watch <job> on|off`** looks every ten minutes for new open issues of your own login and starts them, two at a time. It is off by default and needs `budget.daily_usd`. It also takes any open issue of yours that has the label `ork`, older ones too. An issue that another agent opens with your login is taken as well, unless it has the label `ork-found`. Read [what bounds the cost](docs/operations.md#steering-a-loop) first. (#668)
+
+### Changed
+
+- A loop whose start or sync met a cut connection goes on once the git server answers, however long that takes, and a merge wait does not end while the server cannot be reached. (#649)
+- `ork clean`, `cleanup`, `discard`, `job-close`, `plan-set` and the end of `ork reconcile` ask GitHub, Gitea and the remote without the lock that all loops share. (#646)
+- The runner takes back an auto-merge that an older ork queued on GitHub, and one that ork left there once the attempt is no longer approved. (#647)
+- `ork issue` refuses an issue whose text somebody else edited, and one that a task already has under another name of the repository. (#651)
+- The runner removes the folder of a post step 10 days after the step ended. Until now they stayed for ever. (#673)
+- `ork preflight` refuses a local landing into a bare repository, and a blocked hand-over names `ork verify` as the way on. (#615)
+
+### Fixed
+
+- On Gitea ork reads its own database once more between the last answer of the server and the merge, and `ork reconcile` merges without an owed review only while the loop is still parked. (#645)
+- A notification, or any other message that ork keeps trying to send, can no longer stop all others after about fifty failed tries. (#665)
+- The event of `ork loop resume` names the phase in which the loop goes on. (#665)
+- A merge conflict that git's `rerere` had already resolved no longer counts as a failed merge in the step that brings the base into a branch. (#670)
+- A trial folder that holds a locked directory no longer stops the next trial after a step was killed, and read-only copies that a round leaves behind are removed with its cache. (#671, #672)
+
 ## [0.7.5] - 2026-12-24
 
 A blocking review finding stands when the command that proves it could not run, for example in projects that need a virtual environment or `node_modules`. Loops go on by themselves after more kinds of outages, and one loop that waits for GitHub no longer holds the others. `ork issue <n>` is new, as a trial.
@@ -614,7 +657,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/erentaskiran/orkestra/compare/v0.7.5...v0.8.0
 [0.7.5]: https://github.com/erentaskiran/orkestra/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/erentaskiran/orkestra/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/erentaskiran/orkestra/compare/v0.7.2...v0.7.3
