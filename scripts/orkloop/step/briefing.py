@@ -29,7 +29,10 @@ GO_FAILED = re.compile(r"^FAIL[ \t]+\S+[ \t]+\d[\d.]*s$", re.M)
 GO_TEST_FAILED = re.compile(r"^[ \t]*--- FAIL: \S+ \(", re.M)
 BROKEN_WORDS = re.compile(r"^.*(?:\b(?:Import|ModuleNotFound|Syntax|Indentation|Tab|Name|Reference|FileNotFound)Error\b|(?i:syntax error"
                           r"|no such file or directory|can't open file|cannot find (?:module|package)|command not found"
-                          r"|no test target named)).*$|^error(?:\[\w+\])?:.*$", re.M)
+                          r"|no test target named|no module named|can't find '__main__' module|could not find or load main class"
+                          r"|unable to access jarfile|npm (?:error|ERR!) missing script:|go: (?:go\.mod file not found|cannot find main module)"
+                          r"|make: \*\*\* no (?:rule to make target|targets specified))).*$"
+                          r"|^Could not find '.*'$|^error(?:\[\w+\])?:.*$", re.M)
 EXIT_0 = {"passed": "passes on the base", "failed": "ends with exit 0 although a test failed, and verify judges by the exit code",
           "skipped": "only skips its tests", "no test": "runs no test"}
 REFUSAL = """ork checked the brief and its test on the base and found what stands below. Repair all of it in this round, because a second
