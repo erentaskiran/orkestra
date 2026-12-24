@@ -15,7 +15,7 @@ KIND, DONE = "takeback", "merge-taken-back"
 AUTO, CALLED = "auto-merge", "merge-called"
 APPROVED = ("approved", "pr_open", "merged")
 LOST = [s for s in create.FLOW if s not in APPROVED]
-AGAIN_S = 1800
+AGAIN_S, GIVE_UP_S = 1800, 7 * 86400
 WAITS = "query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{enabledAt}}}}"
 ENDS = {"isInMergeQueue": ("merge queue entry", "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}"),
         "autoMergeRequest": ("auto-merge",
@@ -42,18 +42,24 @@ def owed(c, aid=None):
 
 def due(c):
     """The payloads of the outbox rows to add now: none for an attempt whose row is pending, and after a row that failed
-    for the last time none for the same event until AGAIN_S after its last wait, which makes about one row an hour."""
+    for the last time none for the same event until AGAIN_S after its last wait, which makes about one row an hour, and
+    none at all from GIVE_UP_S after since, the time of the first row for that event. A row of an older ork has no since,
+    so the time starts with the row that follows it."""
     rows = owed(c)
     last = {json.loads(r["payload"])["attempt"]: r for r in
             c.execute("SELECT * FROM outbox WHERE kind=? ORDER BY id", (KIND,))} if rows else {}
     out = []
     for r in rows:
         old = last.get(r["id"])
-        again = old and old["state"] == "failed" and json.loads(old["payload"])["event"] == r["event"]
+        p = json.loads(old["payload"]) if old else {}
+        again = old and old["state"] == "failed" and p["event"] == r["event"]
+        since = p.get("since") if again else None
         if old and old["state"] == "pending" or \
-                again and store.loop_clock() < store.loop_epoch(old["next_at"]) + AGAIN_S:
+                again and store.loop_clock() < store.loop_epoch(old["next_at"]) + AGAIN_S or \
+                since and store.loop_clock() >= store.loop_epoch(since) + GIVE_UP_S:
             continue
-        out.append({"attempt": r["id"], "pr": r["pr"], "event": r["event"], "told": bool(again), "outbox_failed": True})
+        out.append({"attempt": r["id"], "pr": r["pr"], "event": r["event"], "told": bool(again),
+                    "since": since or post.clock(), "outbox_failed": True})
     return out
 
 
@@ -119,12 +125,13 @@ post.OUTBOX_KINDS[KIND] = take_back
 
 
 def tell(c, r, detail):
-    """post.row_failed's hook for a row that failed for the last time. The person is told once; later rows go on trying."""
+    """post.row_failed's hook for a row that failed for the last time. The person is told once; later rows go on trying
+    until due ends them, without a further word."""
     p = json.loads(r["payload"])
     if not p["told"]:
         post.outbox_add(c, "notify", None, {
             "reason": f"PR #{p['pr']} of {p['attempt']}: ork could not take back the merge that it left on GitHub, so GitHub may "
-                      "still merge the pull request. ork tries again each hour; on its page you can take it out of the merge "
+                      "still merge the pull request. ork tries again each hour for seven days; on its page you can take it out of the merge "
                       f"queue and disable its auto-merge. {core.tail(detail, 3)}"})
 
 
