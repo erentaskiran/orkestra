@@ -14,9 +14,9 @@ from orkloop.loop import store, tick
 
 
 T0 = 1_000_000
-OLD = {"err.log": "old error\n", "gate_closed": "", "handled": "1\n2\n3\n", "memory": "1024\noom 1\noom_kill 1\n",
-       "out.json": '{"event": "pass", "detail": "old"}\n', "peak": "4096\n", "prompt.txt": "", "rc": "0\n", "rows.json": "[1]",
-       "systemd-run.err": "old reason\n"}
+OLD = {"c1/peak": "8192\n", "c1/rc": "0\n", "err.log": "old error\n", "gate_closed": "", "handled": "1\n2\n3\n",
+       "memory": "1024\noom 1\noom_kill 1\n", "out.json": '{"event": "pass", "detail": "old"}\n', "peak": "4096\n", "prompt.txt": "",
+       "rc": "0\n", "rows.json": "[1]", "systemd-run.err": "old reason\n"}
 
 
 class Issue675PostStep(harness.Rounds):
@@ -44,10 +44,15 @@ class Issue675PostStep(harness.Rounds):
         for seq in seqs:
             folder = self.udir(0, seq)
             shutil.rmtree(folder, ignore_errors=True)
-            os.makedirs(folder)
+            os.makedirs(os.path.join(folder, "c1"))
             for name, text in {**OLD, **files}.items():
                 with open(os.path.join(folder, name), "w") as f:
                     f.write(text)
+
+    def held(self, folder):
+        """The text of each file below folder by its path there."""
+        paths = [os.path.join(top, name) for top, _, names in os.walk(folder) for name in names]
+        return {os.path.relpath(path, folder): harness.read_file(path) for path in paths}
 
     def add(self, kind, attempts=0, **payload):
         self.sql("INSERT INTO outbox(kind, payload, state, attempts, next_at, ts) VALUES(?, ?, 'pending', ?, ?, 'x')",
@@ -141,7 +146,7 @@ class Issue675PostStep(harness.Rounds):
         self.tick_at(1)
         self.assertEqual([outcome for outcome, _, _ in self.steps()], ["ok", None])
         self.assertNotEqual(self.folder(), self.udir(0, 1))
-        self.assertEqual({name: harness.read_file(os.path.join(self.udir(0, 1), name)) for name in os.listdir(self.udir(0, 1))}, OLD)
+        self.assertEqual(self.held(self.udir(0, 1)), OLD)
 
 
 if __name__ == "__main__":
