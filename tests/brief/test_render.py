@@ -206,6 +206,8 @@ class BriefRole(unittest.TestCase):
         for phrase in ("**Never give the fix**", "new files only", "Status `no`", "`upkeep`", "`hard_cases[]`",
                        "throwaway solution", "three wrong solutions", "without network", "joined by `&&`",
                        "run ACCEPT eight times, four at a time", "a new copy in which no test has run yet",
+                       "ork shows `questions[]`, `reason`, `evidence` and `accept` in public, and the test files are public "
+                       "with the code: put no absolute path, user name, host name, mail address or token in any of them",
                        "`chmod -R a-w` made read-only", "When one run fails, also when all eight fail, repair the test"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)

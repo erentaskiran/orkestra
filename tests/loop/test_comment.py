@@ -182,6 +182,52 @@ class CommentOnIssue(harness.Land):
             self.post_step(c)
         self.assertEqual((self.rows(), self.wrote()), ([("pending", 1)], []))
 
+    def test_a_login_that_cannot_be_read_is_tried_again(self):
+        self.scene()
+        with self.inside() as c:
+            self.queue(c)
+            with mock.patch.object(issues, "login", side_effect=core.Failed("no answer")):
+                self.post_step(c)
+            self.assertEqual((self.rows(), self.wrote(), self.told("comment-other-issue")), ([("pending", 1)], [], []))
+            self.advance(70)
+            self.post_step(c)
+        self.assertEqual((self.rows(), len(self.comments())), ([("done", 2)], 1))
+
+    def three_steps(self, login, **change):
+        """How many comments ork writes in three post steps on the issue with change, while gh works as login."""
+        self.sql("DELETE FROM outbox")
+        self.issue(**change)
+        self.gh(login=login, issue_log=[])
+        with self.inside() as c:
+            self.queue(c)
+            for _ in range(3):
+                self.post_step(c)
+                self.advance(70)
+        self.assertEqual(self.rows(), [("done", 1)])
+        return len(self.wrote())
+
+    def test_only_a_comment_of_gh_counts_as_the_own_one(self):
+        self.scene()
+        for login, stranger in (("me", "you"), ("you", "me")):
+            for author, count in ((stranger, 1), ("", 1), (login, 0)):
+                with self.subTest(login=login, author=author):
+                    self.assertEqual(self.three_steps(login, comments=[{"author": author, "body": f"{MARK}\nmk"}]), count)
+                    self.assertEqual(self.told("comment-other-issue"), [])
+
+    def test_another_issue_under_the_number_gets_no_comment(self):
+        self.scene()
+        for login, author, named in (("me", "stranger", "stranger"), ("stranger", "me", "me"), ("me", "", "a deleted account")):
+            with self.subTest(login=login, author=author):
+                self.assertEqual(self.three_steps(login, author=author), 0)
+                [text] = self.told("comment-other-issue")
+                for part in ("L1 j T1:", "issue #7 of o/r", f"author is {named} ", f"gh works as {login}"):
+                    self.assertIn(part, text)
+                self.assertEqual(self.sql("SELECT kind FROM outbox ORDER BY kind"), [("comment",), ("notify",)])
+        for change in ({"title": "Another title"}, {"body": "Another text."}, {"url": "https://github.com/o/new/issues/7"}):
+            with self.subTest(change=change):
+                self.assertEqual(self.three_steps("me", **change), 1)
+                self.assertEqual(self.told("comment-other-issue"), [])
+
     def test_a_deleted_issue_is_tried_for_a_day(self):
         self.scene()
         self.gh(issues={})

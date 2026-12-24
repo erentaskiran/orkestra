@@ -52,7 +52,7 @@ def _ended(repo, run, got, mark):
         return "it is closed; reopen it"
     if issues.digest(got["title"], got["body"]) != run["hash"]:
         return "its title or text changed since the work began; undo the edit"
-    if not any(x["body"].startswith(mark) for x in got["comments"]):
+    if not any(comment.by_ork(x, mark, got["author"]) for x in got["comments"]):
         return "ork's question is gone from it"
     edited = issues.editors(repo, issues.present_name(run["number"], got["url"]), run["number"], got["author"])
     if edited:
@@ -61,10 +61,11 @@ def _ended(repo, run, got, mark):
 
 
 def _answered(run, got, mark):
-    """Whether the author wrote, below ork's question, something that the stored text does not hold and ork did not write."""
-    asked = next(i for i, x in enumerate(got["comments"]) if x["body"].startswith(mark))
+    """Whether the author wrote, below ork's question, something that the stored text does not hold and ork did not write.
+    _ended has found the question, so the author is no deleted account."""
+    asked = next(i for i, x in enumerate(got["comments"]) if comment.by_ork(x, mark, got["author"]))
     new = [issue.text_of("", [x], got["author"]) for x in got["comments"][asked + 1:] if not x["body"].startswith(CLAIM)]
-    return bool(got["author"]) and any(f"{x}\n\n" not in f"{run['text']}\n\n" for x in new if x)
+    return any(f"{x}\n\n" not in f"{run['text']}\n\n" for x in new if x)
 
 
 def _way(loop):

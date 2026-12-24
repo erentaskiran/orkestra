@@ -680,9 +680,11 @@ class IssueClaim(IssueCommand):
         self.assertEqual((counts[7], counts[8], counts[9]), (14, 14, 14))
         self.assertEqual((set(self.rows()), self.loop_row()[1], self.ref()), ({"failed"}, "cancelled", self.own()))
         [text] = self.told()
-        for word in ("L1 j T2 ", "issue #7", "seven days", "A new ork issue 7 on this machine works", "ork issue take 7", POLICY):
+        for word in ("L1 j T2 is cancelled", "could not make sure that its claim of issue #7 is gone", "before 0.8.0 started may have none",
+                     "seven days", "A new ork issue 7 on this machine works", "ork issue take 7", POLICY):
             self.assertIn(word, text)
-        self.assertNotIn("--force-with-lease", text)
+        for word in ("--force-with-lease", "could not free its claim"):
+            self.assertNotIn(word, text)
         self.assertEqual(self.starts(), f"L2 j T3 #7: {TITLE}\n")
         os.remove(hook)
         with self.other():
@@ -778,8 +780,8 @@ class IssueToMerge(IssueCommand):
         self.assertIn("\n| ## BRIEF\n| NOT IN THIS TASK: tests\n", self.prompts("green")[0])
         pr = self.prs()["1"]
         self.assertEqual(pr["state"], "MERGED")
-        self.assertTrue(pr["body"].startswith(f"Task T2 of j.\n\nACCEPT: `{harness.BRIEF['accept']}`\nVerified and reviewed by "
-                                              "orkestra at "), pr["body"])
+        self.assertTrue(pr["body"].startswith("Task T2 of j.\n\nVerified and reviewed by orkestra at "), pr["body"])
+        self.assertNotIn("ACCEPT:", pr["body"])
         self.assertEqual(pr["body"].splitlines()[-1], "Fixes #7")
         self.assertEqual(json.loads(harness.read_file(self.gh_state))["issues"]["7"]["state"], "CLOSED")
         self.assertRegex(self.run_ork("issue", "show", "7")[1],

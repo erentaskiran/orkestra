@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/attempt/landing.py.
 Run: python3 -I tests/attempt/test_landing.py -v"""
+import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.forge import issues
 from orkloop.state import schema
 
 
@@ -206,6 +209,15 @@ class Issue286FixesLine(harness.Base):
     def test_issue_title_ends_body_with_fixes(self):
         body, default = self.land_task(1, "#286: loop PR bodies close their issue")
         self.assertEqual(body, default + "\n\nFixes #286")
+
+    def test_a_task_of_ork_issue_shows_no_accept_by_hand(self):
+        with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))) as c, c:
+            c.execute("INSERT INTO issue_runs VALUES('j', 1, 'o/r', 7, 'Set x.', ?, 'now')", (issues.digest("x", "Set x."),))
+        with open(self.env["FAKE_GH_STATE"], "w") as f:
+            json.dump({"n": 0, "prs": {}, "issues": {"7": {"title": "x", "body": "Set x.", "state": "OPEN"}}}, f)
+        body, default = self.land_task(1, "#7: x is not set")
+        self.assertEqual(body, default.replace("ACCEPT: `test -f src/t1.txt`\n", "") + "\n\nFixes #7")
+        self.assertNotIn("ACCEPT", body)
 
     def test_other_titles_get_no_closing_line(self):
         titles = ["task 2", "see #12: not at the start", "#12 no colon", "#x: not a number",

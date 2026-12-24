@@ -61,8 +61,9 @@ def tell(c, r, detail):
     loop, repo, run = _issue_of(c, r["loop"])
     post.outbox_add(c, "notify", loop["id"], {
         "loop": loop["id"], "reason": "claim-stays",
-        "text": f"L{loop['id']} {loop['job']} T{loop['n']} is {loop['state']}, but ork could not free its claim of issue "
-                f"#{run['number']}. ork tries for seven days. {issue_claim.own_way_out(repo, run['number'])}. "
+        "text": f"L{loop['id']} {loop['job']} T{loop['n']} is {loop['state']}, but ork could not make sure that its "
+                f"claim of issue #{run['number']} is gone; a loop that an ork before 0.8.0 started may have none. ork tries for "
+                f"seven days. {issue_claim.own_way_out(repo, run['number'])}. "
                 f"{core.tail(detail, 3)}"})
 
 
