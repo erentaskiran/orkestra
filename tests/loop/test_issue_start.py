@@ -383,7 +383,7 @@ class IssueStart(IssueCommand):
 
         with mock.patch.object(issues, "_ask", free):
             self.starts()
-        self.assertEqual(asked, [("api", "user"), ("issue", "view"), ("pr", "list")])
+        self.assertEqual(asked, [("api", "user"), ("issue", "view"), ("api", "graphql"), ("pr", "list")])
 
     def test_show_reads_only_the_database(self):
         self.refused("no task from issue #7", argv=("issue", "show", "7"), code=2)

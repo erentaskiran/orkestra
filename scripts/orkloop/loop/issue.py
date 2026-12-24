@@ -72,8 +72,8 @@ def _takes_issues(c, job_id):
     return job, name
 
 
-def _refuse_taken(c, name, number):
-    """Refused while something works on the issue in any job of the GitHub repository name: a live loop or an open attempt of
+def _refuse_taken(c, names, number):
+    """Refused while something works on the issue in any job of a GitHub repository in names: a live loop or an open attempt of
     a task made from it or named after it, or such a task of a person that is neither merged nor cancelled."""
     from ..plan import tasks
     rows = c.execute("SELECT t.job, t.n, t.state, j.repo AS checkout, r.repo FROM tasks t JOIN jobs j ON j.id=t.job"
@@ -81,7 +81,7 @@ def _refuse_taken(c, name, number):
                      " WHERE r.number=? OR (r.number IS NULL AND (t.title LIKE ? OR t.title LIKE ?)) ORDER BY t.rowid",
                      (number, f"#{number}:%", f"%(part of #{number})%")).fetchall()
     for t in rows:
-        if (t["repo"] or _slug(t["checkout"])) != name:
+        if (t["repo"] or _slug(t["checkout"])) not in names:
             continue
         task, work = f"{t['job']} T{t['n']}", tasks.live_work(c, t["job"], t["n"])
         if work:
@@ -92,30 +92,36 @@ def _refuse_taken(c, name, number):
                           f"task-set {t['job']} {t['n']} cancelled")
 
 
-def _refuse_solved(c, name, number, text, digest):
+def _refuse_solved(c, names, number, text, digest):
     """Refused when a task that ork issue made from exactly this title and text is merged."""
-    for r in c.execute("SELECT job, n FROM issue_runs WHERE repo=? AND number=? AND hash=? AND text=?",
-                       (name, number, digest, text)).fetchall():
-        if core.task_merged(c, r["job"], r["n"]):
+    for r in c.execute("SELECT job, n, repo FROM issue_runs WHERE number=? AND hash=? AND text=?",
+                       (number, digest, text)).fetchall():
+        if r["repo"] in names and core.task_merged(c, r["job"], r["n"]):
             raise Refused(f"issue #{number} is solved: {r['job']} T{r['n']} was made from the same text and is merged; write in "
                           "the issue what is still wrong and start again, or close the issue")
 
 
 def _from_github(repo, name, number):
-    """(issue, its text, how many comments of other people are left out) of an open issue of gh's login that no open pull
-    request closes; else Refused. The text is the body, then the comments of the login, each below its date."""
+    """(issue, its text, how many comments of other people are left out) of an open issue of gh's login that nobody else
+    edited and no open pull request closes; else Refused. The text is the body, then the comments of the login, each below its
+    date. Who edited is asked after the text is read, so that an edit between the two is seen."""
     from ..forge import issues
     me = issues.login(repo)
     try:
         got = issues.read(repo, name, number)
     except Refused as e:
         raise Refused(f"{e}; give the number of an issue") from None
+    got["name"] = issues.present_name(number, got["url"])
     if got["author"] != me:
         raise Refused(f"issue #{number} was written by {got['author'] or 'a deleted account'}, and gh works as {me}: ork takes only "
                       "issues of its own login for now; open an issue of your own for it")
     if got["state"] != "OPEN":
         raise Refused(f"issue #{number} is closed; reopen it and start again")
-    closing = issues.closers(repo, name, number)
+    edited = issues.editors(repo, got["name"], number, me)
+    if edited:
+        raise Refused(f"issue #{number} was edited by {', '.join(x or 'a deleted account' for x in edited)}, and gh works as {me}: "
+                      "ork takes only text that nobody else edited; open an issue of your own for it")
+    closing = issues.closers(repo, got["name"], number)
     if closing:
         raise Refused(f"the open pull request {', '.join(f'#{x}' for x in closing)} closes issue #{number}; merge or close it first")
     mine = [x for x in got["comments"] if x["author"] == me]
@@ -148,19 +154,20 @@ def _start(job_id, number):
     c = schema.db()
     job_id = job_id or _job_here(c)
     job, name = _takes_issues(c, job_id)
-    _refuse_taken(c, name, number)
+    _refuse_taken(c, {name}, number)
     got, text, others = _from_github(job["repo"], name, number)
+    names = {name, got["name"]}
     title, digest = spec.one_line(f"#{number}: {got['title']}"), issues.digest(got["title"], got["body"])
     with core.locked(), c:
         if _takes_issues(c, job_id)[1] != name:
             raise Refused(f"the origin of job {job_id} is no longer {name}; start again")
-        _refuse_taken(c, name, number)
-        _refuse_solved(c, name, number, text, digest)
+        _refuse_taken(c, names, number)
+        _refuse_solved(c, names, number, text, digest)
         n = c.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM tasks WHERE job=?", (job_id,)).fetchone()[0]
         c.execute("INSERT INTO tasks(job, n, title, role, model, after, accept, brief, state, uses, brief_text, loop_config)"
                   " VALUES(?,?,?,'implement','sonnet','','',NULL,'queued','',NULL,?)", (job_id, n, title, json.dumps(SETTINGS)))
         c.execute("INSERT INTO issue_runs(job, n, repo, number, text, hash, created) VALUES(?,?,?,?,?,?,?)",
-                  (job_id, n, name, number, text, digest, core.now()))
+                  (job_id, n, got["name"], number, text, digest, core.now()))
         core.event(c, job_id, f"T{n}", "task", title)
         lid, cfg = queue.loop_create(c, job_id, n, {}, "queued")
         c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job_id, n, core.now()))
@@ -172,15 +179,17 @@ def _start(job_id, number):
 
 
 def _show(job_id, number):
-    """The runs of the issue in the GitHub repository of the job, else of the current folder, whatever the state of the job."""
+    """The runs of the issue in the GitHub repository of the job, else of the current folder, whatever the state of the job. A
+    run also counts when the origin of its job names that repository, which may be the name from before a rename."""
     c = schema.db()
     name = _slug(core.get_job(c, job_id)["repo"] if job_id else os.getcwd())
     if not name:
         raise Usage(f"the origin of {f'job {job_id}' if job_id else 'this folder'} is not on github.com; name the job with --job")
-    rows = c.execute("SELECT r.job, r.n, r.text, l.id, l.phase, l.state, l.park_reason, a.pr FROM issue_runs r"
+    rows = c.execute("SELECT r.job, r.n, r.repo, j.repo AS checkout, r.text, l.id, l.phase, l.state, l.park_reason, a.pr"
+                     " FROM issue_runs r JOIN jobs j ON j.id=r.job"
                      " JOIN loops l ON l.id=(SELECT MAX(id) FROM loops WHERE job=r.job AND n=r.n)"
-                     " LEFT JOIN attempts a ON a.id=l.attempt WHERE r.repo=? AND r.number=? ORDER BY r.rowid",
-                     (name, number)).fetchall()
+                     " LEFT JOIN attempts a ON a.id=l.attempt WHERE r.number=? ORDER BY r.rowid", (number,)).fetchall()
+    rows = [r for r in rows if r["repo"] == name or _slug(r["checkout"]) == name]
     if not rows:
         raise Usage(f"ork issue made no task from issue #{number} of {name}")
     for r in rows:

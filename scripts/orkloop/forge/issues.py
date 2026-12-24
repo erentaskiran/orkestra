@@ -10,6 +10,14 @@ from . import gitea, pull
 
 SECONDS = 60
 CLOSING = r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:[ \t]*:[ \t]*|[ \t]+)"
+EDITS = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    userContentEdits(first: 100) { totalCount nodes { editor { login } } }
+    timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT]) {
+      pageInfo { hasNextPage } nodes { ... on RenamedTitleEvent { actor { login } } } }
+    comments(first: 100) { totalCount nodes { author { login } userContentEdits(first: 100) { totalCount nodes { editor { login } } } } }
+  } }
+}"""
 
 
 def slug(repo):
@@ -48,8 +56,9 @@ def _field(what, row, key, kind):
     return row[key]
 
 
-def _author(what, row):
-    who = _field(what, row, "author", (dict, type(None)))
+def _who(what, row, key):
+    """The login in row[key], empty for a deleted account."""
+    who = _field(what, row, key, (dict, type(None)))
     return "" if who is None else _field(what, who, "login", str)
 
 
@@ -60,8 +69,8 @@ def read(repo, name, number):
                "--json", "number,title,body,state,url,author,comments")
     out = {key: _field(what, got, key, kind) for key, kind in
            (("number", int), ("title", str), ("body", str), ("state", str), ("url", str))}
-    out["author"] = _author(what, got)
-    out["comments"] = [{"author": _author(what, x), "body": _field(what, x, "body", str),
+    out["author"] = _who(what, got, "author")
+    out["comments"] = [{"author": _who(what, x, "author"), "body": _field(what, x, "body", str),
                         "created": _field(what, x, "createdAt", str)} for x in _field(what, got, "comments", list)]
     if out["number"] != number:
         raise _unread(what, f"it gave the number {out['number']}")
@@ -70,6 +79,44 @@ def read(repo, name, number):
     if out["state"] not in ("OPEN", "CLOSED"):
         raise _unread(what, f"the state {out['state']!r} is not OPEN or CLOSED")
     return out
+
+
+def present_name(number, url):
+    """The owner/name in lower case that the repository has now, out of the address of issue number; Failed when url is not
+    that of this issue on github.com."""
+    address = re.fullmatch(rf"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/{number}", url)
+    if not address:
+        raise _unread(f"issue #{number}", f"the address {url!r} is not that of this issue on github.com")
+    return address[1].lower()
+
+
+def _whole(what, row, key):
+    """The nodes of the connection row[key], Failed unless they are all of it. A connection that is asked with pageInfo says
+    so itself, another one gives its total."""
+    found = _field(what, row, key, dict)
+    nodes = _field(what, found, "nodes", list)
+    if key == "timelineItems":
+        more = _field(what, _field(what, found, "pageInfo", dict), "hasNextPage", bool)
+    else:
+        more = _field(what, found, "totalCount", int) > len(nodes)
+    if more:
+        raise _unread(what, f"the list {key} is too long for one answer, so a new try does not help")
+    return nodes
+
+
+def editors(repo, name, number, me):
+    """Who but me ever edited the text of the issue, renamed it or edited a comment of me; empty stands for a deleted account."""
+    what = f"who edited issue #{number}"
+    owner, short = name.split("/")
+    got = _ask(repo, what, "api", "graphql", "--hostname", "github.com", "-f", f"owner={owner}", "-f", f"name={short}",
+               "-F", f"number={number}", "-f", f"query={EDITS}")
+    issue = _field(what, _field(what, _field(what, got, "data", dict), "repository", dict), "issue", dict)
+    found = [_who(what, x, "editor") for x in _whole(what, issue, "userContentEdits")]
+    found += [_who(what, x, "actor") for x in _whole(what, issue, "timelineItems")]
+    for comment in _whole(what, issue, "comments"):
+        if _who(what, comment, "author") == me:
+            found += [_who(what, x, "editor") for x in _whole(what, comment, "userContentEdits")]
+    return list(dict.fromkeys(x for x in found if x != me))
 
 
 def login(repo):

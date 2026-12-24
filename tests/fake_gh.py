@@ -27,6 +27,9 @@ with --head, in --state (open by default, or all), cut to --limit (30 by default
 `issue view <n> --repo [github.com/]<o>/<r> --json ...` prints the asked fields; a PR number answers with a url that ends
 in /pull/<n>, an unknown number fails. `api user` prints the login, the state file's "login" (default me).
 An issue may have "author" and "url"; a comment is a string or {author, body}. Without an author both belong to the login.
+`api graphql -F number=<n> -f query=...` answers who edited issue n. An issue may have "edits" (of its text) and "renames",
+and a comment that is an object may have "edits": each a list of logins, null for a deleted account, none by default.
+"edits_total" (issue or comment), "renames_total" and "comments_total" (issue) let GitHub count more than the answer holds.
 A merge closes every issue that the PR's body names with a closing word and #<n>, as GitHub does.
 `run view --job <id> --log-failed` prints "logs"[id] of the state file; without one it fails with "refuse_log", by
 default "log not found".
@@ -106,8 +109,35 @@ def view_issue(s, a):
     return 0
 
 
+def account(login):
+    return None if login is None else {"login": login}
+
+
+def connection(row, key, nodes):
+    return {"totalCount": row.get(f"{key}_total", len(nodes)), "nodes": nodes}
+
+
+def edits_of(row):
+    return connection(row, "edits", [{"editor": account(x)} for x in row.get("edits", [])])
+
+
+def issue_edits(s, n):
+    issue, me = s["issues"][n], s.get("login", "me")
+    comments = [c if isinstance(c, dict) else {"author": me} for c in issue.get("comments", [])]
+    renames = issue.get("renames", [])
+    found = {"userContentEdits": edits_of(issue),
+             "timelineItems": {"pageInfo": {"hasNextPage": issue.get("renames_total", len(renames)) > len(renames)},
+                               "nodes": [{"actor": account(x)} for x in renames]},
+             "comments": connection(issue, "comments", [{"author": account(c["author"]), "userContentEdits": edits_of(c)}
+                                                        for c in comments])}
+    print(json.dumps({"data": {"repository": {"issue": found}}}))
+    return 0
+
+
 def graphql(s, a):
-    fields = dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "-f")
+    fields = dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x in ("-f", "-F"))
+    if "number" in fields:
+        return issue_edits(s, fields["number"])
     pr, query = s["prs"][fields["id"].removeprefix("PR_")], fields["query"]
     for name, key in (("dequeuePullRequest", "queued"), ("disablePullRequestAutoMerge", "auto")):
         if name in query:
