@@ -571,7 +571,8 @@ class RewrittenBase(harness.SyncBase):
         c.row_factory = sqlite3.Row
         loop = c.execute("SELECT * FROM loops").fetchone()
         ctx = {"loop": loop, "cfg": store.loop_cfg(c, loop)}
-        with unittest.mock.patch.object(trial, "_left_to_ci", return_value=True), \
+        with unittest.mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
+                unittest.mock.patch.object(trial, "_left_to_ci", return_value=True), \
                 unittest.mock.patch.object(trial.settle, "settle_pr", return_value="pr_open"), \
                 unittest.mock.patch.object(trial.tree_mod, "fresh_base", return_value=old), \
                 unittest.mock.patch.object(trial, "loop_trial", side_effect=AssertionError("a trial ran")):

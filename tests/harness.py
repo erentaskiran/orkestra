@@ -36,11 +36,15 @@ import orkfork
 from orkloop.guards import proof as proof_mod
 from orkloop.round import settings
 from orkloop.sandbox import check as check_mod, probe
-from orkloop.state import config
+from orkloop.state import config, core
 
 
 BIN = os.path.join(HERE, "bin")
 ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
+NO_FOLDER = os.path.join(os.devnull, "give-this-test-its-own-state")
+os.environ.update(ORK_STATE=os.path.join(NO_FOLDER, "state"), ORK_WORKTREES=os.path.join(NO_FOLDER, "worktrees"),
+                  ORK_BRIEFS=os.path.join(NO_FOLDER, "briefs"))
+core.load_env(core.ORK_SCRIPT)
 
 
 def _wait_seconds(text, default=60):
