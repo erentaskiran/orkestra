@@ -10,7 +10,7 @@ import shutil
 import sys
 
 from ..round import dirs
-from ..state import core
+from ..state import core, integrity
 from .store import loop_clock, loop_ts
 
 
@@ -33,6 +33,18 @@ def due(c):
                      " (SELECT value FROM json_each(?)) GROUP BY seq HAVING COUNT(outcome)=COUNT(*) AND MAX(ended)<?",
                      (json.dumps(seqs), loop_ts(loop_clock() - KEEP_DAYS * 86400))).fetchall()
     return [os.path.join(parent, f"u{r[0]}") for r in rows]
+
+
+def prune(c):
+    """Remove the folders that are due. It only reads ork.db, so it takes no state lock. An error is reported and the
+    tick goes on, except for a damaged ork.db."""
+    try:
+        paths = due(c)
+    except Exception as e:
+        integrity.stop_if_damaged(e)
+        print(f"post-folders: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    remove(paths)
 
 
 def remove(paths):

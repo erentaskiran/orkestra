@@ -276,7 +276,7 @@ def loop_tick():
             loop_guard(c, r[0], waits.charging(post.collect_recording(
                 loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
         post_guard(c, post.post_collect, prof)
-        postfolders.remove(tick_guard(c, "post-folders", postfolders.due, default=[]))
+        postfolders.prune(c)
         recheck.collect(c, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
