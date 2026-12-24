@@ -147,5 +147,5 @@ If your suite runs only `unittest`, also set `loop.canary_template=unittest`.
 
 - **Dossier.** Every loop keeps a Markdown log. You can steer a running loop with a note: `ork loop say`.
 - **Memory.** Finished loops propose entries for `lessons.md` and `reviewer.md`. Those that you accept with `ork memory` go into the prompts of later rounds.
-- **Issues found on the way.** When a round finds a problem outside its task, a read-only round checks the claim first. For a private repository the issue can be posted after the loop. For a public one it waits for `ork claim approve`.
+- **Issues found on the way.** When a round finds a problem outside its task, a read-only round checks the claim first. For a private repository the issue can be posted after the loop. For a public one it waits for `ork claim approve`. Later rounds of the loop see what it has proposed already, so they do not propose it again.
 - **Tasks found on the way** wait as `proposed` for `ork claim approve`.

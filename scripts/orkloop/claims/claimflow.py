@@ -30,7 +30,7 @@ import uuid
 from . import claims
 from ..forge import gitea, pull
 from ..loop import admission, listing, post, queue, store, systemd
-from ..round import collect, dirs, launch, settings as settings_mod
+from ..round import collect, dirs, inputs, launch, settings as settings_mod
 from ..state import briefs, core, schema
 from ..step import mutation
 from ..round.prompt import build_prompt, load_schema, validate_result
@@ -696,7 +696,7 @@ def verify_start(c, cid, prof):
     token, session, unit = secrets.token_hex(16), str(uuid.uuid4()), dirs.unit_name(f"L{lid}-claim{cid}-{n}")
     model = cfg[f"loop.{ROLE}.model"]
     claim_text = f"kind: issue\ntarget: {cl['target']}\ntitle: {cl['title']}\nbody:\n{cl['body']}"
-    prompt = build_prompt(ROLE, {"loop": lid, "unit": f"claim{cid}-{n}",
+    prompt = build_prompt(ROLE, {"loop": lid, "unit": f"claim{cid}-{n}", "proposed": inputs.proposed(c, lid, cid),
                                  "claim": {"claim": claim_text, "evidence": cl["evidence"],
                                            "forge": render_context(_read_json(cid, CONTEXT))}},
                           int(cfg["loop.context_budget"]))

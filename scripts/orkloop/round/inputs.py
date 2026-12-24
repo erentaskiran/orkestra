@@ -4,6 +4,7 @@ import re
 
 from . import collect
 from ..attempt import states
+from ..claims import claims
 from ..loop import listing, post, store
 from ..loop.phase import MOST_CHALLENGES
 from ..state import briefs, core
@@ -404,6 +405,13 @@ def memory(c, job):
     return out
 
 
+def proposed(c, lid, but=None):
+    """The claims of loop lid for PROPOSED ALREADY (#701), newest first, without claim but and without those that ork
+    took back (claims.CLAIM_GONE)."""
+    return [dict(r) for r in c.execute("SELECT kind, title FROM claims WHERE loop=? AND id IS NOT ? AND verdict IS NOT ?"
+                                       " ORDER BY id DESC", (lid, but, claims.CLAIM_GONE))]
+
+
 def prompt_inputs(c, loop):
     """build_prompt inputs from the dossier and the steps' files (design §5.1): dossier sections and Rounds,
     the user's and the orchestrator's notes (post.USER_SECTION rows by author post.USER and post.ORCHESTRATOR,
@@ -425,7 +433,7 @@ def prompt_inputs(c, loop):
                            and not (s == post.USER_SECTION and r["author"] in post.NOTE_AUTHORS)]
                        for s in ("Decisions", "Ruled out", "Open questions")},
            "user_notes": notes(post.USER),
-           "orchestrator_notes": notes(post.ORCHESTRATOR), **memory(c, loop["job"])}
+           "orchestrator_notes": notes(post.ORCHESTRATOR), "proposed": proposed(c, lid), **memory(c, loop["job"])}
     v = last_verify(c, lid)
     if v:
         out["visible_results"] = [{"id": t, "outcome": o} for t, o in sorted(v["visible"].items())]
