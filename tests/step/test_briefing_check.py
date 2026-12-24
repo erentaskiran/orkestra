@@ -228,6 +228,7 @@ class BriefCheckStep(harness.Land):
                 ("check/new.py", {"check/new.py": "n"}, None, "loop.test_globs"),
                 ("tests/conftest.py", {"tests/conftest.py": "n"}, None, "loop.protected_globs"),
                 ("a.txt", {"a.txt": "n"}, None, "the base has a file of that name"),
+                ("a.txt/test_x.py", {}, None, "its path collides with a.txt of the base"),
                 ("tests/test_gone.py", {}, None, "no regular file"), ("tests/sub", {"tests/sub/test_a.py": "n"}, None, "no regular file"),
                 ("tests/test_link.py", {}, linked, "no regular file")):
             with self.subTest(path=path):
@@ -237,6 +238,16 @@ class BriefCheckStep(harness.Land):
                 self.assertEqual("no regular file" in line, words == "no regular file")
                 self.assertIn("no test is committed", text)
                 self.assertEqual(self.ran, [])
+        cfg = {"loop.test_globs": "**/test_*.py", "loop.protected_globs": "ci/**"}
+        for path, old, words in (("data/test_x.py", "data", "its path collides with data of the base"),
+                                 ("data/new/test_x.py", "data", "its path collides with data of the base"),
+                                 (TEST, f"{TEST}/a.txt", f"its path collides with the folder {TEST} of the base"),
+                                 ("data/test_x.py", "data2", "no regular file"), (TEST, "tests/test_x.py2", "no regular file")):
+            with self.subTest(path=path, old=old):
+                why = briefing._left_out(path, {old}, cfg)
+                self.assertIn(words, why)
+                self.assertEqual("no regular file" in why, words == "no regular file")
+                self.assertNotIn("globs", why)
         self.assertIn("- the result names the test tests/test_gone.py", self.refused({"tests": [TEST, "tests/test_gone.py"]}))
         self.assertEqual(self.commands(), [ACCEPT, ACCEPT])
 

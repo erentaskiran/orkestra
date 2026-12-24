@@ -151,6 +151,10 @@ def _left_out(name, old, cfg):
     path, why = posixpath.normpath(name), []
     if path in old:
         why.append("the base has a file of that name, and a test needs a new one")
+    why += [f"its path collides with {p} of the base, which is a file, a symlink or a submodule and no folder"
+            for p in sorted(old) if path.startswith(p + "/")]
+    if any(p.startswith(path + "/") for p in old):
+        why.append(f"its path collides with the folder {path} of the base")
     if not match_globs(path, verify._globs(cfg["loop.test_globs"])):
         why.append(f"it matches no glob of loop.test_globs ({cfg['loop.test_globs']})")
     why += [f"it matches loop.protected_globs ({g})" for g in verify._globs(cfg["loop.protected_globs"]) if match_globs(path, [g])][:1]
