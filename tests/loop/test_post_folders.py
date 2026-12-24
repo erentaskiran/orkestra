@@ -155,6 +155,39 @@ class WhichFoldersGo(PostFolders):
         self.assertEqual(self.there(1), [])
         self.assertEqual([path for path in kept if not os.path.exists(os.path.join(path, "out.json"))], [], "these are gone or emptied")
 
+    def other_units(self, seq, ended):
+        """The rows of a recheck, a claim round and a verify step of loop 1 that have the number seq too."""
+        self.unit(seq, ended, files=None, path=os.path.join(self.loops, "R", f"u{seq}"), role="recheck", unit=f"ork-R-u{seq}")
+        self.unit(seq, ended, files=None, path=os.path.join(self.loops, "L1", f"claim{seq}-1"), kind="round", role="claim_verify",
+                  unit=f"ork-claim{seq}-1")
+        self.unit(seq, ended, files=None, path=os.path.join(self.loops, "L1", f"u{seq}"), loop=1, role="verify", unit=f"ork-L1-u{seq}")
+
+    def test_only_the_end_of_the_post_step_itself_counts(self):
+        """Units of other roles share the numbers of the post steps. Their rows were written before (1, 3, 5) or after
+        (2, 4, 6) that of the post step. Steps 1 and 2 are young, 3 and 4 run, 5 and 6 are old."""
+        running = {"out.json": "", "rows.json": "[]"}
+        self.put("units.json", {f"ork-L0-u{seq}": {"ActiveState": "activating", "Result": "success"} for seq in (3, 4)})
+        for seq, ended, others, files in ((1, NOW - 1, NOW - 60, FILES), (3, None, NOW - 60, running), (5, NOW - 60, NOW - 1, FILES)):
+            self.other_units(seq, others)
+            self.unit(seq, ended, started=NOW - 60, files=files)
+            self.unit(seq + 1, ended, started=NOW - 60, files=files)
+            self.other_units(seq + 1, others)
+        self.run_tick()
+        self.assertEqual(self.there(1, 2, 3, 4, 5, 6), [1, 2, 3, 4])
+        self.assertEqual({seq: self.files(seq) for seq in (1, 2, 3, 4)},
+                         {1: sorted(FILES), 2: sorted(FILES), 3: sorted(running), 4: sorted(running)})
+
+    def test_a_state_folder_that_was_copied(self):
+        """The rows name the place the state folder was copied from. The folders of the copy go when they are due, and nothing
+        goes at the old place."""
+        old = [self.unit(seq, ended, path=os.path.join(self.d, "other", "loops", "L0", f"u{seq}"))
+               for seq, ended in ((1, NOW - 60), (2, NOW - 1))]
+        for seq in (1, 2):
+            self.fill(os.path.join(self.folder, f"u{seq}"))
+        self.run_tick()
+        self.assertEqual(self.there(1, 2), [2])
+        self.assertEqual([sorted(os.listdir(path)) for path in old], [sorted(FILES)] * 2)
+
 
 class WhenTheyGo(PostFolders):
     def test_a_runner_that_works_for_weeks(self):
