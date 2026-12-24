@@ -488,7 +488,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
 
 class Issue344CheapCalls(Forked):
     """#344: a forked call costs what ork does, not what the server holds; helper texts and set-up calls are forked."""
-    ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "distill", "brief")
+    ROLES = ("contract", "red", "green", "review", "acceptance", "judge", "distill", "brief", "challenge")
     COLD_IDENTITY = """import json, sys
 sys.path.insert(0, sys.argv[1])
 import ork

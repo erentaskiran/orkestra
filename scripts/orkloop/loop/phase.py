@@ -3,14 +3,17 @@ from ..state.config import LOOP_KEYS
 from ..state.core import Refused, Usage
 
 
-LOOP_PHASES = ("start", "brief", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
+LOOP_PHASES = ("start", "brief", "challenge", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
                "sync", "distill", "done")
+MOST_CHALLENGES = 3
 PHASE_EDGES = {
     ("start", "started"): (("brief", "brief"), (None, "contract")),
     ("start", "start-refused"): ((None, "park:start-refused"),),
-    ("brief", "brief-done"): ((None, "contract"),),
+    ("brief", "brief-done"): (("challenge", "challenge"), (None, "contract")),
     ("brief", "question"): ((None, "park:question"),),
     ("brief", "brief-no"): ((None, "park:not-for-a-loop"),),
+    ("challenge", "challenge-pass"): ((None, "contract"),),
+    ("challenge", "challenge-block"): (("challenge-left", "brief"), (None, "park:max-challenges")),
     ("contract", "contract-done"): (("tdd", "red"), (None, "green")),
     ("contract", "question"): ((None, "park:question"),),
     ("red", "red-done"): ((None, "green"),),
@@ -79,6 +82,8 @@ def _below_max_syncs(loop, cfg):
 LOOP_GUARDS = {
     None: lambda loop, cfg: True,
     "brief": lambda loop, cfg: bool(loop.get("brief")),
+    "challenge": lambda loop, cfg: bool(loop.get("challenge")),
+    "challenge-left": lambda loop, cfg: loop.get("challenges", 0) < MOST_CHALLENGES,
     "tdd": _loop_tdd,
     "acceptance": lambda loop, cfg: (cfg.get("loop.acceptance", LOOP_KEYS["loop.acceptance"][0]) == "on"
                                      and not loop.get("from_land")),
@@ -94,11 +99,28 @@ def _loop_pick(edges, loop, cfg):
     return next(target for guard, target in edges if LOOP_GUARDS[guard](loop, cfg))
 
 
+def _resume_target(loop, event, reached):
+    """The phase in which a parked loop goes on. While a challenge has open findings a brief round comes first, and a
+    challenge never follows start or brief without a brief that passed: the committed test may prove nothing."""
+    phase, blocked = loop["phase"], bool(loop.get("open_blockers"))
+    if event == "resume":
+        return "brief" if phase == "challenge" and blocked else phase
+    if not event.startswith("resume:"):
+        raise Refused(f"loop is parked in {phase}; only ork loop resume moves it")
+    target = event.split(":", 1)[1]
+    if target not in LOOP_PHASES or target == "done" or target not in reached + [phase]:
+        raise Refused(f"resume --phase {target}: not a phase this loop has reached")
+    if target == "challenge" and (blocked or phase in ("start", "brief")):
+        raise Refused("resume --phase challenge: a brief round comes first; use --phase brief")
+    return target
+
+
 def loop_transition(loop, event, cfg):
     """Pure: the loop dict after event (a new dict; loop is not changed), or Refused (exit 3) for an
     edge design §3 does not draw. loop: phase, state, blocked_rounds, judged_at_max, open_blockers
     (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto), brief (bool: a brief
-    round follows the start step).
+    round follows the start step), challenge (bool: a challenge round follows a brief that passed), challenges (how many of
+    them were accepted).
     A loop in distill has merged, so an event of LESSONS_LOST ends it without its lessons (lessons_lost) instead of parking.
     cfg: key -> value (LOOP_KEYS defaults for missing keys)."""
     phase, state = loop.get("phase"), loop.get("state")
@@ -107,22 +129,14 @@ def loop_transition(loop, event, cfg):
     new = dict(loop)
     new["reached"] = list(loop.get("reached") or [phase])
     if state == "parked":
-        if event == "resume":
-            target = phase
-        elif event.startswith("resume:"):
-            target = event.split(":", 1)[1]
-            if target not in LOOP_PHASES or target == "done" or target not in new["reached"] + [phase]:
-                raise Refused(f"resume --phase {target}: not a phase this loop has reached")
-        else:
-            raise Refused(f"loop is parked in {phase}; only ork loop resume moves it")
-        new.update(phase=target, state="running", park_reason=None)
+        new.update(phase=_resume_target(loop, event, new["reached"]), state="running", park_reason=None)
         return new
     if phase == "distill" and event in LESSONS_LOST:
         target, new["lessons_lost"] = "done", event
     elif event in LOOP_PARK_ANYWHERE:
         target = "park:" + event
     elif (phase, event) in PHASE_EDGES:
-        if event == "review-pass":
+        if event in ("review-pass", "brief-done", "challenge-pass"):
             new["open_blockers"] = []
         if event == "judged" and loop.get("blocked_rounds", 0) >= _loop_max(cfg):
             new["judged_at_max"] = 1

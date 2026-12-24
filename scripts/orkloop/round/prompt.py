@@ -349,10 +349,11 @@ def validate_result(role, result, ctx):
 
 
 PROMPT_SECTIONS = (
-    ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance", "brief"}),
-    ("orchestrator_notes", "ORCHESTRATOR NOTES", {"contract", "red", "green", "review", "acceptance", "brief"}),
-    ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill", "brief"}),
-    ("brief", "BRIEF", {"contract", "red", "green", "review", "brief"}),
+    ("user_notes", "USER NOTES", {"contract", "red", "green", "review", "acceptance", "brief", "challenge"}),
+    ("orchestrator_notes", "ORCHESTRATOR NOTES", {"contract", "red", "green", "review", "acceptance", "brief", "challenge"}),
+    ("request", "REQUEST", {"contract", "red", "green", "review", "acceptance", "distill", "brief", "challenge"}),
+    ("brief", "BRIEF", {"contract", "red", "green", "review", "brief", "challenge"}),
+    ("on_base", "ACCEPT ON THE BASE", {"challenge"}),
     ("contract", "CONTRACT", {"red", "green", "review", "acceptance", "judge", "distill"}),
     ("dossier", "DOSSIER: DECISIONS, RULED OUT, OPEN QUESTIONS", {"contract", "red", "green", "review", "distill"}),
     ("rounds", "DOSSIER: ROUNDS", {"green", "review", "distill"}),
@@ -430,7 +431,7 @@ def review_verdict(result, dismissed=()):
 def render_findings(findings):
     """Findings as the FINDINGS TO ADDRESS section shows them, one JSON line each; the dossier's Rounds entry of
     a blocked review uses the same text, so green reads them byte-equal from both (R4)."""
-    return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof") if k in f})
+    return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof", "evidence") if k in f})
                   for f in findings or ())
 
 

@@ -154,7 +154,7 @@ class IssueStart(IssueCommand):
                 [task] = self.sql("SELECT job, title, role, model, after, accept, brief, brief_text, state, uses, loop_config"
                                   " FROM tasks WHERE n=2")
                 self.assertEqual(task[:-1], ("j", f"#7: {TITLE}", "implement", "sonnet", "", "", None, None, "queued", ""))
-                self.assertEqual(json.loads(task[-1]), {"loop.tdd": "off", "loop.acceptance": "on"})
+                self.assertEqual(json.loads(task[-1]), {"loop.tdd": "off", "loop.acceptance": "on", "loop.max_total_rounds": "18"})
                 self.assertEqual(self.sql("SELECT job, n, repo, number, text, hash FROM issue_runs"),
                                  [("j", 2, "o/r", 7, BODY, issues.digest(TITLE, BODY))])
                 self.assertEqual(self.sql("SELECT id, job, n, phase, state FROM loops"), [(1, "j", 2, "start", "queued")])
@@ -162,8 +162,8 @@ class IssueStart(IssueCommand):
                 self.assertEqual(self.sql("SELECT job, ref, kind, detail FROM events ORDER BY rowid"),
                                  [("j", "T2", "task", f"#7: {TITLE}"), ("j", "L1", "loop-enqueued", "T2 prio 0")])
         frozen = json.loads(self.sql("SELECT config FROM loops")[0][0])
-        self.assertEqual([frozen[k] for k in ("loop.tdd", "loop.acceptance")],
-                         [{"value": "off", "level": "T"}, {"value": "on", "level": "T"}])
+        self.assertEqual([frozen[k] for k in ("loop.tdd", "loop.acceptance", "loop.max_total_rounds")],
+                         [{"value": "off", "level": "T"}, {"value": "on", "level": "T"}, {"value": "18", "level": "T"}])
 
     def test_a_number_that_is_none_is_wrong_usage(self):
         for argv in (("issue", "x"), ("issue", "0"), ("issue", "7", "8"), ("issue", "show"), ("issue", "show", "x"),

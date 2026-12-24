@@ -30,8 +30,9 @@ REFUSED: rate-limit T1 already has a live loop L1
 ```mermaid
 flowchart TD
     Start["start"] --> Contract["contract"]
-    Start -- "from ork issue" --> Brief["brief"] --> Briefcheck["briefcheck"] -- "pass" --> Contract
+    Start -- "from ork issue" --> Brief["brief"] --> Briefcheck["briefcheck"] -- "pass" --> Challenge["challenge"] -- "no finding" --> Contract
     Briefcheck -- "refused once" --> Brief
+    Challenge -- "findings" --> Brief
     Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
     Red --> Green
     Contract -- "TDD off" --> Green
@@ -64,6 +65,8 @@ flowchart TD
 **`brief`** (round, only in a loop of `ork issue`). Turns the issue into a brief with an acceptance test. ork commits only the new test files that the round names, removes everything else that it left in the worktree, and stores the brief and its `ACCEPT` in the task. A question parks the loop as `question`. An issue that is no work for a loop, for example because it is solved already, parks it as `not-for-a-loop` with the reason.
 
 **`briefcheck`** (step in the phase `brief`). Checks the brief before any work starts. It refuses a test that `verify` would refuse later, when `green` can no longer repair it, and runs each command of `ACCEPT` twice on the base: both times a test must fail. A test that passes, is skipped, does not load or runs into the time limit is no such failure. A refusal goes back to the `brief` round with all reasons and the output of the refused run. A second refusal parks the loop as `invalid-twice`, and the message names the reasons.
+
+**`challenge`** (read-only round, only in a loop of `ork issue`). A fresh round tries to break the brief and its test before any code is written. It sees the issue, your notes, the brief and what `ACCEPT` printed on the base, but no earlier finding and no reason of the author. Without a finding the loop goes on to `contract`. Findings go back to the `brief` round, and `briefcheck` then refuses the same brief with the same test. From the third challenge on, a finding parks the loop as `max-challenges`; after `ork loop resume` the `brief` round repairs the brief and one more challenge looks at it. The dossier has every finding in full, under Follow-ups.
 
 **`contract`** (read-only round). Turns your request and the brief into numbered criteria that can be checked (`K1`, `K2`, …), and lists the packages the change needs.
 

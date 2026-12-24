@@ -8,7 +8,15 @@ from ..state.core import Refused, Usage
 
 
 TRIAL = "a trial for small bugs: take an open GitHub issue of your own login into the loop queue without a brief"
-SETTINGS = {"loop.acceptance": "on", "loop.tdd": "off"}
+SETTINGS = {"loop.acceptance": "on", "loop.tdd": "off", "loop.max_total_rounds": "18"}
+
+
+def settings(c, job):
+    """The settings of a new task of the job: SETTINGS, with loop.max_total_rounds of the job or profile when that is higher,
+    because the setting of a task wins."""
+    from ..state.config import loop_config
+    key = "loop.max_total_rounds"
+    return {**SETTINGS, key: max(SETTINGS[key], loop_config(c, job, 0)[key][0], key=int)}
 
 
 def run_of(c, job, n):
@@ -165,7 +173,7 @@ def _start(job_id, number):
         _refuse_solved(c, names, number, text, digest)
         n = c.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM tasks WHERE job=?", (job_id,)).fetchone()[0]
         c.execute("INSERT INTO tasks(job, n, title, role, model, after, accept, brief, state, uses, brief_text, loop_config)"
-                  " VALUES(?,?,?,'implement','sonnet','','',NULL,'queued','',NULL,?)", (job_id, n, title, json.dumps(SETTINGS)))
+                  " VALUES(?,?,?,'implement','sonnet','','',NULL,'queued','',NULL,?)", (job_id, n, title, json.dumps(settings(c, job_id))))
         c.execute("INSERT INTO issue_runs(job, n, repo, number, text, hash, created) VALUES(?,?,?,?,?,?,?)",
                   (job_id, n, got["name"], number, text, digest, core.now()))
         core.event(c, job_id, f"T{n}", "task", title)
