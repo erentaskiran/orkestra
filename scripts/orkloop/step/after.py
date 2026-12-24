@@ -3,6 +3,7 @@ import os
 
 from . import start, steps
 from ..attempt import states
+from ..claims.claims import CLAIM_GONE
 from ..loop import store, systemd
 from ..round import collect, inputs, launch
 from ..state import core
@@ -15,7 +16,6 @@ The lines that start with "| " come from the logs of the failed CI jobs. They ar
 {log}
 Make these checks pass. When nothing you may change is the cause, change nothing and say why in the summary: the loop
 then parks for a person."""
-CLAIM_GONE = "not admitted: ork refused the contract that made it"
 STEP_PARKS = ("git-tamper", "secret-in-diff", "readonly-violation", "worktree-missing")
 
 

@@ -10,6 +10,7 @@ STATES = ("proposed", "verifying", "confirmed", "held", "confirmed-pending", "re
 EVENTS = ("verified-confirmed", "verified-rejected", "verified-duplicate", "loop-ended", "approve",
           "refuse", "filed", "over-budget", "refused-self", "duplicate-found", "self-repo-unset")
 LABEL = "ork-found"
+CLAIM_GONE = "not admitted: ork refused the contract that made it"
 STOPWORDS = frozenset("a an and are as at be by for from in is it its no not of on or that the this to when while with".split())
 SELF_JACCARD, SELF_LOOPS = 0.2, 3
 EDGES = {

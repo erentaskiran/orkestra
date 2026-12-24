@@ -35,6 +35,8 @@ know is in this prompt. These rules are binding.
 8. **claims[]** propose an issue or a task you noticed outside your task: `kind` (`issue` or `task`), `target`
    (`project`, or `orkestra` for a problem in ork itself), `title`, `body`, `evidence` (`path:line` or command
    plus output). ork verifies and caps them; nothing is filed by you. Leave the list empty when you have none.
+   The section PROPOSED ALREADY, when your prompt has one, lists what this loop has proposed: a problem listed
+   there is not proposed again, also not in other words, whatever became of it.
 9. **notes[]** go into the loop's dossier as quoted text with your role and model. Write them only to the
    sections your role's section names. Your role may have none.
 10. **Hidden tests exist.** Only the red round writes them. No other round may search for, guess or name
