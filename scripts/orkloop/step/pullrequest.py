@@ -109,9 +109,11 @@ def _refusal(c, u, text):
 def _merged(c, loop, at, how):
     """The merged verdict, with the landed event and notification. A proof the merge still owes is only named, never
     run (#385): the land step runs no checks. The caller holds no lock."""
+    from ..loop import comment
     how = "; ".join([how, *mergeproof.prove_merges(c, core.get_job(c, loop["job"]), loop["n"], run=False)])
     with core.locked():
         core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
+        comment.add(c, loop["id"], "merged")
         if not c.execute("SELECT 1 FROM outbox WHERE kind='notify' AND loop=? AND json_extract(payload, '$.reason')="
                          "'landed'", (loop["id"],)).fetchone():
             post.outbox_add(c, "notify", loop["id"], {

@@ -132,8 +132,9 @@ def _from_github(repo, name, number):
     closing = issues.closers(repo, got["name"], number)
     if closing:
         raise Refused(f"the open pull request {', '.join(f'#{x}' for x in closing)} closes issue #{number}; merge or close it first")
+    from . import comment
     mine = [x for x in got["comments"] if x["author"] == me]
-    text = "\n\n".join([got["body"], *(f"Comment of {x['created']}:\n{x['body']}" for x in mine)])
+    text = "\n\n".join([got["body"], *(f"Comment of {x['created']}:\n{x['body']}" for x in mine if not comment.own(x["body"]))])
     return got, text, len(got["comments"]) - len(mine)
 
 
