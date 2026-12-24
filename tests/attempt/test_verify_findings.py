@@ -11,9 +11,9 @@ import harness
 import fakelib
 
 
-FIXED, OLD, NEW = "tests/test_x.py", "tests/test_old.py", "tests/test_zero.py"
+FIXED, OLD, RED, NEW = "tests/test_x.py", "tests/test_old.py", "tests/test_red.py", "tests/test_zero.py"
 FINDING = {"id": "F1", "blocks": False, "text": "x = 0 is wrong", "if_ignored": "a division by zero", "evidence": "e"}
-FORBIDDEN = ["src/y.py", "tests/json.py", "tests/sub/test_y.py", "tests/test_kept.py", OLD]
+FORBIDDEN = ["src/y.py", "tests/latest.py", "tests/sub/test_y.py", "tests/test_kept.py", "tests/test_y.txt", OLD, FIXED]
 
 
 class OpenFindings(harness.Steps):
@@ -36,26 +36,28 @@ class OpenFindings(harness.Steps):
             self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, dir, outcome) VALUES(1, ?, 'round', ?, ?, ?, 'ok')",
                      seq, role, role, d)
 
-    def test_which_new_files_need_no_line_in_the_brief(self):
+    def test_which_files_need_no_line_in_edit_or_create(self):
         self.commit(self.repo, "base", OLD)
         aid, wt = self.started("loop.protected_globs=tests/test_kept*")[:2]
-        self.sql("UPDATE tasks SET brief_text=?", f"ROLE: implement\nEDIT: src/x.py\nCREATE: {FIXED}\n")
+        self.ork("plan-set", "j", "--loop", "loop.protected_globs=other")
+        self.sql("UPDATE tasks SET brief_text=?", f"ROLE: implement\nEDIT: src/x.py\nCREATE: none\nFIXED TESTS: {FIXED}\n")
         start = self.commit(wt, "brief", FIXED)
-        brief, quiet, found = ("brief",), ("challenge",), ("challenge", FINDING)
-        for name, rounds, state, files, refused in (
-                ("an open finding", (brief, found, quiet), "parked", [NEW], []),
-                ("a brief round after the finding", (brief, found, brief, quiet), "parked", [NEW], [NEW]),
-                ("a cancelled loop", (brief, found), "cancelled", [NEW], [NEW]),
-                ("files that are no such test", (brief, found), "parked", [NEW, *FORBIDDEN], FORBIDDEN)):
+        brief, quiet, found, green = ("brief",), ("challenge",), ("challenge", FINDING), ("green", "src/x.py", NEW)
+        for name, rounds, state, commits, refused in (
+                ("an open finding", (brief, found, quiet), "parked", [green], []),
+                ("a brief round after the finding", (brief, found, brief, quiet), "parked", [green], [NEW]),
+                ("a cancelled loop", (brief, found), "cancelled", [green], [FIXED, NEW]),
+                ("other files", (brief, found), "parked", [("red", RED), (*green, *FORBIDDEN)], [RED, *FORBIDDEN])):
             with self.subTest(name=name):
                 harness.run("git", "-C", wt, "reset", "-q", "--hard", start)
-                self.commit(wt, "green", "src/x.py", *files)
+                for commit in commits:
+                    self.commit(wt, *commit)
                 self.rounds(*rounds)
                 self.sql("UPDATE loops SET state=?", state)
                 self.sql("UPDATE attempts SET state='live'")
                 out = self.ork("verify", aid, code=1 if refused else 0)
                 said = [line for line in out.splitlines() if line.startswith("- ")]
-                self.assertEqual(said, ["- files outside EDIT/CREATE: " + ", ".join(refused)] if refused else [], out)
+                self.assertEqual(said, ["- files outside EDIT/CREATE: " + ", ".join(sorted(refused))] if refused else [], out)
                 self.assertEqual(self.sql("SELECT state FROM attempts"), [("live" if refused else "verified",)])
 
 
