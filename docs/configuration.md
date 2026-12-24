@@ -99,7 +99,7 @@ With `moved` and `ci` the suite still runs on this machine before the merge when
 | `admission.cpus` | unset | P |
 
 - `loop.unit_memory_max` is a share of the machine, a size (`8G`, `900M`) or `none`.
-- `loop.max_heavy` is how many steps may run a suite at once, over all loops. Steps that only run promise proofs do not count. `none` also ends the wait for the next loop to merge: every loop with an open pull request then runs its trial at once.
+- `loop.max_heavy` is how many steps may run a suite at once, over all loops. Steps that only run promise proofs do not count. The step that checks the proofs of a review and the commands of the contract takes no place either, and neither does the SETUP it runs first. `none` also ends the wait for the next loop to merge: every loop with an open pull request then runs its trial at once.
 - `admission.max_psi` is the Linux memory pressure above which nothing new starts.
 - `admission.cpu_weight` is the `CPUWeight` of `ork.slice`, from `1` to `10000`. `admission.cpus` caps its CPU in cores; `none` removes the cap.
 
