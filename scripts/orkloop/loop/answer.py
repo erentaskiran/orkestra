@@ -68,7 +68,7 @@ def _answered(run, got, mark):
     return any(f"{x}\n\n" not in f"{run['text']}\n\n" for x in new if x)
 
 
-def _way(loop):
+def way(loop):
     return f"Answer with ork loop say L{loop['id']}, then run ork loop resume L{loop['id']}"
 
 
@@ -97,7 +97,7 @@ def _read(c, r, loop, mark):
     why = _ended(repo, run, got, mark)
     if why:
         return f"no more looks at issue #{number}", lambda c, loop: _tell(
-            c, loop, "answer-ended", f"ork no longer looks for an answer on issue #{number}: {why}. {_way(loop)}")
+            c, loop, "answer-ended", f"ork no longer looks for an answer on issue #{number}: {why}. {way(loop)}")
     if _answered(run, got, mark):
         text = issue.text_of(got["body"], got["comments"], got["author"])
         return f"answer on issue #{number}", lambda c, loop: _resume(c, loop, number, text)
@@ -134,7 +134,7 @@ def failed(c, r, detail):
     if late and not said.get("told"):
         number = issue.run_of(c, loop["job"], loop["n"])["number"]
         _tell(c, loop, "answer-unread", f"ork could not read issue #{number} since {said['seen']} and tries again every hour: "
-                                        f"{core.tail(detail, 3)}. If you do not want to wait: {_way(loop)}")
+                                        f"{core.tail(detail, 3)}. If you do not want to wait: {way(loop)}")
     due_again(c, r["id"], AGAIN_S, post.MAX_ATTEMPTS - 1, told=late or bool(said.get("told")))
 
 
