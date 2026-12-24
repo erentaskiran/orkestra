@@ -92,6 +92,7 @@ class KilledRun(unittest.TestCase):
             with contextlib.closing(schema.db()) as c, c:
                 c.execute("INSERT INTO jobs(id, repo, base, created) VALUES('j', ?, 'main', '2100-01-01T00:00:00Z')", (self.repo,))
             self.killed(os.path.join(trials, live, "wt"))
+            self.killed(os.path.join(trials, "p1-z", "wt"), gone=True)
             self.killed(os.path.join(d, "disk", "trial", KILLED[0], "wt"), gone=True)
             fakelib.write_text(cut, "initializing\n")
             before = self.known()
