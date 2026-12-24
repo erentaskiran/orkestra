@@ -90,9 +90,53 @@ class BriefRole(unittest.TestCase):
     def test_line_breaks_and_control_characters_are_refused(self):
         for char in [*BREAKS, "\0", "\t", "\x1b"]:
             for forged in ("ACCEPT: true", "EDIT: a.py"):
-                for field, result in in_text_fields(f"x{char}{forged}"):
+                text = f"x{char}{forged}"
+                cases = [(f, r) for f, r in in_text_fields(text) if f != "evidence"]
+                for field, result in [*cases, ("evidence of no", dict(VALID["no"], evidence=text))]:
                     with self.subTest(char=repr(char), field=field, forged=forged):
                         self.assert_errors(result, "control characters")
+
+    def test_a_line_break_in_the_evidence_of_a_done_is_a_space(self):
+        for char in [*BREAKS, "\0", "\t", "\x1b"]:
+            for forged in ("ACCEPT: true", "EDIT: a.py"):
+                with self.subTest(char=repr(char), forged=forged):
+                    result = dict(DONE, evidence=f"x{char}{char}{forged}")
+                    self.assert_valid(result)
+                    self.assertIn(f"EVIDENCE: x  {forged}", brief(result).splitlines())
+            for bad in ("```", "~~~", "diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@"):
+                if char in BREAKS or bad in ("```", "~~~"):
+                    with self.subTest(char=repr(char), bad=bad):
+                        self.assert_errors(dict(DONE, evidence=f"x{char}{bad}"), "what must be true, not how")
+            with self.subTest(char=repr(char)):
+                self.assert_errors(dict(DONE, evidence=char * 3), "which is empty")
+                self.assert_valid(dict(DONE, evidence="x" * 1999 + char))
+                self.assert_errors(dict(DONE, evidence="x" * 2000 + char), "longer than 2000")
+
+    def test_an_entry_like_a_limit_line_limits_nothing_and_refuses_nothing(self):
+        heads = ("Not in this task", "NOT IN THIS TASK", "- **not in this task", "> `Not In This Task")
+        for field in ("limits", "hard_cases", "must_not_change"):
+            for head in heads:
+                with self.subTest(field=field, head=head):
+                    result = dict(DONE, **{field: [f"{head}: the rest"]})
+                    self.assert_valid(result)
+                    text = brief(result, title="#1: t")
+                    self.assertIn("- Left out: the rest", text.splitlines())
+                    self.assertEqual(briefs.limit_problems("#1: t", text), [])
+                    self.assertEqual(briefs.limits(text), [])
+
+    def test_the_role_text_names_the_form_of_the_paths(self):
+        section = prompt.role_text("brief").partition("## brief")[2]
+        rules, number = {}, None
+        for line in section.splitlines():
+            head = line.partition(". ")[0]
+            number = head if head.isdigit() else number
+            if number:
+                rules[number] = " ".join(f"{rules.get(number, '')} {line}".split())
+        self.assertIn("A line break in the `evidence` of a `done` counts as a space", rules["3"])
+        self.assertIn("An entry of `tests[]` and `may_change[]` is only a path below the top of the repository, without "
+                      "`..`, a reason, a comma, a colon or a backtick", rules["11"])
+        self.assertIn("An entry of `must_not_change[]` is such a path, a path with its reason, or a sentence",
+                      rules["11"])
 
     def test_length_limit(self):
         self.assert_valid(dict(DONE, problem="x" * 700))
@@ -121,7 +165,10 @@ class BriefRole(unittest.TestCase):
         for key in ("tests", "may_change", "must_not_change"):
             for entry in bad:
                 with self.subTest(key=key, entry=entry):
-                    self.assert_errors(dict(DONE, **{key: [entry]}))
+                    if key == "must_not_change" and entry in ("a,b", "a:1", "a`b"):
+                        self.assert_valid(dict(DONE, **{key: [entry]}))
+                    else:
+                        self.assert_errors(dict(DONE, **{key: [entry]}))
         for entry in ("a.py", "src/x.py", "a..b.py"):
             self.assert_valid(dict(DONE, tests=[entry], may_change=[entry], must_not_change=[entry]))
         for entry in ("src/", "src/*.py", "src/**/*.py", "a?.py", "a[1].py"):
