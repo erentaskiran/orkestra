@@ -37,8 +37,18 @@ def entries(text, *heads):
             for e in line[len(head) + 2:].split(", ") if e != "none"]
 
 
+def kept(text):
+    lines = text.splitlines()
+    out = []
+    for line in lines[lines.index("DO NOT TOUCH:") + 1:] if "DO NOT TOUCH:" in lines else ():
+        if not line.startswith("- "):
+            break
+        out.append(line[2:])
+    return out
+
+
 def both(text):
-    return entries(text, "EDIT", "CREATE"), entries(text, "DO NOT TOUCH")
+    return entries(text, "EDIT", "CREATE"), kept(text)
 
 
 class SpelledPaths(unittest.TestCase):
@@ -63,8 +73,28 @@ class SpelledPaths(unittest.TestCase):
     def test_without_such_spellings_the_text_stays(self):
         text = text_of(["src/a.py", "docs/", "src/*/", "*.py"], ["docs/", "src/*/", "*.py"])
         self.assertEqual(text, "ROLE: implement\nTITLE: t\nTASK: p\nEVIDENCE: e\nREQUIREMENTS:\n- R1 r\nUPKEEP: u\n"
-                               "DO NOT TOUCH: docs/, src/*/, *.py\nEDIT: src/a.py, src/*/\nCREATE: docs/, *.py\n"
+                               "DO NOT TOUCH:\n- docs/\n- src/*/\n- *.py\nEDIT: src/a.py, src/*/\nCREATE: docs/, *.py\n"
                                "FIXED TESTS: tests/a.py\nACCEPT: python3 -I tests/a.py\n")
+        self.assertNotIn("DO NOT TOUCH", text_of(["src/a.py"], []))
+
+    def test_what_must_not_change_may_be_a_sentence(self):
+        keep = ["src/a.py: the tries and waits of all rows", "What a // comment means", "The names, and the order",
+                "`src/b.py`", "a,b", "./src//c.py", "EDIT: x", "ACCEPT: true", "src/c.py"]
+        result = dict(DONE, must_not_change=keep + keep[:2])
+        self.assertEqual(render.result_errors(result), [])
+        text = text_of(["./my docs/x.md"], result["must_not_change"])
+        self.assertEqual(kept(text), [*keep[:5], "src/c.py", *keep[6:8]])
+        self.assertEqual(briefs.brief_paths(text), ["my docs/x.md"])
+        self.assertEqual([x for x in text.splitlines() if x.startswith("ACCEPT:")], [f"ACCEPT: {DONE['accept']}"])
+        for bad in (" a: b", "a ", "none", ".", "/", "*", "**/*", "/etc/x: why", "a/../b: why", "x" * 701, "a\nb",
+                    "```", "--- a/x"):
+            with self.subTest(bad=bad):
+                errs = render.result_errors(dict(DONE, must_not_change=[bad]))
+                self.assertTrue(errs and all("must_not_change" in e for e in errs), errs)
+        for field in ("tests", "may_change"):
+            for bad in ("a,b", "a: why", "a`b"):
+                with self.subTest(field=field, bad=bad):
+                    self.assertTrue(render.result_errors(dict(DONE, **{field: [bad]})))
 
     def test_the_spellings_cost_no_second_round(self):
         spelled = ["./src/x.py", "src//x.py", "docs/.", "./*.py"]
