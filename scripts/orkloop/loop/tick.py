@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from . import alive, backup, heavy, places, post, queue, recheck, resume, start as start_mod, store, takeback, waits
+from . import comment as comment
 from ..claims import claimflow
 from ..round import launch
 from ..sandbox import check
