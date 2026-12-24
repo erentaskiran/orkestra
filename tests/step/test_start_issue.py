@@ -191,7 +191,8 @@ class ClaimAtTheStart(IssueStep):
         got = self.begin()
         self.assertEqual((got["event"], self.attempts(), self.ref()), ("start-refused", [], theirs))
         self.assertTrue(got["detail"].startswith(f"issue #7 is taken by another ork (claim {theirs[:12]})"), got)
-        self.assertIn(f"--force-with-lease={REF}:{theirs} origin :{REF}", got["detail"])
+        self.assertIn("ork issue take 7", got["detail"])
+        self.assertNotIn("--force-with-lease", got["detail"])
 
     def test_a_claim_that_cannot_be_read_or_taken_fails_the_step(self):
         harness.run("git", "-C", self.origin, "config", "transfer.hideRefs", "refs/ork")
