@@ -9,6 +9,7 @@ import shutil
 
 from . import redphase, steps
 from ..attempt import create, gate
+from ..forge import issue_claim
 from ..loop import store
 from ..loop.issue import run_of
 from ..plan import tasks
@@ -94,8 +95,18 @@ def _issue_refusal(c, loop):
     return None
 
 
+def _claim_refusal(c, loop, run):
+    """Why loop may not have the claim of its issue, None once this ork has it. A loop that was cancelled meanwhile takes
+    none: its claim may be freed already."""
+    state = c.execute("SELECT state FROM loops WHERE id=?", (loop["id"],)).fetchone()["state"]
+    if state in ("done", "cancelled"):
+        return f"L{loop['id']} is {state}"
+    return issue_claim.foreign(core.get_job(c, loop["job"])["repo"], run["number"])
+
+
 def step_start(c, ctx):
-    """The GitHub issue of the task is asked for first, also by a re-run (_issue_refusal).
+    """The GitHub issue of the task is asked for first, also by a re-run (_issue_refusal), then its claim is taken or looked
+    at again (_claim_refusal), which a loop queued by an older ork does not have yet.
     Design §14: attempt-new (marker collapsed='loop'), which records the attempt in loops.attempt in the
     commit that makes it, so the loop's own attempt is reused by a re-run after a kill and no other loop's is
     ever taken; then the baseline (T1): loop.suite_junit_cmd in the step sandbox on a trial worktree at the
@@ -109,14 +120,19 @@ def step_start(c, ctx):
         return {"event": "start-refused", "detail": refusal}
     if aid and core.get_attempt(c, aid)["state"] == "planned":
         aid = None
-    if not aid:
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out):
-                create.cmd_attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop", loop=lid))
-        except Refused as e:
-            return {"event": "start-refused", "detail": str(e)}
-        aid = json.loads(out.getvalue())["attempt"]
+    run = run_of(c, loop["job"], loop["n"])
+    with issue_claim.lock() if run else contextlib.nullcontext():
+        refusal = _claim_refusal(c, loop, run) if run else None
+        if refusal:
+            return {"event": "start-refused", "detail": refusal}
+        if not aid:
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    create.cmd_attempt_new(argparse.Namespace(job=loop["job"], n=loop["n"], collapse="loop", loop=lid))
+            except Refused as e:
+                return {"event": "start-refused", "detail": str(e)}
+            aid = json.loads(out.getvalue())["attempt"]
     at = core.get_attempt(c, aid)
     cmd = ctx["cfg"]["loop.suite_junit_cmd"]
     if cmd in ("", "unset"):

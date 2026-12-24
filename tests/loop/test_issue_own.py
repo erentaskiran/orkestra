@@ -17,6 +17,7 @@ from orkloop.state import core, schema
 
 TITLE, BODY = "Connection refused", "Keep the last line."
 OLD, NOW = "https://github.com/o/oldname.git", "https://github.com/o/r.git"
+OTHER = "https://github.com/o/other.git"
 ADDRESS = "https://github.com/O/R/issues/7"
 
 
@@ -24,8 +25,13 @@ class Issue638(harness.Land):
     def setUp(self):
         super().setUp()
         self.origin_of(self.repo, NOW)
-        harness.run("git", "-C", self.repo, "config", f"url.{self.origin}.insteadOf", NOW)
+        self.reach_only_the_double(self.repo)
         self.issue()
+
+    def reach_only_the_double(self, repo):
+        """Every address on github.com leads to the bare repository of the test."""
+        for url in (OLD, NOW, OTHER):
+            harness.run("git", "-C", repo, "config", "--add", f"url.{self.origin}.insteadOf", url)
 
     origin_of = staticmethod(lambda repo, url: harness.run("git", "-C", repo, "config", "remote.origin.url", url))
 
@@ -82,6 +88,7 @@ class Issue638(harness.Land):
         if not os.path.exists(repo):
             harness.run("git", "init", "-q", repo)
             harness.run("git", "-C", repo, "remote", "add", "origin", origin)
+            self.reach_only_the_double(repo)
         self.sql("INSERT INTO jobs(id, title, state, repo, base, landing, suite) VALUES(?,?,'next',?,'main','pr','true')",
                  name, name, repo)
         return repo
@@ -181,7 +188,7 @@ class Issue638(harness.Land):
         closers = issues.closers
 
         def moved(*args):
-            self.origin_of(self.repo, "https://github.com/o/other.git")
+            self.origin_of(self.repo, OTHER)
             return closers(*args)
 
         with mock.patch.object(issues, "closers", moved):

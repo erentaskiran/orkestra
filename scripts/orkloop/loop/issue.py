@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import sqlite3
+import sys
 
 from ..state import core, schema
 from ..state.core import Refused, Usage
@@ -154,17 +156,54 @@ def _refuse_unfit(c, job_id, n, lid, cfg, number):
                       "SUITE) and start again") from None
 
 
+def loop_at_work(c, names, number):
+    """The id of a loop of this state that works on the issue, made by ork issue in a GitHub repository in names, else None.
+    A parked or paused loop still works on it."""
+    rows = c.execute("SELECT l.id, r.repo, j.repo AS checkout FROM issue_runs r JOIN loops l ON l.job=r.job AND l.n=r.n"
+                     " JOIN jobs j ON j.id=r.job WHERE r.number=? AND l.state NOT IN ('done', 'cancelled') ORDER BY l.id",
+                     (number,)).fetchall()
+    return next((r["id"] for r in rows if (names - {None}) & {r["repo"], _slug(r["checkout"])}), None)
+
+
+def _give_back(c, repo, names, number):
+    """Free the claim of a start that wrote nothing. What goes wrong here is only said, so that the start ends with its own
+    reason."""
+    from ..forge import issue_claim
+    try:
+        if loop_at_work(c, names, number) is None:
+            issue_claim.free(repo, number)
+    except (core.Failed, sqlite3.Error, OSError) as e:
+        print(f"the claim of issue #{number} stays at origin: {e}. {issue_claim.own_way_out(repo, number)}", file=sys.stderr)
+
+
 def _start(job_id, number):
-    """Everything is looked at before GitHub is asked and again under the state lock, which no gh call may hold up. The rows
-    are written in one transaction."""
-    from . import queue
-    from ..forge import issues
-    from ..plan import spec
+    """Everything is looked at before GitHub is asked and again under the state lock, which no gh call and no push may hold
+    up. The claim comes between the two."""
+    from ..forge import issue_claim
     c = schema.db()
     job_id = job_id or _job_here(c)
     job, name = _takes_issues(c, job_id)
     _refuse_taken(c, {name}, number)
     got, text, others = _from_github(job["repo"], name, number)
+    with issue_claim.lock():
+        taken = issue_claim.foreign(job["repo"], number)
+        if taken:
+            raise Refused(taken)
+        try:
+            line = _write_rows(c, job_id, name, got, text, number)
+        except BaseException:
+            _give_back(c, job["repo"], {name, got["name"]}, number)
+            raise
+    print(line, flush=True)
+    if others:
+        print(f"{others} comment{'s' if others > 1 else ''} of other people left out")
+
+
+def _write_rows(c, job_id, name, got, text, number):
+    """The task, its text and its queued loop in one transaction: the line that names them."""
+    from . import queue
+    from ..forge import issues
+    from ..plan import spec
     names = {name, got["name"]}
     title, digest = spec.one_line(f"#{number}: {got['title']}"), issues.digest(got["title"], got["body"])
     with core.locked(), c:
@@ -182,9 +221,7 @@ def _start(job_id, number):
         c.execute("INSERT INTO loop_queue(job, n, prio, ts) VALUES(?,?,0,?)", (job_id, n, core.now()))
         core.event(c, job_id, f"L{lid}", "loop-enqueued", f"T{n} prio 0")
         _refuse_unfit(c, job_id, n, lid, cfg, number)
-    print(f"L{lid} {job_id} T{n} {title}", flush=True)
-    if others:
-        print(f"{others} comment{'s' if others > 1 else ''} of other people left out")
+    return f"L{lid} {job_id} T{n} {title}"
 
 
 def _show(job_id, number):
