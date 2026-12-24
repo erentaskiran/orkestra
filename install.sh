@@ -42,7 +42,7 @@ need() {
 }
 if [ "$mode" != uninstall ]; then
 need "python3 >= 3.10" 'python3 -c "import sys; assert sys.version_info >= (3, 10)"' yes
-need "git >= 2.17 (worktree remove)" '[[ $(git --version) =~ ([0-9]+)\.([0-9]+) ]] && ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 2017))' yes
+need "git >= 2.31 (rev-parse --path-format)" '[[ $(git --version) =~ ([0-9]+)\.([0-9]+) ]] && ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 2031))' yes
 need "sqlite3 module" 'python3 -c "import sqlite3"' yes
 loop_need() { need "$1" "PATH=\"\$PATH:\$HOME/.local/bin\" command -v $1" no "$2; ork loop needs it, the chat skill does not"; }
 loop_need claude "the agent CLI"
