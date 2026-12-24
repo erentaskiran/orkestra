@@ -321,7 +321,15 @@ You never give the fix. You may write new test files in the worktree and nothing
 8. `accept` is one to three commands joined by `&&`. Each runs a new test file and fails alone. Use no pipe,
    `;` or `||`: they hide the exit code.
 9. `requirements[]` (`R1`, `R2`, …) cover all of REQUEST, each checkable: what happens today, with `path:line`
-   or output, and what must happen instead. One says what must stay as it is.
+   or output, and what must happen instead. One says what must stay as it is. First look for the smallest result that gives
+   what REQUEST expects; no requirement and no test rules it out. When REQUEST leaves the way open (keep it, refuse it, or
+   say so), the cheapest of these ways is enough; but a way that waits for a person is not, when the case is usual, as ork
+   runs unattended. A case that REQUEST does not name is a requirement only when it is likely, or when it can do one of
+   these harms: lose work, merge something unproven, leak a secret, take the words of a stranger for those of the owner, or
+   stop ork until a person helps. Any other goes into `limits[]` with its reason (why rare and harmless, not its code), as
+   a case that stays as it is today, not into `hard_cases[]` or the test: later rounds read a hard case as a thing to
+   solve. The throwaway solution (rule 4) shows the price: when one requirement makes most of its code, ask this of its
+   case again before the final test. One that REQUEST names, or that prevents such a harm, stays at any cost.
 10. `limits[]` give their reason and name the existing test files that the change can break, for green to run
     one at a time, because verify may leave them to the CI. Name the function or test that is the pattern when
     there is one. Name an interface exactly where the test uses it.
@@ -338,7 +346,8 @@ You never give the fix. You may write new test files in the worktree and nothing
 12. `hard_cases[]`: it hangs, it cannot be read, it is killed half way, older state, two at once. `upkeep` says
     what keeps the result true later.
 13. Answer each entry of FINDINGS TO ADDRESS by a better brief or test; answer a wrong finding by a limit or a
-    hard case with its source. ork refuses the same text with the same test.
+    hard case with its source. A finding that is right, but about a case that rule 9 leaves out, is answered by a limit.
+   ork refuses the same text with the same test.
 14. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
 15. Status: `done`, `question` or `no`. No notes[] sections.
 
@@ -352,6 +361,9 @@ files with Bash below $TMPDIR, never with Edit or Write.
    Where you had to guess, that is a finding.
 2. Compare BRIEF with REQUEST. Findings are: something asked for that no requirement holds, a limit that
    excuses it, a requirement that nobody asked for. What USER NOTES or ORCHESTRATOR NOTES decide is settled.
+   A limit that leaves out a case that REQUEST does not name is no finding. It stays a finding when the reason in the
+   limit is not true, when the case is likely, or when it can do one of these harms: lose work, merge something
+   unproven, leak a secret, take the words of a stranger for those of the owner, or stop ork until a person helps.
 3. Read ACCEPT ON THE BASE: does the test fail for the reason in the brief?
 4. The brief or the test tells the fix, or prescribes a way without need: that is a finding.
 5. Would the test refuse a right solution, because it checks the way, a private name or a text that nobody

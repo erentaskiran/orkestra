@@ -124,8 +124,8 @@ class BriefRole(unittest.TestCase):
                     self.assertEqual(briefs.limit_problems("#1: t", text), [])
                     self.assertEqual(briefs.limits(text), [])
 
-    def brief_rules(self):
-        section = prompt.role_text("brief").partition("## brief")[2]
+    def brief_rules(self, role="brief"):
+        section = prompt.role_text(role).partition(f"## {role}")[2]
         rules, number = {}, None
         for line in section.splitlines():
             head = line.partition(". ")[0]
@@ -150,6 +150,37 @@ class BriefRole(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertIn(words, rule)
         self.assertNotIn("A folder is fine", rule)
+
+    def test_the_role_text_asks_for_the_smallest_result(self):
+        harms = ("lose work", "merge something unproven", "leak a secret",
+                 "take the words of a stranger for those of the owner", "stop ork until a person helps")
+        rules = self.brief_rules()
+        for name, rule, needed in (
+                ("brief 9", rules["9"], (
+                    "First look for the smallest result that gives what REQUEST expects",
+                    "no requirement and no test rules it out",
+                    "When REQUEST leaves the way open (keep it, refuse it, or say so), the cheapest of these ways is "
+                    "enough",
+                    "but a way that waits for a person is not, when the case is usual, as ork runs unattended",
+                    "A case that REQUEST does not name is a requirement only when it is likely, or when it can do one of "
+                    "these harms",
+                    *harms,
+                    "Any other goes into `limits[]` with its reason (why rare and harmless, not its code)",
+                    "as a case that stays as it is today",
+                    "not into `hard_cases[]` or the test: later rounds read a hard case as a thing to solve",
+                    "The throwaway solution (rule 4) shows the price: when one requirement makes most of its code, ask "
+                    "this of its case again before the final test",
+                    "One that REQUEST names, or that prevents such a harm, stays at any cost")),
+                ("brief 13", rules["13"], (
+                    "A finding that is right, but about a case that rule 9 leaves out, is answered by a limit",)),
+                ("challenge 2", self.brief_rules("challenge")["2"], (
+                    "A limit that leaves out a case that REQUEST does not name is no finding",
+                    "It stays a finding when the reason in the limit is not true, when the case is likely, or when it "
+                    "can do one of these harms",
+                    *harms))):
+            for words in needed:
+                with self.subTest(rule=name, words=words):
+                    self.assertIn(words, rule)
 
     def test_the_role_text_names_the_form_of_the_paths(self):
         rules = self.brief_rules()
