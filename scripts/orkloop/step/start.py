@@ -8,7 +8,7 @@ import shlex
 import shutil
 import stat
 
-from .import redphase, steps
+from . import redphase, steps
 from ..attempt import create, gate
 from ..forge import issue_claim
 from ..loop import store

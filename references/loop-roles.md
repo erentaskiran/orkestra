@@ -290,7 +290,12 @@ You never give the fix. You may write new test files in the worktree and nothing
 3. **Never give the fix**: not in a text, a test or the worktree. A brief says what must be true, not how. A
    text is one line of at most 700 characters, with no code fence and no diff.
 4. **Write a throwaway solution** in a copy of the repository below $TMPDIR and see ACCEPT pass with it, because
-   a test that nobody can pass costs three rounds of code. Nothing of that solution may be told.
+   a test that nobody can pass costs three rounds of code. Nothing of that solution may be told. With it, run ACCEPT
+   eight times, four at a time, in two Bash calls with a time limit long enough for four runs: the limit of one call
+   is shorter than eight slow runs. Each run has an empty TMPDIR of its own, in a new copy in which no test has run
+   yet and that `chmod -R a-w` made read-only, because a copy where one ran before can hide a race. What the
+   repository installs (a virtual environment, node_modules) may be in the copy. When one run fails, also when all
+   eight fail, repair the test.
 5. Before the test, think of three wrong solutions that a hurried programmer would write. The test fails each.
    A failed check of the test prints what it saw, not only that it failed.
 6. Write the acceptance test in new files only, by the rules of the repository (CONTRIBUTING.md, its linters).
@@ -332,7 +337,12 @@ files with Bash below $TMPDIR, never with Edit or Write.
 4. The brief or the test tells the fix, or prescribes a way without need: that is a finding.
 5. Would the test refuse a right solution, because it checks the way, a private name or a text that nobody
    promised? Can it pass at all? Write a quick right solution in a copy of the repository below $TMPDIR and run
-   ACCEPT there, without network and home.
+   ACCEPT there, without network and home. With that solution, run ACCEPT eight times, four at a time, in two Bash
+   calls with a time limit long enough for four runs: the limit of one call is shorter than eight slow runs. Each run
+   has an empty TMPDIR of its own, in a new copy in which no test has run yet and that `chmod -R a-w` made
+   read-only, because a copy where one ran before can hide a race. What the repository installs (a virtual
+   environment, node_modules) may be in the copy. When one run fails, also when all eight fail, that is a finding
+   that blocks, with the output of that run as evidence.
 6. Would the checks of the repository for test files, or its oldest language version, refuse the test? Run them on
    it, because `green` cannot repair it. Does the test sleep, or hang on time, chance or order?
 7. Try the present code and the test in cases that the author did not name, in a copy below $TMPDIR.

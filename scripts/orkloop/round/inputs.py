@@ -325,6 +325,9 @@ def applied(c, loop, new, detail=None):
         ids = [f.get("id") for f in new.get("open_blockers") or ()]
         if ids:
             text += "; open blockers: " + store.why_line(", ".join(map(str, ids)))
+        way = listing.fixed_test_way(c, loop, new["phase"], new.get("park_reason"))
+        if way:
+            text += f" {way}"
         post.outbox_add(c, "notify", lid, {"loop": lid, "reason": new.get("park_reason"), "text": text})
     if new["phase"] == "done" and loop["phase"] != "done":
         post.render_row(c, lid, {"loop": lid}, once=True)
