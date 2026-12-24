@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.sandbox import probe
-from orkloop.state import config
+from orkloop.state import config, core
 
 
 class Issue111DeterministicProbes(harness.CheckRounds):
@@ -197,7 +197,9 @@ class Issue502TwoChecks(harness.CheckRounds):
     """#502: the checks of two ork states run at once and share only the home directory."""
 
     def test_each_check_has_its_own_canaries(self):
-        with mock.patch.dict(os.environ, HOME=self.home), contextlib.redirect_stdout(io.StringIO()):
+        os.makedirs(self.env["ORK_STATE"], exist_ok=True)
+        with mock.patch.dict(os.environ, HOME=self.home), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(core, "STATE", self.env["ORK_STATE"]):
             both = [probe.Probe(None, {}) for _ in range(2)]
             for pr in both:
                 self.addCleanup(pr.cleanup)

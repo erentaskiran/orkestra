@@ -742,5 +742,46 @@ class ClaimsWithoutRaces(harness.Claims):
         self.assertEqual(self.states(), ["proposed"])
 
 
+CALLER = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import harness
+from orkloop.state import core
+print(core.STATE, core.WT_ROOT, core.BRIEFS, sep="\\n")
+print(*(os.environ[n] for n in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS")), sep="\\n", flush=True)
+with core.locked():
+    pass
+"""
+
+
+class NoRealState(unittest.TestCase):
+    """#656: a test that patches nothing meets a place that nobody can write, not the folders of the running loops."""
+
+    def test_the_paths_and_the_variables_cannot_be_made(self):
+        for variable, path in (("ORK_STATE", core.STATE), ("ORK_WORKTREES", core.WT_ROOT), ("ORK_BRIEFS", core.BRIEFS)):
+            with self.subTest(variable=variable):
+                self.assertTrue(path.startswith(os.devnull + os.sep), path)
+                self.assertEqual(os.environ.get(variable), path)
+                with self.assertRaises(OSError):
+                    os.makedirs(path)
+                self.assertFalse(os.path.exists(path))
+
+    def test_a_write_without_a_patch_fails_and_shows_the_path(self):
+        with self.assertRaises(OSError) as failed, core.locked():
+            pass
+        self.assertIn(os.path.join(os.devnull, "give-this-test-its-own-state"), str(failed.exception))
+
+    def test_the_environment_of_the_caller_does_not_win(self):
+        with tempfile.TemporaryDirectory() as d:
+            folders = {n: os.path.join(d, n) for n in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS")}
+            for folder in folders.values():
+                os.mkdir(folder)
+            p = harness.orkfork.run([harness.HERE], dict(os.environ, **folders), code=CALLER)
+            self.assertEqual(p.stdout.splitlines(), [core.STATE, core.WT_ROOT, core.BRIEFS] * 2, p.stderr)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertIn("NotADirectoryError", p.stderr)
+            self.assertIn(harness.NO_FOLDER, p.stderr)
+            self.assertEqual([os.listdir(folder) for folder in folders.values()], [[], [], []])
+
+
 if __name__ == "__main__":
     unittest.main()
