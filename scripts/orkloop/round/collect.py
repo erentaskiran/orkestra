@@ -7,7 +7,7 @@ import shutil
 from . import dirs, inputs, launch, prompt
 from ..loop import store, systemd
 from ..state import core
-from ..step import after, mutation, redphase
+from ..step import after, mutation, redphase, start
 from ..loop.admission import loop_budget_hit
 from ..loop.phase import loop_transition
 from .prompt import scope_command, validate_result
@@ -331,6 +331,7 @@ def loop_collect(c, lid, prof):
             if not u["compacted"]:
                 c.execute("UPDATE loop_units SET compacted=1 WHERE id=?", (u["id"],))
                 core.event(c, job, f"L{lid}", "compacted", f"u{u['seq']} {u['role']}")
+        start._unlock_folders(cache)
         shutil.rmtree(cache, ignore_errors=True)
         if u["role"] == "red":
             shutil.rmtree(os.path.join(dirs.loop_hidden(lid), ".tmp"), ignore_errors=True)

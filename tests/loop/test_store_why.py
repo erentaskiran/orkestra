@@ -121,5 +121,51 @@ class ParkSaysWhy(harness.Land):
         self.assertEqual(store.why_line("no: MIIabc12\nMIIdef34==\n-----END RSA PRIVATE KEY-----\nend"), "no: [redacted] end")
 
 
+class FixedTestWay(harness.Land):
+    said, in_process = ParkSaysWhy.said, ParkSaysWhy.in_process
+    WAY = ("If the question is about the fixed test, that test cannot change in this loop; run `ork loop cancel L1`, "
+           "write what was learned as a comment on issue #77, and run `ork issue 77 --job j` again.")
+
+    def park(self, c, loop, phase, reason, detail):
+        self.sql("UPDATE loops SET state='running', park_reason=NULL")
+        store.loop_apply(c, loop(), dict(loop(), phase=phase, state="parked", park_reason=reason, open_blockers=[]),
+                         detail)
+        c.commit()
+        return self.said()[-1]
+
+    def shown(self):
+        return self.ork("loop", "show", "L1").splitlines()
+
+    def assert_no_way(self, text):
+        self.assertNotIn("fixed test", text)
+        self.assertNotIn("fixed test", "\n".join(self.shown()))
+
+    def test_only_a_question_after_a_committed_brief_names_the_way_out(self):
+        self.started()
+        self.sql("INSERT INTO issue_runs(job, n, repo, number, text, hash) VALUES('j', 1, 'o/r', 77, 't', 'h')")
+        c, loop = self.in_process()
+        question = "q" * 600
+        with self.subTest("no brief commit"):
+            self.assert_no_way(self.park(c, loop, "contract", "question", question))
+        self.sql("INSERT INTO loop_commits(loop, unit, sha, role) VALUES(1, 'u', 'abc', 'brief')")
+        for phase in ("contract", "green"):
+            with self.subTest(phase=phase):
+                text = self.park(c, loop, phase, "question", question + " and more")
+                why = f"question: {question} ..."
+                self.assertEqual(text, f"L1 j T1 parked in {phase}: {why} {self.WAY}")
+                lines = self.shown()
+                self.assertIn(f"  parked: {why}", lines)
+                self.assertEqual(lines[lines.index(f"  parked: {why}") + 1], f"  {self.WAY}")
+                self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='parked' ORDER BY rowid DESC LIMIT 1"),
+                                 [(why,)])
+        for state in ("running", "cancelled"):
+            with self.subTest(state=state):
+                self.sql("UPDATE loops SET state=?", state)
+                self.assertNotIn("fixed test", "\n".join(self.shown()))
+        for phase, reason in (("brief", "question"), ("contract", "failed-twice")):
+            with self.subTest(phase=phase, reason=reason):
+                self.assert_no_way(self.park(c, loop, phase, reason, "why"))
+
+
 if __name__ == "__main__":
     unittest.main()

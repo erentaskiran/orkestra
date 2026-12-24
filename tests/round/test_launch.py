@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -190,13 +191,18 @@ class Compaction(harness.Rounds):
     def compacted(self):
         return [d for (d,) in self.sql("SELECT detail FROM events WHERE kind='compacted' ORDER BY rowid")]
 
-    def test_marker_in_cache_is_recorded(self):
+    def test_marker_in_cache_is_recorded_and_a_read_only_copy_goes(self):
         self.start()
-        self.scenario("contract", [{"sh": f"python3 {self.hook}", "out": harness.result(harness.CONTRACT)}])
+        copy = 'mkdir -p "$TMPDIR/copy" && echo x > "$TMPDIR/copy/f" && chmod -R a-w "$TMPDIR/copy"'
+        self.scenario("contract", [{"sh": f"python3 {self.hook} && {copy}", "out": harness.result(harness.CONTRACT)}])
         self.tick()
         self.wait_rc(1, 1)
         self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(0,)])
+        cache = os.path.join(self.cache_root(), "L1", "u1")
+        left = os.path.join(cache, "tmp", "copy")
+        self.assertEqual(stat.S_IMODE(os.stat(left).st_mode) & 0o222, 0, left)
         self.tick()
+        self.assertFalse(os.path.exists(cache), cache)
         self.assertEqual(self.sql("SELECT compacted FROM loop_units WHERE loop=1 AND seq=1"), [(1,)])
         self.assertEqual(self.compacted(), ["u1 contract"])
 

@@ -98,6 +98,16 @@ class BriefRole(unittest.TestCase):
         self.assert_valid(dict(DONE, problem="x" * 700))
         self.assert_errors(dict(DONE, problem="x" * 701), "700")
 
+    def test_only_the_evidence_may_be_longer(self):
+        for whole in (DONE, VALID["no"]):
+            with self.subTest(status=whole["status"]):
+                self.assert_valid(dict(whole, evidence="x" * 2000))
+                self.assert_errors(dict(whole, evidence="x" * 2001), "$.evidence: is longer than 2000 characters")
+        for field, result in in_text_fields("x" * 701):
+            if field != "evidence":
+                with self.subTest(field=field):
+                    self.assert_errors(result, "is longer than 700 characters")
+
     def test_code_and_diffs_are_refused(self):
         for text in ("```py", "use ~~~ here", "diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@"):
             for field, result in in_text_fields(text):
@@ -194,7 +204,9 @@ class BriefRole(unittest.TestCase):
     def test_role_text_holds_the_main_rules(self):
         text = " ".join(prompt.role_text("brief").partition("## brief")[2].split())
         for phrase in ("**Never give the fix**", "new files only", "Status `no`", "`upkeep`", "`hard_cases[]`",
-                       "throwaway solution", "three wrong solutions", "without network", "joined by `&&`"):
+                       "throwaway solution", "three wrong solutions", "without network", "joined by `&&`",
+                       "run ACCEPT eight times, four at a time", "a new copy in which no test has run yet",
+                       "`chmod -R a-w` made read-only", "When one run fails, also when all eight fail, repair the test"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertIn("brief", json.dumps(config.LOOP_ROLES))

@@ -4,6 +4,7 @@ import os
 import time
 
 from . import admission, notify, queue, store, systemd
+from .issue import run_of
 from ..round import collect, dirs, launch
 from ..state import core, schema
 from ..round.dossier import fit_name, memory_paths
@@ -141,9 +142,22 @@ def park_why(text):
     return f"{reason}: {store.why_line(detail)}" if sep else store.why_line(reason)
 
 
+def fixed_test_way(c, loop, phase, reason):
+    """The sentence for a loop of `ork issue` that parks as question after its brief round committed, else ""."""
+    if reason != "question" or phase in ("start", "brief"):
+        return ""
+    run = run_of(c, loop["job"], loop["n"])
+    if not run or not c.execute("SELECT 1 FROM loop_commits WHERE loop=? AND role='brief'", (loop["id"],)).fetchone():
+        return ""
+    return (f"If the question is about the fixed test, that test cannot change in this loop; run `ork loop cancel "
+            f"L{loop['id']}`, write what was learned as a comment on issue #{run['number']}, and run `ork issue "
+            f"{run['number']} --job {loop['job']}` again.")
+
+
 def why_lines(c, loop):
     """What keeps a loop that is parked or waits for its merge, as the lines of `ork loop show`: the reason with its
-    detail, as the last parked event has it. For a loop that ended without its lessons, why (the lessons-lost event)."""
+    detail, as the last parked event has it, and after it fixed_test_way. For a loop that ended without its lessons,
+    why (the lessons-lost event)."""
     lid = loop["id"]
     if loop["state"] == "done":
         lost = c.execute("SELECT detail FROM events WHERE ref=? AND kind='lessons-lost'", (f"L{lid}",)).fetchone()
@@ -151,7 +165,8 @@ def why_lines(c, loop):
     if loop["state"] == "parked":
         last = c.execute("SELECT detail FROM events WHERE ref=? AND kind='parked' ORDER BY rowid DESC LIMIT 1", (f"L{lid}",)).fetchone()
         why = park_why(last["detail"]) if last else ""
-        return [f"  parked: {why}"] if why and why != loop["park_reason"] else []
+        way = fixed_test_way(c, loop, loop["phase"], loop["park_reason"])
+        return ([f"  parked: {why}"] if why and why != loop["park_reason"] else []) + ([f"  {way}"] if way else [])
     why = store.why_line(merge_why(c, lid)) if loop["state"] == "waiting:merge" else ""
     return [f"  waits: {why}"] if why else []
 

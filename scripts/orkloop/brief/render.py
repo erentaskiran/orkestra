@@ -10,17 +10,18 @@ NEEDED = {"done": ("problem", "evidence", "requirements", "tests", "accept", "ma
           "question": ("questions",), "no": ("reason", "evidence")}
 PATH_FIELDS = ("tests", "may_change", "must_not_change")
 MAX_TEXT = 700
+MAX_EVIDENCE = 2000
 MAX_QUESTIONS = 3
 UNPRINTABLE = ("Cc", "Cs", "Zl", "Zp")
 FENCES = ("```", "~~~")
 DIFF_HEAD = re.compile(r"\s*(?:diff --git |--- a/|\+\+\+ b/|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)")
 
 
-def _text_problem(text):
+def _text_problem(text, most):
     if any(unicodedata.category(ch) in UNPRINTABLE for ch in text):
         return "must be one line without control characters"
-    if len(text) > MAX_TEXT:
-        return f"is longer than {MAX_TEXT} characters"
+    if len(text) > most:
+        return f"is longer than {most} characters"
     if any(f in text for f in FENCES) or DIFF_HEAD.match(text):
         return "holds a code fence or the head of a diff: a brief says what must be true, not how"
     return None
@@ -58,7 +59,7 @@ def result_errors(result):
     if status == "question" and isinstance(asked, list) and len(asked) > MAX_QUESTIONS:
         errs.append(f"$.questions: has {len(asked)} questions, at most {MAX_QUESTIONS} are allowed")
     for path, text in prompt._strings({k: v for k, v in result.items() if k != "claims"}):
-        problem = _text_problem(text)
+        problem = _text_problem(text, MAX_EVIDENCE if path == "$.evidence" else MAX_TEXT)
         if problem:
             errs.append(f"{path}: {problem}")
     for key in PATH_FIELDS:
