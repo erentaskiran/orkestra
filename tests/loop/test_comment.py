@@ -222,10 +222,10 @@ class CommentOnIssue(harness.Land):
 
     def test_long_words_are_cut(self):
         self.scene()
-        self.say("x" * 2000)
-        self.assertEqual(self.block()[1], "x" * 2000)
-        self.say("x" * 2001)
-        self.assertEqual(self.block()[1], "x" * 2000 + "\n[cut after 2000 characters]")
+        self.say("x" * 2200)
+        self.assertEqual(self.block()[1], "x" * 2200)
+        self.say("x" * 2201)
+        self.assertEqual(self.block()[1], "x" * 2200 + "\n[cut after 2200 characters]")
 
     def test_a_private_value_is_not_written(self):
         self.scene()

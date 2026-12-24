@@ -2,6 +2,7 @@
 makes the text, checks it for private values and asks GitHub. The mark names what the comment is about, so that a second
 try finds the first one."""
 import getpass
+import hashlib
 import json
 import re
 import socket
@@ -12,12 +13,12 @@ from ..claims import claimflow
 from ..forge import issues, pull
 from ..round import inputs
 from ..state import core
-from ..step import briefing
+from ..step import briefing, verify
 
 
 KIND = "comment"
 MARK = "<!-- ork:"
-MOST_CHARS = 2000
+MOST_CHARS = 2200
 AGAIN_S, GIVE_UP_S = 3600, 86400
 MAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
 UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
@@ -40,6 +41,8 @@ def own(body):
 
 def _merged(c, loop):
     at = core.get_attempt(c, loop["attempt"])
+    if not at["pr"]:
+        return None
     accept = c.execute("SELECT accept FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["accept"]
     seen, last = briefing.report(c, loop["id"]), inputs.last_verify(c, loop["id"])
     said = f"ork merged #{at['pr']} for this issue."
@@ -49,7 +52,37 @@ def _merged(c, loop):
     return f"merged {at['pr']}", said, accept if proven else ""
 
 
-TEXTS = {"merged": _merged}
+def _brief_result(c, loop, reason):
+    """The result of the newest accepted brief round while loop is parked in phase brief for reason, else {}; also {}
+    when the files of the round are gone."""
+    if (loop["phase"], loop["state"], loop["park_reason"]) != ("brief", "parked", reason):
+        return {}
+    last = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='brief' AND outcome='ok' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
+    return verify._structured(last) if last else {}
+
+
+def _keyed(what, said, words):
+    return f"{what} {hashlib.sha256(words.encode()).hexdigest()[:12]}", said, words
+
+
+def _question(c, loop):
+    asked = _brief_result(c, loop, "question").get("questions")
+    if not asked:
+        return None
+    return _keyed("question", "ork has questions about this issue. Its operator has to answer them before the work goes on:",
+                  "\n".join(f"{i}. {q}" for i, q in enumerate(asked, 1)))
+
+
+def _no(c, loop):
+    result = _brief_result(c, loop, "not-for-a-loop")
+    if not result:
+        return None
+    return _keyed("no", "ork does not work on this issue and leaves it open. Its reason and evidence:",
+                  f"Reason: {result['reason']}\nEvidence: {result['evidence']}")
+
+
+TEXTS = {"merged": _merged, "question": _question, "no": _no}
 
 
 def _clean(words):
@@ -66,10 +99,13 @@ def _in_files(repo, commit, name):
 
 
 def _private(c, loop, words, repo, commit):
-    """The kind of the first private value in words, or None. A user or host name that the merged files hold anyway, or
+    """The kind of the first private value in words, or None. A user or host name that the files of commit hold anyway, or
     that is shorter than 4 characters, is not private."""
-    if claimflow.redactor(c, loop, store.loop_cfg(c, loop))(words) != words:
+    cfg = store.loop_cfg(c, loop)
+    if claimflow.redactor(c, loop, cfg, lines=())(words) != words:
         return "a token or a path"
+    if claimflow.redactor(c, loop, cfg, lines=claimflow.note_lines(c, loop))(words) != words:
+        return "a line of a note to this loop"
     if MAIL.search(words):
         return "a mail address"
     host = socket.gethostname()
@@ -95,9 +131,13 @@ def write(c, r):
     loop = c.execute("SELECT * FROM loops WHERE id=?", (r["loop"],)).fetchone()
     number, name = (issue.run_of(c, loop["job"], loop["n"])[k] for k in ("number", "repo"))
     repo = core.get_job(c, loop["job"])["repo"]
-    key, said, words = TEXTS[json.loads(r["payload"])["what"]](c, loop)
+    made = TEXTS[json.loads(r["payload"])["what"]](c, loop)
+    if made is None:
+        return f"L{loop['id']}: no comment to write on issue #{number}", None
+    key, said, words = made
     words = _clean(words)
-    found = words and _private(c, loop, words, repo, core.get_attempt(c, loop["attempt"])["head"])
+    at = core.get_attempt(c, loop["attempt"])
+    found = words and _private(c, loop, words, repo, at["head"] or at["base_sha"])
     if found:
         text = (f"L{loop['id']} {loop['job']} T{loop['n']}: ork wrote no comment on issue #{number}, because its text "
                 f"would hold {found}")

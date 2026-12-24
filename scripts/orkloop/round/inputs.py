@@ -207,8 +207,12 @@ def recorded(c, loop, u, result, ev, st):
     acceptance that is not met or cannot tell (A2) and the judge's rulings (E3) to Rounds. A review or acceptance that
     does not pass takes the approval of the attempt back (#487). A done brief round: the brief that its commit step left
     (step/briefing.finish) and its ACCEPT go into the task, and the brief file is written. The findings of a challenge go to
-    Follow-ups, which no prompt shows, because the next challenge must not know them."""
+    Follow-ups, which no prompt shows, because the next challenge must not know them. A brief round that ends with a
+    question or a no queues its comment on the issue."""
     lid, role, seq = loop["id"], u["role"], u["seq"]
+    if role == "brief" and ev in ("question", "brief-no"):
+        from ..loop import comment
+        comment.add(c, lid, "question" if ev == "question" else "no")
     if ev in NOT_PASSED and loop["attempt"]:
         states.unapprove(c, loop["attempt"], lid, f"{ev} in L{lid} u{seq} at {(loop['verified_head'] or '-')[:12]}")
     author = f"{role}@{u['model']}"

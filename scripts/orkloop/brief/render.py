@@ -10,6 +10,7 @@ NEEDED = {"done": ("problem", "evidence", "requirements", "tests", "accept", "ma
           "question": ("questions",), "no": ("reason", "evidence")}
 PATH_FIELDS = ("tests", "may_change", "must_not_change")
 MAX_TEXT = 700
+MAX_QUESTIONS = 3
 UNPRINTABLE = ("Cc", "Cs", "Zl", "Zp")
 FENCES = ("```", "~~~")
 DIFF_HEAD = re.compile(r"\s*(?:diff --git |--- a/|\+\+\+ b/|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)")
@@ -53,6 +54,9 @@ def result_errors(result):
             errs.append(f"$: status {status!r} needs the field {key!r}")
         elif value == [] or (isinstance(value, str) and not value.strip()):
             errs.append(f"$: status {status!r} needs the field {key!r}, which is empty")
+    asked = result.get("questions")
+    if status == "question" and isinstance(asked, list) and len(asked) > MAX_QUESTIONS:
+        errs.append(f"$.questions: has {len(asked)} questions, at most {MAX_QUESTIONS} are allowed")
     for path, text in prompt._strings({k: v for k, v in result.items() if k != "claims"}):
         problem = _text_problem(text)
         if problem:
