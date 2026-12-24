@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/orkloop/step/sync.py: a conflict for which git has a remembered resolution (#660).
 Run: python3 -I tests/step/test_sync_rerere.py -v"""
+import glob
 import json
 import os
 import subprocess
@@ -12,11 +13,15 @@ import harness
 
 SECTION = "## RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE\n"
 ODD = "src/\u00e4 b.txt"
+CLEAN = "src/clean.txt"
+LINES = "".join(f"line {n}\n" for n in range(20))
+MY_CLEAN, THEIR_CLEAN = "my first line\n" + LINES, LINES + "their last line\n"
 
 
 class RememberedResolution(harness.SyncBase):
     """rerere.enabled and rerere.autoupdate are on. git then stages a resolution that it remembers, so that no file is
-    unmerged, and still ends with exit 1 and a MERGE_HEAD."""
+    unmerged, and still ends with exit 1 and a MERGE_HEAD. In every test the attempt and the base also change CLEAN, in
+    different places, and git merges it by itself."""
 
     def git(self, *args, cwd=None, code=0):
         p = subprocess.run(["git", "-C", cwd or self.repo, *args], env=self.env, capture_output=True, encoding="utf-8",
@@ -31,17 +36,18 @@ class RememberedResolution(harness.SyncBase):
                 f.write(text)
 
     def in_sync(self, mine, theirs):
-        """L1 in phase sync: its attempt holds the files mine, the newest base the files theirs."""
+        """L1 in phase sync: its attempt holds the files mine, the newest base the files theirs, and both changed CLEAN."""
+        self.push_other(CLEAN, LINES)
         aid, wt, head = self.approved("src/land.txt")
         self.record(head)
-        if mine:
-            self.fill(wt, mine)
-            self.git("add", "-A", cwd=wt)
-            self.git("commit", "-qm", "more work", cwd=wt)
-            head = self.git("rev-parse", "HEAD", cwd=wt)
-            self.sql("UPDATE attempts SET head=? WHERE id=?", head, aid)
-            self.record(head)
-        for path, text in theirs.items():
+        self.assertEqual(harness.read_file(os.path.join(wt, CLEAN)), LINES)
+        self.fill(wt, {CLEAN: MY_CLEAN, **mine})
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-qm", "more work", cwd=wt)
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        self.sql("UPDATE attempts SET head=? WHERE id=?", head, aid)
+        self.record(head)
+        for path, text in {CLEAN: THEIR_CLEAN, **theirs}.items():
             base = self.push_other(path, text)
         self.git("fetch", "-q", "origin", "main")
         self.sql("UPDATE loops SET phase='sync', state='running', verified_head=? WHERE id=1", head)
@@ -64,6 +70,13 @@ class RememberedResolution(harness.SyncBase):
         for path, text in files.items():
             self.assertEqual(harness.read_file(os.path.join(scratch, path)), text)
         self.git("worktree", "remove", "--force", scratch)
+        self.kept = self.resolutions()
+        self.assertEqual(len(self.kept), len(files))
+
+    def resolutions(self):
+        """The remembered resolutions of the repository: {path: text}."""
+        cache = os.path.join(self.git("rev-parse", "--absolute-git-dir"), "rr-cache")
+        return {path: harness.read_file(path) for path in glob.glob(os.path.join(cache, "*", "postimage*"))}
 
     def settle(self):
         """Tick and collect until no unit is open or a round is."""
@@ -93,6 +106,10 @@ class RememberedResolution(harness.SyncBase):
         for path in files:
             self.assertIn(path, out["detail"])
             self.assertIn(path, event)
+        self.assertEqual(harness.read_file(os.path.join(wt, CLEAN)), "my first line\n" + LINES + "their last line\n")
+        self.assertNotIn(CLEAN, out["detail"], "git merged this file by itself, it was not in conflict")
+        self.assertNotIn(CLEAN, event, "git merged this file by itself, it was not in conflict")
+        self.assertEqual(self.resolutions(), self.kept, "the remembered resolutions of the user changed")
         self.assertEqual(self.sql("SELECT state, base_sha, head FROM attempts"), [("live", base, head)])
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head, "something was committed before the round saw it")
         self.assertEqual(self.merge_head(wt).strip(), base, "the merge is not in progress in the worktree")
