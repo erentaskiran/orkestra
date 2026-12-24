@@ -73,7 +73,7 @@ When the job lands with GitHub pull requests, a small bug needs no task text. or
 ork issue 42 --job rate-limit           # an open issue that you opened
 ```
 
-It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
+`ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
 
 Run `ork loops` in a second terminal to see what the loop is doing. To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 

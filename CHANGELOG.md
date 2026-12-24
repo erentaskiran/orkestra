@@ -17,8 +17,9 @@ From 0.7.5: stop the runner (`systemctl --user stop ork-loop-runner.service`), u
 
 What you will notice:
 
-- **`ork issue` writes in public:** it comments on the issue, at most once of each kind: its questions, its reason not to work on it, and the merge. It also pushes one small ref for each issue it works on, `refs/ork/issues/<n>`, and deletes it at the end. Normal clones and fetches do not get these refs.
+- **`ork issue` writes in public:** it comments on the issue, at most once of each kind in each loop: its questions, its reason not to work on it, and the merge. It also pushes one small ref for each issue it works on, `refs/ork/issues/<n>`, and deletes it at the end. Normal clones and fetches do not get these refs.
 - **More rounds before the code:** a loop of `ork issue` may use 18 rounds instead of 12, because the brief is checked first. Tasks with a brief of your own run as before.
+- **A loop of `ork issue` that 0.7.5 had queued** gets the brief, but no attack on it, and keeps 12 rounds. For both, cancel it and run `ork issue` again.
 - **A setup that never worked:** a loop whose suite runs on your machine does not start when a program of the suite is not found. (#615)
 
 ### Added
@@ -28,9 +29,9 @@ What you will notice:
 - **A test that passes only sometimes** is looked for before the code: both rounds are told to run the acceptance test eight times with a right solution, each time in a new read-only copy. That finds many such tests, not all. When a loop asks a question after its brief, the message also says how to start again if the fixed test is wrong. (#672)
 - **The test stays as it is:** the round that writes the code cannot change, rename or delete it. (#650)
 - **Questions on the issue:** when the issue is unclear, ork asks one to three questions there. Answer in a comment; ork reads it within about ten minutes and goes on. When the issue is no work for a loop, ork writes its reason and evidence and leaves the issue open. (#663, #665)
-- **A comment after the merge** names the pull request and the test that failed before and passes now. A comment that would hold a token, a path, a mail address or your user name is not written, and you are told. (#657)
-- **One ork for each issue:** ork claims an issue at `origin` before it starts, so a second machine is refused, and neither pushes nor merges once another ork has the claim. `ork issue take <n>` moves a claim by hand. (#658, #662)
-- **`ork issue watch <job> on|off`** looks every ten minutes for new open issues of your own login and starts them, two at a time. It is off by default and needs `budget.daily_usd`. An issue that another agent opens with your login is taken too, unless it has the label `ork-found`. Read [what bounds the cost](docs/operations.md#steering-a-loop) first. (#668)
+- **A comment after the merge** names the pull request and the test that failed before and passes now. ork does not write a comment that would hold a token of a known form, a path in a home folder or in ork's own folders, a mail address or your user name (from four letters, unless the files of the repository hold it already), and tells you. The pull request of such a task does not show its test command. (#657, #684)
+- **One ork for each issue:** ork claims an issue at `origin` before it starts, so a second machine is refused, and neither pushes nor starts a merge once another ork has the claim. `ork issue take <n>` moves a claim by hand. (#658, #662)
+- **`ork issue watch <job> on|off`** looks every ten minutes for new open issues of your own login and starts them, two at a time. It is off by default and needs `budget.daily_usd`. It also takes any open issue of yours that has the label `ork`, older ones too. An issue that another agent opens with your login is taken as well, unless it has the label `ork-found`. Read [what bounds the cost](docs/operations.md#steering-a-loop) first. (#668)
 
 ### Changed
 
