@@ -3,6 +3,7 @@
 killed step, does not stop the next trial (#677). The tests write what git leaves by hand and kill nothing.
 Run: python3 -I tests/step/test_start_initializing.py -v"""
 import contextlib
+import fcntl
 import os
 import shutil
 import subprocess
@@ -50,6 +51,41 @@ def closed(path, entry):
 
 
 LEFT = (whole, half, bare, gone, closed)
+WATCHERS = []
+
+
+def audit(event, args):
+    for watcher in WATCHERS:
+        watcher(event, args)
+
+
+sys.addaudithook(audit)
+
+
+def free(lock):
+    """Whether nobody holds the lock file."""
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def change_of(event, args, entries):
+    """What the audited event changes in the worktrees of a repository that keeps them in entries, None for nothing."""
+    if event == "subprocess.Popen" and "worktree" in args[1][:-1]:
+        sub = args[1][list(args[1]).index("worktree") + 1]
+        return None if sub == "list" else f"git worktree {sub}"
+    if event in ("os.remove", "os.rmdir", "os.rename", "shutil.rmtree") and not isinstance(args[0], int):
+        path = os.path.abspath(os.fsdecode(args[0]))
+        return f"{event} {path}" if path.startswith(entries + os.sep) else None
+    return None
 
 
 class KilledAdd(unittest.TestCase):
@@ -112,6 +148,23 @@ class KilledAdd(unittest.TestCase):
         return {"path": path, "head": harness.run("git", "-C", path, "rev-parse", "HEAD"),
                 "changed": harness.run("git", "-C", path, "status", "--porcelain", "--ignored"),
                 "files": sorted(os.listdir(path))}
+
+    @contextlib.contextmanager
+    def watched(self):
+        """A list of (change, whether the lock of the repository was free) for each change of its worktrees in the block."""
+        seen, entries = [], os.path.join(self.repo, ".git", "worktrees")
+        lock = os.path.join(core.STATE, core.lock_name(self.repo))
+
+        def watcher(event, args):
+            change = change_of(event, args, entries)
+            if change:
+                seen.append((change, free(lock)))
+
+        WATCHERS.append(watcher)
+        try:
+            yield seen
+        finally:
+            WATCHERS.remove(watcher)
 
     def known(self):
         """What git says about each worktree of the repository, by path."""
@@ -191,6 +244,30 @@ class KilledAdd(unittest.TestCase):
                     self.assert_only(before, entry)
                     self.assertEqual([os.path.isfile(os.path.join(e, "locked")) for e in entries], [True] * len(entries))
                     self.assertEqual(harness.read_file(os.path.join(self.d, "mine", "L7", "work.txt")), "mine")
+
+    def test_an_entry_that_does_not_name_its_folder_stays(self):
+        for step in (self.with_start, self.with_trial):
+            for what in ("no gitdir", "an empty gitdir", "a gitdir that is cut off"):
+                with self.case(step=step.__name__, what=what):
+                    entry = self.killed(self.path, bare)
+                    os.remove(os.path.join(entry, "gitdir"))
+                    if what != "no gitdir":
+                        fakelib.write_text(os.path.join(entry, "gitdir"), self.path[:-1] if "cut" in what else "")
+                    before = self.known()
+                    for _ in range(2):
+                        self.works(step)
+                        self.assert_only(before, None)
+                        self.assertTrue(os.path.isfile(os.path.join(entry, "locked")), "the entry or its lock is gone")
+
+    def test_the_cleanup_holds_the_lock_of_the_repository(self):
+        for step in (self.with_start, self.with_trial):
+            for left in LEFT:
+                with self.case(step=step.__name__, left=left.__name__):
+                    self.killed(self.path, left)
+                    with self.watched() as seen:
+                        self.works(step)
+                    self.assertIn(("git worktree add", False), seen)
+                    self.assertEqual([change for change, unlocked in seen if unlocked], [], "changed without the lock of the repository")
 
     def test_a_repository_that_is_a_worktree_itself(self):
         for left in (whole, gone):
