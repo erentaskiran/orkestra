@@ -74,14 +74,23 @@ def _list(head, items):
     return [f"{head}:", *(f"- {x}" for x in items)] if items else []
 
 
+def _as_git(entry):
+    """entry in the form that briefs.in_scope matches with a path from git, with the same meaning."""
+    out = "/".join(p for p in entry.split("/") if p not in ("", "."))
+    if entry.endswith(("/", "/.")):
+        out += "/"
+    top_only = "/" in entry and "/" not in out and any(ch in out for ch in "*?[")
+    return f"/{out}" if top_only else out
+
+
 def brief_text(result, title, tests, exists):
     """The brief of a `done` result that result_errors accepts. tests are the committed test paths, exists(path) says
     whether the base has a path."""
     fixed = {posixpath.normpath(t) for t in tests}
-    change = [p for p in result["may_change"] if posixpath.normpath(p) not in fixed]
+    may, keep = (list(dict.fromkeys(map(_as_git, result.get(key) or ()))) for key in ("may_change", "must_not_change"))
+    change = [p for p in may if posixpath.normpath(p) not in fixed]
     edit = [p for p in change if exists(p)]
     create = [p for p in change if p not in edit]
-    keep = result.get("must_not_change")
     lines = [
         "ROLE: implement",
         f"TITLE: {_one_line(title)}",
