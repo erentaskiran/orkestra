@@ -176,6 +176,11 @@ class BriefCheckStep(harness.Land):
         self.until(lambda: self.state("units.json").get(unit, {}).get("ActiveState") != "active", f"{unit} ended")
         self.advance(20)
 
+    def accept_runs(self, n):
+        """Wait for run n of ACCEPT. Its unit is active before the fake timeout reads the clock, and a clock that moves in between
+        never ends the run; the sandbox starts after that."""
+        self.until(lambda: len([b for b in self.calls("bwrap") if b["command"][-1:] == [ACCEPT]]) == n, f"run {n} of ACCEPT")
+
     def test_what_a_run_shows(self):
         for name, rc, out in RIGHT:
             with self.subTest(name=name):
@@ -404,10 +409,10 @@ class BriefCheckStep(harness.Land):
     def test_a_killed_step_runs_again_and_a_run_that_hangs_ends(self):
         self.from_issue(harness.brief_round(write={TEST: SLOW}), {"hang": True})
         self.drive(stop_at=4)
-        self.active("ork-L1-u4-c1")
+        self.accept_runs(1)
         self.kill("ork-L1-u4")
         self.tick(post=False)
-        self.active("ork-L1-u5-c1")
+        self.accept_runs(2)
         self.advance(301)
         self.drive(stop_at=6)
         self.assertEqual(self.roles(), [("start", "ok"), ("brief", "invalid"), ("commit", "ok"), ("briefcheck", "lost"),
