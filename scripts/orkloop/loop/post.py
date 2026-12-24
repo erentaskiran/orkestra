@@ -70,6 +70,7 @@ def args_memory_reject(ms):
 MAX_ATTEMPTS = 5
 UNSTARTED_S = 1800
 RESULT_HOOKS = []
+SENT_HOOKS = []
 OUTBOX_KINDS = {}
 OUTBOX_FAILED = {}
 MEMORY_FILES = ("lessons", "reviewer")
@@ -406,8 +407,8 @@ def run_shell(cmd):
 
 def step_post(c, ctx):
     """The post step: render the rows it was handed (one render per dossier or project), run the OUTBOX_KINDS
-    rows (forge calls), send notifications, then run memory.sync_cmd once under flock on STATE/sync.lock. Each row
-    is done, or failed per row_failed."""
+    rows (forge calls), send notifications, call SENT_HOOKS (hook(c) gives a list of texts for the step's detail) without a
+    lock, then run memory.sync_cmd once under flock on STATE/sync.lock. Each row is done, or failed per row_failed."""
     u, cfg = ctx["unit"], ctx["cfg"]
     sync_cmd = cfg["memory.sync_cmd"].strip()
     sync_cmd = "" if sync_cmd == "unset" else sync_cmd
@@ -444,6 +445,8 @@ def step_post(c, ctx):
         _finish(c, u, notes)
     else:
         done += notify.send_notifications(c, u, notes, notify_cmd)
+    for hook in SENT_HOOKS:
+        done += hook(c)
     with core.locked():
         syncs = [] if store.loop_read(u["dir"], "gate_closed") is not None else [
             r for r in c.execute("SELECT * FROM outbox WHERE kind='sync' AND state='pending' ORDER BY id")

@@ -26,10 +26,14 @@ A loop does not go on by itself, even after the cause is gone, when
 
 - the sandbox check that the runner repeats after an update of `claude` keeps failing;
 - a criterion names a test command that cannot start on your machine, and the contract that was written again names one too. The last check cannot judge it, and the loop parks with `cannot-tell`. Name the right command with `ork loop say <L-id> "<note>"`, then run `ork loop resume <L-id> --phase contract`;
-- it is in `start` or `sync` and the git server stays away for longer than about five hours: it has then used its five automatic resumes. A loop that lands waits up to `loop.merge_wait_max_h`. A git server that is reached over SSH, accepts the connection and does not answer counts as away: ork ends a git command that talks to it after 20 minutes, a push after 50. Over HTTP the wait ends after 5 minutes of silence;
+- its `start` or `sync` step fails five more times in a row with a network error although the git server answers, for example because only GitHub's API is away;
+- it is in `start` or `sync`, its job lands locally, and the network error lasts longer than about five hours: such a job has no server that ork can ask, so the loop has then used its five automatic resumes;
+- it waits for its merge longer than `loop.merge_wait_max_h` because of a fault that can last while the server is there: an ended login, a rate limit, HTTP 500, a transfer that broke off, or a push that ork ended at its time limit;
 - systemd starts nothing for a while, and the loop had used its five automatic resumes before;
 - a git process that was killed left a lock file behind.
 
 Fix the cause, then run `ork loop resume <L-id>`.
+
+A git server that cannot be reached stops no loop for good, however long it is away, unless the job lands locally. ork asks the server at most every 30 minutes, and a loop in `start` or `sync` goes on by itself within about 40 minutes after the server answers again. A loop that waits for its merge goes on waiting, and that time does not count towards `loop.merge_wait_max_h`. After the first hour it tries less and less often, at least every 30 minutes. A git server that is reached over SSH, accepts the connection and does not answer counts as away: ork ends a git command that talks to it after 20 minutes. Over HTTP git gives up after 5 minutes of silence, and in a wait for a merge that counts as a transfer that broke off. A push is ended after 50 minutes, and that does count towards the limit, because a hook of yours can hold it too.
 
 `ork loop cancel` asks systemd for about two seconds for a unit that is just being started. When systemd takes longer, cancel says that systemd does not know the unit, and the unit can still run to its end.

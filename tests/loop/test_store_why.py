@@ -80,7 +80,7 @@ class ParkSaysWhy(harness.Land):
                  " VALUES(1, 9, 'step', 'land', 'land', 'u', ?, ?, ?, 'ok', 'x')", self.udir(1, 9), *[store.loop_ts(T)] * 2)
         os.makedirs(self.udir(1, 9))
         with open(os.path.join(self.udir(1, 9), "out.json"), "w") as f:
-            json.dump({"event": "merge-pending", "detail": "network: HTTP 503"}, f)
+            json.dump({"event": "merge-pending", "detail": "network: HTTP 500"}, f)
         self.sql("UPDATE loops SET phase='land', state='waiting:merge', wait_kind='merge', wait_since=?", store.loop_ts(T))
         self.set_clock(T + 90 * 86400)
         with mock.patch.object(waits.alive, "waited", return_value=90 * 86400):
@@ -99,7 +99,7 @@ class ParkSaysWhy(harness.Land):
         after.step_after(c, 1, c.execute("SELECT * FROM loop_units WHERE seq=9").fetchone(), "ok",
                          {"event": "land-refused", "detail": "5 identical merge refusals: no"})
         c.commit()
-        self.assertEqual(self.said(), ["L1 j T1 parked in land: merge-wait-max: network: HTTP 503",
+        self.assertEqual(self.said(), ["L1 j T1 parked in land: merge-wait-max: network: HTTP 500",
                                        "L1 j T1 parked in green: provider-wait-max: api_error_status 529",
                                        "L1 j T1 parked in land: refused-5-times: 5 identical merge refusals: no"])
 
