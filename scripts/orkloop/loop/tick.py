@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 
-from . import alive, backup, heavy, issue_end, places, post, queue, recheck, resume, start as start_mod, store, takeback, waits
+from . import alive, backup, heavy, issue_end, places, post, postfolders, queue, recheck, resume, start as start_mod, store, takeback, waits
 from . import answer as answer, comment as comment, issue_watch as issue_watch
 from ..claims import claimflow
 from ..round import launch
@@ -250,7 +250,8 @@ def loop_tick():
     """One runner tick of design §15: first record when the tick began, and the pause before it when the runner
     made no tick for too long (alive.tick), before the backup copy; then make the day's verified backup copy of
     ork.db when it is missing, before the runner gate is looked at (backup.daily_copy); reconcile and collect every
-    open unit (rounds and steps, and the post step) and record their spend; keep the slice limits set; the waits
+    open unit (rounds and steps, and the post step) and record their spend; remove
+    the folders of post steps that ended long ago (postfolders); keep the slice limits set; the waits
     (wait-long notifications, provider backoff and its park); the daily budget; an outbox row for each merge that ork
     left on GitHub and has to take back (takeback.due) and for the claim of each ended loop of ork issue (issue_end.due); start a post step when an outbox
     row is due (Q5: exempt from admission, max_starts_per_tick and loop.parallel), after the notice of waiting
@@ -275,6 +276,7 @@ def loop_tick():
             loop_guard(c, r[0], waits.charging(post.collect_recording(
                 loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
         post_guard(c, post.post_collect, prof)
+        postfolders.prune(c)
         recheck.collect(c, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
