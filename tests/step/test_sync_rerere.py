@@ -106,6 +106,25 @@ class RememberedResolution(harness.SyncBase):
         if bare:
             self.assertIn("rerere", section, f"no conflict markers are in {bare}, and the round is not told why:\n{section}")
 
+    def killed(self, wt, base, left=""):
+        """The worktree as a sync step leaves it that dies after git merged base and staged what it remembers."""
+        self.git("merge", "--no-ff", "--no-edit", base, cwd=wt, code=1)
+        self.assertEqual(self.merge_head(wt).strip(), base)
+        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U", cwd=wt), left)
+
+    def assert_step_fails(self, wt, head, why):
+        """The sync step failed twice with why in what git said, no round saw a conflict and no merge is left."""
+        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "failed-twice"), self.said())
+        self.assertEqual(self.sync_roles(), [("sync", "failed"), ("sync", "failed")])
+        for (error,) in self.sql("SELECT error FROM loop_units WHERE role='sync'"):
+            self.assertIn("git merge failed", error)
+            self.assertIn(why, error)
+        self.assertEqual(self.events("sync-conflict"), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='green'"), [(0,)], self.said())
+        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
+        self.assertEqual(self.merge_head(wt), "", "the failed merge was not aborted")
+
     def test_a_remembered_resolution_goes_to_a_green_round(self):
         wt, head, base = self.in_sync({"a.txt": "mine\n"}, {"a.txt": "theirs\n", "other.txt": "o\n"})
         self.remember(head, base, {"a.txt": "both\n"})
@@ -144,25 +163,41 @@ class RememberedResolution(harness.SyncBase):
     def test_a_merge_left_by_a_killed_step_goes_to_a_green_round(self):
         wt, head, base = self.in_sync({"a.txt": "mine\n"}, {"a.txt": "theirs\n"})
         self.remember(head, base, {"a.txt": "both\n"})
-        self.git("merge", "--no-ff", "--no-edit", base, cwd=wt, code=1)
-        self.assertEqual(self.merge_head(wt).strip(), base)
+        self.killed(wt, base)
         self.settle()
         self.assert_green_looks(wt, head, base, ["a.txt"])
+
+    def test_a_merge_left_by_a_killed_step_names_the_remembered_file_beside_the_open_one(self):
+        wt, head, base = self.in_sync({"a.txt": "mine\n", ODD: "my odd\n"}, {"a.txt": "theirs\n", ODD: "their odd\n"})
+        self.remember(head, base, {ODD: "both odd\n"}, left="a.txt")
+        self.killed(wt, base, left="a.txt")
+        self.settle()
+        self.assert_green_looks(wt, head, base, ["a.txt", ODD])
+
+    def test_a_merge_left_by_a_killed_step_gives_way_to_a_newer_base(self):
+        wt, head, old = self.in_sync({"a.txt": "mine\n"}, {"a.txt": "theirs\n"})
+        self.remember(head, old, {"a.txt": "both\n"})
+        self.killed(wt, old)
+        base = self.push_other("later.txt", "l\n")
+        self.settle()
+        self.assert_green_looks(wt, head, base, ["a.txt"])
+        self.assertEqual(harness.read_file(os.path.join(wt, "later.txt")), "l\n")
 
     def test_a_merge_that_git_cannot_sign_still_fails_the_step(self):
         wt, head, base = self.in_sync({}, {"other.txt": "o\n"})
         self.git("config", "commit.gpgSign", "true")
         self.git("config", "gpg.program", "false")
         self.settle()
-        self.assertEqual(self.loop_row()[:3], ("sync", "parked", "failed-twice"), self.said())
-        self.assertEqual(self.sync_roles(), [("sync", "failed"), ("sync", "failed")])
-        for (error,) in self.sql("SELECT error FROM loop_units WHERE role='sync'"):
-            self.assertIn("git merge failed", error)
-            self.assertIn("failed to write commit object", error)
-        self.assertEqual(self.events("sync-conflict"), [])
-        self.assertEqual(self.sql("SELECT state, head FROM attempts"), [("approved", head)])
-        self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
-        self.assertEqual(self.merge_head(wt), "", "the failed merge was not aborted")
+        self.assert_step_fails(wt, head, "failed to write commit object")
+
+    def test_a_merge_that_git_refuses_to_begin_fails_the_step_though_a_file_would_conflict(self):
+        wt, head, base = self.in_sync({"a.txt": "mine\n"}, {"a.txt": "theirs\n", "block.txt": "theirs\n"})
+        self.remember(head, base, {"a.txt": "both\n"})
+        self.fill(wt, {"block.txt": "untracked\n"})
+        self.settle()
+        self.assert_step_fails(wt, head, "block.txt")
+        self.assertEqual(harness.read_file(os.path.join(wt, "block.txt")), "untracked\n")
+        self.assertEqual(harness.read_file(os.path.join(wt, "a.txt")), "mine\n")
 
 
 if __name__ == "__main__":
