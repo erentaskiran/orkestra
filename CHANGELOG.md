@@ -17,24 +17,24 @@ From 0.8.0: stop the runner (`systemctl --user stop ork-loop-runner.service`), u
 
 What you will notice:
 
-- **A loop that parks leaves the merge queue:** when a loop parks with `conflict`, `red-suite`, `failed-ci`, `ci-missing` or `refused-5-times`, ork takes its pull request out of the merge queue of GitHub. `ork loop resume` puts it back. A loop that was already parked with one of these reasons gets this look right after the update. (#695)
+- **A loop that parks leaves the merge queue:** when a loop parks with `conflict`, `red-suite`, `failed-ci`, `ci-missing` or `refused-5-times`, ork takes its pull request out of the merge queue of GitHub. After `ork loop resume` ork asks for the merge again, once nothing stands against it any more. A loop that was already parked with one of these reasons gets this look right after the update. (#695)
 - **More answers `no`:** `ork issue` now says no to an issue that asks only for work on tests, and says how to add it as a task of your own. (#689)
 
 ### Changed
 
 - **The brief of `ork issue` looks for the smallest result** that gives what the issue asks for. A case that the issue does not name becomes a requirement only when it is likely, or when it can lose work, merge something unproven, leak a secret, take the words of a stranger for yours or stop ork until you come. Other cases are written down as limits. (#702)
-- **It opens an existing test for change only with a reason.** Until now this sent most first briefs back once. (#700)
+- **It opens an existing test for change only with a reason.** In 9 of our 15 runs before this, the first brief went back for that alone. (#700)
 - **Its tests stay small:** no repeated cases, and one new file for the cases that the fixed test misses. (#689)
-- **Fewer brief rounds are run twice for their form:** a reason or a sentence in the list of what must not change, and a line break in the evidence, are taken as they are. (#692)
-- **The rounds of a loop see what their loop has proposed already,** so that they do not propose the same issue again. (#704)
+- **Fewer brief rounds are run twice for their form:** a reason or a sentence in the list of what must not change is taken as it is, and a line break in the evidence of a finished brief counts as a space. (#692)
+- **Later rounds of a loop see what it has proposed already,** as far as there is room in the prompt, and are told not to propose it again. (#704)
 
 ### Fixed
 
-- `ork loop resume --phase sync` threw away a merge conflict that you had resolved by hand. ork now keeps a copy of the files that git tracks before it drops the merge; `ork log` shows the event `sync-kept` with the command to see it. (#703)
+- `ork loop resume --phase sync` threw away a merge conflict that you had resolved by hand. ork now keeps a copy of the files that git tracks before it drops the merge; `ork log` shows the event `sync-kept` with the command to see it (run it in the repository; `ork log -n 200` shows older events). (#703)
 - ork no longer says that it wrote no comment on an issue when the comment may be there, for example after the login of `gh` changed. (#699)
 - `ork verify` by hand accepts the same new test files as the loop does, and the test that the brief round fixed. (#698)
 - The last check of a loop, and the review of a very large diff, get the names of changed files as they are, also names with letters such as `ü`. (#697)
-- A step or a run that is killed while git makes a worktree no longer leaves a locked entry in your repository that stops later trials or stays for good. (#688, #696)
+- A locked entry that a step or a run leaves in your repository when it is killed while git makes a worktree no longer stops later trials. ork removes it at the next trial of the same loop, or for a run by hand at a later run in that repository. (#688, #696)
 - The start of the runner reports a trial folder as removed only when it is gone. (#686)
 - After an older `ork.db` is put back, a post step no longer takes the result in a leftover folder for its own. (#683)
 - When ork cannot take an auto-merge or a queue entry back, for example because the repository folder of the job is gone, it tells you once and stops trying after seven days. Until now it tried for ever. (#687)
