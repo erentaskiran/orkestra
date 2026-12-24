@@ -40,6 +40,13 @@ def by_hand(row, lid):
     return bool(row) and row["verdict"] == "block" and not (row["thread"] or "").startswith(f"L{lid} u")
 
 
+def way_on(at):
+    """What to run after a refusal to land: ork verify for a blocked attempt, else taken_back."""
+    if at["state"] == "review_block":
+        return f"ork verify {at['id']} verifies it again"
+    return taken_back(at)
+
+
 def taken_back(at):
     """Why the attempt is not approved any more and what to run, "" when unapprove did not move it last."""
     note = at["note"] or ""

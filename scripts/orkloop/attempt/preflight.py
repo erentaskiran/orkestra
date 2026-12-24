@@ -26,6 +26,9 @@ def cmd_preflight(a):
     if not job["repo"]:
         raise Usage(f"{a.job} has no repo (ork plan-set {a.job} --repo ...)")
     repo, problems, warnings, info = job["repo"], [], [], []
+    if job["landing"] == "local" and git(repo, "rev-parse", "--is-bare-repository", check=False) == "true":
+        problems.append(f"{repo} is a bare repository and landing local merges into a checkout: give --repo a checkout, "
+                        "or another --landing")
     has_origin = sh(["git", "-C", repo, "remote", "get-url", "origin"], check=False)[0] == 0
     if has_origin:
         code, out = sh(["git", "-C", repo, "fetch", "-q", "origin"], check=False, limit=core.REMOTE_LIMIT_S)

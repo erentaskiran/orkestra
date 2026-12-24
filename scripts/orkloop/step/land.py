@@ -74,7 +74,7 @@ def _land(c, ctx):
         if at["state"] != "pr_open":
             raise core.Refused(f"{at['id']} is {at['state']} now, changed while PR #{at['pr']} was read: {at['note'] or '-'}")
     elif at["state"] != "approved":
-        why = states.taken_back(at)
+        why = states.way_on(at)
         raise core.Refused(f"{at['id']} is {at['state']}; the land step lands an approved attempt" + (f"; {why}" if why else ""))
     seen = {}
     github = at["state"] == "pr_open" and job["landing"] != "gitea"

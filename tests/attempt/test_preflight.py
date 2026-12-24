@@ -39,6 +39,24 @@ class Preflight(harness.Base):
         self.assertNotIn("SETUP failed", out)
 
 
+class Issue615Bare(harness.Base):
+    """#615: a local landing merges into a checkout, so preflight refuses a bare repository."""
+
+    def test_a_bare_repository(self):
+        bare = os.path.join(self.d, "bare.git")
+        harness.run("git", "clone", "-q", "--bare", self.repo, bare)
+        harness.run("git", "-C", bare, "config", "user.name", "t"); harness.run("git", "-C", bare, "config", "user.email", "t@t")
+        why = f"- {bare} is a bare repository and landing local merges into a checkout: give --repo a checkout, or another --landing"
+        self.ork("plan-set", "j", "--repo", bare, "--landing", "local", "--suite", "true", "--done-cond", "x")
+        out = self.ork("preflight", "j", code=1)
+        self.assertIn("PREFLIGHT FAILED", out)
+        self.assertIn(why, out)
+        self.ork("plan-set", "j", "--landing", "pr")
+        self.assertNotIn("bare repository", self.ork("preflight", "j", "--no-run", code=1))
+        self.ork("plan-set", "j", "--repo", self.repo, "--landing", "local")
+        self.assertIn("PREFLIGHT OK j", self.ork("preflight", "j"))
+
+
 class LocalPreflight(harness.Base):
     landing = "local"
 
