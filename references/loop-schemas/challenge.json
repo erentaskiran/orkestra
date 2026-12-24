@@ -18,9 +18,16 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "\\S"
+            "pattern": "^F[1-9][0-9]*$"
+          },
+          "blocks": {
+            "type": "boolean"
           },
           "text": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "if_ignored": {
             "type": "string",
             "pattern": "\\S"
           },
@@ -31,7 +38,9 @@
         },
         "required": [
           "id",
+          "blocks",
           "text",
+          "if_ignored",
           "evidence"
         ],
         "additionalProperties": false
@@ -44,7 +53,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "\\S"
+            "pattern": "^W[1-9][0-9]*$"
           },
           "breaks": {
             "type": "string",

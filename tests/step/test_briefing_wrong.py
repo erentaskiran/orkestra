@@ -13,7 +13,8 @@ import harness
 import fakelib
 from orkloop.forge import issues
 from orkloop.loop import places, store
-from orkloop.round import inputs, launch, prompt
+from orkloop.loop.phase import loop_transition
+from orkloop.round import collect, inputs, launch, prompt
 from orkloop.state import core, schema
 from orkloop.step import briefing, kinds, redphase
 
@@ -45,6 +46,11 @@ OWN_LIMIT, MACHINE_FULL = "1073741824\noom 1\noom_kill 1\n", "1073741824\noom 0\
 
 def sets_x(n, text, case="x is read"):
     return harness.wrong(n, harness.new_file("src/x.py", text), case)
+
+
+def own(blocks):
+    """A finding that the challenge round itself gives."""
+    return {"id": "F1", "blocks": blocks, "text": "t", "if_ignored": "i", "evidence": "e"}
 
 
 def unread(n):
@@ -188,12 +194,11 @@ class WrongSolutions(harness.Land):
     def replying(self, reply):
         return mock.patch.object(self, "reply", reply)
 
-    def test_a_wrong_solution_that_passes_comes_back_until_the_test_catches_it(self):
+    def test_a_wrong_solution_that_passes_comes_back_once_and_then_goes_on(self):
         slow = sets_x(1, "import time\ntime.sleep(900)")
         passing = sets_x(3, f"x = '{WORD}'", "x is a text")
-        self.from_issue([self.brief(1), self.brief(2), self.brief(3, BETTER)],
-                        [harness.challenge(tries=[slow, sets_x(2, "y = 1"), passing]), harness.challenge(tries=[
-                            sets_x(n, text) for n, text in enumerate(("y = 2", "x = None", "z = 3"), 4)]), harness.challenge()])
+        self.from_issue([self.brief(1), self.brief(2)], [harness.challenge(tries=[slow, sets_x(2, "y = 1"), passing]), harness.challenge(
+            tries=[sets_x(n, text) for n, text in enumerate(("y = 2", "x = None", "z = 3"), 4)])])
         self.drive(stop_at=7)
         self.until(lambda: self.runs() == 4, "the patch that never ends")
         self.kill("ork-L1-u7")
@@ -205,30 +210,71 @@ class WrongSolutions(harness.Land):
         self.assertEqual(self.roles(), [("start", "ok"), *cycle, ("wrong", "lost"), ("wrong", "ok"), ("brief", None)])
         limits = [r["argv"] for r in self.calls("systemd_run") if "ork-L1-u8-c2" in str(r)]
         self.assertTrue(any("RuntimeMaxSec=360" in str(argv) for argv in limits), limits)
-        self.drive(stop_at=21)
-        self.assertEqual(self.roles()[8:], [*cycle, ("wrong", "ok")] * 2 + [("contract", None)])
-        first, *later = self.prompts("brief")
+        self.drive(stop_at=15)
+        self.assertEqual(self.roles()[8:], [*cycle, ("wrong", "ok"), ("contract", None)])
+        first, second = self.prompts("brief")
         self.assertNotIn(WORD, first)
-        for text in later:
-            told = text.split("\n## FINDINGS TO ADDRESS\n")[1]
-            for words in ("W3", '"breaks": "R1"', '"case": "x is a text"', json.dumps(passing["patch"])):
-                self.assertIn(words, told)
-            for wrong in ("W1", "W2", "W5"):
-                self.assertNotIn(wrong, told)
-        self.assertEqual(len(later), 2)
+        told = second.split("\n## FINDINGS TO ADDRESS\n")[1]
+        for words in ("W3", '"blocks": false', '"breaks": "R1"', '"case": "x is a text"', json.dumps(passing["patch"])):
+            self.assertIn(words, told)
+        for wrong in ("W1", "W2", "W5"):
+            self.assertNotIn(wrong, told)
+        [contract] = self.prompts("contract")
+        self.assertEqual([line[:9] for line in contract.splitlines() if line.startswith("| u")], ["| u5-W3: "])
+        self.assertEqual(self.sql("SELECT open_blockers FROM loops"), [("[]",)])
         self.assertIn(WORD, str(self.sql("SELECT text FROM dossier WHERE section='Follow-ups'")))
         self.assert_word_stays_out()
         self.assertEqual(os.listdir(os.path.join(self.state_dir, "trial")), [])
 
-    def test_the_third_challenge_with_a_wrong_solution_that_passes_parks(self):
+    def test_the_third_challenge_with_a_wrong_solution_that_passes_goes_on(self):
         passing = sets_x(1, f"x = '{WORD}'", "x is a text")
-        self.from_issue([self.brief(n) for n in range(3)], [harness.challenge(tries=[passing, unread(2), unread(3)])] * 3)
-        self.drive()
-        self.assertEqual(self.loop_row()[:3], ("challenge", "parked", "max-challenges"))
+        tries = harness.challenge(tries=[passing, unread(2), unread(3)])
+        self.from_issue([self.brief(n) for n in range(3)], [tries, harness.challenge(own(True)), tries])
+        self.drive(stop_at=20)
+        self.assertEqual((self.loop_row()[:3], self.roles()[19]), (("contract", "running", None), ("contract", None)))
         self.assertEqual(self.roles().count(("challenge", "ok")), 3)
-        for words in ("R1", "x is a text"):
-            self.assertIn(words, self.told())
+        self.assertEqual(self.sql("SELECT payload FROM outbox WHERE kind='notify'"), [])
+        [(event,)] = self.sql("SELECT detail FROM events WHERE kind='challenge-carried'")
+        for words in ("u17-W1", "R1", "x is a text"):
+            self.assertIn(words, event)
         self.assert_word_stays_out()
+
+    def test_what_blocks(self):
+        self.by_hand()
+        three = [sets_x(n, f"y = {n}") for n in (1, 2, 3)]
+        with self.replying(lambda state: (0, PASSED) if "y = 1" in state["files"]["src/x.py"] else (1, "caught")):
+            passes = self.found(three)
+            again = self.found([sets_x(n, f"z = {n}") for n in (1, 2, 3)])
+        with self.replying(lambda state: (0, PASSED)):
+            chance = self.found(three)
+        self.assertEqual([[f["blocks"] for f in found] for found in (passes, again, chance)], [[False], [False], [True]])
+        self.assertEqual((again[0]["id"], chance[0]["id"]), (passes[0]["id"], "ACCEPT"))
+        for findings, ways in ((again, ("contract", "contract")), (chance, ("brief", "max-challenges"))):
+            self.assertTrue(all(f["if_ignored"].strip() for f in findings))
+            for count, want in enumerate(ways, 2):
+                loop = {"phase": "challenge", "state": "running", "challenges": count, "open_blockers": []}
+                event = collect.loop_result_event("challenge", {"status": "done", "findings": findings}, loop)
+                new = loop_transition(loop, event, {})
+                self.assertEqual(new.get("park_reason") or new["phase"], want)
+
+    def test_a_finding_that_does_not_block_beside_known_wrong_solutions(self):
+        self.by_hand()
+        old = [sets_x(n, f"x = {n}") for n in range(3)]
+        with self.replying(lambda state: (0, PASSED) if "x = " in state["files"]["src/x.py"] else (1, "caught")):
+            self.found(old)
+        with self.replying(lambda state: (0, PASSED) if "x = 1" in state["files"]["src/x.py"] else (1, "caught")):
+            first, second = self.found(None, [own(False)])
+        self.assertEqual((first, second["patch"]), (own(False), old[1]["patch"]))
+        self.assertEqual([s["files"]["src/x.py"] for s in self.ran[1:]], ["", "x = 2\n", "x = 1\n", "x = 0\n"])
+        self.c.execute("DELETE FROM loop_units WHERE role='challenge' AND seq=?", (self.seq,))
+        with self.replying(lambda state: (1, "caught")):
+            self.assertEqual(self.found(None, [own(False)]), [own(False)])
+            self.assertEqual(len(self.ran), 5)
+            self.c.execute("DELETE FROM loop_units WHERE role='challenge' AND seq=?", (self.seq,))
+            self.assertEqual(self.found([sets_x(1, "y = 1")], [own(False)]), [own(False)])
+            self.assertEqual(len(self.ran), 5)
+        with self.replying(lambda state: (0, PASSED)):
+            self.assertEqual([f["blocks"] for f in self.found(None, [own(False)])], [False, True])
 
     def test_two_refusals_park_with_the_reasons(self):
         self.from_issue([self.brief(1, BETTER)], [harness.challenge(tries=[unread(n) for n in (1, 2, 3)]),
@@ -383,9 +429,10 @@ class WrongSolutions(harness.Land):
 
     def test_what_starts_no_run_and_what_fails_the_step(self):
         self.by_hand()
-        finding = {"id": "F1", "text": "t", "evidence": "e"}
+        older = {"id": "F1", "text": "t", "evidence": "e"}
         with mock.patch.object(briefing.verify, "trial", side_effect=AssertionError("a trial")):
-            self.assertEqual(self.found(None, [finding]), [finding])
+            for findings in ([own(True)], [own(False), own(True)], [older]):
+                self.assertEqual(self.found(None, findings), findings)
         self.assertEqual(self.ran, [])
         with mock.patch.object(redphase, "setup_trial", return_value="SETUP failed"), self.assertRaisesRegex(core.Failed, "SETUP failed"):
             self.step(harness.WRONG)
@@ -398,7 +445,7 @@ class WrongSolutions(harness.Land):
 
     def test_the_result_the_place_and_the_phase(self):
         good = {"status": "done", "understood": "u", "findings": [], "wrong": harness.WRONG}
-        found = {**good, "findings": [{"id": "F1", "text": "t", "evidence": "e"}]}
+        found = {**good, "findings": [own(True)]}
         for result in (good, found, {k: v for k, v in found.items() if k != "wrong"}):
             self.assertEqual(prompt.validate_result("challenge", result, {}), [])
         bad = [{**good, "wrong": harness.WRONG[:n]} for n in range(3)] + [{k: v for k, v in good.items() if k != "wrong"}]

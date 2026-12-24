@@ -185,7 +185,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
     commit (#221); the contract round also gets runner_examples, a brief round the questions of earlier ones and the brief
     that briefcheck refused last (briefing.refused), a challenge what ACCEPT printed on the base, and the review of a loop
-    with a brief commit what NO_BRIEF tells a review; a retry of an invalid result appends its validation errors (L4)."""
+    with a brief commit what NO_BRIEF tells a review; the open findings of the challenges come last (with_carried); a retry of an invalid result appends its validation errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
               "hidden_dir": dirs_mod.loop_hidden(loop["id"]),
@@ -220,6 +220,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
         inputs["went_away"] = inputs_mod.went_away_text(inputs_mod.went_away(c, loop["id"], seq))
     if role == "acceptance":
         inputs["open_criteria"] = inputs_mod.open_criteria(c, loop["id"], inputs["brief"])
+    inputs.update(inputs_mod.with_carried(role, inputs, loop["carried"]))
     text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "

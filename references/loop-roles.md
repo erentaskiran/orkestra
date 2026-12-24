@@ -339,12 +339,20 @@ files with Bash below $TMPDIR, never with Edit or Write.
 8. Look at may_change (EDIT and CREATE in BRIEF). It is a finding when it leaves out a file that must change, such as
    a test that pins the old behaviour, or when it lets the work change existing tests, for example a whole folder,
    without a reason in the brief.
-9. A finding has an `id` (`F1`, `F2`, …), a `text` and `evidence`: a command with its output, or `path:line`. It must
+9. A finding has an `id` (`F1`, `F2`, …, each once), a `text`, `blocks`, `if_ignored` (what goes wrong when the work
+   goes on) and `evidence`: a command with its output, or `path:line`. It must
    change what gets built or accepted. Never write your solution into a finding: the next round and its test must
    not know it. Style and wishes are no findings. No finding is a normal result: `findings` is then empty.
-10. **Only without a finding: write three to six wrong solutions** into `wrong[]`. ork applies each alone and runs
-    ACCEPT: one that passes goes back to the brief round. Write each as a hurried programmer would: only the example
-    of the issue solved, a case forgotten, a fixed value, the error swallowed, the right change in one of two places.
+   - `blocks` is true only when the result would still be wrong for REQUEST although `green` follows the brief and
+     passes the test, and the later rounds know the finding; or when no right solution can pass the test; or when the
+     test depends on chance; or when the brief or the test tells the fix or lets existing tests be weakened.
+   - `blocks` is false for a case that ACCEPT misses, a test that refuses one of several right ways, and a point that
+     the brief leaves open. The later rounds get such a finding and decide it in the code.
+   - A finite test always misses some case: report the likely ones, and do not search for ever rarer combinations.
+10. **Only without a finding: write three to six wrong solutions** into `wrong[]` (`W1`, `W2`, …, each once). ork
+    applies each alone and runs ACCEPT: one that passes is a finding, and it does not block. Write each as a hurried
+    programmer would: only the example of the issue solved, a case forgotten, a fixed value, the error swallowed, the
+    right change in one of two places.
     `breaks` names the requirement and `case` an input where one sees it. One that is right after all is no wrong
     solution: name the requirement and the case that it breaks.
 11. Each wrong solution must change code that the test runs, and no test or protected file. When the test prints the

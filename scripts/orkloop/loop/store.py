@@ -139,7 +139,7 @@ def loop_tdd(cfg, baseline=None):
 def loop_state(c, loop, cfg):
     """The loops row as the dict loop_transition takes. from_land: its review leads back to land (inputs.from_land). brief:
     a loop of ork issue, unless an older ork made it without loop.brief.model; challenge: the same with loop.challenge.model.
-    challenges counts its accepted challenge rounds. Its way is one-way: once a phase after challenge ran, start, brief and
+    challenges counts its accepted challenge rounds, carried holds their open findings (inputs.open_findings). Its way is one-way: once a phase after challenge ran, start, brief and
     challenge no longer count as reached, because the worktree may hold the fix."""
     d = dict(loop)
     phases = [r["phase"] for r in c.execute("SELECT phase FROM loop_units WHERE loop=? ORDER BY seq", (loop["id"],))]
@@ -147,6 +147,7 @@ def loop_state(c, loop, cfg):
     d["challenge"] = d["brief"] and "loop.challenge.model" in cfg
     d["challenges"] = c.execute("SELECT COUNT(*) FROM loop_units WHERE loop=? AND role='challenge' AND outcome='ok'",
                                 (loop["id"],)).fetchone()[0]
+    d["carried"] = inputs.open_findings(c, loop["id"])
     first, before = ["start", "contract"], ("start", "brief", "challenge")
     if d["brief"]:
         later = [p for p in phases if p not in before]
@@ -161,13 +162,13 @@ def loop_state(c, loop, cfg):
     return d
 
 
-def why_line(text):
-    """text for a person's eyes: one line of at most WHY_CHARS without colours, control characters and secrets. An agent may have
+def why_line(text, most=WHY_CHARS):
+    """text for a person's eyes: one line of at most most characters without colours, control characters and secrets. An agent may have
     written it, and a NUL byte would keep notify.cmd from starting. A character that nobody sees is dropped, not turned into
     a space, so that it cannot hide a token by cutting it in two."""
     text = "".join(ch if ch.isprintable() else " " if ch.isspace() else "" for ch in ANSI.sub("", text or ""))
     text = claims.hide_tokens(" ".join(text.split()))
-    return text if len(text) <= WHY_CHARS else text[:WHY_CHARS] + " ..."
+    return text if len(text) <= most else text[:most] + " ..."
 
 
 def loop_apply(c, loop, new, detail=None):
