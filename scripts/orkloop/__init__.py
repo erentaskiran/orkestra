@@ -43,6 +43,7 @@ claims/claimflow: claims of rounds: record, verify, post as issue, queue as task
 claims/claims: the claim states, admission, redaction, duplicate matching; no I/O
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
+forge/issue_claim: the claim of an issue at origin, the ref refs/ork/issues/<n>: take, read, free
 forge/issues: GitHub issues through gh: one issue, the login of gh, the open pull requests that close it
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
@@ -57,6 +58,7 @@ loop/comment: the comments that ork writes on the issue of a loop: queued as out
 loop/control: ork loop resume, cancel and drain
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
+loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure

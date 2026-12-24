@@ -2,6 +2,7 @@
 """Tests for scripts/orkloop/step/start.py: the GitHub issue behind the task before the first round.
 Run: python3 -I tests/step/test_start_issue.py -v"""
 import contextlib
+import fcntl
 import json
 import os
 import sqlite3
@@ -11,17 +12,21 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.forge import issues
+from orkloop.attempt import create
+from orkloop.forge import issue_claim, issues
 from orkloop.loop import store
 from orkloop.state import core
 from orkloop.step import start
 
 
 TITLE, BODY = "Connection refused", "Keep the last line."
+REF = "refs/ork/issues/7"
 CHANGED = "the title or text of issue #7 changed since the work began; "
 
 
-class IssueAtTheStart(harness.Land):
+class IssueStep(harness.Land):
+    """A task made from issue #7 and its start step."""
+
     def setUp(self):
         super().setUp()
         self.preflight()
@@ -34,13 +39,6 @@ class IssueAtTheStart(harness.Land):
         self.sql("INSERT OR REPLACE INTO issue_runs VALUES('j', ?, ?, ?, ?, ?, ?)", n, repo, number, BODY,
                  issues.digest(TITLE, BODY), created)
 
-    def two(self):
-        """Task 1 with a loop L1 and task 2 with a younger loop L2, both made from issue #7."""
-        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
-        for n in (1, 2):
-            self.row(n)
-            self.start(n, "start")
-
     def begin(self, lid=1):
         """The verdict of the start step of loop lid, run in this process."""
         with mock.patch.dict(os.environ, self.env, clear=True), \
@@ -49,6 +47,18 @@ class IssueAtTheStart(harness.Land):
             c.row_factory = sqlite3.Row
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
             return start.step_start(c, {"loop": loop, "cfg": store.loop_cfg(c, loop), "unit": None})
+
+    def attempts(self):
+        return self.sql("SELECT id FROM attempts ORDER BY id")
+
+
+class IssueAtTheStart(IssueStep):
+    def two(self):
+        """Task 1 with a loop L1 and task 2 with a younger loop L2, both made from issue #7."""
+        self.ork("task-add", "j", "2", "--title", "t2", "--accept", "true")
+        for n in (1, 2):
+            self.row(n)
+            self.start(n, "start")
 
     def refused(self, lid, *words):
         before = self.attempts()
@@ -63,9 +73,6 @@ class IssueAtTheStart(harness.Land):
 
     def begins(self, lid):
         self.assertEqual(self.begin(lid)["event"], "started")
-
-    def attempts(self):
-        return self.sql("SELECT id FROM attempts ORDER BY id")
 
     def asked(self):
         return "issue_log" in json.loads(harness.read_file(self.gh_state))
@@ -149,6 +156,79 @@ class IssueAtTheStart(harness.Land):
             self.refused(2, "j T1", "made later and is merged")
         self.row(1, created="2026-01-01 09:59")
         self.begins(2)
+
+
+class ClaimAtTheStart(IssueStep):
+    def setUp(self):
+        super().setUp()
+        self.row(1)
+        self.start(1, "start")
+
+    def commit(self, state):
+        """The claim of the ork with the state folder state."""
+        with mock.patch.object(core, "STATE", state):
+            return issue_claim.own(self.repo)
+
+    def push(self, commit):
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", f"{commit}:{REF}")
+
+    def ref(self):
+        return harness.run("git", "-C", self.origin, "for-each-ref", "--format=%(objectname)", REF)
+
+    def test_a_free_claim_is_taken_and_an_own_one_kept(self):
+        for attempt in ([("j/T1.1",)], [("j/T1.1",)]):
+            self.assertEqual(self.begin()["event"], "started")
+            self.assertEqual((self.ref(), self.attempts()), (self.commit(self.state_dir), attempt))
+
+    def test_an_own_claim_before_the_first_attempt(self):
+        mine = self.commit(self.state_dir)
+        self.push(mine)
+        self.assertEqual((self.begin()["event"], self.ref()), ("started", mine))
+
+    def test_a_foreign_claim_is_refused(self):
+        theirs = self.commit(os.path.join(self.d, "theirs"))
+        self.push(theirs)
+        got = self.begin()
+        self.assertEqual((got["event"], self.attempts(), self.ref()), ("start-refused", [], theirs))
+        self.assertTrue(got["detail"].startswith(f"issue #7 is taken by another ork (claim {theirs[:12]})"), got)
+        self.assertIn(f"--force-with-lease={REF}:{theirs} origin :{REF}", got["detail"])
+
+    def test_a_claim_that_cannot_be_read_or_taken_fails_the_step(self):
+        harness.run("git", "-C", self.origin, "config", "transfer.hideRefs", "refs/ork")
+        with self.assertRaisesRegex(core.Failed, f"^did not take the claim {REF}: .*deny updating a hidden ref"):
+            self.begin()
+        os.rename(self.origin, self.origin + ".gone")
+        with self.assertRaisesRegex(core.Failed, f"^the claim {REF} cannot be read: "):
+            self.begin()
+        self.assertEqual(self.attempts(), [])
+
+    def test_a_loop_that_was_cancelled_meanwhile_takes_none(self):
+        self.sql("UPDATE loops SET state='cancelled'")
+        self.assertEqual(self.begin(), {"event": "start-refused", "detail": "L1 is cancelled"})
+        self.assertEqual((self.attempts(), self.ref()), ([], ""))
+
+    def test_the_locks_from_the_look_to_the_attempt(self):
+        real, make, seen = core.sh, create.cmd_attempt_new, []
+
+        def busy(name):
+            with open(os.path.join(self.state_dir, core.lock_name(name)), "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return False
+                except BlockingIOError:
+                    return True
+
+        def watched(cmd, *args, **kw):
+            if REF in " ".join(cmd):
+                seen.append((cmd[3], busy("state"), busy("issue-claim")))
+            return real(cmd, *args, **kw)
+
+        def made(a):
+            seen.append(("attempt", busy("state"), busy("issue-claim")))
+            make(a)
+        with mock.patch.object(core, "sh", watched), mock.patch.object(create, "cmd_attempt_new", made):
+            self.begin()
+        self.assertEqual(seen, [(what, False, True) for what in ("ls-remote", "push", "ls-remote", "attempt")])
 
 
 if __name__ == "__main__":
