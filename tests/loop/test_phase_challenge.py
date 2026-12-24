@@ -146,6 +146,7 @@ class ChallengeRound(harness.Land):
         self.refuses("challenge", "contract")
         self.ork("loop", "resume", "L1")
         self.assertEqual((self.loop_row()[:2], len(self.blockers())), (("brief", "running"), 2))
+        self.assertRegex(self.events("resumed")[-1], r"\Ain brief(;|\Z)")
         self.drive()
         self.assertIn(json.dumps(long), self.prompts("brief")[3].split("\n## FINDINGS TO ADDRESS\n")[1])
         self.assertEqual(self.names().count("challenge"), 5)

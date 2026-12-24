@@ -173,8 +173,11 @@ def post_open(c):
 
 
 def retry_s(kind, n):
-    """The seconds from attempt n to the next: 1, 2, 4, 8, 16 min; for a notify row then 30 min, and a day from 150 on."""
-    return 60 * 2 ** (n - 1) if kind != "notify" or n <= 5 else 1800 if n < 150 else 86400
+    """The seconds from attempt n to the next: 1, 2, 4, 8, 16 min, then twice as long each time up to an hour; for a notify
+    row then 30 min, and a day from 150 on."""
+    if kind == "notify" and n > 5:
+        return 1800 if n < 150 else 86400
+    return min(3600, 60 * 2 ** min(n - 1, 6))
 
 
 def claim(c, ids):

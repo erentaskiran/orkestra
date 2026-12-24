@@ -18,7 +18,7 @@ from orkloop.state import core
 from orkloop.step import after
 
 
-UNPARK = {"control.py", "resume.py"}
+UNPARK = {"answer.py", "control.py", "resume.py"}
 T = 1_000_000
 
 

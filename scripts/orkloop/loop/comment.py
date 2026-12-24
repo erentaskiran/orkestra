@@ -8,7 +8,7 @@ import re
 import socket
 import unicodedata
 
-from . import issue, post, store
+from . import answer, issue, post, store
 from ..claims import claimflow
 from ..forge import issues, pull
 from ..round import inputs
@@ -18,6 +18,8 @@ from ..step import briefing, verify
 
 KIND = "comment"
 MARK = "<!-- ork:"
+ASKS = ("ork has questions about this issue. To its author: please answer them in one comment on this issue; ork reads it "
+        "within about ten minutes and goes on:")
 MOST_CHARS = 2200
 AGAIN_S, GIVE_UP_S = 3600, 86400
 MAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
@@ -70,7 +72,7 @@ def _question(c, loop):
     asked = _brief_result(c, loop, "question").get("questions")
     if not asked:
         return None
-    return _keyed("question", "ork has questions about this issue. Its operator has to answer them before the work goes on:",
+    return _keyed("question", ASKS,
                   "\n".join(f"{i}. {q}" for i, q in enumerate(asked, 1)))
 
 
@@ -131,7 +133,9 @@ def write(c, r):
     loop = c.execute("SELECT * FROM loops WHERE id=?", (r["loop"],)).fetchone()
     number, name = (issue.run_of(c, loop["job"], loop["n"])[k] for k in ("number", "repo"))
     repo = core.get_job(c, loop["job"])["repo"]
-    made = TEXTS[json.loads(r["payload"])["what"]](c, loop)
+    what = json.loads(r["payload"])["what"]
+    then = answer.follow(c, loop) if what == "question" else None
+    made = TEXTS[what](c, loop)
     if made is None:
         return f"L{loop['id']}: no comment to write on issue #{number}", None
     key, said, words = made
@@ -144,12 +148,12 @@ def write(c, r):
         return f"L{loop['id']}: comment held back", lambda c: post.outbox_add(
             c, "notify", loop["id"], {"loop": loop["id"], "reason": "comment-private", "text": text})
     if any(x["body"].startswith(f"{MARK}{key} -->") for x in issues.read(repo, name, number)["comments"]):
-        return f"L{loop['id']}: issue #{number} has the comment already", None
+        return f"L{loop['id']}: issue #{number} has the comment already", then
     code, out = pull.gh("issue", "comment", str(number), "--repo", f"github.com/{name}", "--body", _body(key, said, words),
                         repo=repo, check=False)
     if code:
         raise core.Failed(f"issue #{number} took no comment: {pull.first_line(out)}")
-    return f"L{loop['id']}: comment on issue #{number}", None
+    return f"L{loop['id']}: comment on issue #{number}", then
 
 
 post.OUTBOX_KINDS[KIND] = write

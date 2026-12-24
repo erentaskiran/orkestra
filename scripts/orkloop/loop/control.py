@@ -189,6 +189,20 @@ def skipped_rerun(c, loop, rows):
     return what
 
 
+def raise_limits(c, loop, config, add=None):
+    """Raise max_rounds and max_total_rounds in config, the loop's frozen config, by add (default: enough for one more
+    round) and write it; returns the texts for the event."""
+    raised = []
+    for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
+        old = int(config[key]["value"])
+        new = old + add if add is not None else max(old, (loop[used] or 0) + 1)
+        if new != old:
+            config[key] = {"value": str(new), "level": "resume"}
+            raised.append(f"{key} {old} -> {new}")
+    c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), loop["id"]))
+    return raised
+
+
 def cmd_loop_resume(a):
     """Q6: a paused loop runs again from the next tick. Q9: a parked loop re-enters the phase it parked in (or
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
@@ -232,26 +246,22 @@ def cmd_loop_resume(a):
         if raised:
             c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
         if loop["state"] == "parked" or a.add_rounds is not None:
-            for key, used in (("loop.max_rounds", "blocked_rounds"), ("loop.max_total_rounds", "total_rounds")):
-                old = int(config[key]["value"])
-                new = old + a.add_rounds if a.add_rounds is not None else max(old, (loop[used] or 0) + 1)
-                if new != old:
-                    config[key] = {"value": str(new), "level": "resume"}
-                    raised.append(f"{key} {old} -> {new}")
-            c.execute("UPDATE loops SET config=? WHERE id=?", (json.dumps(config), lid))
+            raised += raise_limits(c, loop, config, a.add_rounds)
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         store.end_merge_wait(c, lid)
+        phase = loop["phase"]
         if loop["state"] == "paused":
             refuse_unverified(c, loop, loop["phase"])
             c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
         else:
             cfg = store.loop_cfg(c, loop)
             new = loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase else "resume", cfg)
-            refuse_unverified(c, loop, new["phase"])
+            phase = new["phase"]
+            refuse_unverified(c, loop, phase)
             past = past_block(c, loop, new)
             store.loop_apply(c, loop, new)
             reopen_attempt(c, lid, a.move)
-        core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {a.phase or loop['phase']}", *raised]))
+        core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {phase}", *raised]))
         c.commit()
     for key, value in sets.items():
         print(f"{ref} {key} = {value}")
