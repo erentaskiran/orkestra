@@ -100,6 +100,7 @@ state/integrity: damage of ork.db: integrity check and full read
 state/profile: the profile: ork config-set, config-show
 state/schema: the tables of ork.db
 step/after: what follows a step that ended
+step/briefing: the brief round's tests: which files ork commits, the clean-up, the brief for the runner
 step/commit: the commit step, and the collect that step/proofrun builds on
 step/failure: the excerpt of a failed test run that a green round gets
 step/kinds: the table of step kinds and ork loop step

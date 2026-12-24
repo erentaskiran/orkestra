@@ -11,9 +11,10 @@ from orkloop.loop import phase as phase_mod
 from orkloop.state import core
 
 
-PHASES = ["start", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "sync",
+PHASES = ["start", "brief", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "sync",
           "distill", "done"]
 DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
+         ("brief", "brief-done"), ("brief", "question"), ("brief", "brief-no"),
          ("contract", "question"), ("red", "red-done"), ("green", "green-done"), ("green", "green-disputes"),
          ("green", "green-blocked"), ("green", "question"), ("verify", "verify-pass"), ("verify", "verify-fail"),
          ("verify", "verify-fail-again"),
@@ -101,7 +102,12 @@ class PhaseTable(unittest.TestCase):
         B = ["F1"]
         cases = [
             ("start", "started", {"state": "queued"}, {}, "contract", "running", 0, 0, None),
+            ("start", "started", {"brief": False}, {}, "contract", "running", 0, 0, None),
+            ("start", "started", {"brief": True}, {}, "brief", "running", 0, 0, None),
             ("start", "start-refused", {}, {}, "start", "parked", 0, 0, "start-refused"),
+            ("brief", "brief-done", {"brief": True}, {}, "contract", "running", 0, 0, None),
+            ("brief", "question", {"brief": True}, {}, "brief", "parked", 0, 0, "question"),
+            ("brief", "brief-no", {"brief": True}, {}, "brief", "parked", 0, 0, "not-for-a-loop"),
             ("contract", "contract-done", {"tdd": True}, {"loop.tdd": "auto"}, "red", "running", 0, 0, None),
             ("contract", "contract-done", {"tdd": False}, {"loop.tdd": "auto"}, "green", "running", 0, 0, None),
             ("contract", "contract-done", {"tdd": False}, {"loop.tdd": "on"}, "red", "running", 0, 0, None),

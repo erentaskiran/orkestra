@@ -909,6 +909,34 @@ def green(i, disputes=(), **step):
                 out=result({"status": "done", "summary": f"green {i}", "disputes": list(disputes)}), **step)
 
 
+BRIEF_TEST = '''import re
+import unittest
+
+
+class SetsX(unittest.TestCase):
+    def test_x_is_set(self):
+        try:
+            with open("src/x.py") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        self.assertTrue(re.search(r"(?m)^x = [0-9]+$", text), "x is not set")
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+BRIEF = {"status": "done", "problem": "x is not set", "evidence": "src/x.py does not exist",
+         "requirements": [{"id": "R1", "text": "src/x.py sets x to a number"}], "tests": ["tests/test_x.py"],
+         "accept": "python3 -I tests/test_x.py", "may_change": ["src/x.py", "a.txt"], "upkeep": "the test holds it"}
+
+
+def brief_round(result_=None, **step):
+    """The good step of a brief round for every loop from an issue: its test fails until green() has written src/x.py.
+    result_ changes fields of its result."""
+    return {"write": {"tests/test_x.py": BRIEF_TEST}, "out": result({**BRIEF, **(result_ or {})}), **step}
+
+
 def review(verdict, *findings, coverage=COVER):
     return {"out": result({"status": "done", "verdict": verdict, "findings": list(findings), "gaming_check": [],
                            "coverage": coverage})}

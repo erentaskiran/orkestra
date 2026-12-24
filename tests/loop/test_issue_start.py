@@ -427,6 +427,7 @@ class IssueToMerge(IssueCommand):
         for kv in ("loop.acceptance=off", "loop.trial_suite=ci", "loop.ci.expect=CI"):
             self.ork("plan-set", "j", "--loop", kv)
         self.assertEqual(self.starts(), STARTED + "1 comment of other people left out\n")
+        self.scenario("brief", [harness.brief_round()])
         self.scenario("contract", [{"out": harness.result(harness.FLOW_CONTRACT)}])
         self.scenario("green", [harness.green(1)])
         self.scenario("review", [harness.review("pass")])
@@ -443,7 +444,7 @@ class IssueToMerge(IssueCommand):
         verify = [json.loads(harness.read_file(os.path.join(self.udir(1, seq), "out.json"))) for (seq,) in
                   self.sql("SELECT seq FROM loop_units WHERE role='verify'")]
         self.assertEqual(len(verify), 1)
-        self.assertIn("SUITE passed", verify[0]["detail"])
+        self.assertIn("ACCEPT passed", verify[0]["detail"])
         self.assertNotIn(FOREIGN, "\n".join(self.dump()))
         prompts = [c["prompt"] for c in self.calls("claude")]
         self.assertGreaterEqual(len(prompts), 5)
@@ -453,8 +454,8 @@ class IssueToMerge(IssueCommand):
         self.assertIn("\n| ## BRIEF\n| NOT IN THIS TASK: tests\n", self.prompts("green")[0])
         pr = self.prs()["1"]
         self.assertEqual(pr["state"], "MERGED")
-        self.assertNotIn("ACCEPT", pr["body"])
-        self.assertTrue(pr["body"].startswith("Task T2 of j.\n\nVerified and reviewed by orkestra at "), pr["body"])
+        self.assertTrue(pr["body"].startswith(f"Task T2 of j.\n\nACCEPT: `{harness.BRIEF['accept']}`\nVerified and reviewed by "
+                                              "orkestra at "), pr["body"])
         self.assertEqual(pr["body"].splitlines()[-1], "Fixes #7")
         self.assertEqual(json.loads(harness.read_file(self.gh_state))["issues"]["7"]["state"], "CLOSED")
         self.assertRegex(self.run_ork("issue", "show", "7")[1],

@@ -82,7 +82,8 @@ def loop_summary(c, loop):
         flags.append(f"heavy-wait {max(0, store.loop_clock() - store.loop_epoch(loop['heavy_since'])) // 60} min")
     return {"id": lid, "job": loop["job"], "n": loop["n"], "phase": loop["phase"], "state": loop["state"],
             "total_rounds": loop["total_rounds"] or 0, "blocked_rounds": loop["blocked_rounds"] or 0,
-            "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(launch.LOOP_PHASE_ROLE.values()))} if cfg else {},
+            "models": {r: cfg[f"loop.{r}.model"] for r in sorted(set(launch.LOOP_PHASE_ROLE.values()))
+                       if f"loop.{r}.model" in cfg} if cfg else {},
             "started": loop["created"],
             "elapsed_s": max(0.0, end - time.mktime(time.strptime(loop["created"], "%Y-%m-%d %H:%M"))),
             "usd": loop["usd"] or 0.0, "tokens": loop["tokens"] or 0, "flags": flags,

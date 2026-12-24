@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import redphase, start, steps
+from . import briefing, redphase, start, steps
 from ..loop import store
 from ..round import collect, launch
 from ..state import core
@@ -10,11 +10,12 @@ from ..guards.guards import secret_hits
 
 
 def step_commit(c, ctx):
-    """L8, design §7.2: after red and green, commit the loop worktree as ork (hooks off) with the repo's author,
+    """L8, design §7.2: after brief, red and green, commit the loop worktree as ork (hooks off) with the repo's author,
     the task's title as subject and `L<id> u<seq> <role>` in the body (commit_text), record the sha in loop_commits
     and, for green, a dispatches row (role implement). The staged diff is scanned first for the agent token's value
     and secret patterns: a hit commits nothing. After red only its test and contract deps files are staged
-    (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6). The token is read
+    (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6). After brief only its new
+    tests are staged (briefing.stage), and once the commit is recorded everything else goes (briefing.finish). The token is read
     once, before anything changes: without one the step changes nothing and the loop waits (provider-limit)."""
     loop, u = ctx["loop"], ctx["unit"]
     rnd = start.held_round(c, u)
@@ -32,7 +33,7 @@ def step_commit(c, ctx):
     msg = start.commit_text(c, loop, tail)
     mark = os.path.join(rnd["dir"], "commit.json")
     repo = core.get_job(c, loop["job"])["repo"]
-    red = rnd["role"] == "red"
+    red, brief = rnd["role"] == "red", rnd["role"] == "brief"
     with core.locked(repo):
         head = steps.step_git(wt, "rev-parse", "HEAD").strip()
         parent = json.loads(store.loop_read(rnd["dir"], "commit.json") or "{}").get("parent")
@@ -44,6 +45,8 @@ def step_commit(c, ctx):
                 stage = redphase.red_stage(c, ctx, rnd)
                 if stage:
                     steps.step_git(wt, "--literal-pathspecs", "add", "-A", "--", *stage)
+            elif brief:
+                briefing.stage(c, ctx, rnd)
             else:
                 steps.step_git(wt, "add", "-A")
             diff = steps.step_git(wt, "diff", "--cached", "--no-color", "--text")
@@ -62,6 +65,8 @@ def step_commit(c, ctx):
     if red:
         redphase.red_finish(c, ctx, rnd, sha or head)
     if sha is None:
+        if brief:
+            briefing.finish(c, ctx, rnd, None)
         return {"event": "pass", "detail": "nothing to commit"}
     with core.locked():
         c.execute("INSERT OR IGNORE INTO loop_commits(loop, unit, sha, role) VALUES(?,?,?,?)",
@@ -72,6 +77,8 @@ def step_commit(c, ctx):
                       (loop["attempt"], "implement", None, sha, None, rnd["dir"], core.now()))
         core.event(c, loop["job"], f"L{lid}", "committed", f"u{rnd['seq']} {rnd['role']} {sha}")
         c.commit()
+    if brief:
+        briefing.finish(c, ctx, rnd, sha)
     return {"event": "pass", "detail": f"committed {sha}"}
 
 
