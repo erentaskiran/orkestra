@@ -42,7 +42,9 @@ def step_sync(c, ctx):
     """Merge the newest base into the attempt worktree (a --no-ff merge commit, recorded as an ork commit): the
     attempt goes back to live with the new base_sha and head, and the loop on to verify. A conflict leaves the merge
     in progress in the worktree: the attempt goes live with the new base_sha and sync-conflict sends the loop to a
-    green round that resolves the markers. A worktree head that is neither the attempt head nor a sync merge of it
+    green round that resolves it. A resolution that git remembers (rerere) is not staged, so that its file counts as
+    a conflict. A merge still in progress on the attempt head, left by a step that did not finish, is aborted and
+    made anew on the newest base; a step whose abort git refuses fails (core.Failed). A worktree head that is neither the attempt head nor a sync merge of it
     (two parents: the attempt head, then an ancestor of the newest base not already in the attempt head) returns
     git-tamper. A merge that fails with no conflicted files is aborted and fails the step (core.Failed)."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
@@ -65,10 +67,15 @@ def step_sync(c, ctx):
                                   f"{at['head'][:12]} nor a sync merge of it"}
             return _synced(c, ctx, at, parents[2], head,
                            f"merged {parents[2][:12]} into {at['head'][:12]}: {head}")
+        if _sync_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+            p = _sync_git(wt, "merge", "--abort")
+            if p.returncode:
+                raise core.Failed(f"sync of {base[:12]}: cannot abort the merge left in the worktree: "
+                                  f"{p.stderr.strip()[:500]}")
         if _sync_git(wt, "merge-base", "--is-ancestor", base, head).returncode == 0:
             return _synced(c, ctx, at, base, None, f"{base[:12]} is already in {head[:12]}")
-        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "--no-log", "-m", f"Merge {job['base']} {base[:12]}",
-                      "-m", f"L{lid} u{u['seq']} sync", base)
+        p = _sync_git(wt, "merge", "--no-ff", "--no-edit", "--no-log", "--no-rerere-autoupdate",
+                      "-m", f"Merge {job['base']} {base[:12]}", "-m", f"L{lid} u{u['seq']} sync", base)
         if p.returncode:
             names = _sync_git(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")
             files = [f for f in names if f]

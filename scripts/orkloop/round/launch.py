@@ -108,9 +108,12 @@ def resolve_text(c, loop):
                  (loop["id"], last["seq"])).fetchone():
         return ""
     base = core.get_attempt(c, loop["attempt"])["base_sha"]
-    return (f"ork merged the newest base {base} into this worktree and git left conflict markers (<<<<<<<, =======, "
-            f">>>>>>>) in these files:\n{chr(10).join('- ' + f for f in files)}\n"
-            "Resolve every hunk so the base's change and this task's change both survive, remove every marker, and "
+    return (f"ork merged the newest base {base} into this worktree and these files were in conflict:\n"
+            f"{chr(10).join('- ' + f for f in files)}\n"
+            "git leaves conflict markers (<<<<<<<, =======, >>>>>>>) in a file with hunks to resolve. A listed file "
+            "without markers is not done: it may hold a resolution that git remembered from an earlier merge (rerere) "
+            "and put in, so check its text against both sides.\n"
+            "Resolve every conflict so the base's change and this task's change both survive, remove every marker, and "
             "keep the task's ACCEPT passing. Do not run git; ork commits the merge.")
 
 
