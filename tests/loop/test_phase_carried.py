@@ -30,9 +30,9 @@ class NotZero(unittest.TestCase):
 K3 = {"id": "K3", "text": "u11-F1: x is not 0", "proof": "test", "how": "a new test beside the fixed one", "generatable": False}
 COVER = [*harness.COVER, {"criterion": "K3", "manual": "m"}]
 POINTS = {
-    "contract": ("Write a criterion for each of them that names its id", "a new test file beside the fixed test proves it",
+    "contract": ("Write a criterion for each of them that names its id", "one new test file beside the fixed test proves all",
                  "the change takes a way which ACCEPT passes", "decide it from REQUEST"),
-    "green": ("get it right, and cover it by a test of its own in a new file", "Verify accepts such a file", "do not take it",
+    "green": ("A missed case: get it right", "Verify accepts such a file", "do not take it",
               "The fixed test stays as it is"),
     "review": ("A missed case that is wrong in the code blocks, also when every test passes", "is an unmet criterion",
                "That ACCEPT refuses a right way is no finding"),
@@ -243,6 +243,25 @@ class CarriedFindings(harness.Land):
         for role in ("brief", "challenge", "red", "distill"):
             self.assertEqual(inputs.with_carried(role, {"brief": "B", "contract": "C"}, [nasty]), {})
         self.assertEqual(inputs.with_carried("green", {"brief": "B"}, []), {})
+
+    def test_the_missed_cases_share_one_small_file(self):
+        exception = "unless the rules or the languages of the repository need two"
+        points = {
+            "contract": ("one new test file beside the fixed test proves all the missed cases", exception, "names its id",
+                         "says what is right in that case"),
+            "green": ("All missed cases go into one new file beside the fixed test", exception,
+                      "Cases with the same set-up are rows of one table", "the helpers of the repository are used",
+                      "nothing that the fixed test shows already is tested again",
+                      "Each missed case still has a row or test that fails when the code gets this case wrong"),
+        }
+        for role, words in points.items():
+            [text] = map(flat, inputs.with_carried(role, {"brief": "B", "contract": "C"}, [found("u7-F1")]).values())
+            for phrase in words:
+                with self.subTest(role=role, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for phrase in ("a test of its own", "fails without the change"):
+                with self.subTest(role=role, gone=phrase):
+                    self.assertNotIn(phrase, text)
 
     def test_the_new_files_that_verify_accepts(self):
         self.by_hand()
