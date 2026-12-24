@@ -1,6 +1,7 @@
 """How long a loop waits for a merge, a provider, admission or the budget."""
 import itertools
 import os
+import re
 
 from . import admission, alive, provider, tick as tick_mod
 from ..state import core
@@ -14,6 +15,15 @@ from ..round.collect import TOKEN_REFUSED
 
 
 MERGE_BACKOFF_MAX = 60
+OUTAGE_BACKOFF_MAX = 1800
+OUTAGE_LONG_S = 3600
+UNREACHED = re.compile(
+    r"network: (?!.*\brpc failed\b).*("
+    r"could not resolve host|temporary failure in name resolution|name or service not known|no such host"
+    r"|failed to connect|error connecting to|connection refused|connection timed out|operation timed out|i/o timeout"
+    r"|urlopen error timed out|gitea get \S+: timed out|no route to host|network is unreachable"
+    r"|(http|returned error:) 50[234]\b|bad gateway|service unavailable|gateway timeout"
+    r"|(?<!git push )gave no answer in)", re.I)
 
 
 def charging(collect):
@@ -93,12 +103,42 @@ def wait_long(c, loop, kind, since, prof, why=""):
                     + (f": {why}" if why else ""))
 
 
+def merge_steps(c, loop):
+    """(started, whether it could not reach the server) of the ended land and trial steps of the loop's merge wait, newest
+    first. The server is unreached only by the short list UNREACHED: any other network fault can last while the server is
+    there, and a wait without an end would hide it. The error of a step that ended ok is the detail of its verdict."""
+    since = loop["wait_since"]
+    for u in c.execute("SELECT started, outcome, error FROM loop_units WHERE loop=? AND kind='step' AND role IN"
+                       " ('land', 'trial') AND ended>=? ORDER BY seq DESC", (loop["id"], since)):
+        yield (loop_epoch(max(u["started"], since)),
+               u["outcome"] == "ok" and UNREACHED.match(u["error"] or "") is not None)
+
+
+def outage_since(c, loop):
+    """The start of the first of the steps in a row up to the last one that could not reach the server, or None."""
+    return min((at for at, _ in itertools.takewhile(lambda step: step[1], merge_steps(c, loop))), default=None)
+
+
+def outage_s(c, loop):
+    """The seconds of the loop's merge wait that its steps without a server and the waits after them took, up to the next
+    step that reached it. Each is a difference of two alive.waited, so that a pause of the runner is left out once."""
+    total, end = 0, None
+    for away, run in itertools.groupby(merge_steps(c, loop), key=lambda step: step[1]):
+        start = min(at for at, _ in run)
+        if away:
+            total += alive.waited(c, start) - (alive.waited(c, end) if end is not None else 0)
+        end = start
+    return total
+
+
 def merge_expired(c, loop):
     """S1: past loop.merge_wait_max_h since the loop's wait_since the loop parks merge-wait-max (which ends the
     merge wait) and this returns True. The limit counts without the time in which the runner made no tick
-    (alive.waited)."""
+    (alive.waited) and without the time in which the server could not be reached (outage_s); while the last step could
+    not reach it, no wait ends."""
     cfg = loop_cfg(c, loop)
-    if alive.waited(c, loop_epoch(loop["wait_since"])) <= float(cfg["loop.merge_wait_max_h"]) * 3600:
+    over = alive.waited(c, loop_epoch(loop["wait_since"])) - float(cfg["loop.merge_wait_max_h"]) * 3600
+    if over <= 0 or next(merge_steps(c, loop), (0, False))[1] or over <= outage_s(c, loop):
         return False
     loop_apply(c, loop, loop_transition(loop_state(c, loop, cfg), "merge-wait-max", cfg), merge_why(c, loop["id"]))
     return True
@@ -109,7 +149,8 @@ def merge_wait(c, loop, prof):
     end of the land step that first reported merge-pending (wait_kind merge, backoff loop.tick_s), and runs on over
     the trial steps; any other verdict of a land step, every park and every resume end it. Past
     loop.merge_wait_max_h it parks; otherwise the loop runs again, so its land step is due (steps.step_due), once
-    the backoff after the last land or trial step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX."""
+    the backoff after the last land or trial step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX, or up to
+    OUTAGE_BACKOFF_MAX while the steps have not reached the server for OUTAGE_LONG_S."""
     lid, now = loop["id"], loop_clock()
     last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
                      " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
@@ -123,9 +164,12 @@ def merge_wait(c, loop, prof):
     if merge_expired(c, loop):
         return
     wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
-    if now >= ended + loop["backoff_s"]:
+    away = outage_since(c, loop)
+    top = OUTAGE_BACKOFF_MAX if away is not None and ended - away >= OUTAGE_LONG_S else MERGE_BACKOFF_MAX
+    backoff = min(loop["backoff_s"], top)
+    if now >= ended + backoff:
         c.execute("UPDATE loops SET state='running', backoff_s=?, updated=? WHERE id=?",
-                  (min(loop["backoff_s"] * 2, MERGE_BACKOFF_MAX), core.now(), lid))
+                  (min(backoff * 2, top), core.now(), lid))
 
 
 def loop_wait(c, lid, prof):

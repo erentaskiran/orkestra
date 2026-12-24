@@ -45,7 +45,7 @@ A wait ends by itself, with two exceptions: `waiting:brief-check`, and a wait fo
 
 - **`waiting:admission`** is followed in brackets by the limit and the measured value.
 - **`waiting:provider`** tries again by itself, less and less often. When the message of the limit names a reset time, no loop starts a round before it. The loop parks after `loop.provider_wait_max_h`. When the provider refuses the agent token, or `loop.auth_token_file` is empty, missing or not readable, the loop waits until the file is right, without a time limit. These waits and an outage count apart: each has its own notification, and only an outage can park the loop.
-- **`waiting:merge`** also covers GitHub being down, an ended login of `gh` or git, and, with a [local merge](landing.md#local-local), a checkout of yours that is not ready. The loop parks after `loop.merge_wait_max_h`.
+- **`waiting:merge`** also covers GitHub being down, an ended login of `gh` or git, and, with a [local merge](landing.md#local-local), a checkout of yours that is not ready. The loop parks after `loop.merge_wait_max_h`. The time in which the server cannot be reached does not count: the loop goes on waiting, and you get one notification that names the network. An ended login, a rate limit, HTTP 500, a transfer that broke off and a push that was ended at its time limit do count.
 - **`waiting:brief-check`** means that the brief or `ACCEPT` of a queued loop changed after its last passing check. Run `ork brief-check <job> <n>`.
 - **`heavy-wait`** is the wait for a place under `loop.max_heavy`, or for the merge of another loop that would make this loop's trial useless.
 
@@ -80,7 +80,7 @@ A loop parks, with a `park_reason`, when it meets
 
 The notification says why it parked, and so do `ork loop show <L-id>` and a line in the output of the runner. The dossier has the questions and findings. Answer with `ork loop say`, and go on with `ork loop resume <L-id>`.
 
-**Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, a time in which systemd started nothing, and an `ork.db` that was locked for a moment (`loop-error`). `ork loop cancel` or `ork loop drain` stops that. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
+**Some parked loops resume by themselves**, at most five times. The reasons are: work that got lost, a provider limit that lasted too long, a network failure or ended login in a `start` or `sync` step, a time in which systemd started nothing, and an `ork.db` that was locked for a moment (`loop-error`). When the job lands through GitHub or Gitea, a network failure in `start` or `sync` counts apart from the others. The loop then resumes only after the git server has answered ork, however long that takes, and stays parked when the step fails after five such resumes in a row. A job that lands locally has five resumes for all reasons together. `ork loop cancel` or `ork loop drain` stops all of this. [Limits](limits.md#going-on-without-you) names the cases where a loop stays parked although the cause is gone.
 
 These also need you:
 
