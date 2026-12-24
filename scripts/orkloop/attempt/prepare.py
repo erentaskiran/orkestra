@@ -28,11 +28,28 @@ def setup_cmd(job):
     return None if s.lower() in ("", "none", "-", "n/a") else s
 
 
+def _unlock_dead_runs(repo):
+    """Remove git's lock from each worktree entry of repo that names STATE/trial/p<pid>-*/wt, with or without that
+    folder, when process pid no longer lives: a run of in_fresh_worktree killed during `git worktree add` leaves it,
+    and git then does not prune the entry. All other locks stay. The caller holds the lock of repo."""
+    root = os.path.realpath(os.path.join(core.STATE, "trial"))
+    common = git(repo, "rev-parse", "--git-common-dir", check=False)
+    for entry, parent, folder in core.worktree_entries(repo, common):
+        above, run = os.path.split(parent)
+        m = re.match(r"p([0-9]+)-", run)
+        if folder == "wt" and above == root and m and not core.process_lives(int(m.group(1))):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(entry, "locked"))
+
+
 def in_fresh_worktree(job, base, fn, held=False):
     """Run fn(wt) in a throwaway detached worktree at base, after the job's SETUP. It lives under STATE/trial/
     (B4: never under $TMPDIR), named after this process so the loop runner removes it only once that is gone.
     Unless held, the add and the remove+prune each run under the job's repo lock and fn(wt) runs unlocked;
-    held means the caller already holds that repo lock. The add runs none of the user's hooks (#614)."""
+    held means the caller already holds that repo lock. The add runs none of the user's hooks (#614).
+    A run that is killed during the add leaves its entry locked by git. A later run in that repo that gets as far as
+    its remove+prune removes that lock once the killed process no longer lives (_unlock_dead_runs); the prune then
+    drops the entry if its folder is gone."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     os.makedirs(root, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"p{os.getpid()}-", dir=root) as d:
@@ -44,6 +61,7 @@ def in_fresh_worktree(job, base, fn, held=False):
         finally:
             with contextlib.nullcontext() if held else core.locked(job["repo"]):
                 git(job["repo"], "worktree", "remove", "--force", wt, check=False)
+                _unlock_dead_runs(job["repo"])
                 git(job["repo"], "worktree", "prune", check=False)
 
 

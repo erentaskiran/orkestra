@@ -72,21 +72,9 @@ def _unlock_entries(repo, path):
     `git worktree add` leaves it, and git then neither removes nor prunes the entry. An entry without a gitdir that
     names path keeps its lock."""
     common = steps.step_git(repo, "rev-parse", "--git-common-dir", check=False).rstrip("\n")
-    entries = os.path.join(repo, common, "worktrees")
-    if not common or not os.path.isdir(entries):
-        return
     want = (os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-    for name in os.listdir(entries):
-        entry = os.path.join(entries, name)
-        try:
-            with open(os.path.join(entry, "gitdir"), "rb") as f:
-                named = os.fsdecode(f.read()).rstrip()
-        except OSError:
-            continue
-        if not named:
-            continue
-        parent, folder = os.path.split(os.path.join(entry, named.removesuffix("/.git")))
-        if (os.path.realpath(parent), folder) == want:
+    for entry, parent, folder in core.worktree_entries(repo, common):
+        if (parent, folder) == want:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(entry, "locked"))
 
