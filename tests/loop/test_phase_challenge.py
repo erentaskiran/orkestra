@@ -41,7 +41,7 @@ ROLE_TEXT = {
 
 
 def found(fid, text="the port is a guess", evidence="a.txt:1"):
-    return {"id": fid, "text": text, "evidence": evidence}
+    return {"id": fid, "blocks": True, "text": text, "if_ignored": "another port is set", "evidence": evidence}
 
 
 def limited(n):
@@ -135,15 +135,16 @@ class ChallengeRound(harness.Land):
         self.assertEqual([outcome for (outcome,) in rounds], ["ok", "invalid", "ok", "ok"])
         self.assertEqual(self.sql("SELECT blocked_rounds FROM loops"), [(0,)])
         [(payload,)] = self.sql("SELECT payload FROM outbox WHERE kind='notify'")
-        self.assertIn("max-challenges: F1: gap gap", payload)
+        self.assertIn("max-challenges: F1 (blocks): gap gap", payload)
         self.assertIn("F1, F2", payload)
         kept = self.sql("SELECT section, text FROM dossier WHERE unit IS NOT NULL")
         self.assertEqual([section for section, _ in kept], ["Follow-ups"] * 3)
         for _, text in kept:
-            for part in (*long.values(), *found("F2").values()):
-                self.assertIn(part, text)
+            for finding in (long, found("F2")):
+                for part in (f"- {finding['id']} (blocks): {finding['text']}", finding["if_ignored"], finding["evidence"]):
+                    self.assertIn(part, text)
         self.assertNotIn("Follow-ups", prompt.LOOP_DOSSIER_SECTIONS)
-        self.refuses("challenge", "contract")
+        self.refuses("challenge")
         self.ork("loop", "resume", "L1")
         self.assertEqual((self.loop_row()[:2], len(self.blockers())), (("brief", "running"), 2))
         self.assertRegex(self.events("resumed")[-1], r"\Ain brief(;|\Z)")
@@ -183,7 +184,7 @@ class ChallengeRound(harness.Land):
         wrong = [{**good, "status": status} for status in ("question", "blocked", "no")]
         wrong += [{k: v for k, v in good.items() if k != key} for key in good]
         wrong += [{**good, "understood": blank} for blank in ("", " \n\t")]
-        for key in ("id", "text", "evidence"):
+        for key in found("F1"):
             wrong += [{**good, "findings": [{**found("F1"), key: blank}]} for blank in ("", " \n\t")]
             wrong.append({**good, "findings": [{k: v for k, v in found("F1").items() if k != key}]})
         for result in wrong:

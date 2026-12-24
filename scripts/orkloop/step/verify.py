@@ -17,7 +17,7 @@ from ..loop import store
 from ..loop.phase import LOOP_PHASES
 from ..round import collect, inputs, launch
 from ..state import briefs, core
-from ..guards.guards import changed_protected, parse_junit
+from ..guards.guards import changed_protected, match_globs, parse_junit
 from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
 from .failure import failure_text
 
@@ -106,12 +106,37 @@ def _only_green_since_log(c, lid, head):
     return bool(old.get("log")) and old.get("head") == head
 
 
+TEST_WORDS = {"test", "spec"}
+WORD_ENDS = re.compile(r"[\W\d_]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def test_beside(path, fixed, cfg):
+    """Whether path is named like a test and lies beside one of the fixed tests: in its folder and with its ending. Any other
+    name could take the place of a module that the fixed test loads, such as unittest.py."""
+    folder, name = os.path.split(path)
+    stem, ending = os.path.splitext(name)
+    return ((folder, ending) in {(os.path.dirname(p), os.path.splitext(p)[1]) for p in fixed}
+            and not TEST_WORDS.isdisjoint(word.lower() for word in WORD_ENDS.split(stem))
+            and match_globs(path, _globs(cfg["loop.test_globs"])) and not match_globs(path, _globs(cfg["loop.protected_globs"])))
+
+
+def extra_tests(c, lid, cfg, wt, base, changed):
+    """The files of changed that need no line in EDIT or CREATE: the tests that green adds for the open findings of the
+    challenges. No file of the base, no fixed test and none that a red round committed is one."""
+    if not inputs.open_findings(c, lid):
+        return []
+    fixed, held = briefing.fixed_tests(c, wt, lid, base)[1], set(briefing._entries(wt, base))
+    for (sha,) in c.execute("SELECT sha FROM loop_commits WHERE loop=? AND role='red'", (lid,)):
+        held |= set(briefing._paths(wt, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", sha))
+    return [p for p in changed if p not in held and p not in fixed and test_beside(p, fixed, cfg)]
+
+
 def step_verify(c, ctx):
     """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file; with TDD off the test files that the brief lists are free, and all of them when the task has
-    no brief and no red round ran; never the tests of the brief round, briefing.changed_fixed), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    no brief and no red round ran; extra_tests are free in both; never the tests of the brief round, briefing.changed_fixed), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, then the quick check, whose finding ends the run there, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
@@ -161,10 +186,12 @@ def step_verify(c, ctx):
         listed = briefs.brief_paths(text or "")
         tests = [p for p in tests if not briefs.in_scope(p, listed)] if text or task["brief"] or loop["red_head"] else []
     bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
+    extra = extra_tests(c, lid, cfg, wt, at["base_sha"], changed)
+    bad = [p for p in bad if p not in extra]
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
-        problems += verify.scope_problems(changed, text)
+        problems += verify.scope_problems([p for p in changed if p not in extra], text)
     problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
     problems += [p for p in t12.t12_problems(c, ctx, since, head)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]

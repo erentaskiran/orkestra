@@ -428,7 +428,8 @@ def _accept(ctx, trial, cmd, patched=True):
 
 
 def _tried(ctx, trial, seen, known, new):
-    """(findings, reasons to refuse the round) of the wrong solutions known and new, each alone in the trial after its SETUP."""
+    """(findings, reasons to refuse the round) of the wrong solutions known and new, each alone in the trial after its SETUP. A
+    round that owes no new ones (None) is never refused."""
     steps.step_git(trial, "add", "-u")
     tree, cmd = steps.step_git(trial, "write-tree").strip(), seen["accept"].strip()
     ctx = dict(ctx, cfg=_for_one_run(ctx["cfg"])[1])
@@ -439,7 +440,7 @@ def _tried(ctx, trial, seen, known, new):
     if plain[0] in (124, 137):
         raise core.Failed("ACCEPT reached the time limit without a patch, and it did not in the briefcheck")
     found, left_out, results = [], [], []
-    for n, wrong in enumerate([*known, *new]):
+    for n, wrong in enumerate([*known, *(new or ())]):
         _as_before(trial, tree)
         why = _not_counted(ctx, trial, tree, wrong["patch"])
         if why is None:
@@ -449,31 +450,33 @@ def _tried(ctx, trial, seen, known, new):
             told = failure._clip(" ".join(f"{wrong['breaks']}, case: {wrong['case']}".split()), 200)
             left_out += [f"{wrong['id']} does not count: {why} (it breaks {told})"] if why else []
             results += [] if why else [shown]
-    if not found and len(results) < LEAST_WRONG:
+    if found or new is None:
+        return found, []
+    if len(results) < LEAST_WRONG:
         return [], [f"{len(results)} wrong solution(s) in `wrong` count, and at least {LEAST_WRONG} must", *left_out]
-    return found, [UNREAD] if not found and all(shown == plain for shown in results) else []
+    return [], [UNREAD] if all(shown == plain for shown in results) else []
 
 
 def step_wrong(c, ctx):
-    """After the collect step of a challenge without a finding: apply each of its wrong solutions alone to the commit that
-    the newest briefcheck saw and run ACCEPT. One that passes is a finding of the challenge (inputs.checked). Refuse (exit 3)
-    a challenge whose wrong solutions prove nothing (after.red_refused). What is no fault of the round fails the step."""
+    """After the collect step of a challenge without a blocking finding: apply each of its wrong solutions alone to the commit that
+    the newest briefcheck saw and run ACCEPT, with a finding only the known ones. One that passes is a finding too (inputs.checked).
+    Refuse (exit 3) wrong solutions that prove nothing (after.red_refused). What is no fault of the round fails the step."""
     loop, rnd = ctx["loop"], start.held_round(c, ctx["unit"])
     result, seen = verify._structured(rnd), report(c, loop["id"])
     if not result:
         raise core.Failed(f"the result of the challenge round u{rnd['seq']} cannot be read; see {rnd['dir']}")
-    if result["findings"]:
-        return {"event": "pass", "detail": "no wrong solution was tried: the challenge has a finding of its own"}
+    if inputs.blocking(result["findings"]):
+        return {"event": "pass", "detail": "no wrong solution was tried: the challenge has a blocking finding of its own"}
     if not seen:
         raise core.Failed("no report of a briefcheck that passed, so ork does not know on which commit to run ACCEPT")
-    new = [dict(w, id=f"u{rnd['seq']}-{w['id']}") for w in result.get("wrong", ())[:MOST_WRONG]]
+    new = [] if result["findings"] else [dict(w, id=f"u{rnd['seq']}-{w['id']}") for w in result.get("wrong", ())[:MOST_WRONG]]
     known = [w for w in inputs.known_wrong(c, loop["id"], rnd["seq"]) if w["patch"] not in [n["patch"] for n in new]]
     with verify.trial(core.get_job(c, loop["job"])["repo"], loop["id"], seen["head"]) as t:
         broken = redphase.setup_trial(c, ctx, t)
         if broken:
             raise core.Failed(f"{broken}; see {ctx['unit']['dir']}")
         try:
-            found, reasons = _tried(ctx, t, seen, known, new)
+            found, reasons = _tried(ctx, t, seen, known, None if result["findings"] else new)
         finally:
             _clear_run_dirs(t)
     if reasons:

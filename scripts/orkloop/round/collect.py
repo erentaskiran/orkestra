@@ -164,20 +164,23 @@ def loop_ctx(c, loop):
     return {"criteria": [k["id"] for k in contract.get("criteria", [])],
             "open_blockers": [f.get("id") for f in loop["open_blockers"]], "tdd": loop["tdd"],
             "test_ids": sorted((inputs.last_verify(c, loop["id"]) or {}).get("visible", {})),
-            "markers": redphase.loop_markers(loop["id"]), "base_branch": core.get_job(c, loop["job"])["base"] or ""}
+            "markers": redphase.loop_markers(loop["id"]), "base_branch": core.get_job(c, loop["job"])["base"] or "",
+            "open_findings": [f["id"] for f in loop["carried"]]}
 
 
 def loop_result_event(role, r, loop):
     """The design §3 event a valid result reports; a challenge, review-block and judged update loop["open_blockers"]. An acceptance
     is met only when every criterion is, whatever request_met says. The first one at a commit that cannot tell a
-    criterion gets a second look (inputs.looks); one that cannot tell only the request does not."""
+    criterion gets a second look (inputs.looks); one that cannot tell only the request does not. The first challenge sends every
+    finding back to the brief round; after it only one that blocks stops the way to the contract."""
     if r["status"] == "question":
         return "question"
     if role == "brief":
         return "brief-done" if r["status"] == "done" else "brief-no"
     if role == "challenge":
-        loop["open_blockers"] = r["findings"]
-        return "challenge-block" if r["findings"] else "challenge-pass"
+        back = r["findings"] if loop["challenges"] < 2 or inputs.blocking(r["findings"]) else []
+        loop["open_blockers"] = back
+        return "challenge-block" if back else "challenge-pass"
     if role == "green":
         return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
     if role == "review":
@@ -203,13 +206,15 @@ def loop_result_event(role, r, loop):
 
 def round_why(role, r):
     """What a valid result says, when it parks the loop: its questions, why the issue is nothing for a loop, why green is
-    blocked, the blocking findings, what acceptance did not find met, or the rulings."""
+    blocked, the blocking findings (of a challenge the others behind them), what acceptance did not find met, or the rulings."""
     if r["status"] == "question":
         return " ".join(r.get("questions") or ())
     if role == "brief":
         return r.get("reason")
-    if role in ("review", "challenge"):
-        return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if role == "challenge" or f.get("blocks"))
+    if role == "challenge":
+        return " ".join(map(inputs.finding_head, sorted(r["findings"], key=lambda f: not inputs.blocking([f]))))
+    if role == "review":
+        return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if f.get("blocks"))
     if role == "acceptance":
         return " ".join([r["evidence"], *(f"{k['id']} {k['result']}: {k['evidence']}" for k in r["per_criterion"]
                                           if k["result"] != "met")])

@@ -101,13 +101,16 @@ def _loop_pick(edges, loop, cfg):
 
 def _resume_target(loop, event, reached):
     """The phase in which a parked loop goes on. While a challenge has open findings a brief round comes first, and a
-    challenge never follows start or brief without a brief that passed: the committed test may prove nothing."""
+    challenge never follows start or brief without a brief that passed: the committed test may prove nothing. Past the
+    findings of max-challenges a person can go on to contract, which carries them (inputs.open_findings)."""
     phase, blocked = loop["phase"], bool(loop.get("open_blockers"))
     if event == "resume":
         return "brief" if phase == "challenge" and blocked else phase
     if not event.startswith("resume:"):
         raise Refused(f"loop is parked in {phase}; only ork loop resume moves it")
     target = event.split(":", 1)[1]
+    if (phase, loop.get("park_reason"), target) == ("challenge", "max-challenges", "contract"):
+        return target
     if target not in LOOP_PHASES or target == "done" or target not in reached + [phase]:
         raise Refused(f"resume --phase {target}: not a phase this loop has reached")
     if target == "challenge" and (blocked or phase in ("start", "brief")):
@@ -115,12 +118,20 @@ def _resume_target(loop, event, reached):
     return target
 
 
+def _resume_blockers(loop, target):
+    """The open blockers of a parked loop that goes on in target. The contract takes over the findings of a challenge as
+    carried ones; a new brief round ends the carried ones, so it gets them here when nothing else is open."""
+    if (loop["phase"], target) == ("challenge", "contract"):
+        return []
+    return loop.get("open_blockers") or (target in ("start", "brief") and loop.get("carried")) or []
+
+
 def loop_transition(loop, event, cfg):
     """Pure: the loop dict after event (a new dict; loop is not changed), or Refused (exit 3) for an
     edge design §3 does not draw. loop: phase, state, blocked_rounds, judged_at_max, open_blockers
     (list), reached (phases reached so far), tdd (bool, once the start step resolved loop.tdd=auto), brief (bool: a brief
     round follows the start step), challenge (bool: a challenge round follows a brief that passed), challenges (how many of
-    them were accepted).
+    them were accepted), carried (inputs.open_findings).
     A loop in distill has merged, so an event of LESSONS_LOST ends it without its lessons (lessons_lost) instead of parking.
     cfg: key -> value (LOOP_KEYS defaults for missing keys)."""
     phase, state = loop.get("phase"), loop.get("state")
@@ -129,7 +140,8 @@ def loop_transition(loop, event, cfg):
     new = dict(loop)
     new["reached"] = list(loop.get("reached") or [phase])
     if state == "parked":
-        new.update(phase=_resume_target(loop, event, new["reached"]), state="running", park_reason=None)
+        target = _resume_target(loop, event, new["reached"])
+        new.update(phase=target, state="running", park_reason=None, open_blockers=_resume_blockers(loop, target))
         return new
     if phase == "distill" and event in LESSONS_LOST:
         target, new["lessons_lost"] = "done", event

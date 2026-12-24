@@ -18,7 +18,7 @@ unmanaged claude processes: 0
 
 **Resume.** `ork loop resume <L-id>` continues a paused or parked loop.
 
-- `--phase <phase>` goes back to an earlier phase that the loop had reached. After a review that blocked, when no review has seen the change, or while a review is still due, `--phase acceptance` is refused. `--phase land` merges all the same, as your decision: ork prints what it overrides and records it. A loop of `ork issue` cannot go back to `start`, `brief` or `challenge` once `contract` has run, because the worktree may then hold the fix. `--phase challenge` is also refused while findings are open and from `brief`: a `brief` round comes first. To overrule a finding, say so with `ork loop say` before you resume.
+- `--phase <phase>` goes back to an earlier phase that the loop had reached. After a review that blocked, when no review has seen the change, or while a review is still due, `--phase acceptance` is refused. `--phase land` merges all the same, as your decision: ork prints what it overrides and records it. A loop of `ork issue` cannot go back to `start`, `brief` or `challenge` once `contract` has run, because the worktree may then hold the fix. `--phase challenge` is also refused while findings are open and from `brief`: a `brief` round comes first. After the park `max-challenges` a plain resume leads to that `brief` round, and `--phase contract` goes on with the brief as it is: `contract`, `green`, `review` and `acceptance` then get the findings as open findings. From any other park in `brief` or `challenge`, `--phase contract` is refused. To overrule a finding, say so with `ork loop say` before you resume.
 - `--add-rounds <n>` raises a round limit that a parked loop has reached. Without it, resuming gives one more round.
 - `--set <key>=<value>` changes `loop.round_timeout_min`, `loop.step_timeout_min`, `loop.unit_memory_max`, `loop.ci.expect` or `loop.ci.missing_min`. This also works while the loop runs or waits.
 - `--take-job-suite` gives the loop the job's current `SUITE` and `SETUP`. This also works while it is queued, runs or waits. When the task has a brief, the last passing `ork brief-check` must have seen them.
@@ -74,7 +74,7 @@ A loop parks, with a `park_reason`, when it meets
 
 - an open question;
 - an issue that is no work for a loop (`not-for-a-loop`);
-- a finding in the third or a later `challenge` of a brief (`max-challenges`);
+- a finding that blocks in the third or a later `challenge` of a brief (`max-challenges`); the message marks it with `(blocks)`;
 - a gap in the request (`request-gap`);
 - a spending limit or a round limit;
 - an error that repeats;

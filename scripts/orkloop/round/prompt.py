@@ -273,11 +273,31 @@ def wrong_errors(stem, result):
     return [f"$.wrong: a challenge without a finding needs at least {LEAST_WRONG} wrong solutions, it has {len(wrong)}"]
 
 
+def finding_errors(stem, result):
+    """The errors of the ids in a challenge. The $ of a schema pattern lets a line break pass."""
+    errs = []
+    for key, letter in (("findings", "F"), ("wrong", "W")) if stem == "challenge" else ():
+        ids = [x.get("id") for _, x in _dicts(result, key)]
+        errs += [f"$.{key}: the id {_show(x)} must be {letter}1, {letter}2, … and stand once" for i, x in enumerate(ids)
+                 if x in ids[:i] or not re.fullmatch(letter + "[1-9][0-9]*", str(x))]
+    return errs
+
+
+def carried_errors(stem, result, ids):
+    """The errors of a done contract in which no criterion names one of ids, the open findings of the challenges."""
+    if stem != "contract" or result.get("status") != "done":
+        return []
+    said = "\n".join(k[f] for _, k in _dicts(result, "criteria") for f in ("text", "how") if isinstance(k.get(f), str))
+    return [f"$.criteria: no criterion names the open finding {x} (the end of BRIEF): write one for it with this id in its text"
+            for x in dict.fromkeys(ids) if not re.search(rf"(?<!\w){re.escape(x)}(?!\w)", said)]
+
+
 def validate_result(role, result, ctx):
     """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
     ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
     (finding ids; green), tdd (bool; contract, review), base_branch (str; contract; absent or empty turns the
-    base check off), test_ids (ids in the verify report; review with tdd off);
+    base check off), open_findings (ids that a contract must name; none when absent), test_ids (ids in the verify report;
+    review with tdd off);
     markers (the loop's T11 marker set; review, acceptance, judge; none when absent): a string naming one makes
     the result invalid, outside a review's gaming_check item 5, and the error names the field, never the marker.
     A key the role needs and ctx lacks is ork's bug: Usage, never a result error."""
@@ -318,7 +338,7 @@ def validate_result(role, result, ctx):
                             "in its own fixture or quotes the command as data, keep it and reword how so its first "
                             "backticked span is not a git status or git diff command (#301)")
     errs += contract_errors(result, ctx.get("base_branch") or "") if stem == "contract" else []
-    errs += wrong_errors(stem, result)
+    errs += wrong_errors(stem, result) + finding_errors(stem, result) + carried_errors(stem, result, ctx.get("open_findings") or ())
     if stem == "green":
         open_ids = list(_ctx(ctx, "open_blockers", stem))
         for i, d in _dicts(result, "disputes"):
@@ -440,9 +460,9 @@ def review_verdict(result, dismissed=()):
 
 def render_findings(findings):
     """Findings as the FINDINGS TO ADDRESS section shows them, one JSON line each; the dossier's Rounds entry of
-    a blocked review uses the same text, so green reads them byte-equal from both (R4). Only a finding of the step wrong
-    has breaks, case and patch."""
-    keys = ("id", "blocks", "criterion", "text", "proof", "breaks", "case", "evidence", "patch")
+    a blocked review uses the same text, so green reads them byte-equal from both (R4). Only a finding of a challenge has
+    if_ignored, and only one of the step wrong breaks, case and patch."""
+    keys = ("id", "blocks", "criterion", "text", "if_ignored", "proof", "breaks", "case", "evidence", "patch")
     return _lines(json.dumps({k: f[k] for k in keys if k in f}) for f in findings or ())
 
 
