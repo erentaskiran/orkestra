@@ -27,11 +27,11 @@ class Issue434Requirements(unittest.TestCase):
         return p.returncode, p.stdout
 
     def test_git_is_judged_by_its_version(self):
-        for version, code, mark in (("2.56.0", 0, "ok  "), ("2.17.1", 0, "ok  "), ("3.0.1", 0, "ok  "),
-                                    ("2.39.3 (Apple Git-145)", 0, "ok  "), ("2.16.9", 1, "MISS"), ("1.99.0", 1, "MISS")):
+        for version, code, mark in (("2.56.0", 0, "ok  "), ("2.31.0", 0, "ok  "), ("3.0.1", 0, "ok  "),
+                                    ("2.39.3 (Apple Git-145)", 0, "ok  "), ("2.30.9", 1, "MISS"), ("1.99.0", 1, "MISS")):
             with self.subTest(version=version):
                 got, out = self.check(version)
-                self.assertIn(f"{mark}  git >= 2.17", out)
+                self.assertIn(f"{mark}  git >= 2.31", out)
                 self.assertEqual(got, code, out)
 
 

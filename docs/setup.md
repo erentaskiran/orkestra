@@ -12,7 +12,7 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 - `socat` on `loop.step_path`. The Bash sandbox of `claude` does not start without it.
 - GNU `timeout` at `/usr/bin/timeout`.
 
-**Python and git.** Python 3.10 or newer, standard library with `sqlite3` only. git 2.17 or newer, for `git worktree remove`.
+**Python and git.** Python 3.10 or newer, standard library with `sqlite3` only. git 2.31 or newer, for `git rev-parse --path-format`.
 
 **Agent.** The `claude` CLI on `loop.step_path`, and an OAuth token from `claude setup-token`.
 
