@@ -28,9 +28,24 @@ def removable(c, at):
     return False, s
 
 
-def clean_one(c, at, dry):
+@contextlib.contextmanager
+def recording(c):
+    """The state lock for one record of a cleaning, which is committed before the lock is given back."""
+    with core.locked():
+        yield
+        c.commit()
+
+
+def clean_now(c, at, dry=False):
+    """clean_one with each record made under the state lock and committed at once. The caller holds the repo lock of
+    the attempt's job and not the state lock."""
+    return clean_one(c, at, dry, lambda: recording(c))
+
+
+def clean_one(c, at, dry, writing=contextlib.nullcontext):
     """Clean one attempt, or only describe it when dry. Without dry the caller holds the repo lock of the
-    attempt's job, taken before the state lock; clean_one takes no lock itself."""
+    attempt's job, taken before the state lock. Git and the forge are asked outside of writing(), which surrounds each
+    write to ork.db."""
     job = get_job(c, at["job"])
     repo = job["repo"]
     ok, why = removable(c, at)
@@ -39,10 +54,12 @@ def clean_one(c, at, dry):
     steps = []
     def keep(why):
         if not dry:
-            if at["state"] == "merged":
-                c.execute("UPDATE attempts SET note=?, updated=? WHERE id=?", (f"leftover kept: {why}", now(), at["id"]))
-            else:
-                states.move(c, at, "kept", why)
+            with writing():
+                if at["state"] == "merged":
+                    c.execute("UPDATE attempts SET note=?, updated=? WHERE id=?",
+                              (f"leftover kept: {why}", now(), at["id"]))
+                else:
+                    states.move(c, at, "kept", why)
         return f"keep   {at['id']} ({why})"
 
     if at["wt"] and os.path.isdir(at["wt"]):
@@ -72,11 +89,12 @@ def clean_one(c, at, dry):
     label = f"remove {at['id']} ({why}): " + (", ".join(s for s, _ in steps) or "nothing left")
     if dry:
         return label
-    if at["state"] != "merged":
-        core.event(c, at["job"], at["id"], "removed", f"head {at['head']} branch {at['branch']} pr {at['pr']}")
     for name, cmd in steps:
         cmd() if callable(cmd) else sh(cmd, cwd=repo)
-    states.move(c, at, "cleaned")
+    with writing():
+        if at["state"] != "merged":
+            core.event(c, at["job"], at["id"], "removed", f"head {at['head']} branch {at['branch']} pr {at['pr']}")
+        states.move(c, at, "cleaned")
     git(repo, "worktree", "prune", check=False)
     parent = os.path.dirname(at["wt"] or "")
     for d in (parent, os.path.dirname(parent)):
@@ -93,14 +111,14 @@ def gitea_close(repo, n):
 
 def cmd_clean(a):
     c0 = schema.db()
-    with repo_locks(c0, get_attempt(c0, a.id)["job"] if a.id else a.job), core.locked():
-        c = schema.db()
-        rows = [get_attempt(c, a.id)] if a.id else c.execute(
-            "SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')"
-            + (" AND job=?" if a.job else ""), ((a.job,) if a.job else ())).fetchall()
+    with repo_locks(c0, get_attempt(c0, a.id)["job"] if a.id else a.job):
+        with core.locked():
+            c = schema.db()
+            rows = [get_attempt(c, a.id)] if a.id else c.execute(
+                "SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')"
+                + (" AND job=?" if a.job else ""), ((a.job,) if a.job else ())).fetchall()
         for at in rows:
-            print(clean_one(c, at, a.dry_run))
-        c.commit()
+            print(clean_now(c, at, a.dry_run))
 
 
 def cmd_cleanup(a):
@@ -118,11 +136,12 @@ def cmd_cleanup(a):
                     print(f"{repo}: worktree {p}")
     if not a.dry_run:
         print("== cleaning ==")
-        with repo_locks(schema.db()), core.locked():
-            c = schema.db()
-            for at in c.execute("SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')"):
-                print(clean_one(c, at, False))
-            c.commit()
+        with repo_locks(schema.db()):
+            with core.locked():
+                c = schema.db()
+                rows = c.execute("SELECT * FROM attempts WHERE state IN ('merged','superseded','discarded')").fetchall()
+            for at in rows:
+                print(clean_now(c, at))
 
 
 def args_clean(s):

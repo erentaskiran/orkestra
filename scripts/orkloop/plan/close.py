@@ -1,7 +1,7 @@
 """The end of a job: ork close, discard, followups."""
 from ..attempt import tree
 from ..state import core, schema
-from ..attempt.clean import clean_one
+from ..attempt.clean import clean_now
 from ..attempt.prepare import in_fresh_worktree, run_setup
 from ..attempt.tree import record_tip
 from .status import print_promises
@@ -9,47 +9,70 @@ from .tasks import OPEN_STATES
 from ..state.core import Failed, Refused, Usage, get_attempt, get_job, now, repo_locks, sh, tail, task_merged
 
 
+PROVEN = (("repo", "repo"), ("base", "base"), ("landing", "landing"), ("SETUP", "setup"), ("SUITE", "suite"),
+          ("done check", "done_cmd"))
+
+
 def cmd_discard(a):
-    with repo_locks(schema.db(), a.job), core.locked():
-        c = schema.db()
-        job = get_job(c, a.job)
-        rows = c.execute("SELECT * FROM attempts WHERE job=? AND state NOT IN ('merged','cleaned')",
-                         (a.job,)).fetchall()
+    with repo_locks(schema.db(), a.job):
+        with core.locked():
+            c = schema.db()
+            job = get_job(c, a.job)
+            rows = c.execute("SELECT * FROM attempts WHERE job=? AND state NOT IN ('merged','cleaned')",
+                             (a.job,)).fetchall()
+            for at in rows:
+                print(f"{'discard' if a.yes else 'would discard'} {at['id']} | {at['state']} | head {at['head']}"
+                      f" | branch {at['branch']} | pr {at['pr']} | {at['wt']}")
+            if not a.yes:
+                print("Nothing done. Ask the user, then rerun with --yes.")
+                raise Refused("discard needs --yes after the user confirmed")
+            for at in rows:
+                record_tip(c, job, at)
+                if at["state"] != "discarded":
+                    c.execute("UPDATE attempts SET state='discarded', updated=? WHERE id=?", (now(), at["id"]))
+                    core.event(c, a.job, at["id"], "discarded",
+                               f"head {at['head']} branch {at['branch']} pr {at['pr']}")
+            c.execute("UPDATE jobs SET state='discarded', closed=? WHERE id=?", (now(), a.job))
+            core.event(c, a.job, a.job, "job-discarded", a.reason or "")
+            c.commit()
         for at in rows:
-            print(f"{'discard' if a.yes else 'would discard'} {at['id']} | {at['state']} | head {at['head']}"
-                  f" | branch {at['branch']} | pr {at['pr']} | {at['wt']}")
-        if not a.yes:
-            print("Nothing done. Ask the user, then rerun with --yes.")
-            raise Refused("discard needs --yes after the user confirmed")
-        for at in rows:
-            record_tip(c, job, at)
-            if at["state"] != "discarded":
-                c.execute("UPDATE attempts SET state='discarded', updated=? WHERE id=?", (now(), at["id"]))
-                core.event(c, a.job, at["id"], "discarded", f"head {at['head']} branch {at['branch']} pr {at['pr']}")
-            print(clean_one(c, get_attempt(c, at["id"]), False))
-        c.execute("UPDATE jobs SET state='discarded', closed=? WHERE id=?", (now(), a.job))
-        core.event(c, a.job, a.job, "job-discarded", a.reason or "")
-        c.commit()
+            print(clean_now(c, get_attempt(c, at["id"])))
+
+
+def check_final(c, jid):
+    """Refused while job jid has an open task, a live attempt or an open follow-up."""
+    open_tasks = [t for t in c.execute("SELECT * FROM tasks WHERE job=?", (jid,)).fetchall()
+                  if not task_merged(c, jid, t["n"]) and t["state"] != "cancelled"]
+    if open_tasks:
+        raise Refused("not final: " + ", ".join(f"T{t['n']} {t['state']}" for t in open_tasks))
+    live = c.execute(f"SELECT id FROM attempts WHERE job=? AND state IN ({','.join('?' * len(OPEN_STATES))})",
+                     (jid, *OPEN_STATES)).fetchall()
+    if live:
+        raise Refused("live attempts: " + ", ".join(r["id"] for r in live))
+    fus = c.execute("SELECT id, text FROM notes WHERE job=? AND kind='followup' AND state='open' ORDER BY id",
+                    (jid,)).fetchall()
+    if fus:
+        raise Refused(f"{len(fus)} open follow-ups; triage each before closing: ork followups {jid} --promote "
+                      f"<draft job> moves them into a draft plan, ork note-close {jid} N<id> --reason '<why "
+                      "not>' drops one\n" + "\n".join(f"- N{f['id']} {f['text']}" for f in fus))
+
+
+def check_proven(c, job):
+    """Refused when the job is not what the proof ran with, or is not final any more. job is the row from before it."""
+    current = get_job(c, job["id"])
+    changed = [name for name, key in PROVEN if current[key] != job[key]]
+    if changed:
+        raise Refused(f"{', '.join(changed)} of {job['id']} changed while the proof ran; the job stays open: "
+                      f"run ork close {job['id']} again")
+    check_final(c, job["id"])
 
 
 def cmd_close(a):
-    with repo_locks(schema.db(), a.job), core.locked():
-        c = schema.db()
-        job = get_job(c, a.job)
-        open_tasks = [t for t in c.execute("SELECT * FROM tasks WHERE job=?", (a.job,))
-                      if not task_merged(c, a.job, t["n"]) and t["state"] != "cancelled"]
-        if open_tasks:
-            raise Refused("not final: " + ", ".join(f"T{t['n']} {t['state']}" for t in open_tasks))
-        live = c.execute(f"SELECT id FROM attempts WHERE job=? AND state IN ({','.join('?' * len(OPEN_STATES))})",
-                         (a.job, *OPEN_STATES)).fetchall()
-        if live:
-            raise Refused("live attempts: " + ", ".join(r["id"] for r in live))
-        fus = c.execute("SELECT id, text FROM notes WHERE job=? AND kind='followup' AND state='open' ORDER BY id",
-                        (a.job,)).fetchall()
-        if fus:
-            raise Refused(f"{len(fus)} open follow-ups; triage each before closing: ork followups {a.job} --promote "
-                          f"<draft job> moves them into a draft plan, ork note-close {a.job} N<id> --reason '<why "
-                          "not>' drops one\n" + "\n".join(f"- N{f['id']} {f['text']}" for f in fus))
+    with repo_locks(schema.db(), a.job):
+        with core.locked():
+            c = schema.db()
+            job = get_job(c, a.job)
+            check_final(c, a.job)
         base = tree.fresh_base(job)
         results = []
 
@@ -66,19 +89,24 @@ def cmd_close(a):
                         raise Failed(f"{name} fails on {job['base']} at {base[:12]}: the job is not done")
 
         in_fresh_worktree(job, base, proof, held=True)
-        cleaned = [clean_one(c, at, False) for at in c.execute(
-            "SELECT * FROM attempts WHERE job=? AND state IN ('merged','superseded','discarded')", (a.job,)).fetchall()]
-        kept = c.execute("SELECT id, state, note FROM attempts WHERE job=? AND state='kept'", (a.job,)).fetchall()
-        prs = c.execute(f"SELECT a.pr FROM attempts a WHERE a.job=? AND a.pr IS NOT NULL AND {core.MERGED_ATTEMPT}",
-                        (a.job,)).fetchall()
-        skipped = c.execute("SELECT r.attempt, r.thread FROM reviews r JOIN attempts t ON t.id = r.attempt "
-                            "WHERE t.job=? AND r.verdict='skipped' ORDER BY r.rowid", (a.job,)).fetchall()
-        for t in c.execute("SELECT n FROM tasks WHERE job=?", (a.job,)).fetchall():
-            if task_merged(c, a.job, t["n"]):
-                c.execute("UPDATE tasks SET state='merged' WHERE job=? AND n=?", (a.job, t["n"]))
-        c.execute("UPDATE jobs SET state='done', closed=? WHERE id=?", (now(), a.job))
-        core.event(c, a.job, a.job, "job-closed", f"proof {base[:12]}")
-        c.commit()
+        with core.locked():
+            check_proven(c, job)
+            rows = c.execute("SELECT * FROM attempts WHERE job=? AND state IN ('merged','superseded','discarded')",
+                             (a.job,)).fetchall()
+        cleaned = [clean_now(c, at) for at in rows]
+        with core.locked():
+            check_proven(c, job)
+            kept = c.execute("SELECT id, state, note FROM attempts WHERE job=? AND state='kept'", (a.job,)).fetchall()
+            prs = c.execute(f"SELECT a.pr FROM attempts a WHERE a.job=? AND a.pr IS NOT NULL AND {core.MERGED_ATTEMPT}",
+                            (a.job,)).fetchall()
+            skipped = c.execute("SELECT r.attempt, r.thread FROM reviews r JOIN attempts t ON t.id = r.attempt "
+                                "WHERE t.job=? AND r.verdict='skipped' ORDER BY r.rowid", (a.job,)).fetchall()
+            for t in c.execute("SELECT n FROM tasks WHERE job=?", (a.job,)).fetchall():
+                if task_merged(c, a.job, t["n"]):
+                    c.execute("UPDATE tasks SET state='merged' WHERE job=? AND n=?", (a.job, t["n"]))
+            c.execute("UPDATE jobs SET state='done', closed=? WHERE id=?", (now(), a.job))
+            core.event(c, a.job, a.job, "job-closed", f"proof {base[:12]}")
+            c.commit()
     print("\n".join(results))
     print(f"Closed: {a.job} · done")
     print(f"Proof: {job['base']} at {base[:12]} | suite and done check passed")

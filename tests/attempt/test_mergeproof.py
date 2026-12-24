@@ -1041,9 +1041,9 @@ class Issue418ReconcileHang(MergeBase):
         self.locked_k(tasks=2)
         self.hook(" ".join(map(shlex.quote, (sys.executable, "-I", probe, self.d, self.state_dir))))
         self.ran(1, "reconcile", code=1)
-        self.assertEqual(json.loads(harness.read_file(self.path_of("seen"))), {"held": [], "first": "merged"})
+        self.assertEqual(json.loads(harness.read_file(self.path_of("seen"))), {"held": [], "first": "cleaned"})
         self.assertEqual(self.checks("proof-merged"), [self.row_of(1, merge)])
-        self.assertEqual(self.attempt("k/T1.1")[0], "merged")
+        self.assertEqual(self.attempt("k/T1.1")[0], "cleaned")
 
     def test_setup_and_the_other_proof_runs_have_no_limit(self):
         merge = self.owed()

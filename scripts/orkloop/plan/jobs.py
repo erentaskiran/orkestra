@@ -50,6 +50,11 @@ def cmd_plan_new(a):
 
 def cmd_plan_set(a):
     sets = loop_sets(getattr(a, "loop", None), "J")
+    detected = None
+    if a.repo and a.landing in (None, "auto"):
+        repo = os.path.abspath(a.repo)
+        if not sh(["git", "-C", repo, "rev-parse", "--git-dir"], check=False)[0]:
+            detected = detect_landing(repo)
     with core.locked():
         c = schema.db()
         job = get_job(c, a.job)
@@ -71,7 +76,7 @@ def cmd_plan_set(a):
             git(repo, "rev-parse", "--git-dir")
             fields["repo"] = repo
             fields["base"] = a.base or job["base"] or git(repo, "branch", "--show-current")
-            fields["landing"] = detect_landing(repo) if a.landing in (None, "auto") else a.landing
+            fields["landing"] = detected if a.landing in (None, "auto") else a.landing
             spec.check_repo(c, a.job, repo)
         elif a.base:
             fields["base"] = a.base
