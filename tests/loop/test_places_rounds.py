@@ -27,12 +27,29 @@ def running(c):
     return [r[0] for r in c.execute("SELECT id FROM loops WHERE state='running' ORDER BY id")]
 
 
-def note_start(c):
-    import json
-    seen = {{"reserving": len(start_mod.recent_units(c, loop_profile(c))),
+def state_at_start(c):
+    return {{"reserving": len(start_mod.recent_units(c, loop_profile(c))),
             "open": c.execute("SELECT COUNT(*) FROM loop_units WHERE outcome IS NULL").fetchone()[0],
             "loops": [list(r) for r in c.execute("SELECT id, state, phase, park_reason, wait_kind, wait_since, heavy_since"
                                                  " FROM loops ORDER BY id")]}}
+
+
+def watch_locks(c, seen):
+    plain_locked = core.locked
+
+    @contextlib.contextmanager
+    def locked(key="state"):
+        with plain_locked(key):
+            if key == "state":
+                seen["locks"] += 1
+                if seen["changed_at"] is None and (places.read_entries() or len(running(c)) > 1):
+                    seen["changed_at"] = seen["locks"]
+            yield
+    core.locked = locked
+
+
+def write_down(seen):
+    import json
     with open(LOG, "a") as f:
         f.write(json.dumps([core.STATE, seen]) + chr(10))
 
@@ -46,8 +63,9 @@ def start_without_a_place(c):
 
 def loop_tick():
     c = schema.db()
+    seen = {{"start": state_at_start(c), "locks": 0, "changed_at": None}}
+    watch_locks(c, seen)
     try:
-        note_start(c)
         for k in range(EXTRA):
             with core.locked():
                 if FAULT == "first" and k == 0 and places.read_entries():
@@ -63,6 +81,7 @@ def loop_tick():
                     start_without_a_place(c)
                     c.commit()
     finally:
+        write_down(seen)
         c.close()
 """
 
@@ -98,8 +117,9 @@ class Issue678Rounds(unittest.TestCase):
         self.assertEqual(p.returncode != 0, bool(failed), out)
         return failed, out
 
-    def starts(self):
-        """{state folder: what each tick found when it began}, in the order of the ticks."""
+    def ticks(self):
+        """{state folder: for each tick, in order, what it found when it began ("start"), how many state locks it took ("locks")
+        and the first of them that saw the place taken or the late loop due ("changed_at")}."""
         found = {}
         for line in harness.read_file(self.log).splitlines():
             state, seen = json.loads(line)
@@ -109,11 +129,18 @@ class Issue678Rounds(unittest.TestCase):
     def test_a_tick_with_more_locks_passes_and_each_round_starts_the_same(self):
         failed, out = self.run_copy(LATE, TAKEN)
         self.assertEqual(failed, [], f"with {2 * EXTRA} more state locks in a tick that keeps the limit:\n{out}")
-        starts = self.starts()
-        self.assertTrue(starts, f"no tick ran:\n{out}")
-        for rounds in starts.values():
+        ticks = self.ticks()
+        self.assertEqual(len(ticks), 2, f"state folders with a tick, one for each test:\n{out}")
+        for rounds in ticks.values():
             for k, seen in enumerate(rounds, 1):
-                self.assertEqual(seen, rounds[0], f"round {k} of {len(rounds)} starts from another state than round 1")
+                self.assertEqual(seen["start"], rounds[0]["start"],
+                                 f"round {k} of {len(rounds)} starts from another state than round 1")
+            changed_at = [r["changed_at"] for r in rounds if r["changed_at"] is not None]
+            unchanged = [r["locks"] for r in rounds if r["changed_at"] is None]
+            self.assertTrue(unchanged, f"no round shows that the tick has no further lock, the change came at the locks {changed_at}")
+            self.assertGreater(min(unchanged), 2 * EXTRA, "state locks of a tick that nothing changed")
+            self.assertEqual(sorted(changed_at), list(range(1, max(unchanged + changed_at) + 1)),
+                             f"one round for each state lock; a tick that nothing changed takes {unchanged}")
 
     def test_a_fault_at_the_first_lock_is_found(self):
         failed, out = self.run_copy(LATE, TAKEN, fault="first")
