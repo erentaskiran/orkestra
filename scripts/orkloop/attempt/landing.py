@@ -3,8 +3,9 @@ import os
 import re
 
 from . import gate, mergeproof, settle, states, tree, trial as trial_mod, verify
-from ..forge import gitea, pull
+from ..forge import gitea, issue_claim, pull
 from ..loop import store
+from ..loop.issue import run_of
 from ..plan import recheck
 from ..state import core, schema
 from .prepare import in_fresh_worktree
@@ -149,6 +150,10 @@ def try_land(a):
             c.commit()
             print(f"MERGED {a.id} into {job['base']}")
             return
+        run = run_of(c, at["job"], at["n"])
+        taken = issue_claim.elsewhere(job["repo"], run["number"]) if run else None
+        if taken:
+            raise Failed(f"{a.id} not pushed: {taken}")
         git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}", limit=core.PUSH_LIMIT_S)
         at = get_attempt(c, a.id)
         body = a.body or land_body(job, at, t)

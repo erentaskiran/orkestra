@@ -1,6 +1,6 @@
 """The last look before a merge: every fact that decides it, read again."""
 from . import landing, tree, trial
-from ..forge import gitea, issues, pull
+from ..forge import gitea, issue_claim, issues, pull
 from ..loop.issue import run_of
 from ..state import core
 
@@ -30,12 +30,13 @@ def issue_moved(repo, row):
 
 
 def issue(c, job, at, _tried, _expect):
-    """The GitHub issue the task was made from is open and has the title and text the work began with."""
+    """The GitHub issue the task was made from is open and has the title and text the work began with, and no other ork has
+    its claim."""
     row = run_of(c, at["job"], at["n"])
     if row is None:
         return None
     try:
-        why = issue_moved(job["repo"], row)
+        why = issue_moved(job["repo"], row) or issue_claim.elsewhere(job["repo"], row["number"])
     except core.Failed as e:
         return str(e)
     if why:

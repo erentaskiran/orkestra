@@ -27,20 +27,21 @@ def run_of(c, job, n):
 
 
 def args_issue(s):
-    x = s.add_parser("issue", help=TRIAL, description=f"ork issue <n> is {TRIAL}. ork issue show <n> prints what became of it.")
-    x.add_argument("what", help="the number of the issue, or show")
-    x.add_argument("number", nargs="?", help="the number of the issue after show")
+    x = s.add_parser("issue", help=TRIAL, description=f"ork issue <n> is {TRIAL}. ork issue show <n> prints what became of it. "
+                     "ork issue take <n> moves the claim of the issue from another ork to this one.")
+    x.add_argument("what", help="the number of the issue, or show or take")
+    x.add_argument("number", nargs="?", help="the number of the issue after show or take")
     x.add_argument("--job", help="default: the job in state next or open of the current folder's repository")
     x.set_defaults(f=cmd_issue)
 
 
 def cmd_issue(a):
-    show = a.what == "show"
-    given = a.number if show else a.what
+    act = {"show": _show, "take": _take}.get(a.what)
+    given = a.number if act else a.what
     m = re.fullmatch(r"#?([1-9][0-9]{0,17})", given or "")
-    if not m or (a.number and not show):
-        raise Usage("expected ork issue <n> or ork issue show <n>, with the number of one issue")
-    (_show if show else _start)(a.job, int(m.group(1)))
+    if not m or (a.number and not act):
+        raise Usage("expected ork issue <n>, ork issue show <n> or ork issue take <n>, with the number of one issue")
+    (act or _start)(a.job, int(m.group(1)))
 
 
 def _slug(repo):
@@ -222,6 +223,29 @@ def _write_rows(c, job_id, name, got, text, number):
         core.event(c, job_id, f"L{lid}", "loop-enqueued", f"T{n} prio 0")
         _refuse_unfit(c, job_id, n, lid, cfg, number)
     return f"L{lid} {job_id} T{n} {title}"
+
+
+def _take(job_id, number):
+    """Move the claim of the issue from another ork to this one. The open pull requests are asked for after that, so that one
+    which the other ork opened just before is named too."""
+    from ..forge import issue_claim, issues
+    c = schema.db()
+    job, name = _takes_issues(c, job_id or _job_here(c))
+    with issue_claim.lock():
+        old = issue_claim.holder(job["repo"], number)
+        if not old:
+            print(f"issue #{number}: claimed by nobody; run ork issue {number}")
+            return
+        if old == issue_claim.own(job["repo"]):
+            print(f"issue #{number}: claimed by this ork already")
+            return
+        now = issue_claim.take(job["repo"], number, old)
+        if now:
+            raise Refused(f"the claim of issue #{number} changed meanwhile from {old[:12]} to {now[:12]}; run it again")
+    print(f"issue #{number}: this ork has the claim now; before, another ork had it (claim {old[:12]})\n"
+          "a push or merge that the other ork had begun can still arrive", flush=True)
+    for pr in issues.closers(job["repo"], name, number):
+        print(f"open pull request that closes it: #{pr}")
 
 
 def _show(job_id, number):

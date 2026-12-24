@@ -25,6 +25,8 @@ unmanaged claude processes: 0
 
 **Cancel.** `ork loop cancel <L-id>` stops what is running, keeps the attempt and its worktree, and marks the loop `cancelled`. ork does not close its pull request, and cancel names it: if it is still open, close it before the task runs again, or both can be merged.
 
+**Take over an issue.** A loop of `ork issue` has the claim of its issue: the ref `refs/ork/issues/<n>` at `origin`, which belongs to one ork at a time. ork frees it once the loop is `done` or `cancelled`. While another ork has the claim, a loop neither pushes its head nor merges; it parks and names the claim. When that ork is gone for good, or the work is to go on here, `ork issue take <n>` moves the claim to this machine and names the open pull requests that close the issue. Then run `ork loop resume <L-id>`, or `ork issue <n>` when no loop here works on it. An ork knows its claims by the file `claim-id` in its state folder: delete that file in a state folder that you copied to another machine, or both count as the same ork.
+
 **Drain.** `ork loop drain` starts no queued loop while the active ones go on to `done` or `parked`. `ork loop drain --off` ends that.
 
 **Follow-ups.** `ork claim list`, `ork claim approve` and `ork claim refuse` handle the issues and tasks that agents propose. `ork memory list`, `ork memory accept` and `ork memory reject` handle the proposed entries of `lessons.md` and `reviewer.md`; `reject` also takes back an accepted one.
