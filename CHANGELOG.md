@@ -23,7 +23,7 @@ What you will notice:
 ### Changed
 
 - **The brief of `ork issue` looks for the smallest result** that gives what the issue asks for. A case that the issue does not name becomes a requirement only when it is likely, or when it can lose work, merge something unproven, leak a secret, take the words of a stranger for yours or stop ork until you come. Other cases are written down as limits. (#702)
-- **It opens an existing test for change only with a reason.** In 9 of our 15 runs before this, the first brief went back for that alone. (#700)
+- **It opens an existing test for change only with a reason.** In 9 of our 15 runs before this, that was the only blocking finding against the first brief. (#700)
 - **Its tests stay small:** no repeated cases, and one new file for the cases that the fixed test misses. (#689)
 - **Fewer brief rounds are run twice for their form:** a reason or a sentence in the list of what must not change is taken as it is, and a line break in the evidence of a finished brief counts as a space. (#692)
 - **Later rounds of a loop see what it has proposed already,** as far as there is room in the prompt, and are told not to propose it again. (#704)
@@ -34,7 +34,7 @@ What you will notice:
 - ork no longer says that it wrote no comment on an issue when the comment may be there, for example after the login of `gh` changed. (#699)
 - `ork verify` by hand accepts the same new test files as the loop does, and the test that the brief round fixed. (#698)
 - The last check of a loop, and the review of a very large diff, get the names of changed files as they are, also names with letters such as `ü`. (#697)
-- A locked entry that a step or a run leaves in your repository when it is killed while git makes a worktree no longer stops later trials. ork removes it at the next trial of the same loop, or for a run by hand at a later run in that repository. (#688, #696)
+- A locked entry that a step or a run leaves in your repository when it is killed while git makes a worktree no longer stops later trials. ork removes it at the next trial of the same kind in the same loop, or for a run by hand at a later run in that repository. (#688, #696)
 - The start of the runner reports a trial folder as removed only when it is gone. (#686)
 - After an older `ork.db` is put back, a post step no longer takes the result in a leftover folder for its own. (#683)
 - When ork cannot take an auto-merge or a queue entry back, for example because the repository folder of the job is gone, it tells you once and stops trying after seven days. Until now it tried for ever. (#687)
