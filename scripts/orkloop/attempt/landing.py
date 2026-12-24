@@ -14,8 +14,10 @@ from ..state.config import expected_checks, loop_config
 from ..state.core import Failed, Refused, Usage, get_attempt, get_job, git, sh
 
 
-def land_body(job, at, t):
-    accept = f"ACCEPT: `{t['accept']}`\n" if (t["accept"] or "").strip() else ""
+def land_body(job, at, t, run):
+    """The body of the pull request of task t. run is its issue_runs row or None: the ACCEPT of a task made by ork issue is
+    not shown, because no person wrote it and it can hold private values."""
+    accept = f"ACCEPT: `{t['accept']}`\n" if not run and (t["accept"] or "").strip() else ""
     body = (f"Task T{at['n']} of {job['id']}.\n\n{accept}"
             f"Verified and reviewed by orkestra at {at['head']}.")
     m = re.match(r"#(\d+):", t["title"] or "")
@@ -156,7 +158,7 @@ def try_land(a):
             raise Failed(f"{a.id} not pushed: {taken}")
         git(job["repo"], "push", "-q", "origin", f"{at['head']}:refs/heads/{at['branch']}", limit=core.PUSH_LIMIT_S)
         at = get_attempt(c, a.id)
-        body = a.body or land_body(job, at, t)
+        body = a.body or land_body(job, at, t, run)
         if job["landing"] == "gitea":
             gitea_land(c, job, at, api, title, body, a.no_merge, before_merge=lambda: tried, expect=expect,
                        loop=getattr(a, "loop", None))

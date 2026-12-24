@@ -430,10 +430,39 @@ class AnswerOnIssue(harness.Land):
             real = issues.read(self.repo, "o/r", 7)
             nobody = [{**x, "author": ""} for x in real["comments"]]
             for change in ({"comments": nobody}, {"comments": nobody, "author": ""}, {"author": ""}):
+                self.ask(c)
                 with self.subTest(change=change), mock.patch.object(issues, "read", return_value={**real, **change}):
+                    self.no_question(c)
+
+    def no_question(self, c):
+        """Three post steps end the look with one notification, and nothing is taken as an answer."""
+        for _ in range(3):
+            self.post_step(c, STEP)
+        self.assertEqual((self.loop_row()[:3], self.states(), self.stored()[0]), (PARKED, ["done"], BODY))
+        [text] = self.told()
+        self.assertEqual(self.told("answer-ended"), [text])
+        self.assertIn("ork's question is gone", text)
+
+    def test_a_mark_of_a_stranger_is_not_the_question(self):
+        self.started()
+        self.made_from_issue()
+        old, new = by("me", BEFORE), by("me", "Port 80.")
+        with self.inside() as c:
+            for stranger in ("you", ""):
+                with self.subTest(stranger=stranger):
+                    self.ask(c)
+                    [mark] = self.comments()
+                    copy = by(stranger, mark)
+                    self.edit(comments=[copy, old, mark])
                     self.post_step(c, STEP)
                     self.waits()
                     self.assertEqual(self.stored()[0], BODY)
+                    self.reply(new)
+                    self.post_step(c, STEP)
+                    self.resumed()
+                    self.ask(c)
+                    self.edit(comments=[copy, new])
+                    self.no_question(c)
 
     def test_the_kind_is_known_to_the_post_step(self):
         self.assertIs(post.OUTBOX_KINDS["answer"], answer.look)
