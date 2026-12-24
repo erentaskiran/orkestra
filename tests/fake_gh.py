@@ -26,6 +26,8 @@ filtered by --commit, --branch and --event and cut to --limit; "refuse_runs" mak
 with --head, in --state (open by default, or all), cut to --limit (30 by default).
 `issue view <n> --repo [github.com/]<o>/<r> --json ...` prints the asked fields; a PR number answers with a url that ends
 in /pull/<n>, an unknown number fails. `api user` prints the login, the state file's "login" (default me).
+`issue list` prints the asked fields of the issues, the newest first, filtered by --author (@me is the login), --state (open by
+default, or all) and --label, and cut to --limit (30 by default). An issue may have "created" and "updated" (dates of GitHub).
 An issue may have "author" and "url"; a comment is a string or {author, body}. Without an author both belong to the login.
 `api graphql -F number=<n> -f query=...` answers who edited issue n. An issue may have "edits" (of its text) and "renames",
 and a comment that is an object may have "edits": each a list of logins, null for a deleted account, none by default.
@@ -106,6 +108,23 @@ def view_issue(s, a):
            "comments": [{"author": {"login": c["author"]}, "body": c["body"],
                          "createdAt": f"2026-01-01T00:00:{k:02d}Z"} for k, c in enumerate(comments)]}
     print(json.dumps(asked(a, row)))
+    return 0
+
+
+def list_issues(s, a):
+    me, author, state, label = s.get("login", "me"), opt(a, "--author"), opt(a, "--state") or "open", opt(a, "--label")
+    name = (opt(a, "--repo") or "o/r").removeprefix("github.com/")
+    rows = []
+    for n, i in s.get("issues", {}).items():
+        labels, created = i.get("labels", []), i.get("created", "2026-01-01T00:00:00Z")
+        if author not in (None, i.get("author", me)) and not (author == "@me" and i.get("author", me) == me):
+            continue
+        if state not in ("all", i["state"].lower()) or label not in (None, *labels):
+            continue
+        rows.append({"number": int(n), "title": i["title"], "url": i.get("url", f"https://github.com/{name}/issues/{n}"),
+                     "createdAt": created, "updatedAt": i.get("updated", created), "labels": [{"name": x} for x in labels]})
+    rows.sort(key=lambda row: (row["createdAt"], row["number"]), reverse=True)
+    print(json.dumps([asked(a, row) for row in rows[:int(opt(a, "--limit") or 30)]]))
     return 0
 
 
@@ -317,9 +336,7 @@ def main(a):
         save(s)
         return 0
     if a[:2] == ["issue", "list"]:
-        print(json.dumps([{"number": int(n), "title": i["title"], "url": f"https://github.com/o/r/issues/{n}"}
-                          for n, i in s.get("issues", {}).items() if i["state"] == "OPEN"]))
-        return 0
+        return list_issues(s, a)
     if a[:2] == ["issue", "create"]:
         if s.get("refuse_issue_create"):
             print(s["refuse_issue_create"], file=sys.stderr)

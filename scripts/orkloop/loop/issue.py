@@ -13,6 +13,17 @@ TRIAL = "a trial for small bugs: take an open GitHub issue of your own login int
 SETTINGS = {"loop.acceptance": "on", "loop.tdd": "off", "loop.max_total_rounds": "18"}
 
 
+class JobRefused(Refused):
+    """The job cannot take any issue as it is. why is the reason without the issue and the task that met it."""
+    def __init__(self, text, why=None):
+        super().__init__(text)
+        self.why = why or text
+
+
+class ClaimedElsewhere(Refused):
+    """Another ork has the claim of the issue."""
+
+
 def settings(c, job):
     """The settings of a new task of the job: SETTINGS, with loop.max_total_rounds of the job or profile when that is higher,
     because the setting of a task wins."""
@@ -28,19 +39,26 @@ def run_of(c, job, n):
 
 def args_issue(s):
     x = s.add_parser("issue", help=TRIAL, description=f"ork issue <n> is {TRIAL}. ork issue show <n> prints what became of it. "
-                     "ork issue take <n> moves the claim of the issue from another ork to this one.")
-    x.add_argument("what", help="the number of the issue, or show or take")
-    x.add_argument("number", nargs="?", help="the number of the issue after show or take")
+                     "ork issue take <n> moves the claim of the issue from another ork to this one. ork issue watch <job> on|off "
+                     "takes new issues by itself, or ends that; ork issue watch shows what is on.")
+    x.add_argument("what", help="the number of the issue, or show, take or watch")
+    x.add_argument("number", nargs="?", help="the number of the issue after show or take, the job after watch")
+    x.add_argument("switch", nargs="?", help="on or off after watch <job>")
     x.add_argument("--job", help="default: the job in state next or open of the current folder's repository")
     x.set_defaults(f=cmd_issue)
 
 
 def cmd_issue(a):
+    if a.what == "watch" and not a.job:
+        from . import issue_watch
+        issue_watch.cmd(a.number, a.switch)
+        return
     act = {"show": _show, "take": _take}.get(a.what)
     given = a.number if act else a.what
     m = re.fullmatch(r"#?([1-9][0-9]{0,17})", given or "")
-    if not m or (a.number and not act):
-        raise Usage("expected ork issue <n>, ork issue show <n> or ork issue take <n>, with the number of one issue")
+    if not m or (a.number and not act) or getattr(a, "switch", None):
+        raise Usage("expected ork issue <n>, ork issue show <n> or ork issue take <n>, with the number of one issue, or ork issue "
+                    "watch, or ork issue watch <job> on|off without --job")
     (act or _start)(a.job, int(m.group(1)))
 
 
@@ -65,21 +83,21 @@ def _job_here(c):
 
 
 def _takes_issues(c, job_id):
-    """(job row, owner/name on GitHub) of a job that can work on an issue; else Refused."""
+    """(job row, owner/name on GitHub) of a job that can work on an issue; else JobRefused."""
     from ..state.config import loop_config
     job = core.get_job(c, job_id)
     if job["state"] not in ("next", "open"):
         way = f"run ork plan-move {job_id} next" if job["state"] == "draft" else "choose another job with --job"
-        raise Refused(f"job {job_id} is {job['state']}, not next or open; {way}")
+        raise JobRefused(f"job {job_id} is {job['state']}, not next or open; {way}")
     if job["landing"] != "pr":
-        raise Refused(f"job {job_id} lands with {job['landing']}, and ork issue needs GitHub pull requests; run ork plan-set "
-                      f"{job_id} --landing pr, or choose another job with --job")
+        raise JobRefused(f"job {job_id} lands with {job['landing']}, and ork issue needs GitHub pull requests; run ork plan-set "
+                         f"{job_id} --landing pr, or choose another job with --job")
     name = _slug(job["repo"])
     if not name:
-        raise Refused(f"the origin of job {job_id} is not on github.com; choose another job with --job")
+        raise JobRefused(f"the origin of job {job_id} is not on github.com; choose another job with --job")
     if loop_config(c, job_id, 0)["loop.suite_junit_cmd"][0] not in ("", "unset"):
-        raise Refused(f"job {job_id} has loop.suite_junit_cmd, which ork issue does not support; choose another job with --job, "
-                      "or write a brief for the issue")
+        raise JobRefused(f"job {job_id} has loop.suite_junit_cmd, which ork issue does not support; choose another job with "
+                         "--job, or write a brief for the issue")
     return job, name
 
 
@@ -157,8 +175,8 @@ def _refuse_unfit(c, job_id, n, lid, cfg, number):
     try:
         queue.entry_gate(c, job_id, n, {})
     except Refused as e:
-        raise Refused(f"issue #{number}: {e}\nput this right in job {job_id} (ork plan-set {job_id} --suite <cmd> sets the "
-                      "SUITE) and start again") from None
+        way = f"put this right in job {job_id} (ork plan-set {job_id} --suite <cmd> sets the SUITE)"
+        raise JobRefused(f"issue #{number}: {e}\n{way} and start again", f"{str(e).partition(chr(10))[2]}\n{way}") from None
 
 
 def loop_at_work(c, names, number):
@@ -182,29 +200,35 @@ def _give_back(c, repo, names, number):
 
 
 def _start(job_id, number):
-    """Everything is looked at before GitHub is asked and again under the state lock, which no gh call and no push may hold
-    up. The claim comes between the two."""
-    from ..forge import issue_claim
     c = schema.db()
-    job_id = job_id or _job_here(c)
+    line, others = start(c, job_id or _job_here(c), number)
+    print(line, flush=True)
+    if others:
+        print(f"{others} comment{'s' if others > 1 else ''} of other people left out")
+
+
+def start(c, job_id, number, may=lambda c: None):
+    """Take the issue into the queue of the job: (the line that names its task and loop, how many comments of other people are
+    left out). It prints nothing on stdout, which is the verdict of a post step. Everything is looked at before GitHub is asked
+    and again under the state lock, which no gh call and no push may hold up. The claim comes between the two. may(c) is called
+    under that lock before the first write, and what it raises ends the start."""
+    from ..forge import issue_claim
     job, name = _takes_issues(c, job_id)
     _refuse_taken(c, {name}, number)
     got, text, others = _from_github(job["repo"], name, number)
     with issue_claim.lock():
         taken = issue_claim.foreign(job["repo"], number)
         if taken:
-            raise Refused(taken)
+            raise ClaimedElsewhere(taken)
         try:
-            line = _write_rows(c, job_id, name, got, text, number)
+            line = _write_rows(c, job_id, name, got, text, number, may)
         except BaseException:
             _give_back(c, job["repo"], {name, got["name"]}, number)
             raise
-    print(line, flush=True)
-    if others:
-        print(f"{others} comment{'s' if others > 1 else ''} of other people left out")
+    return line, others
 
 
-def _write_rows(c, job_id, name, got, text, number):
+def _write_rows(c, job_id, name, got, text, number, may):
     """The task, its text and its queued loop in one transaction: the line that names them."""
     from . import queue
     from ..forge import issues
@@ -212,8 +236,9 @@ def _write_rows(c, job_id, name, got, text, number):
     names = {name, got["name"]}
     title, digest = spec.one_line(f"#{number}: {got['title']}"), issues.digest(got["title"], got["body"])
     with core.locked(), c:
+        may(c)
         if _takes_issues(c, job_id)[1] != name:
-            raise Refused(f"the origin of job {job_id} is no longer {name}; start again")
+            raise JobRefused(f"the origin of job {job_id} is no longer {name}; start again")
         _refuse_taken(c, names, number)
         _refuse_solved(c, names, number, text, digest)
         n = c.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM tasks WHERE job=?", (job_id,)).fetchone()[0]

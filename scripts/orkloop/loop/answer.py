@@ -26,11 +26,11 @@ def follow(c, loop):
 
     def add(c):
         rid = post.outbox_add(c, KIND, loop["id"], {"round": seq, "seen": post.clock(), "outbox_failed": True})
-        _due(c, rid, LOOK_S)
+        due_again(c, rid, LOOK_S)
     return add
 
 
-def _due(c, rid, wait, attempts=0, **said):
+def due_again(c, rid, wait, attempts=0, **said):
     """Make row rid due in wait seconds; said changes its payload."""
     payload = json.loads(c.execute("SELECT payload FROM outbox WHERE id=?", (rid,)).fetchone()["payload"])
     c.execute("UPDATE outbox SET state='pending', attempts=?, next_at=?, payload=? WHERE id=?",
@@ -100,7 +100,7 @@ def _read(c, r, loop, mark):
     if _answered(run, got, mark):
         text = issue.text_of(got["body"], got["comments"], got["author"])
         return f"answer on issue #{number}", lambda c, loop: _resume(c, loop, number, text)
-    return f"no answer on issue #{number}", lambda c, loop: _due(c, r["id"], LOOK_S, seen=post.clock(), told=False)
+    return f"no answer on issue #{number}", lambda c, loop: due_again(c, r["id"], LOOK_S, seen=post.clock(), told=False)
 
 
 def look(c, r):
@@ -114,7 +114,7 @@ def look(c, r):
     def after(c):
         still = _waiting(c, r)
         if still and (act is None or queue.draining()):
-            _due(c, r["id"], LOOK_S)
+            due_again(c, r["id"], LOOK_S)
         elif still:
             act(c, still[0])
     return f"L{r['loop']}: {detail}", after
@@ -134,7 +134,7 @@ def failed(c, r, detail):
         number = issue.run_of(c, loop["job"], loop["n"])["number"]
         _tell(c, loop, "answer-unread", f"ork could not read issue #{number} since {said['seen']} and tries again every hour: "
                                         f"{core.tail(detail, 3)}. If you do not want to wait: {_way(loop)}")
-    _due(c, r["id"], AGAIN_S, post.MAX_ATTEMPTS - 1, told=late or bool(said.get("told")))
+    due_again(c, r["id"], AGAIN_S, post.MAX_ATTEMPTS - 1, told=late or bool(said.get("told")))
 
 
 post.OUTBOX_FAILED[KIND] = failed

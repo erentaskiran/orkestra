@@ -2,6 +2,8 @@
 
 `ork --help` lists the commands. `ork <command> --help` shows the flags of one.
 
+`ork issue <n>` takes one issue, `ork issue show <n>` prints what became of it, and `ork issue take <n>` moves its claim to this machine. `ork issue watch <job> on|off` lets ork take new issues by itself, and `ork issue watch` shows what is on, see [Steering a loop](operations.md#steering-a-loop).
+
 | Area | Commands |
 |---|---|
 | Issues to loops, a trial for small bugs | `issue` |

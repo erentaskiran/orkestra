@@ -27,6 +27,19 @@ unmanaged claude processes: 0
 
 **Take over an issue.** A loop of `ork issue` has the claim of its issue: the ref `refs/ork/issues/<n>` at `origin`, which belongs to one ork at a time. ork frees it once the loop is `done` or `cancelled`. While another ork has the claim, a loop neither pushes its head nor merges; it parks and names the claim. When that ork is gone for good, or the work is to go on here, `ork issue take <n>` moves the claim to this machine and names the open pull requests that close the issue. Then run `ork loop resume <L-id>`, or `ork issue <n>` when no loop here works on it. An ork knows its claims by the file `claim-id` in its state folder: delete that file in a state folder that you copied to another machine, or both count as the same ork.
 
+**Take new issues by itself.** `ork issue watch <job> on` lets ork look about every 10 minutes for open issues of its own login in the repository of the job, and start `ork issue` on them, the oldest first. `ork issue watch <job> off` ends that and stops no loop. `ork issue watch` shows each watching job, the last look, and the issues that ork did not take with the reasons. It is off by default, needs `budget.daily_usd`, and only one job can watch a repository.
+
+- ork takes issues that were opened after `on` and do not have the label `ork-found`, and any issue with the label `ork`, also an older one. An issue that an agent opens with your login is taken too.
+- ork takes the next issue only while fewer than two runs of `ork issue` in the repository are unfinished, also counting those that you started, and paused and parked ones. A loop parked as `question` or `not-for-a-loop` does not count until it is resumed. When runs that are parked or paused have held both places for an hour, one notification names them.
+- An issue that `ork issue` refuses is asked again when it changes or after a day. One that another ork has claimed is not taken here by itself while it is open.
+- ork does not look during `ork loop drain`. Watching ends when the job is no longer in `next` or `open`, and when a copy of `ork.db` is put back.
+
+What bounds the cost:
+
+1. After `budget.daily_usd` is reached no new loop starts, also none that a look had queued already, and no look asks GitHub. Running loops go on. So a day costs at most the daily budget plus what two runs still spend, each at most `budget.loop_usd` and one round more. A night has two dates, so two daily budgets.
+2. Nothing but the daily budget bounds a flood of unclear issues, because a run that waits for your answer gives its place to the next one.
+3. An answer resumes its loop although the budget of the day is spent: 20 answers at once can cost 20 times `budget.loop_usd`.
+
 **Drain.** `ork loop drain` starts no queued loop while the active ones go on to `done` or `parked`. `ork loop drain --off` ends that.
 
 **Follow-ups.** `ork claim list`, `ork claim approve` and `ork claim refuse` handle the issues and tasks that agents propose. `ork memory list`, `ork memory accept` and `ork memory reject` handle the proposed entries of `lessons.md` and `reviewer.md`; `reject` also takes back an accepted one.
