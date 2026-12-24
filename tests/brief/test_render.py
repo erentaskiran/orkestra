@@ -124,7 +124,7 @@ class BriefRole(unittest.TestCase):
                     self.assertEqual(briefs.limit_problems("#1: t", text), [])
                     self.assertEqual(briefs.limits(text), [])
 
-    def test_the_role_text_names_the_form_of_the_paths(self):
+    def brief_rules(self):
         section = prompt.role_text("brief").partition("## brief")[2]
         rules, number = {}, None
         for line in section.splitlines():
@@ -132,6 +132,27 @@ class BriefRole(unittest.TestCase):
             number = head if head.isdigit() else number
             if number:
                 rules[number] = " ".join(f"{rules.get(number, '')} {line}".split())
+        return rules
+
+    def test_the_role_text_opens_an_existing_test_only_with_a_reason(self):
+        rule = self.brief_rules()["11"]
+        for words in ("An existing test, or file that tests use (a double, a helper, a list), is in it only when the "
+                      "work must change it",
+                      "a right solution makes it fail, as it pins the old behaviour or a detail of the way (a count of "
+                      "calls, a list of callers)",
+                      "a test cannot run without it knowing something new",
+                      "or REQUEST asks for that change",
+                      "Name each by itself, its reason in `limits[]`: what it pins or lacks and what has to change",
+                      "The challenge refuses an existing test opened without a reason",
+                      "A folder with existing tests is never in `may_change[]`",
+                      "one of code or docs without tests is fine",
+                      "Beside tests, name each program file or a pattern that matches no test"):
+            with self.subTest(words=words):
+                self.assertIn(words, rule)
+        self.assertNotIn("A folder is fine", rule)
+
+    def test_the_role_text_names_the_form_of_the_paths(self):
+        rules = self.brief_rules()
         self.assertIn("A line break in the `evidence` of a `done` counts as a space", rules["3"])
         self.assertIn("An entry of `tests[]` and `may_change[]` is only a path below the top of the repository, without "
                       "`..`, a reason, a comma, a colon or a backtick", rules["11"])
