@@ -422,12 +422,15 @@ def round_steps(loop, u):
     """The steps a finished round of a loop with an attempt waits for, in order, before the loop moves on:
     commit after an accepted green (L8) or brief result, whatever its status, and briefcheck after that of a brief while the
     loop is in phase brief, because an older ork went on to contract without it; commit, setup and redcheck after an
-    accepted red result (§3, §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4), and
-    proofs after an accepted review's collect (R3, A1)."""
+    accepted red result (§3, §6, T3); collect after every read-only round, whatever its outcome (design §3; R7, S4),
+    proofs after an accepted review's collect (R3, A1), and wrong after that of a challenge while the loop is in phase
+    challenge, because an older ork went on without it."""
     if not loop["attempt"]:
         return ()
     if u["role"] == loop["phase"] == "brief" and u["outcome"] == "ok":
         return ("commit", "briefcheck")
+    if u["role"] == loop["phase"] == "challenge" and u["outcome"] == "ok":
+        return ("collect", "wrong")
     if u["role"] in ("green", "brief") and u["outcome"] == "ok":
         return ("commit",)
     if u["role"] == "red" and u["outcome"] == "ok":

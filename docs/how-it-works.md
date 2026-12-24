@@ -30,9 +30,11 @@ REFUSED: rate-limit T1 already has a live loop L1
 ```mermaid
 flowchart TD
     Start["start"] --> Contract["contract"]
-    Start -- "from ork issue" --> Brief["brief"] --> Briefcheck["briefcheck"] -- "pass" --> Challenge["challenge"] -- "no finding" --> Contract
+    Start -- "from ork issue" --> Brief["brief"] --> Briefcheck["briefcheck"] -- "pass" --> Challenge["challenge"] -- "no finding" --> Wrong["wrong"] -- "ACCEPT catches each" --> Contract
     Briefcheck -- "refused once" --> Brief
     Challenge -- "findings" --> Brief
+    Wrong -- "a wrong solution passes" --> Brief
+    Wrong -- "refused once" --> Challenge
     Contract -- "TDD on" --> Red["red (visible + hidden tests)"]
     Red --> Green
     Contract -- "TDD off" --> Green
@@ -66,7 +68,9 @@ flowchart TD
 
 **`briefcheck`** (step in the phase `brief`). Checks the brief before any work starts. It refuses a test that `verify` would refuse later, when `green` can no longer repair it, and runs each command of `ACCEPT` twice on the base: both times a test must fail. A test that passes, is skipped, does not load or runs into the time limit is no such failure. A refusal goes back to the `brief` round with all reasons and the output of the refused run. A second refusal parks the loop as `invalid-twice`, and the message names the reasons.
 
-**`challenge`** (read-only round, only in a loop of `ork issue`). A fresh round tries to break the brief and its test before any code is written. It sees the issue, your notes, the brief and what `ACCEPT` printed on the base, but no earlier finding and no reason of the author. Without a finding the loop goes on to `contract`. Findings go back to the `brief` round, and `briefcheck` then refuses the same brief with the same test. From the third challenge on, a finding parks the loop as `max-challenges`; after `ork loop resume` the `brief` round repairs the brief and one more challenge looks at it. The dossier has every finding in full, under Follow-ups.
+**`challenge`** (read-only round, only in a loop of `ork issue`). A fresh round tries to break the brief and its test before any code is written. It sees the issue, your notes, the brief and what `ACCEPT` printed on the base, but no earlier finding and no reason of the author. Without a finding it gives at least three wrong solutions as patches, for the step `wrong`. Findings go back to the `brief` round, and `briefcheck` then refuses the same brief with the same test. From the third challenge on, a finding parks the loop as `max-challenges`; after `ork loop resume` the `brief` round repairs the brief and one more challenge looks at it. The dossier has every finding in full, under Follow-ups.
+
+**`wrong`** (step in the phase `challenge`). Proves that the test catches wrong solutions. ork applies each patch of the `challenge` alone to the commit that `briefcheck` saw and runs `ACCEPT` there, at most the first six. One that passes goes back to the `brief` round as a finding of the challenge, with its patch, and is tried again after each later challenge until the third. So does a test that passes without any patch, because it depends on chance. The challenge is refused and runs again when fewer than three patches count, or when none of them changes what `ACCEPT` prints or its exit code. A patch does not count when git does not apply it, or when it changes nothing, has more than 10,000 characters, or touches a test or a protected file. A second refusal parks the loop as `invalid-twice`, and the message names the reasons. When the challenge has a finding of its own, nothing runs. Otherwise the loop goes on to `contract`.
 
 **`contract`** (read-only round). Turns your request and the brief into numbered criteria that can be checked (`K1`, `K2`, …), and lists the packages the change needs.
 

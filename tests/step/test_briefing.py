@@ -102,10 +102,10 @@ class BriefRound(harness.Land):
         self.ork("loop", "resume", "L1")
         self.drive(stop_at=5)
         self.assertEqual((self.loop_row()[0], self.task()), ("brief", (None, "true", None)))
-        self.drive(stop_at=14)
+        self.drive(stop_at=15)
         self.assertEqual(self.roles(), [
             ("start", "ok"), ("brief", "ok"), ("commit", "ok"), ("brief", "ok"), ("commit", "ok"), ("briefcheck", "ok"),
-            ("challenge", "ok"), ("collect", "ok"), ("contract", "ok"), ("collect", "ok"),
+            ("challenge", "ok"), ("collect", "ok"), ("wrong", "ok"), ("contract", "ok"), ("collect", "ok"),
             ("green", "ok"), ("commit", "ok"), ("verify", "ok"), ("review", None)])
         [sha] = self.brief_commits()
         self.assertEqual((self.red_head(), self.git("rev-parse", f"{sha}^", wt=wt)), (sha, base))

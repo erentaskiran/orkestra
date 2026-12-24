@@ -34,6 +34,9 @@ ROLE_TEXT = {
             "lets the work change existing tests, for example a whole folder, without a reason in the brief",
             "a command with its output, or `path:line`", "It must change what gets built or accepted",
             "Never write your solution into a finding", "Style and wishes are no findings", "No finding is a normal result"),
+    "wrong": ("Only without a finding: write three to six wrong solutions", "a fixed value, the error swallowed",
+              "must change code that the test runs, and no test or protected file", "`git diff --no-index --no-prefix a b`",
+              "name the requirement and the case that it breaks"),
 }
 
 
@@ -90,20 +93,20 @@ class ChallengeRound(harness.Land):
         for file, word in (("lessons", SECRETS[3]), ("reviewer", SECRETS[4])):
             self.sql("INSERT INTO memory_entries(project, file, loop, text, state) VALUES(?, ?, 1, ?, 'accepted')",
                      os.path.basename(self.repo), file, word)
-        self.drive(stop_at=7)
-        self.assertEqual(self.names(), ["start", *CHECKED, "challenge", "collect", "brief"])
+        self.drive(stop_at=8)
+        self.assertEqual(self.names(), ["start", *CHECKED, "challenge", "collect", "wrong", "brief"])
         self.assertEqual((self.loop_row()[0], [f["id"] for f in self.blockers()]), ("brief", ["F1", "F2"]))
         told = self.prompts("brief")[1].split("\n## FINDINGS TO ADDRESS\n")[1]
         for finding in (first, second):
             self.assertIn(json.dumps(finding), told)
-        self.drive(stop_at=13)
+        self.drive(stop_at=14)
         self.assertEqual((self.loop_row()[0], self.blockers()), ("challenge", []))
-        self.assertEqual(self.units()[8][2:], ("briefcheck", "failed"))
+        self.assertEqual(self.units()[9][2:], ("briefcheck", "failed"))
         [(error,)] = self.sql("SELECT error FROM loop_units WHERE role='brief' AND outcome='invalid'")
         for words in ("the same as before the findings", "a limit or a hard case with its source"):
             self.assertIn(words, error)
-        self.drive(stop_at=15)
-        self.assertEqual(self.names()[6:], [*CHECKED, *CHECKED, "challenge", "collect", "contract"])
+        self.drive(stop_at=17)
+        self.assertEqual(self.names()[7:], [*CHECKED, *CHECKED, "challenge", "collect", "wrong", "contract"])
         self.assertEqual((self.loop_row()[:2], self.blockers()), (("contract", "running"), []))
         c = self.connect()
         [(brief,)] = self.sql("SELECT brief_text FROM tasks WHERE n=1")
@@ -175,7 +178,7 @@ class ChallengeRound(harness.Land):
 
     def test_the_result(self):
         good = {"status": "done", "understood": "x is set", "findings": [found("F1")]}
-        for result in (good, {**good, "findings": []}):
+        for result in (good, {**good, "findings": [], "wrong": harness.WRONG}):
             self.assertEqual(prompt.validate_result("challenge", result, {}), [])
         wrong = [{**good, "status": status} for status in ("question", "blocked", "no")]
         wrong += [{k: v for k, v in good.items() if k != key} for key in good]
@@ -210,7 +213,7 @@ class ChallengeRound(harness.Land):
         c.rollback()
         self.assertNotIn("challenge", launch.LOOP_WRITE_ROLES)
         done = {"role": "challenge", "outcome": "ok"}
-        self.assertEqual(launch.round_steps({"attempt": "a", "phase": "challenge"}, done), ("collect",))
+        self.assertEqual(launch.round_steps({"attempt": "a", "phase": "challenge"}, done), ("collect", "wrong"))
         self.assertEqual(phase.MOST_CHALLENGES, 3)
 
     def test_the_role_text(self):

@@ -922,7 +922,7 @@ class SetsX(unittest.TestCase):
                 text = f.read()
         except FileNotFoundError:
             text = ""
-        self.assertTrue(re.search(r"(?m)^x = [0-9]+$", text), "x is not set")
+        self.assertTrue(re.search(r"(?m)^x = [0-9]+$", text), f"x is not set in {text!r}")
 
 
 if __name__ == "__main__":
@@ -939,9 +939,26 @@ def brief_round(result_=None, **step):
     return {"write": {"tests/test_x.py": BRIEF_TEST}, "out": result({**BRIEF, **(result_ or {})}), **step}
 
 
-def challenge(*findings):
-    """The step of a challenge round. Sim.scenario puts one without a finding beside every brief."""
-    return {"out": result({"status": "done", "understood": "src/x.py sets x", "findings": list(findings)})}
+def new_file(path, text):
+    """The git diff that adds the file path with text."""
+    lines = text.splitlines()
+    return (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
+            + "".join(f"+{line}\n" for line in lines))
+
+
+def wrong(n, patch, case="x is read"):
+    """Entry n of the wrong solutions of a challenge."""
+    return {"id": f"W{n}", "breaks": "R1", "case": case, "patch": patch}
+
+
+WRONG = [wrong(n, new_file("src/x.py", text)) for n, text in enumerate(("x = None", "y = 1", "x = 'a'"), 1)]
+
+
+def challenge(*findings, tries=WRONG):
+    """The step of a challenge round. Sim.scenario puts one without a finding beside every brief: its wrong solutions tries
+    fail BRIEF_TEST."""
+    more = {} if findings else {"wrong": tries}
+    return {"out": result({"status": "done", "understood": "src/x.py sets x", "findings": list(findings), **more})}
 
 
 def review(verdict, *findings, coverage=COVER):

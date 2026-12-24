@@ -5,6 +5,7 @@ import re
 from . import collect
 from ..attempt import states
 from ..loop import listing, post, store
+from ..loop.phase import MOST_CHALLENGES
 from ..state import briefs, core
 from ..step import failure, mutation, verify
 from .dossier import entry_line
@@ -15,6 +16,9 @@ VERIFY_FILE = "verify.json"
 DIFF_FILE = "diff.txt"
 OUTPUT_FILE = "contract.txt"
 BRIEF_FILE = "brief.json"
+WRONG_FILE = "wrong.json"
+KNOWN_WRONG = 3
+CHANCE = "ACCEPT failed on the base in the briefcheck and passes now on the same commit without a change: the test depends on chance"
 NOT_MET = ("acceptance-not-met", "acceptance-request-gap", "acceptance-look-again", "acceptance-cannot-tell")
 MEMORY_TOKENS = 3000
 NOT_PASSED = ("review-block", *NOT_MET)
@@ -34,12 +38,43 @@ def dossier_add(c, lid, section, author, text, unit):
 
 
 def checked(u, result):
-    """A review result with every blocker whose proof did not check (CHECKS_FILE) turned non-blocking (R3)."""
+    """A review result with every blocker whose proof did not check (CHECKS_FILE) turned non-blocking (R3), and a challenge
+    result with the findings that the step wrong left in the folder of the round (WRONG_FILE)."""
+    if u["role"] == "challenge":
+        made = collect.loop_json(store.loop_read(u["dir"], WRONG_FILE) or "") or {}
+        return dict(result, findings=[*result["findings"], *made.get("findings", ())])
     if u["role"] != "review":
         return result
     dismissed = verify._checks(u)
     findings = [dict(f, blocks=False) if f.get("id") in dismissed else f for f in result["findings"]]
     return dict(result, verdict=review_verdict(result, dismissed), findings=findings)
+
+
+def accept_passed(head, out, wrong=None):
+    """The finding of the step wrong when ACCEPT passes at head with a wrong solution, or without one. Its text goes into the
+    message of a park, so the patch is not in it."""
+    evidence = f"exit 0 at {head[:12]}:\n{failure.failure_excerpt(out, tail_lines=30)[1]}"
+    if wrong is None:
+        return {"id": "ACCEPT", "text": CHANCE, "evidence": evidence}
+    breaks, case = (failure._clip(" ".join(wrong[k].split()), 200) for k in ("breaks", "case"))
+    return {"id": wrong["id"], "text": f"ACCEPT passes with a wrong solution. It breaks: {breaks}. Case: {case}",
+            "breaks": wrong["breaks"], "case": wrong["case"], "patch": wrong["patch"], "evidence": evidence}
+
+
+def known_wrong(c, lid, seq):
+    """The wrong solutions that passed ACCEPT in the challenges of loop lid before round u<seq>, the newest KNOWN_WRONG. None
+    after MOST_CHALLENGES: the loop has parked with them, and a person has resumed it."""
+    rounds = c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='challenge' AND outcome='ok' AND seq<? ORDER BY seq DESC",
+                       (lid, seq)).fetchall()
+    if len(rounds) >= MOST_CHALLENGES:
+        return []
+    found = {}
+    for u in rounds:
+        made = collect.loop_json(store.loop_read(u["dir"], WRONG_FILE) or "") or {}
+        for f in reversed(made.get("findings", ())):
+            if "patch" in f:
+                found.setdefault(f["patch"], f)
+    return list(found.values())[:KNOWN_WRONG]
 
 
 def went_away(c, lid, seq):
@@ -174,7 +209,8 @@ def recorded(c, loop, u, result, ev, st):
                   (made["text"], path, made["accept"], loop["job"], loop["n"]))
     elif ev == "challenge-block":
         dossier_add(c, lid, "Follow-ups", author, f"u{seq} challenge:" + "".join(
-            f"\n- {f['id']}: {f['text']}\n  evidence: {f['evidence']}" for f in result["findings"]), u["id"])
+            f"\n- {f['id']}: {f['text']}" + "".join(f"\n  {k}: {f[k]}" for k in ("breaks", "case", "evidence", "patch") if k in f)
+            for f in result["findings"]), u["id"])
     elif role == "contract":
         dossier_add(c, lid, "Contract", author, collect.loop_contract_text(result), u["id"])
     elif ev == "green-blocked":
