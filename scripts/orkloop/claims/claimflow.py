@@ -446,9 +446,24 @@ def cited_files(root, evidence):
     return out
 
 
-def redactor(c, loop, cfg):
+def note_lines(c, loop):
+    """The lines of the user's and the orchestrator's notes to loop."""
+    rows = c.execute("SELECT text FROM dossier WHERE loop=? AND author IN (?, ?)", (loop["id"], *post.NOTE_AUTHORS))
+    return [ln for r in rows for ln in str(r["text"] or "").splitlines()]
+
+
+def _claim_lines(c, loop):
+    """What a claim must not quote: the lines of the notes, the title of the task and the project's memory entries."""
+    lines = [r["title"] for r in c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"]))]
+    lines += [r["text"] for r in c.execute("SELECT text FROM memory_entries WHERE project=?",
+                                           (listing.project_name(c, loop["job"])[0],))]
+    return note_lines(c, loop) + [ln for t in lines for ln in str(t or "").splitlines()]
+
+
+def redactor(c, loop, cfg, lines=None):
     """I7 for this loop's claims: text -> text with absolute paths, the memory root, STATE, HIDDEN, the token
-    values and any line of the loop's notes, its request or its project's memory entries removed."""
+    values and any of lines removed; without lines, any line of the loop's notes, its request or its project's memory
+    entries."""
     job = core.get_job(c, loop["job"])
     mem = cfg.get("memory.root", "unset")
     mem = None if mem in ("", "unset") else os.path.expanduser(mem)
@@ -465,12 +480,7 @@ def redactor(c, loop, cfg):
         keys.append(gitea.gitea_env().get("GITEA_TOKEN", ""))
     except (Refused, OSError):
         pass
-    lines = [r["text"] for r in c.execute("SELECT text FROM dossier WHERE loop=? AND author IN (?, ?)",
-                                          (loop["id"], *post.NOTE_AUTHORS))]
-    lines += [r["title"] for r in c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"]))]
-    lines += [r["text"] for r in c.execute("SELECT text FROM memory_entries WHERE project=?",
-                                           (listing.project_name(c, loop["job"])[0],))]
-    notes = [ln for t in lines for ln in str(t or "").splitlines()]
+    notes = _claim_lines(c, loop) if lines is None else lines
     return lambda text: claims.redact(text, home=os.path.expanduser("~"), memory_root=mem, secrets=keys,
                                       user_note_lines=notes, paths=[p for p in paths if p])
 
