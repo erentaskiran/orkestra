@@ -5,6 +5,7 @@ holds the lock of ork, so it reads no git: finish leaves the brief in inputs.BRI
 import json
 import os
 import posixpath
+import shlex
 
 from . import redphase, steps, verify
 from ..brief import render
@@ -30,6 +31,31 @@ def fixed_tests(c, wt, lid, base):
         return None, []
     old = _base_files(wt, base, row["sha"])
     return row["sha"], [p for p in _paths(wt, "ls-tree", "-r", "--name-only", "-z", row["sha"]) if p not in old]
+
+
+def _entries(wt, sha):
+    """{path: "mode type object"} of every file in commit sha."""
+    return dict(reversed(entry.split("\t", 1)) for entry in _paths(wt, "ls-tree", "-r", "-z", sha))
+
+
+def changed_fixed(c, wt, lid, base, head):
+    """The verify problems of the fixed tests of loop lid: each one that head does not hold as the newest brief commit has
+    it, and each one whose name base has with another text or mode, whatever head holds. Whole trees are compared, so no
+    path is read as a pattern and no rename hides a deletion."""
+    sha, fixed = fixed_tests(c, wt, lid, base)
+    if not fixed:
+        return []
+    want, on_base, now = (_entries(wt, commit) for commit in (sha, base, head))
+    out = []
+    for path in fixed:
+        if on_base.get(path, want[path]) != want[path]:
+            out.append(f"the base {base} has another file with the name of the fixed test {path} (another text or file mode), and "
+                       "only one of the two can stay: change nothing and return `question`")
+        elif now.get(path) != want[path]:
+            out.append(f"the fixed test {path} is not as the brief round committed it: it must have this name, the text that "
+                       f"`git show {shlex.quote(f'{sha}:{path}')}` prints, and the file mode {want[path].split()[0]}, because the "
+                       "mode counts too. When the test contradicts REQUEST, change nothing and return `question`")
+    return out
 
 
 def chosen(wt, names, base, cfg):

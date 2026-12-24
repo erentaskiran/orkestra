@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 
-from . import mutation, proofrun, quick, redphase, start, steps
+from . import briefing, mutation, proofrun, quick, redphase, start, steps
 from ..attempt import states, verify
 from ..guards import gaming, t12
 from ..loop import store
@@ -111,7 +111,7 @@ def step_verify(c, ctx):
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file; with TDD off the test files that the brief lists are free, and all of them when the task has
-    no brief and no red round ran), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    no brief and no red round ran; never the tests of the brief round, briefing.changed_fixed), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, then the quick check, whose finding ends the run there, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
@@ -165,6 +165,7 @@ def step_verify(c, ctx):
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
         problems += verify.scope_problems(changed, text)
+    problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
     problems += [p for p in t12.t12_problems(c, ctx, since, head)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]
     marked = gaming.conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
