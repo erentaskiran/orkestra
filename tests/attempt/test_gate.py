@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop import cli
 from orkloop.attempt import gate
-from orkloop.forge import gitea, issues
+from orkloop.forge import gitea, issue_claim, issues
 from orkloop.loop import store
 from orkloop.state import core
 from orkloop.step import land, trial
@@ -32,7 +32,8 @@ CLOSED = "j/T1.1 not merged: issue #7 is closed; "
 CHANGED = "j/T1.1 not merged: the title or text of issue #7 changed since the work began; "
 STALE = {
     "checks": {"red": "failed", "running": "CI", "expected": "OTHER (expected, not posted)"},
-    "issue": {"closed": CLOSED, "edited": CHANGED, "retitled": CHANGED, "gone": "issue #7: GitHub did not answer"},
+    "issue": {"closed": CLOSED, "edited": CHANGED, "retitled": CHANGED, "gone": "issue #7: GitHub did not answer",
+              "claimed": "j/T1.1 not merged: issue #7 is taken by another ork (claim "},
     "base": {"moved": "base moved since the trial", "rewritten": "does not hold", "suite": "SUITE"},
     "request": {"pushed": "is not the verified head", "retargeted": "it goes into dev"},
     "target": {"job_base": "now lands with", "job_landing": "now lands with"},
@@ -180,6 +181,12 @@ class Way:
 
     def gone(self):
         self.gh_issue(number="8")
+
+    def claimed(self):
+        """Another ork, with a state folder of its own, has the claim of the issue."""
+        with mock.patch.object(core, "STATE", os.path.join(self.d, "theirs")):
+            commit = issue_claim.own(self.origin)
+        harness.run("git", "-C", self.origin, "update-ref", "refs/ork/issues/7", commit)
 
     def merged(self):
         if self.landing == "gitea":
@@ -376,7 +383,7 @@ class IssueFact(Step, harness.Land):
     def fact(self, aid="j/T1.1"):
         """What the fact says of attempt aid: the reason it returns, or the Failed it raises."""
         with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c, \
-                mock.patch.object(core, "GH", self.env["ORK_GH"]):
+                mock.patch.multiple(core, STATE=self.state_dir, GH=self.env["ORK_GH"]):
             c.row_factory = sqlite3.Row
             try:
                 return gate.issue(c, core.get_job(c, "j"), core.get_attempt(c, aid), None, tuple)
@@ -410,6 +417,23 @@ class IssueFact(Step, harness.Land):
         self.sql("UPDATE tasks SET title='#7: t'")
         self.assertIsNone(self.fact())
         self.assertNotIn("issue_log", harness.read_file(self.gh_state))
+
+    def test_a_task_without_a_row_lands_without_a_question_about_a_claim(self):
+        self.ready()
+        self.claimed()
+        with mock.patch.object(issue_claim, "holder", side_effect=AssertionError("asked")):
+            self.look(lambda: None)
+        self.assertTrue(self.merged())
+
+    def test_a_claim_that_cannot_be_read_waits(self):
+        self.started()
+        self.from_issue()
+        self.assertIsNone(self.fact())
+        self.assertNotIn("refs/ork/issues/7", self.refs(self.origin))
+        os.rename(self.origin, f"{self.origin}.gone")
+        said = self.fact()
+        self.assertRegex(said, "^the claim refs/ork/issues/7 cannot be read: .*does not appear to be a git repository")
+        self.assertNotIn("another ork", said)
 
     def test_what_is_a_change(self):
         self.started()

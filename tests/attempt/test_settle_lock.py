@@ -29,7 +29,7 @@ CHECK = {"name": "CI", "state": "SUCCESS", "bucket": "pass", "link": harness._li
 PENDING = {**CHECK, "state": "IN_PROGRESS", "bucket": "pending"}
 TITLE, BODY = "Connection refused", "Keep the last line."
 MERGE, VIEW = "pr merge", "pr view"
-LOOK = [VIEW, "pr checks", "issue view", "upload-pack", VIEW]
+LOOK = [VIEW, "pr checks", "issue view", "upload-pack", "upload-pack", VIEW]
 WATCHER = """#!{python}
 import fcntl, os, sys, time
 d, name, real = {d!r}, {name!r}, {real!r}
@@ -162,7 +162,7 @@ class AskedWithoutTheLock(Watch, harness.Land):
         self.watch()
         self.assertIn("PR #1 not merged; ork reconcile asks again:\nno", self.ork("land", aid, code=1))
         before, after = self.assert_only_the_merge(self.asked())
-        self.assertEqual((before, after), (["upload-pack", "upload-pack", "receive-pack", "pr create", VIEW, "pr checks", *LOOK], []))
+        self.assertEqual((before, after), ([*["upload-pack"] * 3, "receive-pack", "pr create", VIEW, "pr checks", *LOOK], []))
         self.gh(refuse="")
         self.assertIn(f"MERGED {aid} as PR #1", self.ork("reconcile", "j"))
         self.assertEqual(self.assert_only_the_merge(self.asked())[0], [VIEW, VIEW, "pr checks", "upload-pack", "upload-pack", *LOOK])
@@ -242,7 +242,7 @@ class AskedWithoutTheLock(Watch, harness.Land):
         self.until(lambda: self.events("landed"), "the loop landed")
         self.assertEqual([u[2] for u in self.units() if u[1] == "step"][-3:], ["land", "trial", "land"])
         before, after = self.assert_only_the_merge(self.asked())
-        self.assertEqual(before[-10:], [VIEW, "upload-pack", VIEW, "pr checks", "upload-pack", *LOOK])
+        self.assertEqual(before[-11:], [VIEW, "upload-pack", VIEW, "pr checks", "upload-pack", *LOOK])
         self.assertEqual([row for row in after if row[0] == "held"], [])
 
     def test_the_commands_go_through_while_gh_is_silent(self):

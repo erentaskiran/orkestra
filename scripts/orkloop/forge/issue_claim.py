@@ -5,11 +5,10 @@ after a kill or with an older ork.db. A push names the value it expects, so the 
 worked is told only by reading the ref again."""
 import os
 import re
-import shlex
 import subprocess
 
 from ..state import core
-from ..state.core import Failed
+from ..state.core import Failed, Refused
 
 
 SECONDS = 60
@@ -103,7 +102,9 @@ def take(repo, number, old=""):
         now, said = _change(repo, number, old, f"{folder}/*:{_ref('*')}")
     finally:
         _local(repo, "update-ref", "-d", f"{folder}/{number}")
-    if not now:
+    if old and not now:
+        raise Refused(f"the claim of issue #{number} was freed meanwhile; run it again")
+    if now == old:
         raise Failed(f"did not take the claim {_ref(number)}: {said or 'origin does not show it after the push'}")
     return "" if now == mine else now
 
@@ -124,21 +125,24 @@ def foreign(repo, number):
     if now != own(repo):
         now = now or take(repo, number)
         if now:
-            return (f"issue #{number} is taken by another ork (claim {now[:12]}); wait until its loop has ended. If that ork is "
-                    f"gone for good, free the claim with {_command(repo, number, now)}")
+            return _taken(number, now)
     return None
 
 
-def _command(repo, number, claim):
-    """The git command that takes claim away from origin, and no newer one."""
-    return (f"git -C {shlex.quote(repo)} push --no-verify --force-with-lease={_ref(number)}:{claim} origin "
-            f":{_ref(number)}")
+def elsewhere(repo, number):
+    """The line of foreign when another ork has the claim, else None. This only reads: a claim that nobody has stays free,
+    because work by hand has no loop whose end would free it. A landing asks with the repo lock held, for which the start step
+    waits while it holds lock(), so this does not take lock(): _state_id makes the id safely without it."""
+    now = holder(repo, number)
+    return _taken(number, now) if now and now != own(repo) else None
 
 
-def own_way_out(repo, number):
+def _taken(number, claim):
+    return (f"issue #{number} is taken by another ork (claim {claim[:12]}); wait until its loop has ended, or move the claim to "
+            f"this ork with ork issue take {number} and go on here")
+
+
+def own_way_out(_repo, number):
     """What a person can do about an own claim that stays at origin."""
-    try:
-        way = f"free the claim with {_command(repo, number, own(repo))}"
-    except (Failed, OSError) as e:
-        way = f"delete {_ref(number)} at origin ({_words(str(e))})"
-    return f"A new ork issue {number} on this machine works all the same; to let another ork take the issue, {way}"
+    return (f"A new ork issue {number} on this machine works all the same; to let another ork have the issue, run ork issue take "
+            f"{number} there")

@@ -6,7 +6,6 @@ import fcntl
 import io
 import json
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -529,9 +528,10 @@ class IssueClaim(IssueCommand):
         self.assertEqual((inner, self.ref(), self.sql("SELECT COUNT(*) FROM issue_runs")), (["", STARTED], theirs, [(0,)]))
         self.assertTrue(err.startswith(f"REFUSED: issue #7 is taken by another ork (claim {theirs[:12]})"), err)
         self.assertNotEqual(self.own(), theirs)
-        way = re.search(r"git -C .*", self.refused(f"--force-with-lease={REF}:{theirs} origin :{REF}"))[0]
+        self.assertNotIn("--force-with-lease", self.refused("ork issue take 7"))
         self.assertEqual(self.ref(), theirs)
-        harness.run("sh", "-c", way)
+        self.assertIn("this ork has the claim now", self.starts("issue", "take", "7"))
+        self.assertEqual(self.ref(), self.own())
         self.starts()
         self.assertEqual(self.ref(), self.own())
 
@@ -680,12 +680,14 @@ class IssueClaim(IssueCommand):
         self.assertEqual((counts[7], counts[8], counts[9]), (14, 14, 14))
         self.assertEqual((set(self.rows()), self.loop_row()[1], self.ref()), ({"failed"}, "cancelled", self.own()))
         [text] = self.told()
-        for word in ("L1 j T2 ", "issue #7", "seven days", "A new ork issue 7 on this machine works", POLICY):
+        for word in ("L1 j T2 ", "issue #7", "seven days", "A new ork issue 7 on this machine works", "ork issue take 7", POLICY):
             self.assertIn(word, text)
+        self.assertNotIn("--force-with-lease", text)
         self.assertEqual(self.starts(), f"L2 j T3 #7: {TITLE}\n")
         os.remove(hook)
-        harness.run("sh", "-c", re.search(rf"git -C .* origin :{REF}", text)[0])
-        self.assertEqual(self.ref(), "")
+        with self.other():
+            self.starts("issue", "take", "7")
+            self.assertEqual(self.ref(), self.own())
 
     def test_a_tick_and_its_post_step(self):
         self.starts()
