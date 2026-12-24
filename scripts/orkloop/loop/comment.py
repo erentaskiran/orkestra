@@ -145,22 +145,32 @@ def write(c, r):
     if made is None:
         return f"L{loop['id']}: no comment to write on issue #{number}", None
     key, said, words = made
-    words = _clean(words)
+    words, mark = _clean(words), f"{MARK}{key} -->"
+    sent = json.loads(r["payload"]).get("sent")
+    sender = sent[1] if sent and sent[0] == mark else None
+    there = f"L{loop['id']}: issue #{number} has the comment already", then
     at = core.get_attempt(c, loop["attempt"])
     found = words and _private(c, loop, words, repo, at["head"] or at["base_sha"])
+    if sender or not found:
+        login, got = issues.login(repo), issues.read(repo, name, number)
+        if any(by_ork(x, mark, sender) for x in got["comments"]):
+            return there
     if found:
         text = (f"L{loop['id']} {loop['job']} T{loop['n']}: ork wrote no comment on issue #{number}, because its text "
                 f"would hold {found}")
         return f"L{loop['id']}: comment held back", lambda c: post.outbox_add(
             c, "notify", loop["id"], {"loop": loop["id"], "reason": "comment-private", "text": text})
-    login, got = issues.login(repo), issues.read(repo, name, number)
     if got["author"] != login:
         other = (f"L{loop['id']} {loop['job']} T{loop['n']}: ork wrote no comment on issue #{number} of {name}, because its "
                  f"author is {got['author'] or 'a deleted account'} and gh works as {login}")
         return f"L{loop['id']}: issue #{number} is not of the login of gh", lambda c: post.outbox_add(
             c, "notify", loop["id"], {"loop": loop["id"], "reason": "comment-other-issue", "text": other})
-    if any(by_ork(x, f"{MARK}{key} -->", login) for x in got["comments"]):
-        return f"L{loop['id']}: issue #{number} has the comment already", then
+    if any(by_ork(x, mark, login) for x in got["comments"]):
+        return there
+    with core.locked():
+        c.execute("UPDATE outbox SET payload=json_set(payload, '$.sent', json_array(?, ?)) WHERE id=?",
+                  (mark, login, r["id"]))
+        c.commit()
     code, out = pull.gh("issue", "comment", str(number), "--repo", f"github.com/{name}", "--body", _body(key, said, words),
                         repo=repo, check=False)
     if code:
@@ -173,16 +183,22 @@ post.OUTBOX_KINDS[KIND] = write
 
 def failed(c, r, detail):
     """post.row_failed's hook: one try an hour until the row is a day old, then one notification."""
-    now = store.loop_clock()
-    if now < store.loop_epoch(json.loads(r["payload"])["since"]) + GIVE_UP_S:
+    now, said = store.loop_clock(), json.loads(r["payload"])
+    if now < store.loop_epoch(said["since"]) + GIVE_UP_S:
         c.execute("UPDATE outbox SET state='pending', next_at=? WHERE id=?", (store.loop_ts(now + AGAIN_S), r["id"]))
         return
     loop = c.execute("SELECT * FROM loops WHERE id=?", (r["loop"],)).fetchone()
     number = issue.run_of(c, loop["job"], loop["n"])["number"]
+    if not said.get("sent"):
+        text = f"ork could not write its comment on issue #{number} within a day and stops trying"
+    else:
+        text = (f"the comment of ork may be on issue #{number}, but ork could not confirm it within a day and stops "
+                "trying")
+        if said["what"] == "question":
+            text += f". ork does not read an answer there. {answer.way(loop)}"
     post.outbox_add(c, "notify", loop["id"], {
         "loop": loop["id"], "reason": "comment-failed",
-        "text": f"L{loop['id']} {loop['job']} T{loop['n']}: ork could not write its comment on issue #{number} within a "
-                f"day and stops trying: {core.tail(detail, 3)}"})
+        "text": f"L{loop['id']} {loop['job']} T{loop['n']}: {text}: {core.tail(detail, 3)}"})
 
 
 post.OUTBOX_FAILED[KIND] = failed
