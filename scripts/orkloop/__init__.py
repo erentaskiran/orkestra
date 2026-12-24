@@ -75,7 +75,7 @@ loop/start: what may start now: due units, memory measure, admission (the comman
 loop/postfolders: removes the folder of an ended post step some days after its end
 loop/store: the loop row and its frozen config: read, apply an event, park; unit clock
 loop/systemd: systemctl calls and the state of a unit's scope
-loop/takeback: takes back the auto-merge or merge queue entry that ork left on GitHub for an attempt that is not approved any more
+loop/takeback: takes back the auto-merge or merge queue entry that ork left on GitHub for an attempt that is not approved any more or whose loop parked because the work may not be merged
 loop/tick: one runner tick and its guards (ork loop start)
 loop/waits: how long a loop waits for a merge, a provider, admission or the budget
 plan/close: the end of a job: ork close, discard, followups
