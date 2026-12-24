@@ -177,7 +177,8 @@ def runner_examples(suite, accept):
     return "\n".join(["ork: a criterion starts a test runner the way these commands do (contract rule 5).", *known]) if known else ""
 
 
-ASKED = "An earlier brief round of this loop asked these questions. The answers are in USER NOTES or ORCHESTRATOR NOTES:"
+ASKED = ("An earlier brief round of this loop asked these questions. The answers are in USER NOTES or ORCHESTRATOR NOTES, or "
+         "in the comments below the text of the issue in REQUEST:")
 
 
 def loop_prompt(c, loop, cfg, role, seq, retry):

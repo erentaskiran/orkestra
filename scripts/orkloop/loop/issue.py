@@ -112,10 +112,17 @@ def _refuse_solved(c, names, number, text, digest):
                           "the issue what is still wrong and start again, or close the issue")
 
 
+def text_of(body, comments, author):
+    """The text that ork stores: body, then the comments of author that do not carry ork's mark, each below its date."""
+    from . import comment
+    return "\n\n".join([body, *(f"Comment of {x['created']}:\n{x['body']}" for x in comments
+                                if x["author"] == author and not comment.own(x["body"]))])
+
+
 def _from_github(repo, name, number):
     """(issue, its text, how many comments of other people are left out) of an open issue of gh's login that nobody else
-    edited and no open pull request closes; else Refused. The text is the body, then the comments of the login, each below its
-    date. Who edited is asked after the text is read, so that an edit between the two is seen."""
+    edited and no open pull request closes; else Refused. The text is that of text_of. Who edited is asked after the text is
+    read, so that an edit between the two is seen."""
     from ..forge import issues
     me = issues.login(repo)
     try:
@@ -135,10 +142,7 @@ def _from_github(repo, name, number):
     closing = issues.closers(repo, got["name"], number)
     if closing:
         raise Refused(f"the open pull request {', '.join(f'#{x}' for x in closing)} closes issue #{number}; merge or close it first")
-    from . import comment
-    mine = [x for x in got["comments"] if x["author"] == me]
-    text = "\n\n".join([got["body"], *(f"Comment of {x['created']}:\n{x['body']}" for x in mine if not comment.own(x["body"]))])
-    return got, text, len(got["comments"]) - len(mine)
+    return got, text_of(got["body"], got["comments"], me), sum(x["author"] != me for x in got["comments"])
 
 
 def _refuse_unfit(c, job_id, n, lid, cfg, number):

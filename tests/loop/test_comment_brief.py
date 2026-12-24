@@ -21,7 +21,8 @@ from orkloop.state import core, schema
 
 
 TITLE, BODY = "x is not set", "Set x."
-ASKS = "ork has questions about this issue. Its operator has to answer them before the work goes on:"
+ASKS = ("ork has questions about this issue. To its author: please answer them in one comment on this issue; ork reads it "
+        "within about ten minutes and goes on:")
 NO = "ork does not work on this issue and leaves it open. Its reason and evidence:"
 HOME = "/home/somebody/notes"
 

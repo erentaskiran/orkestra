@@ -52,6 +52,7 @@ guards/proof: what a proof run showed, the PROOF lines of a brief, the records o
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
 loop/alive: when the runner was alive: the mark of each tick and the host gaps
+loop/answer: reads the owner's answer to the question of a brief round from the issue and resumes the loop
 loop/backup: the daily copy of ork.db
 loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/comment: the comments that ork writes on the issue of a loop: queued as outbox rows, written by the post step
