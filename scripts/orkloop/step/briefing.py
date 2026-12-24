@@ -1,17 +1,41 @@
-"""The brief round's tests: which files ork commits, the clean-up, and the brief that the runner stores.
+"""The brief round's tests: which files ork commits, the clean-up, the brief that the runner stores, and the step briefcheck.
 
 The commit step calls stage before the commit and finish after it, also when a retry finds the commit made. The runner
 holds the lock of ork, so it reads no git: finish leaves the brief in inputs.BRIEF_FILE in the folder of the round."""
 import json
 import os
 import posixpath
+import re
 import shlex
 
-from . import redphase, steps, verify
-from ..brief import render
+from . import failure, mutation, quick, redphase, start, steps, verify
+from ..brief import lint, render
+from ..guards import gaming, proof
 from ..guards.guards import match_globs
-from ..round import inputs
+from ..loop import store
+from ..round import collect, inputs
 from ..state import briefs, core
+
+
+RUNS = 2
+MOST_COMMANDS = 3
+RUN_SHARE = 12
+SHORT_CHARS = 540
+OUTPUT_LINES, OUTPUT_CHARS = 30, 5000
+UNLOADED = re.compile(r"^(?:ERROR: .*\(unittest\.loader\._FailedTest\b.*|ERROR: setUp(?:Class|Module) \(.*|_{3,} ERROR collecting .*"
+                      r"|!{3,} Interrupted: \d+ errors? during collection.*)$", re.M)
+GO_UNBUILT = re.compile(r"^FAIL[ \t]+\S+[ \t]+\[(?:build|setup) failed\]$", re.M)
+GO_FAILED = re.compile(r"^FAIL[ \t]+\S+[ \t]+\d[\d.]*s$", re.M)
+GO_TEST_FAILED = re.compile(r"^[ \t]*--- FAIL: \S+ \(", re.M)
+BROKEN_WORDS = re.compile(r"^.*(?:\b(?:Import|ModuleNotFound|Syntax|Indentation|Tab|Name|Reference|FileNotFound)Error\b|(?i:syntax error"
+                          r"|no such file or directory|can't open file|cannot find (?:module|package)|command not found"
+                          r"|no test target named)).*$|^error(?:\[\w+\])?:.*$", re.M)
+EXIT_0 = {"passed": "passes on the base", "failed": "ends with exit 0 although a test failed, and verify judges by the exit code",
+          "skipped": "only skips its tests", "no test": "runs no test"}
+REFUSAL = """ork checked the brief and its test on the base and found what stands below. Repair all of it in this round, because a second
+refusal parks the loop. Where a reason offers a line ALLOW: this round cannot write one, so change the test instead."""
+OLD_BRIEF = """ork refused this brief of round u{seq} of this loop. Repair it instead of starting anew. The test files that ork committed
+for it are in the worktree."""
 
 
 def _paths(wt, *args):
@@ -114,3 +138,200 @@ def finish(c, ctx, rnd, sha):
                              lambda path: any(briefs.in_scope(p, [posixpath.normpath(path)]) for p in old))
     with open(os.path.join(rnd["dir"], inputs.BRIEF_FILE), "w") as f:
         json.dump({"text": text, "accept": result["accept"]}, f)
+
+
+def _made(rnd):
+    """The brief that finish left in the folder of round rnd, or None."""
+    return collect.loop_json(store.loop_read(rnd["dir"], inputs.BRIEF_FILE) or "")
+
+
+def _left_out(name, old, cfg):
+    """Why the file that a result names as a test is not committed. The clean-up of the commit step has removed it, so its
+    name decides, and what no rule on names explains was no regular file."""
+    path, why = posixpath.normpath(name), []
+    if path in old:
+        why.append("the base has a file of that name, and a test needs a new one")
+    if not match_globs(path, verify._globs(cfg["loop.test_globs"])):
+        why.append(f"it matches no glob of loop.test_globs ({cfg['loop.test_globs']})")
+    why += [f"it matches loop.protected_globs ({g})" for g in verify._globs(cfg["loop.protected_globs"]) if match_globs(path, [g])][:1]
+    return (f"the result names the test {name}, but it is not committed: "
+            + (" and ".join(why) or "it was no regular file (it was missing, a folder, a symlink or behind one)"))
+
+
+def _commands(accept):
+    """(the commands of ACCEPT as they are written, what is wrong with its form or None)."""
+    parts, rest, cmds = lint.split_commands(accept), accept, []
+    for i in range(0, len(parts), 2):
+        found = re.match(r"\s*" + r"\s+".join(map(re.escape, parts[i].split())), rest)
+        cmds.append(found.group().strip())
+        rest = rest[found.end():].lstrip(" \t").removeprefix("".join(parts[i + 1:i + 2]))
+    wrong = ["a line break" if sep == "\n" else f"`{sep}`" for sep in dict.fromkeys(parts[1::2]) if sep != "&&"]
+    if not all(cmds):
+        wrong.append("an empty command")
+    if len(cmds) > MOST_COMMANDS:
+        wrong.append(f"{len(cmds)} commands")
+    return cmds, f"ACCEPT must be one to {MOST_COMMANDS} commands joined by `&&`, but it has {', '.join(wrong)}" if wrong else None
+
+
+def _names(cmd, path):
+    """Whether cmd names the test file path: by its path, its name without the ending, or its folder as a word of its own."""
+    words = [posixpath.normpath(w.removesuffix("/...")) for toks in lint.command_tokens([cmd]) for w in toks]
+    stem = re.escape(posixpath.splitext(posixpath.basename(path))[0])
+    return (posixpath.dirname(path) or ".") in words or re.search(rf"(?<![\w-]){stem}(?![\w-])", cmd) is not None
+
+
+def run_problem(rc, out, minutes):
+    """(why a run of a command of ACCEPT on the base is no right failure or None, a warning or None). A right failure has an
+    exit code other than 0 and shows a failed test. The lines of a runner count, not a word that a failed test may print."""
+    text = proof.ANSI.sub("", out).replace("\r\n", "\n")
+    if rc == 0:
+        return EXIT_0[proof.result(0, text)], None
+    if rc in (124, 137):
+        return f"reaches the time limit of {minutes:g} min for one run", None
+    if rc in (126, 127):
+        return "cannot start: a wrong path or a missing program", None
+    if verify.RAN_ZERO.search(text):
+        return EXIT_0["no test"], None
+    units, others = proof.unittest_summaries(text), proof.summaries_of_pytest(text) + proof.cargo_summaries(text)
+    broken = UNLOADED.search(text) or not (units or others) and GO_UNBUILT.search(text)
+    if broken:
+        return f"does not load or build its test: {broken.group()}", None
+    if any(ran and failed for ran, _, failed in units) or any(failed for _, _, failed in others) or GO_TEST_FAILED.search(text):
+        return None, None
+    return _without_failure(text, units + others + [s for s in proof.go_summaries(text) if not s[2]])
+
+
+def _without_failure(text, summaries):
+    """run_problem of an output in which no known runner shows a failed test."""
+    if GO_FAILED.search(text) or any(ran for ran, _, _ in summaries):
+        return "shows no failed test", None
+    if summaries:
+        return EXIT_0["skipped" if any(skipped for _, skipped, _ in summaries) else "no test"], None
+    broken = BROKEN_WORDS.search(text)
+    if broken:
+        return (f"does not load its test, or fails in words that look so: {broken.group().strip()}\nCatch the error in the "
+                "test and fail in its own words."), None
+    return None, "prints no summary of a test runner that ork knows, so ork cannot tell whether a test failed"
+
+
+def _output(ctx, k, rc):
+    """What command k of the step printed. Failed when not the command but the sandbox did not work."""
+    d = os.path.join(ctx["unit"]["dir"], f"c{k}")
+    printed, errors = (store.loop_read(d, name) or "" for name in ("out.json", "err.log"))
+    if rc is None or rc != 0 and not printed and errors.startswith("bwrap: "):
+        raise core.Failed(f"the sandbox of ACCEPT did not work (exit {'-' if rc is None else rc}): "
+                          f"{core.tail(errors, 3) or 'no output'}; see {d}")
+    return printed + errors
+
+
+def _runs(ctx, trial, cmds, reasons, warnings):
+    """Run each command of cmds alone, RUNS times, in the sandbox in which verify runs ACCEPT; the outputs of the last runs.
+    What is wrong goes to reasons."""
+    own, shown = ctx["cfg"], []
+    minutes = max(0.02, float(own["loop.step_timeout_min"]) / RUN_SHARE)
+    ctx["cfg"] = dict(own, **{"loop.step_timeout_min": str(minutes)})
+    before = mutation.env_hash(trial)
+    for cmd in cmds:
+        for turn in range(1, RUNS + 1):
+            k, rc = redphase.step_cmd(ctx, "suite", trial, cmd)
+            out = _output(ctx, k, rc)
+            why, warning = run_problem(rc, out, minutes)
+            if why:
+                first, _, more = why.partition("\n")
+                excerpt = failure._middle_out(failure.failure_excerpt(out, tail_lines=OUTPUT_LINES)[1], OUTPUT_CHARS)
+                reasons.append("\n".join(filter(None, (f"`{failure._clip(cmd, 120)}` {failure._clip(first, 200)}", more,
+                                                       f"Run {turn} of {RUNS}, exit {rc}:\n$ {cmd}\n{excerpt}"))))
+                break
+        else:
+            shown.append(f"$ {cmd}\n{out}")
+            warnings += [f"`{cmd}` {warning}"] if warning else []
+    ctx["cfg"] = own
+    if mutation.env_hash(trial) != before:
+        reasons.append("ACCEPT changes .venv, node_modules or target, and verify calls that tampered")
+    return failure._middle_out("\n".join(shown), failure.LIMIT)
+
+
+def _refusal(reasons):
+    """The text of a refusal. The message of a park takes its last three lines and cuts them at 600 characters, so the first
+    lines of all reasons stand there as one line, after two empty ones."""
+    short = [r.splitlines()[0].rstrip(":") for r in reasons]
+    if len("; ".join(short)) > SHORT_CHARS:
+        short = [failure._clip(s, max(SHORT_CHARS // len(short) - 2, 20)) for s in short]
+    return "\n".join([REFUSAL, *(f"- {r}" for r in reasons), "", "", "; ".join(short)])
+
+
+def _wrong_text(c, ctx, result, made, base, fixed):
+    """(reasons, warnings) of what the text of the brief and the names of its tests show without a run."""
+    loop, cfg, old = ctx["loop"], ctx["cfg"], _base_files(ctx["wt"], base, "HEAD")
+    title = c.execute("SELECT title FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()["title"]
+    cmds, malformed = _commands(made["accept"])
+    out = [] if fixed else ["no test is committed, so ACCEPT did not run"]
+    out += [_left_out(name, old, cfg) for name in result["tests"] if posixpath.normpath(name) not in fixed]
+    out += [malformed] if malformed else []
+    out += [f"ACCEPT does not run the test {p}: name its path, its name without the ending or its folder" for p in fixed
+            if not any(_names(cmd, p) for cmd in cmds)]
+    problems, warnings = lint.text_problems(
+        made["text"], role="implement", title=title, accept=made["accept"], suite=cfg["job.suite"],
+        step_path=cfg["loop.step_path"], protected=verify._globs(cfg["loop.protected_globs"]), tree=old,
+        where=f"the base {base[:12]}")
+    return out + problems, warnings
+
+
+def step_briefcheck(c, ctx):
+    """After the commit step of a done brief round: refuse (exit 3) a brief that verify would refuse later or whose ACCEPT does
+    not fail on the base as a test, with all reasons at once (after.red_refused gives them back to the round). What is no
+    fault of the brief fails the step. The verdict holds what report gives. A malformed ACCEPT runs only the commands
+    that name a test, because the others may be the end of a pipe."""
+    loop, wt = ctx["loop"], ctx["wt"]
+    rnd = start.held_round(c, ctx["unit"])
+    result, made = verify._structured(rnd), _made(rnd)
+    if not result or result["status"] == "done" and not made:
+        raise core.Failed(f"the result of the brief round u{rnd['seq']} cannot be read; see {rnd['dir']}")
+    if result["status"] != "done":
+        return {"event": "pass", "detail": f"no brief to check: the round ended with {result['status']}"}
+    base, output = core.get_attempt(c, loop["attempt"])["base_sha"], ""
+    sha, fixed = fixed_tests(c, wt, loop["id"], base)
+    reasons, warnings = _wrong_text(c, ctx, result, made, base, fixed)
+    if fixed:
+        globs = verify._globs(ctx["cfg"]["loop.test_globs"])
+        reasons += gaming.gaming_problems(wt, base, sha, globs, made["text"], (), warnings)
+        reasons += [f"the test {p} has a line like a conflict marker, which verify refuses" for p in gaming.conflict_marker_files(wt, fixed)]
+        cmds, malformed = _commands(made["accept"])
+        if malformed:
+            cmds = [cmd for cmd in cmds if any(_names(cmd, p) for p in fixed)][:MOST_COMMANDS]
+        with verify.trial(core.get_job(c, loop["job"])["repo"], loop["id"], sha) as t:
+            broken = redphase.setup_trial(c, ctx, t)
+            if broken:
+                raise core.Failed(f"{broken}; see {ctx['unit']['dir']}")
+            found = quick.finding(c, ctx, t)
+            reasons += [found] if found else []
+            output = _runs(ctx, t, cmds, reasons, warnings)
+    if reasons:
+        raise core.Refused(_refusal(reasons))
+    return {"event": "pass", "detail": f"the test of the brief fails on the base as it must; {len(warnings)} warning(s)",
+            "report": {"head": sha, "text": made["text"], "accept": made["accept"], "output": output, "warnings": warnings}}
+
+
+def report(c, lid):
+    """What the newest passed briefcheck of loop lid saw, a dict: head (the commit it checked), text, accept, output (of the
+    second run of each command) and warnings. None without one; a check that had no brief to look at does not count."""
+    for u in c.execute("SELECT dir FROM loop_units WHERE loop=? AND role='briefcheck' AND outcome='ok' ORDER BY seq DESC", (lid,)):
+        out = collect.loop_json(store.loop_read(u["dir"], "out.json") or "") or {}
+        if out.get("event") == "pass" and out.get("report"):
+            return out["report"]
+    return None
+
+
+def refused(c, lid, retry):
+    """For the prompt of a brief round: the newest brief of loop lid when briefcheck refused it, else "". Only that check makes
+    a round invalid whose brief the commit step left. The reasons come along unless the round retries that one and gets
+    them as its errors."""
+    for u in c.execute("SELECT id, seq, dir, outcome, error FROM loop_units WHERE loop=? AND role='brief' AND outcome IN"
+                       " ('ok', 'invalid') ORDER BY seq DESC", (lid,)):
+        made = _made(u)
+        if made and u["outcome"] == "ok":
+            return ""
+        if made:
+            why = [] if retry is not None and retry["id"] == u["id"] else [f"Why:\n{u['error']}"]
+            return "\n\n".join([OLD_BRIEF.format(seq=u["seq"]), made["text"].strip(), *why])
+    return ""

@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from . import land, proofrun, recheck, redphase, sync, trial, verify
+from . import briefing, land, proofrun, recheck, redphase, sync, trial, verify
 from ..loop import post, store
 from ..state import core, schema
 from ..loop.post import profile_cfg
@@ -38,7 +38,8 @@ def cmd_step(a):
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": proofrun.step_collect,
               "setup": redphase.step_setup, "redcheck": redphase.step_redcheck, "verify": verify.step_verify,
               "proofs": proofrun.step_proofs, "land": land.step_land, "trial": trial.step_trial,
-              "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck}
+              "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck,
+              "briefcheck": briefing.step_briefcheck}
 
 
 def cmd_loop_step(a):

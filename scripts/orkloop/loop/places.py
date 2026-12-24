@@ -11,9 +11,9 @@ from ..round import dirs
 from ..state import core
 
 
-HEAVY = ("trial", "verify", "redcheck", "setup", "start")
+HEAVY = ("trial", "verify", "redcheck", "briefcheck", "setup", "start")
 RECHECK = "recheck"
-RANK = {"trial": 0, "verify": 2, "redcheck": 2, "setup": 3, "start": 4}
+RANK = {"trial": 0, "verify": 2, "redcheck": 2, "briefcheck": 2, "setup": 3, "start": 4}
 TURN_MIN_S = 30
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
