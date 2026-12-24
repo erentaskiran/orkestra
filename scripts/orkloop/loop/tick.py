@@ -14,6 +14,7 @@ from . import answer as answer, comment as comment, issue_watch as issue_watch
 from ..claims import claimflow
 from ..round import launch
 from ..sandbox import check
+from ..step import start as trial_step
 from ..state import briefs, core, integrity, schema
 from .control import LIVE_STATES
 from .listing import park_why
@@ -399,10 +400,12 @@ def trial_leftovers(c):
     """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id>, alone or with one
     lower case letter after it (the named trials of a step), while loop L<id> has an open unit (units outlive the
     runner), nor Rp while a recheck unit is open, nor p<pid>-* while process pid lives. A removed worktree's git
-    registration is pruned by the next trial in that repo. Returns the names removed."""
+    registration is pruned by the next trial in that repo. Returns the names of those that are no longer on the disk."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
-    gone = []
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+    names, gone = [], []
+    with contextlib.suppress(OSError):
+        names = sorted(os.listdir(root))
+    for name in names:
         m = re.fullmatch(r"L([0-9]+)[a-z]?", name)
         if m and c.execute("SELECT 1 FROM loop_units WHERE loop=? AND outcome IS NULL", (int(m.group(1)),)).fetchone():
             continue
@@ -417,8 +420,16 @@ def trial_leftovers(c):
                 pass
             except PermissionError:
                 continue
-        shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-        gone.append(name)
+        path = os.path.join(root, name)
+        trial_step._unlock_folders(path)
+        with contextlib.suppress(RecursionError):
+            shutil.rmtree(path, ignore_errors=True)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            gone.append(name)
+        except OSError:
+            continue
     return gone
 
 
