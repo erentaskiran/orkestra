@@ -56,7 +56,7 @@ def cmd_issue(a):
     act = {"show": _show, "take": _take}.get(a.what)
     given = a.number if act else a.what
     m = re.fullmatch(r"#?([1-9][0-9]{0,17})", given or "")
-    if not m or (a.number and not act) or a.switch:
+    if not m or (a.number and not act) or getattr(a, "switch", None):
         raise Usage("expected ork issue <n>, ork issue show <n> or ork issue take <n>, with the number of one issue, or ork issue "
                     "watch, or ork issue watch <job> on|off without --job")
     (act or _start)(a.job, int(m.group(1)))
