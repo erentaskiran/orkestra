@@ -146,25 +146,28 @@ def settle_jobs(c, jobs):
                 skipped = None
 
                 def before_merge():
-                    nonlocal skipped
                     skipped_review(c, at)
-                    why = gate.last_look(c, job, at, trial.trial_gate(c, verify.attempt_job(c, job, aid), at),
-                                         lambda: landing.expect_now(c, at))
+                    return gate.last_look(c, job, at, trial.trial_gate(c, verify.attempt_job(c, job, aid), at),
+                                          lambda: landing.expect_now(c, at))
+
+                def still():
+                    nonlocal skipped
+                    why = same()
                     skipped = None if why else skipped_review(c, at)
-                    if skipped:
-                        print(skipped)
                     return why
 
                 try:
-                    names, still = gate.compared(c, job, at, lambda: landing.expect_now(c, at))
+                    names, same = gate.compared(c, job, at, lambda: landing.expect_now(c, at))
                     how, pending = pull.pr_merge(c, job, at, method, expect=names, before_merge=before_merge, still=still)
                 except (Failed, Refused) as e:
-                    print(e)
+                    print(*filter(None, (skipped, e)), sep="\n")
                     continue
-                if skipped and not c.execute("SELECT 1 FROM events WHERE ref=? AND kind='review-skipped' AND detail=?",
-                                             (aid, skipped)).fetchone():
-                    core.event(c, job["id"], aid, "review-skipped", skipped)
-                    c.commit()
+                if skipped and how != "stopped":
+                    print(skipped)
+                    if not c.execute("SELECT 1 FROM events WHERE ref=? AND kind='review-skipped' AND detail=?",
+                                     (aid, skipped)).fetchone():
+                        core.event(c, job["id"], aid, "review-skipped", skipped)
+                        c.commit()
                 print(f"MERGED {aid} as PR #{at['pr']}" if how == "merged" else pull.pr_waiting(at, how, pending))
         with repo_locks(c, job["id"]):
             with core.locked():

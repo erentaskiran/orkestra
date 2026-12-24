@@ -154,7 +154,7 @@ def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
         waited = time.monotonic() - asked
         wait = still()
         if not wait and waited > LOCK_WAIT_S:
-            wait = f"ork waited {waited:.0f} s for its state lock, and the base can have moved since; {again(job)}"
+            wait = f"ork waited {waited:.0f} s for its state lock, and the base can have moved since; {again(job, at)}"
         if wait:
             core.event(c, job["id"], at["id"], "merge-waiting", wait)
             c.commit()
@@ -182,9 +182,10 @@ def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
         raise Failed(f"{why}; ork reconcile asks again:\n{tail(out)}")
 
 
-def again(job):
-    """Who looks at a merge again that was stopped in the last moment."""
-    return f"a loop looks again by itself, by hand run ork reconcile {job['id']}"
+def again(job, at):
+    """Who looks at a merge again that was stopped in the last moment. ork reconcile merges nothing on Gitea."""
+    command = f"land {at['id']}" if job["landing"] == "gitea" else f"reconcile {job['id']}"
+    return f"a loop looks again by itself, by hand run ork {command}"
 
 
 def pr_waiting(at, how, pending):

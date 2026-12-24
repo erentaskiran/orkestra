@@ -80,9 +80,10 @@ FACTS = (checks, issue, base, request, target, approval)
 
 
 def compared(c, job, at, expect, loop=None):
-    """(names, still) for pull.pr_merge: names is expect() now, for its checks. still() compares under the state lock what a
+    """(names, still) for pull.pr_merge and landing.gitea_land: names is expect() now, for the checks. still() compares what a
     command or round may have changed in ork.db since then: why the merge waits, None when nothing differs, Refused when the
-    attempt is not approved any more. It runs no command and asks nobody. loop is that of a land step."""
+    attempt is not approved any more. It runs no command, asks nobody and takes no lock; the caller merges directly after it,
+    on GitHub under the state lock. loop is that of a land step."""
     def now():
         return expect(), landing.suite_now(c, at, loop)
     before = now()
@@ -91,7 +92,7 @@ def compared(c, job, at, expect, loop=None):
         why = target(c, job, at, None, None) or approval(c, job, at, None, None)
         if why or now() == before:
             return why
-        return f"loop.ci.expect, SUITE or SETUP changed since ork looked at the checks and the trial; {pull.again(job)}"
+        return f"loop.ci.expect, SUITE or SETUP changed since ork looked at the checks and the trial; {pull.again(job, at)}"
     return before[0], still
 
 

@@ -525,6 +525,145 @@ class LastMoment(Watch, harness.Land):
         self.pr(state="CLOSED")
         self.assertIn("Refused: PR #1 of j/T1.1 is closed without merge", self.go(self.step))
 
+    def test_a_resumed_loop_makes_its_own_review(self):
+        """ork reconcile while the parked loop owes the review of checks that passed on its rerun. The line and the event of
+        the skipped review come only with a merge, also when the lock came late."""
+        self.sql("UPDATE loops SET phase='review', state='parked'")
+        self.sql("INSERT INTO events(job, ref, kind, detail) VALUES('j', 'L1', 'ci-rerun', ?)", f"{self.head} CI: runs 77 jobs 1")
+        without = "PR #1: merging without the review"
+
+        def late():
+            self.clock[0] += 11
+
+        def resumed():
+            self.ork("loop", "resume", "L1")
+
+        def resumed_late():
+            late()
+            resumed()
+        for change, said in ((resumed, "PR #1 left to L1, which is "), (resumed_late, "PR #1 left to L1, which is "),
+                             (late, "PR #1 open, not merged: ork waited 11 s"),
+                             (lambda: self.config("job.suite", "test -d ."), "PR #1 open, not merged: loop.ci.expect, SUITE")):
+            with self.subTest(said, change=change), self.kept():
+                got = self.go(lambda: self.hand("reconcile", "j"), change)
+                self.stopped()
+                self.assertIn(said, got)
+                self.assertNotIn("merging without the review", got)
+                self.assertEqual(self.sql("SELECT 1 FROM events WHERE kind='review-skipped'"), [])
+        got = self.go(lambda: self.hand("reconcile", "j"))
+        self.assertEqual(self.trace, ["lock", f"{MERGE}, held", f"{VIEW}, held", "free"])
+        self.assertEqual((got.count(without), got.count("MERGED j/T1.1 as PR #1")), (1, 1), got)
+        self.assertEqual(self.sql("SELECT ref FROM events WHERE kind='review-skipped'"), [(self.aid,)])
+        self.assertEqual(self.forge()["prs"]["1"]["state"], "MERGED")
+
+
+class AfterTheLastAnswer(Watch):
+    """A merge on Gitea in process: change() comes directly after gate.last_look returned None. asked holds the requests to
+    Gitea after that."""
+
+    def go(self, way, change=lambda: None):
+        look, looks, out = gate.last_look, [], io.StringIO()
+
+        def last_look(*args, **kw):
+            why = look(*args, **kw)
+            looks.append(why)
+            change()
+            self.gitea.requests.clear()
+            return why
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(gate, "last_look", last_look), \
+                mock.patch.multiple(core, STATE=self.env["ORK_STATE"], GH=self.env["ORK_GH"],
+                                    WT_ROOT=self.env["ORK_WORKTREES"], GITEA_ENV=self.env["ORK_GITEA_ENV"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            said = way()
+        self.assertEqual(looks, [None], f"{said} {out.getvalue()}")
+        self.requests = [(method, path.rsplit("/", 1)[-1]) for method, path, *_ in self.gitea.requests]
+        return f"{said} {out.getvalue()}"
+
+    def assert_open(self, state="pr_open"):
+        self.assertNotIn(("POST", "merge"), self.requests)
+        self.assertFalse(self.gitea.prs[1]["merged"])
+        self.assertEqual(self.write("SELECT state FROM attempts"), [(state,)])
+
+    def assert_merged(self):
+        self.assertEqual(self.requests[0], ("POST", "merge"))
+        self.assertTrue(self.gitea.prs[1]["merged"])
+        self.assertEqual(self.write("SELECT state FROM attempts"), [("merged",)])
+
+
+class LastMomentGitea(AfterTheLastAnswer, harness.GiteaBase):
+    def setUp(self):
+        super().setUp()
+        self.task(1)
+        self.aid = self.through_review(1)["attempt"]
+
+    def land(self):
+        return f"exit {cli.main(['land', self.aid])}"
+
+    def test_a_change_after_the_last_answer_stops_the_merge(self):
+        """The first case opens the pull request, the others find it open."""
+        changed = "loop.ci.expect, SUITE or SETUP changed"
+        for before, option, value, back, said in (
+                ("approved", "--suite", "test -d .", None, changed), ("pr_open", "--setup", "true", None, changed),
+                ("pr_open", "--base", "dev", "main", "job j now lands with gitea into dev"),
+                ("pr_open", "--loop", "loop.ci.expect=OTHER", None, changed)):
+            with self.subTest(option):
+                self.assertEqual(self.write("SELECT state FROM attempts"), [(before,)])
+                got = self.go(self.land, lambda: self.ork("plan-set", "j", option, value))
+                self.assertIn("exit 1 ", got)
+                self.assertIn(f"PR #1 not merged: {said}", got)
+                self.assertIn(f"run ork land {self.aid}", got)
+                self.assertNotIn("ork reconcile", got)
+                self.assert_open()
+                self.assertEqual(self.requests, [])
+                [(kind, why)] = self.write("SELECT kind, detail FROM events WHERE ref=? ORDER BY rowid DESC LIMIT 1", self.aid)
+                self.assertEqual(kind, "merge-waiting")
+                self.assertIn(f"PR #1 not merged: {why}", got)
+                if back:
+                    self.ork("plan-set", "j", option, back)
+
+    def test_an_attempt_that_is_not_approved_any_more(self):
+        got = self.go(self.land, lambda: self.ork("attempt-set", self.aid, "--state", "failed"))
+        self.assertIn("exit 3 ", got)
+        self.assertIn(f"{self.aid} changed before the merge: failed", got)
+        self.assert_open("failed")
+
+    def test_without_a_change(self):
+        got = self.go(self.land)
+        self.assertIn("exit 0 ", got)
+        self.assertIn(f"MERGED {self.aid} as PR #1", got)
+        self.assert_merged()
+
+
+class LastMomentGiteaLoop(AfterTheLastAnswer, harness.GiteaLand):
+    def step(self):
+        """The verdict of a land step after a trial that passed with the settings of the loop."""
+        with contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"))) as c:
+            c.row_factory = sqlite3.Row
+            loop = c.execute("SELECT * FROM loops").fetchone()
+            cfg = store.loop_cfg(c, loop)
+            base = harness.run("git", "-C", self.origin, "rev-parse", "main")
+            c.execute("UPDATE loops SET merge_probe=?", (trial._probe(self.head, base, cfg),))
+            c.commit()
+            unit = c.execute("SELECT * FROM loop_units ORDER BY id DESC").fetchone()
+            return json.dumps(land._land(c, {"loop": loop, "cfg": cfg, "unit": unit}))
+
+    def test_the_suite_of_the_loop_counts(self):
+        """A stop that opens the pull request, one that finds it open, then a merge although the job has another SUITE."""
+        self.head = self.approved()[2]
+        self.gitea.statuses[self.head] = [{"context": "CI", "status": "success"}]
+        for state, suite in (("approved", "test -d ."), ("pr_open", "test -e .")):
+            with self.subTest(state):
+                self.assertEqual(self.sql("SELECT state FROM attempts"), [(state,)])
+                got = self.go(self.step, lambda: self.sql(
+                    "UPDATE loops SET config=json_set(config, '$.\"job.suite\"', json(?))",
+                    json.dumps({"value": suite, "level": "resume"})))
+                self.assertIn('"event": "merge-pending"', got)
+                self.assertIn("SUITE or SETUP changed", got)
+                self.assert_open()
+        got = self.go(self.step, lambda: self.ork("plan-set", "j", "--suite", "test -d src"))
+        self.assertIn('"event": "merged"', got)
+        self.assert_merged()
+
 
 if __name__ == "__main__":
     unittest.main()
