@@ -405,11 +405,11 @@ def memory(c, job):
     return out
 
 
-def proposed(c, lid, but=None):
-    """The claims of loop lid for PROPOSED ALREADY (#701), newest first, without claim but and without those that ork
-    took back (claims.CLAIM_GONE)."""
-    return [dict(r) for r in c.execute("SELECT kind, title FROM claims WHERE loop=? AND id IS NOT ? AND verdict IS NOT ?"
-                                       " ORDER BY id DESC", (lid, but, claims.CLAIM_GONE))]
+def proposed(c, lid):
+    """The claims of loop lid for PROPOSED ALREADY (#701), newest first, without those that ork took back
+    (claims.CLAIM_GONE)."""
+    return [dict(r) for r in c.execute("SELECT kind, title FROM claims WHERE loop=? AND verdict IS NOT ?"
+                                       " ORDER BY id DESC", (lid, claims.CLAIM_GONE))]
 
 
 def prompt_inputs(c, loop):

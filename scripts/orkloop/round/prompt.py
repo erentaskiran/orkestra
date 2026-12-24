@@ -399,7 +399,7 @@ PROMPT_SECTIONS = (
     ("quick_check", "QUICK CHECK", {"green"}),
     ("resolve", "RESOLVE: MERGE CONFLICTS WITH THE NEWEST BASE", {"green"}),
     ("findings", "FINDINGS TO ADDRESS", {"green", "brief"}),
-    ("proposed", "PROPOSED ALREADY", set(LOOP_ROLE_STEMS)),
+    ("proposed", "PROPOSED ALREADY", set(LOOP_ROLE_STEMS) - {"claim-verify"}),
     ("checklist", "ANTI-GAMING CHECKLIST", {"review"}),
     ("dispute", "FINDING, DISPUTE AND EVIDENCE", {"judge"}),
     ("claim", "CLAIM, EVIDENCE AND FORGE CONTEXT", {"claim-verify"}),

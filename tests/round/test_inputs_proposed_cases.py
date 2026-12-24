@@ -9,7 +9,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.loop import store
-from orkloop.round import launch, prompt
+from orkloop.round import launch
 from orkloop.state import core, schema
 
 BREAKS = ("\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
@@ -65,38 +65,6 @@ class ProposedCases(harness.Claims):
     def test_a_title_with_a_line_break_stands_whole(self):
         self.stored("Parser drops\nthe last line")
         self.assertRegex(section(self.green()), r"Parser drops.*the last line")
-
-
-class ProposedClaimVerify(harness.Claims):
-    def setUp(self):
-        super().setUp()
-        self.start()
-        self.scenario("claim-verify", [harness.verdict("rejected"), harness.verdict("rejected")])
-        self.proposed(harness.claim(title="The claim under check"))
-
-    def others(self, count):
-        for i in range(count):
-            self.sql("INSERT INTO claims(loop, kind, target, title, body, evidence, state, ts) VALUES(1, 'issue',"
-                     " 'project', ?, 'b', 'src/m.txt:1', 'rejected', 'x')", f"Problem p{i:03} of the parser in the last line")
-
-    def test_the_section_is_bounded(self):
-        self.others(400)
-        self.drive()
-        [call] = self.verify_calls()
-        got = section(call["prompt"])
-        self.assertLessEqual(prompt.loop_tokens(got), 3000)
-        self.assertIn("Problem p399 of", got)
-        self.assertRegex(got, rf"\b{sum(f'Problem p{i:03} of' not in got for i in range(400))}\b")
-
-    def test_the_list_never_makes_the_prompt_too_large(self):
-        self.drive()
-        bare = self.verify_calls()[0]["prompt"]
-        self.sql("UPDATE loops SET config=json_set(config, '$.\"loop.context_budget\".value', ?)", prompt.loop_tokens(bare))
-        self.sql("DELETE FROM loop_units WHERE loop IS NULL AND role='claim_verify'")
-        self.sql("UPDATE claims SET state='verifying', verdict=NULL, ref=NULL")
-        self.others(3)
-        self.drive()
-        self.assertEqual([call["prompt"] for call in self.verify_calls()], [bare, bare])
 
 
 if __name__ == "__main__":
