@@ -166,7 +166,7 @@ class EveryParkIsTold(harness.Land):
 
         def exhausted(row, at):
             return dict(row, phase=at, state="running", tdd=False, reached=None, blocked_rounds=99, syncs=99,
-                        judged_at_max=1, open_blockers=[{"id": "F1"}])
+                        challenges=99, judged_at_max=1, open_blockers=[{"id": "F1"}])
 
         def parked(at):
             self.sql("UPDATE loops SET phase=?, state='running', park_reason=NULL", at)

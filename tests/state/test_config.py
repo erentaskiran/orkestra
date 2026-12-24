@@ -12,9 +12,9 @@ import harness
 from orkloop.state import config, core
 
 
-ROLES = ["contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill", "brief"]
+ROLES = ["contract", "red", "green", "review", "acceptance", "judge", "claim_verify", "distill", "brief", "challenge"]
 PARENT = {"green": "implementer", "contract": "reviewer", "red": "reviewer", "review": "reviewer",
-          "claim_verify": "reviewer", "brief": "reviewer"}
+          "claim_verify": "reviewer", "brief": "reviewer", "challenge": "reviewer"}
 PROTECTED = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.py, pyproject.toml, "
              "requirements*.txt, *.lock, uv.lock, poetry.lock, package.json, package-lock.json, pnpm-lock.yaml, "
              "jest.config.*, vitest.config.*, Makefile, Cargo.toml, Cargo.lock, build.rs, .cargo/**, "

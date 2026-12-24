@@ -23,6 +23,8 @@
             "type": "string",
             "enum": [
               "start",
+              "brief",
+              "challenge",
               "contract",
               "red",
               "green",

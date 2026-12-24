@@ -202,9 +202,9 @@ class FixedTest(harness.Land):
         self.gh(issues={"7": {"title": TITLE, "body": BODY, "state": "OPEN"}})
         self.sql("INSERT INTO issue_runs VALUES('j', 1, 'o/r', 7, ?, ?, '2026-01-01 10:00')", BODY, issues.digest(TITLE, BODY))
         self.start(1, "start")
-        self.drive(stop_at=10)
+        self.drive(stop_at=12)
         self.assertEqual(self.loop_row()[:2], ("green", "running"))
-        first, second = (harness.read_file(os.path.join(self.udir(1, seq), "prompt.txt")) for seq in (7, 10))
+        first, second = (harness.read_file(os.path.join(self.udir(1, seq), "prompt.txt")) for seq in (9, 12))
         [(sha,)] = self.sql("SELECT sha FROM loop_commits WHERE role='brief'")
         finding = f"the fixed test {TEST} is not as the brief round committed it"
         self.assertNotIn(finding, first)
@@ -215,10 +215,15 @@ class FixedTest(harness.Land):
                       "for no other test file", "no right solution can pass a fixed test", "contradicts REQUEST",
                       "change nothing and return `question`, not `blocked`"):
             self.assertIn(words, added)
-        self.drive(stop_at=13)
+        self.drive(stop_at=15)
         self.assertEqual(self.loop_row()[:2], ("review", "running"))
-        self.assertEqual([u[2] for u in self.units()][3:6], ["briefcheck", "contract", "collect"])
-        self.assertEqual([u[2] for u in self.units()][6:],["green", "commit", "verify"] * 2 + ["review"])
+        self.assertEqual([u[2] for u in self.units()][3:8], ["briefcheck", "challenge", "collect", "contract", "collect"])
+        self.assertEqual([u[2] for u in self.units()][8:], ["green", "commit", "verify"] * 2 + ["review"])
+        [(base,)], [(brief,)] = self.sql("SELECT base_sha FROM attempts"), self.sql("SELECT brief_text FROM tasks WHERE n=1")
+        told = harness.read_file(os.path.join(self.udir(1, 15), "prompt.txt")).split("\n## BRIEF\n", 1)[1].split("\n## CONTRACT\n", 1)[0]
+        for words in (brief.strip(), launch.NO_BRIEF["review"].replace("{base}", base), f"`git show {base}:<path>`",
+                      "An existing test that is gone or checks less than before", "`blocks: true`"):
+            self.assertIn(words, told)
 
 
 if __name__ == "__main__":

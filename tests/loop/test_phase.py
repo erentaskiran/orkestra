@@ -11,10 +11,11 @@ from orkloop.loop import phase as phase_mod
 from orkloop.state import core
 
 
-PHASES = ["start", "brief", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land", "sync",
-          "distill", "done"]
+PHASES = ["start", "brief", "challenge", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
+          "sync", "distill", "done"]
 DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contract-done"),
          ("brief", "brief-done"), ("brief", "question"), ("brief", "brief-no"),
+         ("challenge", "challenge-pass"), ("challenge", "challenge-block"),
          ("contract", "question"), ("red", "red-done"), ("green", "green-done"), ("green", "green-disputes"),
          ("green", "green-blocked"), ("green", "question"), ("verify", "verify-pass"), ("verify", "verify-fail"),
          ("verify", "verify-fail-again"),
@@ -106,6 +107,14 @@ class PhaseTable(unittest.TestCase):
             ("start", "started", {"brief": True}, {}, "brief", "running", 0, 0, None),
             ("start", "start-refused", {}, {}, "start", "parked", 0, 0, "start-refused"),
             ("brief", "brief-done", {"brief": True}, {}, "contract", "running", 0, 0, None),
+            ("brief", "brief-done", {"brief": True, "challenge": True}, {}, "challenge", "running", 0, 0, None),
+            ("challenge", "challenge-pass", {"challenges": 5}, {}, "contract", "running", 0, 0, None),
+            ("challenge", "challenge-block", {"challenges": 2, "open_blockers": B, "blocked_rounds": 3}, {}, "brief", "running",
+             3, 0, None),
+            ("challenge", "challenge-block", {"challenges": 3, "open_blockers": B}, {}, "challenge", "parked", 0, 0,
+             "max-challenges"),
+            ("challenge", "challenge-block", {"challenges": 4, "open_blockers": B}, {}, "challenge", "parked", 0, 0,
+             "max-challenges"),
             ("brief", "question", {"brief": True}, {}, "brief", "parked", 0, 0, "question"),
             ("brief", "brief-no", {"brief": True}, {}, "brief", "parked", 0, 0, "not-for-a-loop"),
             ("contract", "contract-done", {"tdd": True}, {"loop.tdd": "auto"}, "red", "running", 0, 0, None),
@@ -204,6 +213,35 @@ class PhaseTable(unittest.TestCase):
         for p in ("red", "land", "done", "bogus"):
             with self.subTest(p=p), self.assertRaises(core.Refused):
                 self.go(loop, f"resume:{p}")
+
+    def test_resume_around_a_challenge(self):
+        """Per park: its phase, its open findings, the phases reached, and where each resume leads (None: refused)."""
+        early, B = ["start", "brief", "challenge"], ["F1"]
+        cases = [
+            ("challenge", B, early, {"": "brief", "brief": "brief", "start": "start", "challenge": None, "contract": None}),
+            ("challenge", [], early, {"": "challenge", "brief": "brief", "challenge": "challenge", "contract": None}),
+            ("brief", B, early, {"": "brief", "brief": "brief", "challenge": None, "contract": None}),
+            ("brief", [], early, {"": "brief", "brief": "brief", "challenge": None, "contract": None}),
+            ("start", [], early, {"": "start", "brief": "brief", "challenge": None, "contract": None}),
+            ("contract", [], [*early, "contract"], {"": "contract", "brief": "brief", "challenge": "challenge"}),
+            ("contract", [], ["start", "contract"], {"": "contract", "start": "start", "brief": None, "challenge": None}),
+        ]
+        for phase, findings, reached, ways in cases:
+            for way, want in ways.items():
+                with self.subTest(phase=phase, findings=findings, reached=reached, way=way):
+                    loop = self.loop(phase, state="parked", park_reason="x", open_blockers=findings, reached=reached)
+                    event = f"resume:{way}" if way else "resume"
+                    if want is None:
+                        with self.assertRaises(core.Refused):
+                            self.go(loop, event)
+                        continue
+                    new = self.go(loop, event)
+                    self.assertEqual((new["phase"], new["state"], new["open_blockers"]), (want, "running", findings))
+
+    def test_a_repaired_brief_and_a_passed_challenge_leave_no_finding_open(self):
+        for phase, event in (("brief", "brief-done"), ("challenge", "challenge-pass")):
+            with self.subTest(event=event):
+                self.assertEqual(self.go(self.loop(phase, open_blockers=["F1"], challenge=True), event)["open_blockers"], [])
 
 
 if __name__ == "__main__":

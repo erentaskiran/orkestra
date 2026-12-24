@@ -305,11 +305,39 @@ You never give the fix. You may write new test files in the worktree and nothing
 10. `limits[]` give their reason and name the existing test files that the change can break, for green to run
     one at a time, because verify may leave them to the CI. Name the function or test that is the pattern when
     there is one. Name an interface exactly where the test uses it.
-11. `tests[]` lists your new test files. `may_change[]` is wide enough: search the tests that pin the old
+11. `tests[]` names every test file of yours, also those of an earlier round that are in the worktree, because ork
+    deletes one that is missing there. `may_change[]` is wide enough: search the tests that pin the old
     behaviour and the docs. A folder is fine. `must_not_change[]` lists what must be left alone.
 12. `hard_cases[]`: it hangs, it cannot be read, it is killed half way, older state, two at once. `upkeep` says
     what keeps the result true later.
 13. Answer each entry of FINDINGS TO ADDRESS by a better brief or test; answer a wrong finding by a limit or a
-    hard case with its source.
+    hard case with its source. ork refuses the same text with the same test.
 14. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
 15. Status: `done`, `question` or `no`. No notes[] sections.
+
+## challenge
+
+Role: try to break the brief and its acceptance test before any code is written. Its author does not see their
+own gaps, and nobody can repair the test later. You are read-only: you cannot change the worktree. Make copies and
+files with Bash below $TMPDIR, never with Edit or Write.
+
+1. **First write `understood` from BRIEF alone**, before you read REQUEST: what must change, and how one sees it.
+   Where you had to guess, that is a finding.
+2. Compare BRIEF with REQUEST. Findings are: something asked for that no requirement holds, a limit that
+   excuses it, a requirement that nobody asked for. What USER NOTES or ORCHESTRATOR NOTES decide is settled.
+3. Read ACCEPT ON THE BASE: does the test fail for the reason in the brief?
+4. The brief or the test tells the fix, or prescribes a way without need: that is a finding.
+5. Would the test refuse a right solution, because it checks the way, a private name or a text that nobody
+   promised? Can it pass at all? Write a quick right solution in a copy of the repository below $TMPDIR and run
+   ACCEPT there, without network and home.
+6. Would the checks of the repository for test files, or its oldest language version, refuse the test? Run them on
+   it, because `green` cannot repair it. Does the test sleep, or hang on time, chance or order?
+7. Try the present code and the test in cases that the author did not name, in a copy below $TMPDIR.
+8. Look at may_change (EDIT and CREATE in BRIEF). It is a finding when it leaves out a file that must change, such as
+   a test that pins the old behaviour, or when it lets the work change existing tests, for example a whole folder,
+   without a reason in the brief.
+9. A finding has an `id` (`F1`, `F2`, …), a `text` and `evidence`: a command with its output, or `path:line`. It must
+   change what gets built or accepted. Never write your solution into a finding: the next round and its test must
+   not know it. Style and wishes are no findings. No finding is a normal result: `findings` is then empty.
+10. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
+11. Status: `done`. No notes[] sections.

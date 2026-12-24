@@ -78,9 +78,9 @@ class BriefRound(harness.Land):
         self.assertEqual(harness.read_file(os.path.join(wt, "a.txt")), "a\n")
 
     def old_config(self):
-        """The frozen config as an ork before the role brief made it."""
+        """The frozen config as an ork before the roles brief and challenge made it."""
         frozen = json.loads(self.sql("SELECT config FROM loops")[0][0])
-        self.sql("UPDATE loops SET config=?", json.dumps({k: v for k, v in frozen.items() if not k.startswith("loop.brief.")}))
+        self.sql("UPDATE loops SET config=?", json.dumps({k: v for k, v in frozen.items() if not k.startswith(("loop.brief.", "loop.challenge."))}))
         return json.dumps(frozen)
 
     def kill(self, unit):
@@ -102,10 +102,11 @@ class BriefRound(harness.Land):
         self.ork("loop", "resume", "L1")
         self.drive(stop_at=5)
         self.assertEqual((self.loop_row()[0], self.task()), ("brief", (None, "true", None)))
-        self.drive(stop_at=12)
+        self.drive(stop_at=14)
         self.assertEqual(self.roles(), [
             ("start", "ok"), ("brief", "ok"), ("commit", "ok"), ("brief", "ok"), ("commit", "ok"), ("briefcheck", "ok"),
-            ("contract", "ok"), ("collect", "ok"), ("green", "ok"), ("commit", "ok"), ("verify", "ok"), ("review", None)])
+            ("challenge", "ok"), ("collect", "ok"), ("contract", "ok"), ("collect", "ok"),
+            ("green", "ok"), ("commit", "ok"), ("verify", "ok"), ("review", None)])
         [sha] = self.brief_commits()
         self.assertEqual((self.red_head(), self.git("rev-parse", f"{sha}^", wt=wt)), (sha, base))
         self.assertEqual(self.git("diff", "--name-only", base, sha, wt=wt), TEST)
@@ -121,7 +122,7 @@ class BriefRound(harness.Land):
         for told in (text, self.git("log", "-p", f"{base}..HEAD", wt=wt), *(c["prompt"] for c in self.calls("claude"))):
             self.assertNotIn(WORD, told)
         self.sql("UPDATE loops SET state='parked'")
-        for phase in ("start", "brief"):
+        for phase in ("start", "brief", "challenge"):
             self.assertIn("not a phase this loop has reached", self.ork("loop", "resume", "L1", "--phase", phase, code=3))
 
     def test_a_question_is_answered_and_a_no_parks(self):
@@ -152,7 +153,7 @@ class BriefRound(harness.Land):
         self.old_config()
         self.assertIn(f"{models['green']}/{models['review']}", self.ork("loops"))
         [listed] = json.loads(self.ork("loops", "--json"))["loops"]
-        self.assertEqual(listed["models"], {r: m for r, m in models.items() if r != "brief"})
+        self.assertEqual(listed["models"], {r: m for r, m in models.items() if r not in ("brief", "challenge")})
         self.assertIn("L1 j T1  brief/parked", self.ork("loop", "show", "L1"))
 
     def test_a_loop_of_an_older_ork_goes_to_contract(self):
@@ -187,7 +188,7 @@ class BriefRound(harness.Land):
             if k > 1:
                 self.ork("loop", "resume", "L1", "--phase", "brief")
             self.drive()
-            self.assertEqual(self.loop_row()[:3], ("contract", "parked", "max-total-rounds"))
+            self.assertEqual(self.loop_row()[:3], ("challenge", "parked", "max-total-rounds"))
             wt, base = self.tree()
             shas = self.brief_commits()
             self.assertEqual((len(shas), shas[-1], self.red_head()), (k, self.git("rev-parse", "HEAD", wt=wt), shas[-1]))
@@ -205,7 +206,7 @@ class BriefRound(harness.Land):
                     f"for a; do [ \"$a\" = commit ] && [ -e {marker} ] && sleep 600; done\nexit $rc\n")
         os.chmod(os.path.join(bindir, "git"), 0o755)
         self.scenario("brief", [{"write": {half: "impor"}, "hang": True}, harness.brief_round(sh=DIRT)])
-        self.scenario("contract", HANG)
+        self.scenario("challenge", HANG)
         self.from_issue()
         self.drive(stop_at=2)
         wt, base = self.tree()
@@ -221,7 +222,7 @@ class BriefRound(harness.Land):
         self.assertTrue(os.path.exists(os.path.join(wt, "build")))
         self.drive(stop_at=7)
         self.assertEqual(self.roles(), [("start", "ok"), ("brief", "lost"), ("brief", "ok"), ("commit", "lost"),
-                                        ("commit", "ok"), ("briefcheck", "ok"), ("contract", None)])
+                                        ("commit", "ok"), ("briefcheck", "ok"), ("challenge", None)])
         head = self.git("rev-parse", "HEAD", wt=wt)
         self.assertEqual((self.brief_commits(), self.red_head(), self.git("rev-parse", "HEAD^", wt=wt)), ([head], head, base))
         self.assertEqual(self.git("diff", "--name-only", base, head, wt=wt), TEST)

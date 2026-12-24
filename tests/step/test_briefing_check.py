@@ -95,7 +95,7 @@ class BriefCheckStep(harness.Land):
     def from_issue(self, *steps):
         """Loop L1 from the open issue #7, whose brief rounds are steps, before its start step."""
         self.scenario("brief", list(steps))
-        self.scenario("contract", [{"hang": True}])
+        self.scenario("challenge", [{"hang": True}])
         self.preflight()
         self.gh(issues={"7": {"title": TITLE, "body": BODY, "state": "OPEN"}})
         self.sql("INSERT INTO issue_runs VALUES('j', 1, 'o/r', 7, ?, ?, '2026-01-01 10:00')", BODY, issues.digest(TITLE, BODY))
@@ -359,14 +359,14 @@ class BriefCheckStep(harness.Land):
         for phase, want in (("brief", ("commit", "briefcheck")), ("contract", ("commit",))):
             self.assertEqual(launch.round_steps({"attempt": "a", "phase": phase}, done), want)
 
-    def test_refused_repaired_contract(self):
+    def test_refused_repaired_challenge(self):
         bad = f"{ACCEPT} && true"
         self.from_issue(harness.brief_round({"accept": bad}, write={TEST: ONE_SKIPPED}), harness.brief_round())
         self.drive(stop_at=5)
         self.assertEqual((self.loop_row()[:2], self.task()), (("brief", "running"), (None, "true", None)))
         self.drive(stop_at=8)
         self.assertEqual(self.roles(), [("start", "ok"), ("brief", "invalid"), ("commit", "ok"), ("briefcheck", "failed"), ("brief", "ok"),
-                                        ("commit", "ok"), ("briefcheck", "ok"), ("contract", None)])
+                                        ("commit", "ok"), ("briefcheck", "ok"), ("challenge", None)])
         [error] = self.errors()
         first, second = self.prompts()
         self.assertNotIn("ork refused this brief", first)

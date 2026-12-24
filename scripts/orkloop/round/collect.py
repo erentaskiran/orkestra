@@ -168,13 +168,16 @@ def loop_ctx(c, loop):
 
 
 def loop_result_event(role, r, loop):
-    """The design §3 event a valid result reports; review-block and judged update loop["open_blockers"]. An acceptance
+    """The design §3 event a valid result reports; a challenge, review-block and judged update loop["open_blockers"]. An acceptance
     is met only when every criterion is, whatever request_met says. The first one at a commit that cannot tell a
     criterion gets a second look (inputs.looks); one that cannot tell only the request does not."""
     if r["status"] == "question":
         return "question"
     if role == "brief":
         return "brief-done" if r["status"] == "done" else "brief-no"
+    if role == "challenge":
+        loop["open_blockers"] = r["findings"]
+        return "challenge-block" if r["findings"] else "challenge-pass"
     if role == "green":
         return "green-blocked" if r["status"] == "blocked" else "green-disputes" if r["disputes"] else "green-done"
     if role == "review":
@@ -205,8 +208,8 @@ def round_why(role, r):
         return " ".join(r.get("questions") or ())
     if role == "brief":
         return r.get("reason")
-    if role == "review":
-        return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if f.get("blocks"))
+    if role in ("review", "challenge"):
+        return " ".join(f"{f['id']}: {f['text']}" for f in r["findings"] if role == "challenge" or f.get("blocks"))
     if role == "acceptance":
         return " ".join([r["evidence"], *(f"{k['id']} {k['result']}: {k['evidence']}" for k in r["per_criterion"]
                                           if k["result"] != "met")])

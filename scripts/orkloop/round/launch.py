@@ -21,7 +21,7 @@ from ..state.core import Refused, Usage
 
 
 LOOP_PHASE_ROLE = {"contract": "contract", "red": "red", "green": "green", "review": "review", "judge": "judge",
-                   "acceptance": "acceptance", "distill": "distill", "brief": "brief"}
+                   "acceptance": "acceptance", "distill": "distill", "brief": "brief", "challenge": "challenge"}
 LOOP_WRITE_ROLES = ("red", "green", "brief")
 LOOP_RETRY = ("invalid", "budget-hit", "failed", "lost", "timeout")
 LOOP_WRAPPER = ('ulimit -c 0; D="$1"; W="$2"; TO="$3"; T="$4"; shift 4; cd "$W" && '
@@ -183,7 +183,8 @@ ASKED = "An earlier brief round of this loop asked these questions. The answers 
 def loop_prompt(c, loop, cfg, role, seq, retry):
     """build_prompt over what the tables hold so far, with {base} in CONTRACT replaced by the attempt's base
     commit (#221); the contract round also gets runner_examples, a brief round the questions of earlier ones and the brief
-    that briefcheck refused last (briefing.refused); a retry of an invalid result appends its validation errors (L4)."""
+    that briefcheck refused last (briefing.refused), a challenge what ACCEPT printed on the base, and the review of a loop
+    with a brief commit what NO_BRIEF tells a review; a retry of an invalid result appends its validation errors (L4)."""
     task = c.execute("SELECT * FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     inputs = {"loop": loop["id"], "unit": seq, "tdd": loop["tdd"], "request": request(c, loop["id"], role, task),
               "hidden_dir": dirs_mod.loop_hidden(loop["id"]),
@@ -201,6 +202,10 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
                                 "yourself; verify accepts them. Every other protected file stays off limits.")
         if fixed:
             inputs["brief"] += "\n\n" + FIXED.format(", ".join(f"`{p}`" for p in fixed))
+    elif role == "review" and not loop["tdd"] and briefing.fixed_tests(c, loop_cwd(c, loop), loop["id"], base)[0]:
+        inputs["brief"] += "\n\n" + NO_BRIEF[role].replace("{base}", base)
+    if role == "challenge":
+        inputs["on_base"] = briefing.on_base(c, loop["id"])
     if role == "brief":
         asked = [f"- {q}" for q in inputs["dossier"]["Open questions"]]
         inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], briefing.refused(c, loop["id"], retry),

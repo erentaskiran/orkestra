@@ -158,7 +158,8 @@ def recorded(c, loop, u, result, ev, st):
     questions to Open questions (Q9); the reason of a blocked green (Q9), the review rows (_review_rows), an
     acceptance that is not met or cannot tell (A2) and the judge's rulings (E3) to Rounds. A review or acceptance that
     does not pass takes the approval of the attempt back (#487). A done brief round: the brief that its commit step left
-    (step/briefing.finish) and its ACCEPT go into the task, and the brief file is written."""
+    (step/briefing.finish) and its ACCEPT go into the task, and the brief file is written. The findings of a challenge go to
+    Follow-ups, which no prompt shows, because the next challenge must not know them."""
     lid, role, seq = loop["id"], u["role"], u["seq"]
     if ev in NOT_PASSED and loop["attempt"]:
         states.unapprove(c, loop["attempt"], lid, f"{ev} in L{lid} u{seq} at {(loop['verified_head'] or '-')[:12]}")
@@ -171,6 +172,9 @@ def recorded(c, loop, u, result, ev, st):
         path = briefs.brief_file(loop["job"], loop["n"], made["text"])
         c.execute("UPDATE tasks SET brief_text=?, brief=?, accept=? WHERE job=? AND n=?",
                   (made["text"], path, made["accept"], loop["job"], loop["n"]))
+    elif ev == "challenge-block":
+        dossier_add(c, lid, "Follow-ups", author, f"u{seq} challenge:" + "".join(
+            f"\n- {f['id']}: {f['text']}\n  evidence: {f['evidence']}" for f in result["findings"]), u["id"])
     elif role == "contract":
         dossier_add(c, lid, "Contract", author, collect.loop_contract_text(result), u["id"])
     elif ev == "green-blocked":

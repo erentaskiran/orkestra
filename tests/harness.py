@@ -313,6 +313,8 @@ class Sim(unittest.TestCase):
     def scenario(self, role, steps, strict=True):
         cfg = self.state("claude.json")
         cfg.setdefault("scenario", {})[role] = steps
+        if role == "brief":
+            cfg["scenario"].setdefault("challenge", [challenge()] * 9)
         cfg["strict"] = strict
         self.put("claude.json", cfg)
 
@@ -644,7 +646,7 @@ class Rounds(LoopJob):
         for k, v in (("loop.max_heavy", "none"), ("admission.max_starts_per_tick", "100"), ("admission.min_disk_gb", "0"),
                      ("admission.reserve_gb", "0")):
             self.sql("INSERT INTO config VALUES(?,?,'sim')", k, v)
-        roles = ("contract", "red", "green", "review", "acceptance", "judge", "distill", "brief")
+        roles = ("contract", "red", "green", "review", "acceptance", "judge", "distill", "brief", "challenge")
         self.orks(["plan-set", "j", "--repo", self.repo], ["config-set", "loop.auth_token_file", self.token],
                   ["config-set", "loop.timeout_bin", self.bin("fake_timeout.py")],
                   *(["config-set", f"loop.{role}.cmd", self.bin("claude")] for role in roles))
@@ -935,6 +937,11 @@ def brief_round(result_=None, **step):
     """The good step of a brief round for every loop from an issue: its test fails until green() has written src/x.py.
     result_ changes fields of its result."""
     return {"write": {"tests/test_x.py": BRIEF_TEST}, "out": result({**BRIEF, **(result_ or {})}), **step}
+
+
+def challenge(*findings):
+    """The step of a challenge round. Sim.scenario puts one without a finding beside every brief."""
+    return {"out": result({"status": "done", "understood": "src/x.py sets x", "findings": list(findings)})}
 
 
 def review(verdict, *findings, coverage=COVER):
