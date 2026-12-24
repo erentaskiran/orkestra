@@ -39,7 +39,7 @@ STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": proofrun.st
               "setup": redphase.step_setup, "redcheck": redphase.step_redcheck, "verify": verify.step_verify,
               "proofs": proofrun.step_proofs, "land": land.step_land, "trial": trial.step_trial,
               "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck,
-              "briefcheck": briefing.step_briefcheck}
+              "briefcheck": briefing.step_briefcheck, "wrong": briefing.step_wrong}
 
 
 def cmd_loop_step(a):

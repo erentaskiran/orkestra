@@ -37,6 +37,37 @@
         "additionalProperties": false
       }
     },
+    "wrong": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "breaks": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "case": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "patch": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "id",
+          "breaks",
+          "case",
+          "patch"
+        ],
+        "additionalProperties": false
+      }
+    },
     "claims": {
       "type": "array",
       "items": {

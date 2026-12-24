@@ -27,6 +27,7 @@ JSON_TYPES = {
 LOOP_NOTE_SECTIONS = {"contract": ("Open questions",), "red": ("Open questions",),
                       "green": ("Ruled out", "Open questions"), "review": ("Ruled out", "Open questions")}
 CRITERION_ID = re.compile(r"K[1-9][0-9]*")
+LEAST_WRONG = 3
 LEAK_ROLES = ("review", "acceptance", "judge")
 GIT_SCOPE_COMMANDS = ("status", "diff")
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
@@ -264,6 +265,14 @@ def contract_errors(result, branch):
     return errs
 
 
+def wrong_errors(stem, result):
+    """The error of a challenge without a finding that gives fewer than LEAST_WRONG wrong solutions."""
+    wrong = result.get("wrong", [])
+    if stem != "challenge" or result.get("findings") or not isinstance(wrong, list) or len(wrong) >= LEAST_WRONG:
+        return []
+    return [f"$.wrong: a challenge without a finding needs at least {LEAST_WRONG} wrong solutions, it has {len(wrong)}"]
+
+
 def validate_result(role, result, ctx):
     """Schema errors plus design §5.2's ork checks, as readable lines (L4 appends them to the retry prompt).
     ctx, as the role needs it: criteria (contract criterion ids; red, review, acceptance), open_blockers
@@ -309,6 +318,7 @@ def validate_result(role, result, ctx):
                             "in its own fixture or quotes the command as data, keep it and reword how so its first "
                             "backticked span is not a git status or git diff command (#301)")
     errs += contract_errors(result, ctx.get("base_branch") or "") if stem == "contract" else []
+    errs += wrong_errors(stem, result)
     if stem == "green":
         open_ids = list(_ctx(ctx, "open_blockers", stem))
         for i, d in _dicts(result, "disputes"):
@@ -430,9 +440,10 @@ def review_verdict(result, dismissed=()):
 
 def render_findings(findings):
     """Findings as the FINDINGS TO ADDRESS section shows them, one JSON line each; the dossier's Rounds entry of
-    a blocked review uses the same text, so green reads them byte-equal from both (R4)."""
-    return _lines(json.dumps({k: f[k] for k in ("id", "blocks", "criterion", "text", "proof", "evidence") if k in f})
-                  for f in findings or ())
+    a blocked review uses the same text, so green reads them byte-equal from both (R4). Only a finding of the step wrong
+    has breaks, case and patch."""
+    keys = ("id", "blocks", "criterion", "text", "proof", "breaks", "case", "evidence", "patch")
+    return _lines(json.dumps({k: f[k] for k in keys if k in f}) for f in findings or ())
 
 
 def _render_rounds(rounds, full):

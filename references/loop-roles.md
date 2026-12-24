@@ -290,6 +290,7 @@ You never give the fix. You may write new test files in the worktree and nothing
 4. **Write a throwaway solution** in a copy of the repository below $TMPDIR and see ACCEPT pass with it, because
    a test that nobody can pass costs three rounds of code. Nothing of that solution may be told.
 5. Before the test, think of three wrong solutions that a hurried programmer would write. The test fails each.
+   A failed check of the test prints what it saw, not only that it failed.
 6. Write the acceptance test in new files only, by the rules of the repository (CONTRIBUTING.md, its linters).
    Write them with Edit and Write. It checks results, not the way there. It covers each requirement and what
    must still fail. It imports what does not exist yet inside the test, so that the file loads (in a compiled
@@ -339,5 +340,16 @@ files with Bash below $TMPDIR, never with Edit or Write.
 9. A finding has an `id` (`F1`, `F2`, …), a `text` and `evidence`: a command with its output, or `path:line`. It must
    change what gets built or accepted. Never write your solution into a finding: the next round and its test must
    not know it. Style and wishes are no findings. No finding is a normal result: `findings` is then empty.
-10. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
-11. Status: `done`. No notes[] sections.
+10. **Only without a finding: write three to six wrong solutions** into `wrong[]`. ork applies each alone and runs
+    ACCEPT: one that passes goes back to the brief round. Write each as a hurried programmer would: only the example
+    of the issue solved, a case forgotten, a fixed value, the error swallowed, the right change in one of two places.
+    `breaks` names the requirement and `case` an input where one sees it. One that is right after all is no wrong
+    solution: name the requirement and the case that it breaks.
+11. Each wrong solution must change code that the test runs, and no test or protected file. When the test prints the
+    same whatever the code does, report as a finding that it does not say what it saw.
+12. `patch` is a git diff against the worktree of at most 10,000 characters. The git directory is read-only, so make
+    two copies named `a` and `b` below $TMPDIR, change `b`, and run `git diff --no-index --no-prefix a b` in the
+    folder that holds them, before anything runs in them. Or name the changed files (`a/src/x.py b/src/x.py`, for a
+    new one `/dev/null b/src/new.py`). Try the patch with `git apply` and ACCEPT in a third copy.
+13. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
+14. Status: `done`. No notes[] sections.
