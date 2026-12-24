@@ -124,6 +124,7 @@ With `moved` and `ci` the suite still runs on this machine before the merge when
 | Seconds between polls of `ork pr --wait` | `30` | `ORK_POLL_SECONDS` |
 
 - The runner makes the daily copies and keeps the newest 14.
+- The runner removes the folder of an ended post step (`loops/L0/u<seq>` in the state folder) by itself, 10 days after the step ended. Look into a failed post step before then.
 - With `ORK_STATE` set, three defaults move with it: briefs to `$ORK_STATE/briefs`, round caches to `$ORK_STATE-cache/agent`, hidden tests to `$ORK_STATE-hidden/L<id>`.
 - `ORK_AGENT_CACHE` may not lie inside the state, sessions or hidden-test directory.
 - `ORK_HIDDEN` must be under `$HOME` and may not overlap the state, sessions or cache directory.
