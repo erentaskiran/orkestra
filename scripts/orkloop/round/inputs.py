@@ -43,12 +43,15 @@ several right ways) or an open point (the brief does not decide it).
 """
 CARRIED_FOR = {
     "contract": ("brief", """Write a criterion for each of them that names its id, such as `u11-F1`: without it the contract is invalid.
-- A missed case: the criterion says what is right in that case, and a new test file beside the fixed test proves it.
+- A missed case: the criterion says what is right in that case, and one new test file beside the fixed test proves all the
+  missed cases, unless the rules or the languages of the repository need two.
 - A refused way: the criterion says that the change takes a way which ACCEPT passes.
 - An open point: decide it from REQUEST, and the criterion says what you decided."""),
-    "green": ("brief", """- A missed case: get it right, and cover it by a test of its own in a new file. Verify accepts such a file although EDIT and
-  CREATE do not list it, when it lies in the folder of the fixed test, has the same ending, matches loop.test_globs and no
-  protected glob, and has `test` or `spec` as a word of its own in its name (test_y.py, y_test.go, y.spec.ts, LoginTest.java).
+    "green": ("brief", """- A missed case: get it right. All missed cases go into one new file beside the fixed test, unless the rules or the
+  languages of the repository need two. Cases with the same set-up are rows of one table, the helpers of the repository are
+  used, and nothing that the fixed test shows already is tested again. Each missed case still has a row or test that fails
+  when the code gets this case wrong. Verify accepts such a file although EDIT and CREATE do not list it, when it lies in the
+  folder of the fixed test, has the same ending, matches loop.test_globs and no protected glob, and has `test` or `spec` as a word of its own in its name (test_y.py, y_test.go, y.spec.ts, LoginTest.java).
 - A refused way: do not take it.
 - The fixed test stays as it is."""),
     "review": ("brief", """- A missed case that is wrong in the code blocks, also when every test passes.

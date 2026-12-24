@@ -213,6 +213,29 @@ class BriefRole(unittest.TestCase):
                 self.assertIn(phrase, text)
         self.assertIn("brief", json.dumps(config.LOOP_ROLES))
 
+    def test_the_fixed_test_is_small_and_no_test_of_a_test(self):
+        text = " ".join(prompt.role_text("brief").partition("## brief")[2].split())
+        for phrase in (
+                "Its lines stay for ever, so it is kept small", "cases with the same set-up are rows of one table",
+                "a helper that the repository has for its tests is used and not written again",
+                "ACCEPT has one file unless the rules or the languages of the repository need two",
+                "Before you return, and again after each repair, remove a case when another case fails for the same wrong "
+                "solutions and shows the same requirement and the same hard case",
+                "Never remove the only case of a requirement, of a hard case or of a finding",
+                "The eight runs (rule 4) and the three wrong solutions (rule 5) hold for the test that you return, not for a "
+                "version from before a cut",
+                "Also `no` when the program does as it should and the issue asks only for work on tests: a test, its helper "
+                "or its set-up is wrong, or a test is missing",
+                "`evidence` then shows that the program is right, not only that the test is wrong",
+                "`reason`, which ork writes on the issue, says that the work is still to be done",
+                "a person can add it to ork as a task with a brief of their own (`ork task-add`)",
+                "A test that is red or flaky because of the program, also by a race in it, is a fault of the program: `done`, "
+                "also when the issue blames the test",
+                "A script that the repository runs for itself, such as a checker or a test runner, counts as program",
+                "when it works as it should, is solved already or cannot be solved in this repository"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
 
 if __name__ == "__main__":
     unittest.main()
