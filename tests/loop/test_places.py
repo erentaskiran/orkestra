@@ -359,6 +359,15 @@ class Issue341Places(Places):
         ran = self.meanwhile(f"import os; os.rename({path + '.off'!r}, {path!r})")
         self.assertEqual(set(ran), {(0, 0), (1, 1)})
 
+    def test_a_place_taken_between_two_starts_of_a_tick_is_seen(self):
+        self.ork("config-set", "loop.max_heavy", "2")
+        self.due(1, "verify")
+        self.due(2, "verify")
+        path = self.entry()
+        os.rename(path, path + ".off")
+        ran = self.meanwhile(f"import os; os.rename({path + '.off'!r}, {path!r})")
+        self.assertEqual(set(ran), {(0, 1), (1, 1), (2, 2)})
+
     def test_a_loop_that_becomes_due_while_the_tick_runs_needs_a_place(self):
         self.due(1, "verify")
         late = self.due(2, "verify")
