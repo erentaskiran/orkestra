@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from ..round import prompt
+from ..state import briefs
 
 
 NEEDED = {"done": ("problem", "evidence", "requirements", "tests", "accept", "may_change", "upkeep"),
@@ -15,23 +16,28 @@ MAX_QUESTIONS = 3
 UNPRINTABLE = ("Cc", "Cs", "Zl", "Zp")
 FENCES = ("```", "~~~")
 DIFF_HEAD = re.compile(r"\s*(?:diff --git |--- a/|\+\+\+ b/|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)")
+LIMIT_START = re.compile(rf"^[ \t>*`-]*{briefs.LIMIT}\b", re.I)
 
 
-def _text_problem(text, most):
+def _text_problem(text, most, breaks_are_spaces=False):
+    lines = [text]
+    if breaks_are_spaces:
+        lines = [_one_line(line) for line in text.splitlines()]
+        text = _one_line(text, keep=("Cs",))
     if any(unicodedata.category(ch) in UNPRINTABLE for ch in text):
         return "must be one line without control characters"
     if len(text) > most:
         return f"is longer than {most} characters"
-    if any(f in text for f in FENCES) or DIFF_HEAD.match(text):
+    if any(f in text for f in FENCES) or any(map(DIFF_HEAD.match, lines)):
         return "holds a code fence or the head of a diff: a brief says what must be true, not how"
     return None
 
 
-def _path_problem(entry, one_file):
+def _path_problem(entry, one_file, sentence):
     parts = [p for p in entry.split("/") if p not in ("", ".")]
     if entry != entry.strip() or entry == "none":
         return "is not a path: no outer spaces, and not the word `none`"
-    if any(ch in entry for ch in ",:`"):
+    if not sentence and any(ch in entry for ch in ",:`"):
         return "must not hold a comma, a colon or a backtick"
     if all(set(p) <= {"*"} for p in parts):
         return "means the whole repository"
@@ -49,8 +55,12 @@ def result_errors(result):
     if not isinstance(result, dict):
         return errs
     status = result.get("status")
+    evidence = result.get("evidence")
+    spaced = status == "done" and isinstance(evidence, str)
     for key in NEEDED.get(status, ()) if isinstance(status, str) else ():
         value = result.get(key)
+        if spaced and key == "evidence":
+            value = _one_line(value, keep=("Cs",))
         if key not in result:
             errs.append(f"$: status {status!r} needs the field {key!r}")
         elif value == [] or (isinstance(value, str) and not value.strip()):
@@ -59,20 +69,24 @@ def result_errors(result):
     if status == "question" and isinstance(asked, list) and len(asked) > MAX_QUESTIONS:
         errs.append(f"$.questions: has {len(asked)} questions, at most {MAX_QUESTIONS} are allowed")
     for path, text in prompt._strings({k: v for k, v in result.items() if k != "claims"}):
-        problem = _text_problem(text, MAX_EVIDENCE if path == "$.evidence" else MAX_TEXT)
+        is_evidence = path == "$.evidence"
+        problem = _text_problem(text, MAX_EVIDENCE if is_evidence else MAX_TEXT, spaced and is_evidence)
         if problem:
             errs.append(f"{path}: {problem}")
     for key in PATH_FIELDS:
         entries = result.get(key)
         for i, entry in enumerate(entries if isinstance(entries, list) else ()):
-            problem = _path_problem(entry, key == "tests") if isinstance(entry, str) else None
+            if not isinstance(entry, str):
+                continue
+            problem = _path_problem(entry, key == "tests", key == "must_not_change")
             if problem:
                 errs.append(f"$.{key}[{i}]: {prompt._show(entry)} {problem}")
     return errs
 
 
-def _one_line(text):
-    return "".join(" " if unicodedata.category(ch) in UNPRINTABLE else ch for ch in text)
+def _one_line(text, keep=()):
+    spaced = set(UNPRINTABLE) - set(keep)
+    return "".join(" " if unicodedata.category(ch) in spaced else ch for ch in text)
 
 
 def _list(head, items):
@@ -88,11 +102,20 @@ def _as_git(entry):
     return f"/{out}" if top_only else out
 
 
+def _no_limit(entry):
+    return LIMIT_START.sub("Left out", entry)
+
+
+def _kept(entry):
+    return _no_limit(entry if any(ch in entry for ch in " ,:`") else _as_git(entry))
+
+
 def brief_text(result, title, tests, exists):
     """The brief of a `done` result that result_errors accepts. tests are the committed test paths, exists(path) says
     whether the base has a path."""
     fixed = {posixpath.normpath(t) for t in tests}
-    may, keep = (list(dict.fromkeys(map(_as_git, result.get(key) or ()))) for key in ("may_change", "must_not_change"))
+    may = list(dict.fromkeys(map(_as_git, result.get("may_change") or ())))
+    keep = list(dict.fromkeys(map(_kept, result.get("must_not_change") or ())))
     change = [p for p in may if posixpath.normpath(p) not in fixed]
     edit = [p for p in change if exists(p)]
     create = [p for p in change if p not in edit]
@@ -100,12 +123,12 @@ def brief_text(result, title, tests, exists):
         "ROLE: implement",
         f"TITLE: {_one_line(title)}",
         f"TASK: {result['problem']}",
-        f"EVIDENCE: {result['evidence']}",
+        f"EVIDENCE: {_one_line(result['evidence'])}",
         *_list("REQUIREMENTS", [f"{r['id']} {r['text']}" for r in result["requirements"]]),
-        *_list("LIMITS", result.get("limits")),
-        *_list("HARD CASES", result.get("hard_cases")),
+        *_list("LIMITS", [_no_limit(x) for x in result.get("limits") or ()]),
+        *_list("HARD CASES", [_no_limit(x) for x in result.get("hard_cases") or ()]),
         f"UPKEEP: {result['upkeep']}",
-        *([f"DO NOT TOUCH: {', '.join(keep)}"] if keep else []),
+        *_list("DO NOT TOUCH", keep),
         f"EDIT: {', '.join(edit) or 'none'}",
         f"CREATE: {', '.join(create) or 'none'}",
         f"FIXED TESTS: {', '.join(tests)}",

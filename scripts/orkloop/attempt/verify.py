@@ -92,7 +92,7 @@ def cmd_verify(a):
             problems.append(f"the fix after the round-{last_rv['round']} block changed {n_lines} lines "
                             f"(limit.fix_lines {cap}): a larger fix is a new attempt (ork attempt-new)")
     if text:
-        problems += scope_problems(changed, text)
+        problems += scope_problems_by_hand(c, at, head, changed, text)
     if not a.allow_parent_change:
         then = json.loads(at["parent_tree"] or "{}")
         new = sorted(p for p, b in parent_dirty(job["repo"]).items() if then.get(p) != b)
@@ -162,6 +162,14 @@ def scope_problems(changed, text):
     brief's EDIT/CREATE lines."""
     out = [p for p in changed if not in_scope(p, brief_paths(text))]
     return ["files outside EDIT/CREATE: " + ", ".join(out)] if out else []
+
+
+def scope_problems_by_hand(c, at, head, changed, text):
+    """scope_problems without the files that the step of the attempt's hand_loop accepts outside EDIT and CREATE."""
+    from ..step import verify as step_verify
+    loop, cfg = hand_loop(c, at["id"])
+    free = step_verify.free_by_hand(c, loop["id"], cfg, at["wt"], at["base_sha"], head, changed) if loop else set()
+    return scope_problems([p for p in changed if p not in free], text)
 
 
 def args_verify(s):

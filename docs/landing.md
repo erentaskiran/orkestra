@@ -26,7 +26,8 @@ After the trial, `ork land` pushes the branch, opens the pull request and looks 
 The runner takes back by itself what could still merge a pull request without ork:
 
 - An auto-merge that an older ork queued. One stays as long as the attempt is approved and ork has asked for the merge itself since.
-- An auto-merge or a merge queue entry that ork left: once the attempt is no longer approved, for example after `ork loop cancel`, a review that blocks or a verify that fails. While the attempt stays approved, the entry stays too, because it is the only way such a branch merges.
+- An auto-merge or a merge queue entry that ork left: once the attempt is no longer approved, for example after `ork loop cancel`, a review that blocks or a verify that fails. While the attempt stays approved, the entry stays too, because it is the only way such a branch merges, except in the next case.
+- An auto-merge or a merge queue entry that ork left, when the loop then parks because the work may not be merged: a conflict (`conflict`), a red suite (`red-suite`), failed CI (`failed-ci`), a missing CI check (`ci-missing`) or five equal refusals of the merge (`refused-5-times`). `ork loop resume` calls the merge again. A merge that ork calls after the park, for example with `ork reconcile`, stays.
 
 ork leaves alone an auto-merge or a queue entry that a person made on a pull request whose merge ork never asked for. When GitHub does not let ork take one back, or does not answer, you get one notification that names the pull request, and ork tries again about every hour, for seven days after its first try; then it stops without a further notification. A merge that GitHub finishes before the runner looks cannot be taken back; when the attempt was not approved, one notification says so.
 

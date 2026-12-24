@@ -129,6 +129,37 @@ def git(repo, *args, check=True, limit=None):
     return sh(["git", "-C", repo, *args], check=check, limit=limit)[1].strip()
 
 
+def worktree_entries(repo, common):
+    """(entry, parent, folder) for each worktree entry below the git common dir common of repo: the entry's own folder
+    in git, and the worktree that its file gitdir names, split into its parent with symbolic links resolved and its last
+    name. The worktree need not be there. An entry without a readable gitdir that names one is left out."""
+    entries = os.path.join(repo, common, "worktrees")
+    if not common or not os.path.isdir(entries):
+        return
+    for name in os.listdir(entries):
+        entry = os.path.join(entries, name)
+        try:
+            with open(os.path.join(entry, "gitdir"), "rb") as f:
+                named = os.fsdecode(f.read()).rstrip()
+        except OSError:
+            continue
+        if not named:
+            continue
+        parent, folder = os.path.split(os.path.join(entry, named.removesuffix("/.git")))
+        yield entry, os.path.realpath(parent), folder
+
+
+def process_lives(pid):
+    """Whether process pid exists, also one that ork may not signal because it belongs to another user."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def tail(text, n=15):
     return "\n".join(text.rstrip().splitlines()[-n:])
 

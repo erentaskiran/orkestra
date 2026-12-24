@@ -399,8 +399,11 @@ def loop_tick():
 def trial_leftovers(c):
     """B4: remove what killed steps and `ork land` runs left under STATE/trial/, but never L<id>, alone or with one
     lower case letter after it (the named trials of a step), while loop L<id> has an open unit (units outlive the
-    runner), nor Rp while a recheck unit is open, nor p<pid>-* while process pid lives. A removed worktree's git
-    registration is pruned by the next trial in that repo. Returns the names of those that are no longer on the disk."""
+    runner), nor Rp while a recheck unit is open, nor p<pid>-* while process pid lives. It leaves git alone. A removed
+    worktree's git registration is pruned by a later prune in that repo, unless git still holds it locked: that lock is
+    removed for L<id>, L<id> with a letter and Rp by the next trial of the same name (step.start.drop_trial), and for
+    p<pid>-* by a later in_fresh_worktree in that repo, once process pid no longer lives. Returns the names of those
+    that are no longer on the disk."""
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     names, gone = [], []
     with contextlib.suppress(OSError):
@@ -412,14 +415,8 @@ def trial_leftovers(c):
         if name == "Rp" and recheck.open_unit(c):
             continue
         m = re.match(r"p([0-9]+)-", name)
-        if m:
-            try:
-                os.kill(int(m.group(1)), 0)
-                continue
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                continue
+        if m and core.process_lives(int(m.group(1))):
+            continue
         path = os.path.join(root, name)
         trial_step._unlock_folders(path)
         with contextlib.suppress(RecursionError):

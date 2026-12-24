@@ -1,4 +1,5 @@
-"""Takes back the auto-merge or the merge queue entry that ork left on GitHub once its attempt is not approved any more.
+"""Takes back the auto-merge or the merge queue entry that ork left on GitHub once its attempt is not approved any more, or
+once its loop parked because the work may not be merged.
 
 That ork left one is told by the events of the attempt alone, so one that a person made stays. A tick only writes an outbox
 row; the post step asks GitHub, without the state lock."""
@@ -15,6 +16,7 @@ KIND, DONE = "takeback", "merge-taken-back"
 AUTO, CALLED = "auto-merge", "merge-called"
 APPROVED = ("approved", "pr_open", "merged")
 LOST = [s for s in create.FLOW if s not in APPROVED]
+UNFIT = ("conflict", "red-suite", "failed-ci", "ci-missing", "refused-5-times")
 AGAIN_S, GIVE_UP_S = 1800, 7 * 86400
 WAITS = "query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{enabledAt}}}}"
 ENDS = {"isInMergeQueue": ("merge queue entry", "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}"),
@@ -25,19 +27,25 @@ ENDS = {"isInMergeQueue": ("merge queue entry", "mutation($id:ID!){dequeuePullRe
 def owed(c, aid=None):
     """The merges that ork left on GitHub and has to take back, of attempt aid or of all: id, job, pr and state of the
     attempt, and event, the rowid of the newest event that says so. An older ork's auto-merge always; else the attempt is
-    not approved, or was not for a while since that event. One pass over events, which has no index, in every tick."""
-    marks = ",".join("?" * len(LOST))
+    not approved, or was not for a while since that event, or its loop is parked for a reason in UNFIT and parked after
+    that event. A new park reason that says the work may not be merged belongs in UNFIT. One pass over events, which has
+    no index, in every tick."""
+    marks, unfit = ",".join("?" * len(LOST)), ",".join("?" * len(UNFIT))
     return c.execute(
-        "SELECT a.id, a.job, a.pr, a.state, e.at AS event FROM (SELECT ref,"
+        "WITH e AS MATERIALIZED (SELECT ref,"
         " MAX(CASE WHEN kind IN (?, ?, 'merge-waiting') THEN rowid END) AS at,"
         " MAX(CASE WHEN kind=? THEN rowid END) AS auto,"
         " MAX(CASE WHEN kind IN ('merged', ?) THEN rowid END) AS ended,"
-        f" MAX(CASE WHEN kind IN ({marks}) THEN rowid END) AS lost"
+        f" MAX(CASE WHEN kind IN ({marks}) THEN rowid END) AS lost,"
+        " MAX(CASE WHEN kind='parked' THEN rowid END) AS parked"
         f" FROM events WHERE (kind IN (?, ?, 'merged', ?, {marks}) OR kind='merge-waiting' AND detail=?)"
-        " AND ref=COALESCE(?, ref) GROUP BY ref) e JOIN attempts a ON a.id=e.ref JOIN jobs j ON j.id=a.job"
+        " AND ref=COALESCE(?, ref) OR kind='parked' GROUP BY ref)"
+        " SELECT a.id, a.job, a.pr, a.state, e.at AS event FROM e JOIN attempts a ON a.id=e.ref JOIN jobs j ON j.id=a.job"
+        f" LEFT JOIN loops l ON l.attempt=a.id AND l.state='parked' AND l.park_reason IN ({unfit})"
+        " LEFT JOIN e AS p ON p.ref='L' || l.id"
         " WHERE e.at>COALESCE(e.ended, 0) AND a.pr IS NOT NULL AND j.landing IS NOT 'gitea'"
-        " AND (e.auto=e.at OR e.lost>e.at OR a.state NOT IN (?, ?, ?)) ORDER BY e.at",
-        (AUTO, CALLED, AUTO, DONE, *LOST, AUTO, CALLED, DONE, *LOST, pull.QUEUED, aid, *APPROVED)).fetchall()
+        " AND (e.auto=e.at OR e.lost>e.at OR p.parked>e.at OR a.state NOT IN (?, ?, ?)) ORDER BY e.at",
+        (AUTO, CALLED, AUTO, DONE, *LOST, AUTO, CALLED, DONE, *LOST, pull.QUEUED, aid, *UNFIT, *APPROVED)).fetchall()
 
 
 def due(c):

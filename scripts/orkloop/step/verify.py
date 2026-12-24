@@ -131,6 +131,14 @@ def extra_tests(c, lid, cfg, wt, base, changed):
     return [p for p in changed if p not in held and p not in fixed and test_beside(p, fixed, cfg)]
 
 
+def free_by_hand(c, lid, cfg, wt, base, head, changed):
+    """The paths that the scope check of `ork verify` by hand accepts outside EDIT and CREATE: the extra_tests of changed
+    and each fixed test about which briefing.changed_fixed has no problem."""
+    fixed = set(briefing.fixed_tests(c, wt, lid, base)[1])
+    kept = fixed - set(briefing.changed_fixed(c, wt, lid, base, head, paths=True))
+    return kept | set(extra_tests(c, lid, cfg, wt, base, changed))
+
+
 def step_verify(c, ctx):
     """Design §14: first, before every suite, the promise proofs of the task must have been seen failing at the
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
@@ -244,7 +252,7 @@ def step_verify(c, ctx):
     with open(os.path.join(u["dir"], inputs.DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
     report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory,
-              "files": steps.step_git(wt, "diff", "--name-only", rng).splitlines(),
+              "files": list(filter(None, steps.step_git(wt, "diff", "--name-only", "-z", rng).split("\0"))),
               "stat": steps.step_git(wt, "diff", "--stat", rng), "seen": seen}
     _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE), report)
     with core.locked():

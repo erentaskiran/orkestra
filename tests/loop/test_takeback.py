@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.attempt import create, states
-from orkloop.forge import pull
+from orkloop.forge import issues, pull
 from orkloop.loop import post, takeback
 from orkloop.state import core, schema
 
@@ -26,7 +26,7 @@ LOST = [("verified", "approval taken back")]
 PENDING = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
 
 
-class TakeBack(harness.Land):
+class Queue(harness.Land):
     def path(self, name):
         return os.path.join(self.d, name)
 
@@ -100,10 +100,10 @@ class TakeBack(harness.Land):
             self.look(c)
             self.post_step(c)
 
-    def queued_loop(self, code=0):
+    def queued_loop(self, code=0, *plan_loop):
         """L1 up to a merge call that puts PR #1 into the merge queue and exits with code."""
         self.gh(queue_entries=code)
-        aid = self.approved()[0]
+        aid = self.approved("src/land.txt", "l\n", *plan_loop)[0]
         self.drive()
         self.assertEqual((self.waits(), self.sql("SELECT state FROM attempts")), ((True, False), [("pr_open",)]))
         return aid
@@ -112,6 +112,23 @@ class TakeBack(harness.Land):
         self.assertEqual({tuple(a[:2]) for a in calls}, {("pr", "view"), ("api", "graphql")})
         self.assertEqual((self.prs()["1"]["state"], self.waits()), ("OPEN", (False, False)))
 
+    def free(self):
+        """Whether another process could take the state lock and write to ork.db now."""
+        with open(os.path.join(self.state_dir, "ork.lock"), "a") as f, \
+                contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"), timeout=0)) as other:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock = True
+            except BlockingIOError:
+                lock = False
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                return lock, True
+            except sqlite3.OperationalError:
+                return lock, False
+
+
+class TakeBack(Queue):
     def test_a_queue_entry_stays_while_approved_and_goes_after_a_cancel(self):
         aid = self.queued_loop()
         self.advance(70)
@@ -298,21 +315,6 @@ class TakeBack(harness.Land):
                     self.passes(c, 2)
                     self.assertEqual((self.rows(), self.waits(), bool(self.calls_of_gh())), (rows, waits, landing == "local"))
 
-    def free(self):
-        """Whether another process could take the state lock and write to ork.db now."""
-        with open(os.path.join(self.state_dir, "ork.lock"), "a") as f, \
-                contextlib.closing(sqlite3.connect(os.path.join(self.state_dir, "ork.db"), timeout=0)) as other:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                lock = True
-            except BlockingIOError:
-                lock = False
-            try:
-                other.execute("BEGIN IMMEDIATE")
-                return lock, True
-            except sqlite3.OperationalError:
-                return lock, False
-
     def test_github_is_asked_without_the_state_lock(self):
         real, seen = pull.gh, []
 
@@ -346,6 +348,124 @@ class TakeBack(harness.Land):
                 else:
                     self.assertRaises(core.Failed, merge)
             self.assertEqual(seen, [([(AID, f"PR #1 at {HEAD}")], True)])
+
+
+class Issue681Parked(Queue):
+    def closed_issue(self, state):
+        self.gh(issues={"7": {"title": "t", "body": "b", "state": state}})
+
+    def issue_run(self, state):
+        self.closed_issue(state)
+        self.sql("INSERT INTO issue_runs(job, n, repo, number, text, hash) VALUES('j', 1, 'o/r', 7, '', ?)",
+                 issues.digest("t", "b"))
+
+    def park(self, reason):
+        """Drive L1 until it parks with reason; the entry is still there, and the post step takes it out."""
+        for _ in range(12):
+            if self.loop_row()[1] == "parked":
+                break
+            self.advance(4000)
+            self.drive()
+        self.assertEqual((self.loop_row()[2], self.waits(), self.done()), (reason, (True, False), []))
+        self.posts()
+        self.assertEqual((self.waits(), self.prs()["1"]["state"], len(self.done())), ((False, False), "OPEN", 1))
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+
+    def later(self):
+        for _ in range(3):
+            self.advance(4000)
+            self.drive()
+            self.posts()
+
+    def test_a_closed_issue_and_a_resume(self):
+        aid = self.queued_loop()
+        self.issue_run("CLOSED")
+        self.park("refused-5-times")
+        self.assertEqual(self.done(), [(aid, "PR #1 has no merge queue entry any more")])
+        self.pr(queued=True)
+        self.later()
+        self.assertEqual((self.waits(), len(self.done())), ((True, False), 1))
+        self.pr(queued=False)
+        self.closed_issue("OPEN")
+        self.ork("loop", "resume", "L1")
+        self.drive()
+        self.later()
+        self.assertEqual((self.loop_row()[1], self.waits(), len(self.done())), ("waiting:merge", (True, False), 1))
+
+    def test_a_claim_that_another_ork_took(self):
+        self.queued_loop()
+        self.issue_run("OPEN")
+        harness.run("git", "-C", self.repo, "push", "-q", "origin", "HEAD:refs/ork/issues/7")
+        self.park("refused-5-times")
+
+    def test_a_conflict_with_the_base(self):
+        self.queued_loop(0, "loop.max_syncs=0")
+        other = self.path("other")
+        harness.run("git", "clone", "-q", self.origin, other)
+        os.makedirs(os.path.join(other, "src"), exist_ok=True)
+        with open(os.path.join(other, "src", "land.txt"), "w") as f:
+            f.write("theirs\n")
+        harness.run("git", "-C", other, "add", "-A")
+        harness.run("git", "-C", other, "-c", "user.name=o", "-c", "user.email=o@o", "commit", "-qm", "theirs")
+        harness.run("git", "-C", other, "push", "-q", "origin", "HEAD:main")
+        self.park("conflict")
+
+    def parked(self, c, reason, state="parked", lid=1, aid=AID):
+        """Loop lid of attempt aid with this state and park reason in its row."""
+        c.execute("INSERT OR REPLACE INTO loops(id, job, n, attempt, state, park_reason) VALUES(?, 'j', ?, ?, ?, ?)",
+                  (lid, lid, aid, state, reason))
+        c.commit()
+
+    def park_event(self, c, reason, lid=1):
+        core.event(c, "j", f"L{lid}", "parked", f"{reason}: why")
+        c.commit()
+
+    def rows_of(self, c, *steps, state="pr_open"):
+        """owed for this attempt after these steps: an event of the attempt, or the number of a loop that parks."""
+        self.scene(c, state)
+        c.execute("DELETE FROM loops")
+        for step in steps:
+            if isinstance(step, int):
+                self.park_event(c, "conflict", step)
+            else:
+                self.happened(c, step)
+
+    def owed(self, c):
+        found = [r["id"] for r in takeback.owed(c)]
+        self.assertEqual([r["id"] for r in takeback.owed(c, AID)], found)
+        return found
+
+    def test_the_parks_that_make_a_merge_owed(self):
+        with self.inside() as c:
+            for reason in ("conflict", "red-suite", "failed-ci", "ci-missing", "refused-5-times"):
+                for left in LEFT:
+                    for state, steps in (("approved", (left, 1)), ("pr_open", (left, 1)), ("pr_open", (left, 1, left, 1))):
+                        with self.subTest(reason=reason, state=state, steps=steps):
+                            self.rows_of(c, *steps, state=state)
+                            self.parked(c, reason)
+                            self.assertEqual(self.owed(c), [AID])
+
+    def test_the_parks_that_keep_the_entry(self):
+        with self.inside() as c:
+            for reason, state, steps in (
+                    ("merge-wait-max", "parked", (CALLED, 1)), ("loop-usd", "parked", (CALLED, 1)),
+                    ("failed-twice", "parked", (CALLED, 1)), (None, "running", (CALLED, 1)), (None, "paused", (CALLED, 1)),
+                    ("conflict", "waiting:merge", (CALLED, 1)), ("conflict", "parked", (CALLED, 1, CALLED)),
+                    ("refused-5-times", "parked", (1, QUEUED)), ("conflict", "parked", (1,)),
+                    ("conflict", "parked", (CALLED, 1, ("merge-taken-back", "")))):
+                with self.subTest(reason=reason, state=state, steps=steps):
+                    self.rows_of(c, *steps)
+                    self.parked(c, reason, state)
+                    self.assertEqual(self.owed(c), [])
+
+    def test_the_park_of_another_loop(self):
+        with self.inside() as c:
+            for reason, state, steps in ((None, "running", (CALLED, 2)), ("conflict", "parked", (1, CALLED, 2))):
+                with self.subTest(reason=reason, state=state, steps=steps):
+                    self.rows_of(c, *steps)
+                    self.parked(c, reason, state)
+                    self.parked(c, "conflict", lid=2, aid="j/T2.1")
+                    self.assertEqual(self.owed(c), [])
 
 
 if __name__ == "__main__":
