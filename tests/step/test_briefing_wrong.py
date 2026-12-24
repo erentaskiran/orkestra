@@ -3,6 +3,7 @@
 that passes goes back to the brief round. Run: python3 -I tests/step/test_briefing_wrong.py -v"""
 import json
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -337,6 +338,25 @@ class WrongSolutions(harness.Land):
             self.assertEqual((state["head"], state["command"], state["kind"], state["minutes"], state["trial"]),
                              (self.head, f"{ACCEPT} && true", "suite", 5.0, self.trial))
         self.assertFalse(os.path.exists(self.trial))
+
+    def test_no_run_uses_what_python_compiled_from_another_patch(self):
+        self.by_hand()
+        caches = []
+
+        def reply(state):
+            """Run src/a.py in the open trial, with the same second on each version of it. All versions have the same size."""
+            src = os.path.join(state["trial"], "src")
+            caches.append(os.path.exists(os.path.join(src, "__pycache__")))
+            os.utime(os.path.join(src, "a.py"), (1700000000, 1700000000))
+            code = f"import sys; sys.path.insert(0, {src!r}); import a; print(a.v); sys.exit(a.v != 2)"
+            ran = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+            self.assertTrue(os.path.exists(os.path.join(src, "__pycache__")))
+            return ran.returncode, ran.stdout + ran.stderr
+
+        with self.replying(reply):
+            found = self.found([harness.wrong(n, changed("src/a.py", new=f"v={n}")) for n in (1, 2, 3)])
+        self.assertEqual([f["id"] for f in found], [f"u{self.seq}-W2"])
+        self.assertEqual(caches, [False] * 4)
 
     def test_known_wrong_solutions(self):
         self.by_hand()

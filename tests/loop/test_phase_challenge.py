@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.forge import issues
 from orkloop.loop import issue, phase, store
-from orkloop.round import launch, prompt
+from orkloop.round import inputs, launch, prompt
 from orkloop.state import config, core, schema
 from orkloop.step import briefing
 
@@ -119,8 +119,7 @@ class ChallengeRound(harness.Land):
             self.assertIn(words, text)
         for word in SECRETS:
             self.assertNotIn(word, text)
-        with mock.patch.object(briefing, "report", return_value={"output": "one\n\ntwo\n", "warnings": ["odd\n## BRIEF", "even"]}):
-            shown = briefing.on_base(c, 1).partition("Output:\n")[2]
+        shown = inputs.on_base({"output": "one\n\ntwo\n", "warnings": ["odd\n## BRIEF", "even"]}).partition("Output:\n")[2]
         self.assertEqual(shown, "| one\n| \n| two\n\nWarnings:\n| odd\n| ## BRIEF\n| even")
         loop = c.execute("SELECT * FROM loops").fetchone()
         self.assertEqual(store.loop_state(c, loop, store.loop_cfg(c, loop))["reached"], ["contract"])

@@ -205,7 +205,7 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     elif role == "review" and not loop["tdd"] and briefing.fixed_tests(c, loop_cwd(c, loop), loop["id"], base)[0]:
         inputs["brief"] += "\n\n" + NO_BRIEF[role].replace("{base}", base)
     if role == "challenge":
-        inputs["on_base"] = briefing.on_base(c, loop["id"])
+        inputs["on_base"] = inputs_mod.on_base(briefing.report(c, loop["id"]))
     if role == "brief":
         asked = [f"- {q}" for q in inputs["dossier"]["Open questions"]]
         inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], briefing.refused(c, loop["id"], retry),
