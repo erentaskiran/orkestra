@@ -206,6 +206,21 @@ class Issue413Hold(harness.Queue):
             self.assertIn(part, text)
         self.assertTrue(text.endswith("ork loop drain --off"))
         self.assertEqual(self.events("restored-copy"), [("runner", text)])
+        self.assertEqual(text, "ork.db is a restored copy: the queue is drained, its unsent rows and claim checks wait, paused: "
+                               f"L{lid}. Cancel what was cancelled or merged after the copy (ork loop cancel L<id>), resume the "
+                               "rest (ork loop resume L<id>), then ork loop drain --off")
+
+    def test_the_notice_names_the_jobs_that_were_watching(self):
+        for job, on in (("a", True), ("b", False), ("c", True)):
+            self.sql("INSERT INTO outbox(kind, payload, state, attempts, next_at, ts) VALUES('issue-watch', ?, 'pending', 0, '', 'x')",
+                     json.dumps({"on": on, "job": job}))
+        self.sql("PRAGMA user_version=1")
+        text = self.hold()
+        self.assertIn("paused: no loop. Watching for issues is off now for a, c: before you turn it on", text)
+        self.assertIn("take the label ork off issues whose work began after the copy, because the copy does not know those runs", text)
+        self.assertTrue(text.strip().endswith("ork loop drain --off"))
+        rows = [json.loads(p) for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='issue-watch'")]
+        self.assertEqual([r["on"] for r in rows], [False] * 3)
 
     def test_post_start_holds_the_rows_of_the_copy(self):
         self.assertEqual(str(inspect.signature(post.post_start)), "(c, prof, closed=False, restored=None)")

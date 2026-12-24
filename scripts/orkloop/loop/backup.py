@@ -8,7 +8,7 @@ import re
 import sqlite3
 import sys
 
-from . import control, post, queue
+from . import control, issue_watch, post, queue
 from ..state import core, integrity, schema
 from .listing import spend_day
 from .store import loop_clock
@@ -66,8 +66,12 @@ def hold_restored():
             c.execute(f"UPDATE loops SET state='paused', heavy_since=NULL, updated=? WHERE state IN ({marks})",
                       (core.now(), *control.LIVE_STATES))
             ids = ", ".join(f"L{loop['id']}" for loop in live) or "no loop"
+            watched = ", ".join(issue_watch.end_all(c))
+            watch = (f"Watching for issues is off now for {watched}: before you turn it on with ork issue watch <job> on, take the "
+                     f"label {issue_watch.TAKE} off issues whose work began after the copy, because the copy does not know those "
+                     "runs. ") if watched else ""
             text = (f"ork.db is a restored copy: the queue is drained, its unsent rows and claim checks wait, paused: "
-                    f"{ids}. Cancel what was cancelled or merged after the copy (ork loop cancel L<id>), resume the "
+                    f"{ids}. {watch}Cancel what was cancelled or merged after the copy (ork loop cancel L<id>), resume the "
                     "rest (ork loop resume L<id>), then ork loop drain --off")
             core.event(c, None, "runner", "restored-copy", text)
             post.outbox_add(c, "notify", None, {"reason": text})

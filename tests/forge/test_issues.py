@@ -223,6 +223,26 @@ class ReadIssue(unittest.TestCase):
         harness.run(self.gh, "pr", "merge", "1", "--merge", "--match-head-commit", head)
         self.assertEqual([issues.read(self.repo, "o/r", n)["state"] for n in (7, 70)], ["CLOSED", "OPEN"])
 
+    def test_the_open_issues_of_the_login(self):
+        rows = {str(n): {"title": "t", "state": "OPEN", "created": f"2026-01-01T00:00:{n:02d}Z", "labels": ["Ork"]} for n in range(1, 42)}
+        rows["40"]["state"], rows["41"]["author"] = "CLOSED", "you"
+        self.state(issues=rows)
+        found = issues.mine(self.repo, "o/r")
+        self.assertEqual([x["number"] for x in found], list(range(1, 40)))
+        self.assertEqual(found[0], {"number": 1, "created": "2026-01-01T00:00:01Z", "updated": "2026-01-01T00:00:01Z",
+                                    "name": "o/r", "labels": {"ork"}})
+        for most, whole in ((40, True), (39, False), (38, False)):
+            with self.subTest(most=most), mock.patch.object(issues, "MOST", most):
+                if whole:
+                    self.assertEqual(len(issues.mine(self.repo, "o/r")), 39)
+                else:
+                    self.assertRaises(core.Failed, issues.mine, self.repo, "o/r")
+        good = {"number": 7, "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "x", "labels": [], "url": "https://github.com/o/r/issues/7"}
+        for bad in ({}, [{**good, "createdAt": "now"}], [{**good, "labels": None}], [{**good, "url": "x"}], [{"number": 7}]):
+            with self.subTest(bad=bad):
+                self.script(json.dumps(bad))
+                self.assertRaises(core.Failed, issues.mine, self.repo, "o/r")
+
 
 if __name__ == "__main__":
     unittest.main()

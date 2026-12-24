@@ -9,6 +9,7 @@ from . import gitea, pull
 
 
 SECONDS = 60
+MOST = 5000
 CLOSING = r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:[ \t]*:[ \t]*|[ \t]+)"
 EDITS = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) {
@@ -126,6 +127,27 @@ def login(repo):
     if not name:
         raise _unread(what, "the login is empty")
     return name
+
+
+def mine(repo, name):
+    """All open issues of gh's login in name, the oldest first; Failed when there may be more than gh was asked for, because
+    gh leaves out the oldest."""
+    what = f"the open issues of {name}"
+    rows = _ask(repo, what, "issue", "list", "--repo", f"github.com/{name}", "--author", "@me", "--state", "open",
+                "--limit", str(MOST), "--json", "number,createdAt,updatedAt,labels,url")
+    if not isinstance(rows, list):
+        raise _unread(what, "the answer is no list")
+    if len(rows) >= MOST:
+        raise _unread(what, f"there are {MOST} or more, so the oldest may be missing")
+    out = []
+    for row in rows:
+        number, created = _field(what, row, "number", int), _field(what, row, "createdAt", str)
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
+            raise _unread(what, f"the date {created!r} of #{number} has an unexpected form")
+        out.append({"number": number, "created": created, "updated": _field(what, row, "updatedAt", str),
+                    "name": present_name(number, _field(what, row, "url", str)),
+                    "labels": {_field(what, x, "name", str).lower() for x in _field(what, row, "labels", list)}})
+    return sorted(out, key=lambda x: (x["created"], x["number"]))
 
 
 def closers(repo, name, number):
