@@ -6,8 +6,9 @@ import json
 import os
 import shlex
 import shutil
+import stat
 
-from . import redphase, steps
+from .import redphase, steps
 from ..attempt import create, gate
 from ..forge import issue_claim
 from ..loop import store
@@ -48,6 +49,34 @@ def git_tamper(ctx, rnd):
     return None
 
 
+def _unlock_folders(top):
+    """Give the owner all rights on top and every folder below it, so that they can be listed and emptied. No symbolic link
+    is followed and no file changes. A folder that cannot be changed stays, and the next git worktree add then fails."""
+    folders = [top]
+    while folders:
+        folder = folders.pop()
+        try:
+            mode = os.lstat(folder).st_mode
+            if not stat.S_ISDIR(mode):
+                continue
+            if mode & stat.S_IRWXU != stat.S_IRWXU:
+                os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU)
+            with os.scandir(folder) as entries:
+                folders += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+
+
+def drop_trial(repo, path):
+    """Remove the trial worktree at path, also one with locked folders or one that git no longer knows. The caller holds
+    the lock of repo."""
+    if os.path.exists(path):
+        _unlock_folders(path)
+        steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
+        shutil.rmtree(path, ignore_errors=True)
+    steps.step_git(repo, "worktree", "prune", check=False)
+
+
 @contextlib.contextmanager
 def trial_worktree(repo, lid, sha, name=""):
     """A fresh trial worktree STATE/trial/L<id><name> at sha (B4, design §4: one per loop and name, so a re-run
@@ -57,10 +86,7 @@ def trial_worktree(repo, lid, sha, name=""):
 
     def drop():
         with core.locked(repo):
-            if os.path.exists(path):
-                steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
-                shutil.rmtree(path, ignore_errors=True)
-            steps.step_git(repo, "worktree", "prune", check=False)
+            drop_trial(repo, path)
 
     drop()
     with core.locked(repo):

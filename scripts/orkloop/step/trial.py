@@ -1,10 +1,9 @@
 """The trial step."""
 import json
 import os
-import shutil
 import subprocess
 
-from . import failure, land, proofrun, pullrequest, steps
+from . import failure, land, proofrun, pullrequest, start, steps
 from ..attempt import prepare, settle, tree as tree_mod, trial
 from ..forge import pull
 from ..guards import proof
@@ -74,14 +73,8 @@ def loop_trial(c, ctx, job, head, base, ci=False):
     repo, u = job["repo"], ctx["unit"]
     path = os.path.join(os.path.abspath(core.STATE), "trial", f"L{ctx['loop']['id']}")
 
-    def drop():
-        if os.path.exists(path):
-            steps.step_git(repo, "worktree", "remove", "--force", path, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        steps.step_git(repo, "worktree", "prune", check=False)
-
     with core.locked(repo):
-        drop()
+        start.drop_trial(repo, path)
         steps.step_git(repo, "worktree", "add", "-q", "--detach", path, base)
         try:
             p = subprocess.run(["git", *git_safe_args(), "-C", path, "-c", "user.name=ork", "-c",
@@ -89,7 +82,7 @@ def loop_trial(c, ctx, job, head, base, ci=False):
                                capture_output=True, encoding="utf-8", errors="replace")
             conflict = p.returncode and steps.step_git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
         except BaseException:
-            drop()
+            start.drop_trial(repo, path)
             raise
     try:
         if p.returncode:
@@ -112,7 +105,7 @@ def loop_trial(c, ctx, job, head, base, ci=False):
         return _trial_proofs(c, ctx, job, merged) or (True, base, None, None)
     finally:
         with core.locked(repo):
-            drop()
+            start.drop_trial(repo, path)
 
 
 def _probe(head, base, cfg, ci=False):
