@@ -13,7 +13,7 @@ import uuid
 from . import collect, dirs as dirs_mod, inputs as inputs_mod, settings as settings_mod
 from ..loop import issue, store, systemd
 from ..state import briefs, core
-from ..step import quick, steps
+from ..step import briefing, quick, steps
 from ..loop.phase import loop_transition
 from .prompt import build_prompt, load_schema
 from ..sandbox.isolation import git_config_hash, git_safe_args, round_bwrap_argv
@@ -147,6 +147,9 @@ def request(c, lid, role, task):
 
 
 TDD_OFF = "TDD IS OFF in this loop (no red round): "
+FIXED = ("The brief round committed these tests, and they are fixed: {}. Verify refuses every change of their text, name or file "
+         "mode, also when EDIT or CREATE covers them. This rule is for no other test file. When no right solution can pass a "
+         "fixed test, or a fixed test contradicts REQUEST, change nothing and return `question`, not `blocked`.")
 NO_BRIEF = {
     "contract": "",
     "green": TDD_OFF + "green rule 2 does not cover test files. Write the tests that REQUEST and CONTRACT ask for yourself, "
@@ -190,10 +193,14 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     inputs["contract"] = inputs["contract"].replace("{base}", base or "{base}")
     if not (inputs["brief"] or task["brief"] or loop["tdd"] or loop["red_head"]):
         inputs["brief"] = no_brief(role, task["accept"], base)
-    elif role == "green" and not loop["tdd"] and inputs["brief"]:
-        inputs["brief"] += (f"\n\n{TDD_OFF}green rule 2 does not cover the test "
-                            "files this BRIEF lists under EDIT or CREATE. Add and change those test files yourself; "
-                            "verify accepts them. Every other protected file stays off limits.")
+    elif role == "green" and inputs["brief"]:
+        fixed = briefing.fixed_tests(c, loop_cwd(c, loop), loop["id"], base)[1]
+        if not loop["tdd"]:
+            inputs["brief"] += (f"\n\n{TDD_OFF}green rule 2 does not cover the test files this BRIEF lists under EDIT or CREATE"
+                                f"{', except the fixed tests named below' if fixed else ''}. Add and change those test files "
+                                "yourself; verify accepts them. Every other protected file stays off limits.")
+        if fixed:
+            inputs["brief"] += "\n\n" + FIXED.format(", ".join(f"`{p}`" for p in fixed))
     asked = inputs["dossier"]["Open questions"] if role == "brief" else ()
     if asked:
         inputs["brief"] = "\n\n".join(filter(None, (inputs["brief"], ASKED + "\n" + "\n".join(f"- {q}" for q in asked))))

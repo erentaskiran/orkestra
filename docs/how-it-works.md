@@ -66,7 +66,7 @@ flowchart TD
 
 **`red`** (round, only with TDD). Writes failing tests before any code exists, some visible and some hidden, and property tests where they fit. It also adds the packages from the contract.
 
-**`green`** (round). Writes the change. It never sees hidden tests and cannot edit protected files. With TDD it cannot edit test files either. Without TDD it writes the tests itself: in the test files that the brief names, or in any when the task has no brief. The `review` is then told to look for tests that were weakened.
+**`green`** (round). Writes the change. It never sees hidden tests and cannot edit protected files. With TDD it cannot edit test files either. Without TDD it writes the tests itself: in the test files that the brief names, or in any when the task has no brief. The test that the `brief` round committed is fixed: `verify` refuses a head where it was changed, renamed or deleted. The `review` is then told to look for tests that were weakened.
 
 **`verify`** (step). Checks, in the worktree and in fresh copies:
 
