@@ -200,6 +200,15 @@ class RememberedResolution(harness.SyncBase):
         self.assert_green_looks(wt, head, base, ["a.txt"])
         self.assertEqual(harness.read_file(os.path.join(wt, "later.txt")), "l\n")
 
+    def test_a_merge_left_by_a_killed_step_with_an_open_file_gives_way_to_a_newer_base(self):
+        wt, head, old = self.in_sync({"a.txt": "mine\n", ODD: "my odd\n"}, {"a.txt": "theirs\n", ODD: "their odd\n"})
+        self.remember(head, old, {ODD: "both odd\n"}, left="a.txt")
+        self.killed(wt, old, left="a.txt")
+        base = self.push_other("later.txt", "l\n")
+        self.settle()
+        self.assert_green_looks(wt, head, base, ["a.txt", ODD])
+        self.assertEqual(harness.read_file(os.path.join(wt, "later.txt")), "l\n")
+
     def test_a_merge_that_git_cannot_sign_still_fails_the_step(self):
         wt, head, base = self.in_sync({}, {"other.txt": "o\n"})
         self.git("config", "commit.gpgSign", "true")
