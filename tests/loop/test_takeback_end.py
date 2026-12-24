@@ -132,14 +132,28 @@ class TakeBackEnd(harness.Land):
             self.assertFalse(self.prs()["1"].get("auto"), self.prs())
 
     def test_a_newer_merge_call_has_a_time_of_its_own(self):
+        for before, new in (((0,), 500), ((0, 6), 6.1)):
+            with self.subTest(before=before, new=new), self.scene(ONE) as c, self.folder_gone():
+                for count, days in enumerate(before, 1):
+                    self.assert_fails(c, days, count)
+                if new > 7:
+                    self.assert_ended(c, len(before))
+                self.happened(c, ONE, CALLED, KEPT)
+                self.assert_fails(c, new, len(before) + 1)
+                self.assertEqual(len(self.told()), 2, self.notifies())
+                self.assert_fails(c, new + 6.5, len(before) + 2)
+                self.assert_ended(c, len(before) + 2, days=int(new) + 8)
+                self.assertEqual(len(self.told()), 2, self.notifies())
+
+    def test_a_row_that_waits_when_the_time_is_over_keeps_its_tries(self):
         with self.scene(ONE) as c, self.folder_gone():
             self.assert_fails(c, 0, 1)
-            self.assert_ended(c, 1)
-            self.happened(c, ONE, CALLED, KEPT)
-            self.assert_fails(c, 500, 2)
-            self.assertEqual(len(self.told()), 2, self.notifies())
-            self.assert_fails(c, 506.5, 3)
-            self.assert_ended(c, 3, days=507)
+            self.set_clock(START + int(6.9 * DAY))
+            self.one_pass(c)
+            self.assertEqual(self.rows(), ["failed", "pending"])
+            self.assert_fails(c, 8, 2)
+            self.assertEqual(self.sql("SELECT attempts FROM outbox WHERE kind='takeback' ORDER BY id"), [(5,), (5,)])
+            self.assert_ended(c, 2, days=8)
 
     def test_each_attempt_has_a_time_of_its_own(self):
         with self.scene(ONE) as c, self.folder_gone():
@@ -155,17 +169,22 @@ class TakeBackEnd(harness.Land):
             self.assertEqual((len(self.told(ONE)), len(self.told(TWO))), (1, 1), self.notifies())
 
     def test_the_rows_of_an_ork_that_knew_no_end(self):
-        """The row that is there after the update says nothing about the first try."""
-        for state, told, days in (("failed", True, (0.1, 0.2, 5)), ("pending", False, (0, 0.1, 5))):
-            with self.subTest(state=state), self.scene(ONE) as c, self.folder_gone():
-                event = takeback.owed(c)[0]["event"]
+        """The row that is there after the update says nothing about the first try, and it can be older than seven days."""
+        for state, told, days in (("failed", True, (0.1, 0.2, 5)), ("failed", True, (8, 8.1, 13)), ("failed", False, (30, 35)),
+                                  ("pending", False, (0, 0.1, 5)), ("pending", True, (8, 8.1, 13))):
+            with self.subTest(state=state, told=told, days=days), self.scene(ONE) as c, self.folder_gone():
+                event, there = takeback.owed(c)[0]["event"], state == "failed"
                 post.outbox_add(c, takeback.KIND, None, {"attempt": ONE, "pr": 1, "event": event, "told": told, "outbox_failed": True})
                 c.execute("UPDATE outbox SET state=?", (state,))
                 c.commit()
-                for count, day in enumerate(days, 1 + told):
+                for count, day in enumerate(days, 1 + there):
                     self.assert_fails(c, day, count)
-                self.assert_ended(c, len(days) + told, days=8)
-                self.assertEqual((len(self.told()), self.taken_back()), (0 if told else 1, []), self.notifies())
+                self.assert_ended(c, len(days) + there, days=int(days[0]) + 8)
+                self.assertEqual((len(self.told()), self.taken_back()), (0 if there or told else 1, []), self.notifies())
+
+    def test_the_docs_name_the_time(self):
+        text = harness.read_file(os.path.join(harness.ROOT, "docs", "landing.md"))
+        self.assertRegex(text, r"(?i)\b(seven|7) days\b")
 
 
 if __name__ == "__main__":
