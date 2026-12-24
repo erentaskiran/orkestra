@@ -60,13 +60,15 @@ def changed_fixed(c, wt, lid, base, head):
 
 def chosen(wt, names, base, cfg):
     """The paths of names that ork commits: regular files, not reached through a symlink, that match loop.test_globs and
-    no protected glob and that the base does not have."""
+    no protected glob, that the base does not have and that stand in the place of nothing the base has."""
     tests, protected = (verify._globs(cfg[k]) for k in ("loop.test_globs", "loop.protected_globs"))
     old, top = _base_files(wt, base, "HEAD"), os.path.realpath(wt)
+    taken = old | {f[:i] for f in old for i, ch in enumerate(f) if ch == "/"}
     out = []
     for path in dict.fromkeys(posixpath.normpath(name) for name in names):
-        full = os.path.join(top, path)
-        if (os.path.isfile(full) and os.path.realpath(full) == full and ".git" not in path.split("/") and path not in old
+        full, parts = os.path.join(top, path), path.split("/")
+        if (os.path.isfile(full) and os.path.realpath(full) == full and ".git" not in parts and path not in taken
+                and not any("/".join(parts[:i]) in old for i in range(1, len(parts)))
                 and match_globs(path, tests) and not match_globs(path, protected)):
             out.append(path)
     return out
