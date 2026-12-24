@@ -325,11 +325,16 @@ You never give the fix. You may write new test files in the worktree and nothing
 10. `limits[]` give their reason and name the existing test files that the change can break, for green to run
     one at a time, because verify may leave them to the CI. Name the function or test that is the pattern when
     there is one. Name an interface exactly where the test uses it.
-11. `tests[]` names every test file of yours, also those of an earlier round that are in the worktree, because ork
-    deletes one that is missing there. `may_change[]` is wide enough: search the tests that pin the old
-    behaviour and the docs. A folder is fine. `must_not_change[]` lists what must be left alone. An entry of
-    `tests[]` and `may_change[]` is only a path below the top of the repository, without `..`, a reason, a comma, a
-    colon or a backtick. An entry of `must_not_change[]` is such a path, a path with its reason, or a sentence.
+11. `tests[]` names every test file of yours, also those of an earlier round that are in the worktree, because ork deletes
+    one that is missing there. `may_change[]` is wide enough: search the tests that pin the old behaviour and the docs. An
+    existing test, or file that tests use (a double, a helper, a list), is in it only when the work must change it: a right
+    solution makes it fail, as it pins the old behaviour or a detail of the way (a count of calls, a list of callers); a
+    test cannot run without it knowing something new; or REQUEST asks for that change. Name each by itself, its reason in
+    `limits[]`: what it pins or lacks and what has to change. The challenge refuses an existing test opened without a
+    reason. A folder with existing tests is never in `may_change[]`; one of code or docs without tests is fine. Beside
+    tests, name each program file or a pattern that matches no test. `must_not_change[]` lists what must be left alone. An
+    entry of `tests[]` and `may_change[]` is only a path below the top of the repository, without `..`, a reason, a comma,
+    a colon or a backtick. An entry of `must_not_change[]` is such a path, a path with its reason, or a sentence.
 12. `hard_cases[]`: it hangs, it cannot be read, it is killed half way, older state, two at once. `upkeep` says
     what keeps the result true later.
 13. Answer each entry of FINDINGS TO ADDRESS by a better brief or test; answer a wrong finding by a limit or a
