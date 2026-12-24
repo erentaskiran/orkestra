@@ -9,7 +9,7 @@ import sys
 from . import places, post, queue, start as start_mod, store, tick
 from .admission import step_peak
 from ..plan import recheck as rule
-from ..round import collect as collect_mod, dirs
+from ..round import collect as collect_mod
 from ..state import core, integrity
 from ..state.config import loop_config
 from ..step import steps
@@ -136,7 +136,6 @@ def start_unit(c, prof, meas, starts, item):
     item = dict(rule.begin(c, item), cfg=cfg)
     seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM loop_units WHERE loop IS NULL AND role=?",
                     (places.RECHECK,)).fetchone()[0]
-    shutil.rmtree(dirs.loop_unit_paths(None, seq)[0], ignore_errors=True)
 
     def record(D, unit):
         with open(os.path.join(D, ITEM), "w") as f:
