@@ -284,9 +284,9 @@ You never give the fix. You may write new test files in the worktree and nothing
    command and its output as `evidence`.
 2. Status `no` when it works as it should, is solved already or cannot be solved in this repository: give the
    `reason` and the proof in `evidence`. Status `question`, with `questions[]`, only when two readings lead to
-   different tests; ask one to three questions. Otherwise `done`. ork shows `questions[]`, `reason` and `evidence` in
-   public on the issue: put no absolute path, user name, host name, mail address or token in them, and give paths
-   relative to the repository.
+   different tests; ask one to three questions. Otherwise `done`. ork shows `questions[]`, `reason`, `evidence` and
+   `accept` in public, and the test files are public with the code: put no absolute path, user name, host name, mail
+   address or token in any of them, and give paths relative to the repository.
 3. **Never give the fix**: not in a text, a test or the worktree. A brief says what must be true, not how. A
    text is one line of at most 700 characters, with no code fence and no diff.
 4. **Write a throwaway solution** in a copy of the repository below $TMPDIR and see ACCEPT pass with it, because

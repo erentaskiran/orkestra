@@ -4,6 +4,7 @@ Run: python3 -I tests/loop/test_places.py -v"""
 import glob
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -327,10 +328,12 @@ class Issue341Places(Places):
         self.tick()
         self.assertEqual(self.open(), [(queued, "start")])
 
-    def meanwhile(self, code, reset):
+    def meanwhile(self, code):
         """(open units before, after) of a tick for each k: code runs right before the tick takes the state lock for
-        the k-th time."""
+        the k-th time. Every tick starts from a copy of the state folder as it is now."""
         self.seed_check()
+        state, saved = self.env["ORK_STATE"], os.path.join(self.d, "state-before")
+        shutil.copytree(state, saved, symlinks=True)
         ran = []
         for k in range(1, 60):
             p = orkfork.run([SCRIPTS, str(k), code], self.env, code=MEANWHILE)
@@ -339,30 +342,29 @@ class Issue341Places(Places):
             if before < 0:
                 return ran
             ran.append((before, len(self.open())))
+            units = [u for (u,) in self.sql("SELECT unit FROM loop_units WHERE loop IS NOT NULL AND outcome IS NULL")]
+            for unit in units:
+                self.active(unit)
             self.release()
-            self.sql("UPDATE loops SET state='running', phase='green', park_reason=NULL")
-            self.sql("UPDATE loop_units SET outcome='lost', retry_of=NULL")
-            reset()
+            for unit in units:
+                self.until(lambda: self.state("units.json").get(unit, {}).get("ActiveState") != "active", f"{unit} ended")
+            shutil.rmtree(state)
+            shutil.copytree(saved, state, symlinks=True)
         self.fail("the tick never ended")
 
     def test_a_place_taken_while_the_tick_runs_is_seen(self):
         self.due(1, "verify")
         path = self.entry()
         os.rename(path, path + ".off")
-
-        def reset():
-            os.rename(path, path + ".off")
-        ran = self.meanwhile(f"import os; os.rename({path + '.off'!r}, {path!r})", reset)
+        ran = self.meanwhile(f"import os; os.rename({path + '.off'!r}, {path!r})")
         self.assertEqual(set(ran), {(0, 0), (1, 1)})
 
     def test_a_loop_that_becomes_due_while_the_tick_runs_needs_a_place(self):
         self.due(1, "verify")
         late = self.due(2, "verify")
 
-        def reset():
-            self.sql("UPDATE loops SET state='paused' WHERE id=?", late)
-        reset()
-        ran = self.meanwhile(f"c.execute(\"UPDATE loops SET state='running' WHERE id={late}\")", reset)
+        self.sql("UPDATE loops SET state='paused' WHERE id=?", late)
+        ran = self.meanwhile(f"c.execute(\"UPDATE loops SET state='running' WHERE id={late}\")")
         self.assertEqual({after for _, after in ran}, {1})
 
     def test_a_heavy_step_the_heavy_pass_missed_is_not_started_by_the_light_pass(self):

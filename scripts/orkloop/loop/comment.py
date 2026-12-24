@@ -41,6 +41,12 @@ def own(body):
     return body.startswith(MARK)
 
 
+def by_ork(x, mark, login):
+    """Whether x is ork's comment with this very mark: anybody can copy a mark, so only one that login wrote counts, and an
+    empty author, a deleted account, is nobody's login."""
+    return bool(login) and x["author"] == login and x["body"].startswith(mark)
+
+
 def _merged(c, loop):
     at = core.get_attempt(c, loop["attempt"])
     if not at["pr"]:
@@ -147,7 +153,13 @@ def write(c, r):
                 f"would hold {found}")
         return f"L{loop['id']}: comment held back", lambda c: post.outbox_add(
             c, "notify", loop["id"], {"loop": loop["id"], "reason": "comment-private", "text": text})
-    if any(x["body"].startswith(f"{MARK}{key} -->") for x in issues.read(repo, name, number)["comments"]):
+    login, got = issues.login(repo), issues.read(repo, name, number)
+    if got["author"] != login:
+        other = (f"L{loop['id']} {loop['job']} T{loop['n']}: ork wrote no comment on issue #{number} of {name}, because its "
+                 f"author is {got['author'] or 'a deleted account'} and gh works as {login}")
+        return f"L{loop['id']}: issue #{number} is not of the login of gh", lambda c: post.outbox_add(
+            c, "notify", loop["id"], {"loop": loop["id"], "reason": "comment-other-issue", "text": other})
+    if any(by_ork(x, f"{MARK}{key} -->", login) for x in got["comments"]):
         return f"L{loop['id']}: issue #{number} has the comment already", then
     code, out = pull.gh("issue", "comment", str(number), "--repo", f"github.com/{name}", "--body", _body(key, said, words),
                         repo=repo, check=False)
