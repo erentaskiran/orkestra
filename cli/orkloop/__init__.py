@@ -52,13 +52,14 @@ guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected g
 guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
-loop/allow: the files a person allowed one loop to change beside its brief: their checks and what rounds are told
+loop/allow: the files and single changes a person allowed one loop beside its brief: their checks and what rounds are told
 loop/alive: when the runner was alive: the mark of each tick and the host gaps
 loop/answer: reads the owner's answer to the question of a brief round from the issue and resumes the loop
 loop/backup: the daily copy of ork.db
 loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/comment: the comments that ork writes on the issue of a loop: queued as outbox rows, written by the post step
 loop/control: ork loop resume, answer, cancel and drain
+loop/endcommand: ork loop end-command: ends only the command that the agent of the running round waits for
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses

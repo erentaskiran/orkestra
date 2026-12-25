@@ -97,7 +97,11 @@ read-only: you cannot change the worktree.
 9. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
    question in `questions[]`; the loop parks until the user answers. With each `question` give `needs_files`: the
    files that the loop must be allowed to change beside the brief before the question is settled, each a path
-   from the top of the repository, and `[]` when the question is about no file.
+   from the top of the repository, and `[]` when the question is about no file. When a few lines in such a file are all
+   you need, also give `needs_changes`, a list of `{path, line, before, after}`, so that a person can allow just
+   that: `path` as in `needs_files`; `line` the number, from 1, of the first line you replace or before which you add;
+   `before` the lines that stand there now, `[]` when you only add; `after` the lines you want there, `[]` when you
+   only take lines away. Give each line without its line end, at most 20 on each side, and one change for each file.
 10. notes[] sections allowed: `Open questions`.
 
 ## red
@@ -175,7 +179,11 @@ files.
     blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
     each question in `questions[]` (the loop parks). With each `question`, and with a `blocked` that a file outside
     the brief causes, give `needs_files`: the files you need to change, each a path from the top of the
-    repository. With a `question` about no file, give `[]`.
+    repository. With a `question` about no file, give `[]`. When a few lines in such a file are all you need, also
+    give `needs_changes`, a list of `{path, line, before, after}`, so that a person can allow just that: `path` as in
+    `needs_files`; `line` the number, from 1, of the first line you replace or before which you add; `before` the lines
+    that stand there now, `[]` when you only add; `after` the lines you want there, `[]` when you only take lines away.
+    Give each line without its line end, at most 20 on each side, and one change for each file.
 11. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review

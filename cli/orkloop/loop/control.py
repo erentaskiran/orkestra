@@ -32,6 +32,8 @@ def args_loop_resume(ls):
                    " keeps its state")
     y.add_argument("--allow-file", action="append", metavar="PATH", help="paused or parked loop: the rounds after"
                    " this may change the file beside what the brief lists (repeatable; exact files only)")
+    y.add_argument("--allow-change", action="append", metavar="PATH", help="parked loop: the rounds after this may"
+                   " make the change of the file that the stop shows, and nothing else in it (repeatable)")
     y.add_argument("--since", type=int, help="refuse when the loop has moved since this number (`since` of ork"
                    " snapshot), or when without --phase the resume would override a block")
     y.set_defaults(f=cmd_loop_resume, move=states.move, note=None)
@@ -44,7 +46,7 @@ def args_loop_answer(ls):
                    " loop has moved")
     y.add_argument("--add-rounds", type=int, help="as for ork loop resume")
     y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False, allow_file=None,
-                   all=False)
+                   allow_change=None, all=False)
 
 
 def args_loop_cancel(ls):
@@ -251,7 +253,8 @@ def cmd_loop_resume(a):
     if bool(a.loop) == a.all:
         raise Usage("ork loop resume needs a loop id or --all, not both")
     if a.all:
-        if a.phase or a.set or a.take_job_suite or a.allow_file or a.add_rounds is not None or a.since is not None:
+        if a.phase or a.set or a.take_job_suite or a.allow_file or a.allow_change or a.add_rounds is not None \
+                or a.since is not None:
             raise Refused("ork loop resume --all takes no other option")
         resume_all()
         return
@@ -269,6 +272,8 @@ def cmd_loop_resume(a):
         if a.allow_file is not None and loop["state"] not in ("paused", "parked"):
             raise Refused(f"{ref} is {loop['state']}; --allow-file works only on a paused or parked loop, and nothing"
                           " is changed")
+        if a.allow_change is not None and loop["state"] not in ("paused", "parked"):
+            raise Refused(f"{ref} is {loop['state']}; --allow-change works only on a parked loop, and nothing is changed")
         queued = a.take_job_suite and loop["state"] == "queued"
         if queued and (sets or a.phase or a.add_rounds is not None):
             raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
@@ -295,6 +300,7 @@ def cmd_loop_resume(a):
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
         allowed = checked_files(c, loop, a.allow_file or ())
+        changes = checked_changes(c, loop, a.allow_change or ())
         if a.note is not None:
             post.dossier_add(c, lid, post.USER_SECTION, post.USER, a.note)
         config, raised, past = json.loads(loop["config"]), [], ""
@@ -326,6 +332,10 @@ def cmd_loop_resume(a):
         if allowed:
             allow.add(c, lid, allowed)
             core.event(c, loop["job"], ref, "files-allowed", ", ".join(allowed))
+        if changes:
+            for path, change, seen in changes:
+                allow.add_change(c, lid, path, change, seen)
+            core.event(c, loop["job"], ref, "change-allowed", ", ".join(path for path, _, _ in changes))
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {phase}", *raised]))
         c.commit()
     for key, value in sets.items():
@@ -365,7 +375,30 @@ def resume_all():
         print(line)
 
 
-def checked_files(c, loop, typed):
+def checked_changes(c, loop, typed):
+    """(path, change, file text) for each path of --allow-change: the change that the present stop shows, checked
+    before anything is written."""
+    if not typed:
+        return []
+    from . import stops
+    names = checked_files(c, loop, typed, "--allow-change")
+    cfg = stops.frozen(loop["config"])
+    rows = {}
+    if loop["state"] == "parked" and cfg is not None:
+        units = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq, id", (loop["id"],)).fetchall()
+        rows = {r["wants"]: r for r in stops.judged(c, loop, cfg, units, [])[1] if r["limit"] == "files"}
+    out = []
+    for name in names:
+        change = rows.get(name, {}).get("change")
+        seen = stops.work_file(c, loop, name)
+        if change is None or allow.change_in(seen, change) is None:
+            raise Refused(f"--allow-change {name}: the stop of L{loop['id']} shows no change for this file; nothing is"
+                          " allowed and nothing is changed")
+        out.append((name, change, seen))
+    return out
+
+
+def checked_files(c, loop, typed, option="--allow-file"):
     """The paths of --allow-file, each one checked before anything is written (allow.checked)."""
     if not typed:
         return []
@@ -380,7 +413,7 @@ def checked_files(c, loop, typed):
                    for ref in (base, "HEAD"))
 
     protected = verify._globs(store.loop_cfg(c, loop)["loop.protected_globs"])
-    return list(dict.fromkeys(allow.checked(p, wt, folder, fixed, protected) for p in typed))
+    return list(dict.fromkeys(allow.checked(p, wt, folder, fixed, protected, option) for p in typed))
 
 
 def cmd_loop_answer(a):

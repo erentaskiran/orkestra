@@ -25,6 +25,40 @@
         "minLength": 1
       }
     },
+    "needs_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": "integer"
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "before",
+          "after"
+        ],
+        "additionalProperties": false
+      }
+    },
     "claims": {
       "type": "array",
       "items": {
