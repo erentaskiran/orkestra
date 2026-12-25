@@ -70,7 +70,7 @@ All of these must hold for the exact commit:
 
 With `loop.merge_by=person` ([default `ork`](configuration.md#who-merges)) a loop on GitHub or Gitea opens the pull request and looks at its checks, reviews and trial as usual. Until these allow a merge nothing changes: the limits and parks of every loop hold. Where ork would merge, it does not, and `ork reconcile` does not either. The pull request is then ready.
 
-- **What it tells.** One notification with the number of the pull request when it is ready. One reminder when it is still open `notify.wait_hours` later, and no more.
+- **What it tells.** One notification with the number of the pull request when it is ready. One reminder when it is still open `notify.wait_hours` later, and the loop sends no more. [`ork issue watch`](operations.md) can name the pull request once more when runs that only you can move on fill its places and an issue waits.
 - **What it leaves alone.** From then on the loop only watches. When the base moves or a check turns red, it runs no trial, no rerun, no sync and no round, and pushes nothing. It does not park while the pull request is open, however long that takes: `loop.merge_wait_max_h` does not count, and a look that fails changes nothing.
 - **How often it looks.** About every 10 minutes, never less than 5 or more than 60 minutes apart while the runner ticks and admission lets the look start.
 - **After a merge.** The attempt is merged, the loop ends as after its own merge, and the tasks that come after it start. This also holds when you added commits on top, for example with **Update branch**, and when the branch is deleted.
