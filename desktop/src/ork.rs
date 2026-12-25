@@ -62,7 +62,8 @@ pub enum Trouble {
     WrongSetting(PathBuf),
     CannotStart(String),
     NoPython,
-    Slow,
+    /// It did not end in this time.
+    Slow(Duration),
     Ended,
     OldOrk,
     NewFormat,
@@ -79,7 +80,7 @@ impl Trouble {
             Trouble::WrongSetting(_) => "ork is not where the setting says",
             Trouble::CannotStart(_) => "ork does not start",
             Trouble::NoPython => "Python is missing",
-            Trouble::Slow => "ork does not answer",
+            Trouble::Slow(_) => "ork does not answer",
             Trouble::Ended => "ork was stopped while it answered",
             Trouble::OldOrk => "This ork is too old for this window",
             Trouble::NewFormat => "This ork is too new for this window",
@@ -102,9 +103,10 @@ impl Trouble {
                 "Run ork in a terminal and see what it says. It needs Python 3.10 or newer.".into()
             }
             Trouble::NoPython => "ork is written in Python and needs version 3.10 or newer. Install the package python3 with the package manager of your system.".into(),
-            Trouble::Slow => format!(
-                "It had {} seconds. The machine may be very busy. If this stays, run ork loops in a terminal.",
-                READ_LIMIT.as_secs()
+            Trouble::Slow(limit) => format!(
+                "It had {} seconds. The machine may be very busy. If this stays, run {} in a terminal.",
+                limit.as_secs(),
+                if *limit == SETUP_LIMIT { "ork setup" } else { "ork loops" }
             ),
             Trouble::Ended => "The machine may be out of memory. The window tries again by itself.".into(),
             Trouble::OldOrk => "Update ork. This window needs ork snapshot with the spans of each loop, and ork loop answer.".into(),
@@ -203,7 +205,7 @@ pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Outpu
                 }
                 child.kill().ok();
                 child.wait().ok();
-                return Err(Trouble::Slow);
+                return Err(Trouble::Slow(limit.unwrap_or_default()));
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(_) => return Err(Trouble::Ended),
@@ -539,8 +541,21 @@ pub mod tests {
             &wire::day_call(1),
             Duration::from_millis(200),
         );
-        assert_eq!(got, Err(Trouble::Slow));
+        assert!(matches!(got, Err(Trouble::Slow(_))));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_time_that_it_had_is_the_time_that_is_said() {
+        let told = |limit| Trouble::Slow(limit).what_to_do();
+        assert!(
+            told(READ_LIMIT).starts_with("It had 15 seconds.")
+                && told(READ_LIMIT).contains("ork loops")
+        );
+        assert!(
+            told(SETUP_LIMIT).starts_with("It had 130 seconds.")
+                && told(SETUP_LIMIT).contains("ork setup")
+        );
     }
 
     #[test]
@@ -554,7 +569,7 @@ pub mod tests {
             &wire::day_call(1),
             Duration::from_millis(400),
         );
-        assert_eq!(got, Err(Trouble::Slow));
+        assert!(matches!(got, Err(Trouble::Slow(_))));
         let pid = fs::read_to_string(fake.0.join("pid")).unwrap();
         let stat = PathBuf::from(format!("/proc/{}/stat", pid.trim()));
         let lives = || fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z "));

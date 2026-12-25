@@ -273,7 +273,7 @@ impl Acts {
             }
             Err(trouble) => {
                 let end = match trouble {
-                    Trouble::Ended | Trouble::Slow => End::Unsure,
+                    Trouble::Ended | Trouble::Slow(_) => End::Unsure,
                     _ => End::NotStarted,
                 };
                 let words = format!("{}. {}", trouble.title(), trouble.what_to_do());

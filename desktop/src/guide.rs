@@ -578,7 +578,7 @@ mod tests {
         assert!(!guide.settle(true, false) && !guide.open);
         guide.at_once = true;
         guide.is_due(true, t);
-        guide.got(Err(Trouble::Slow), t);
+        guide.got(Err(Trouble::Slow(crate::ork::READ_LIMIT)), t);
         assert!(guide.is_due(true, after(t, 15)));
     }
 
