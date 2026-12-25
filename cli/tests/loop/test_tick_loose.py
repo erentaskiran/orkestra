@@ -10,9 +10,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.loop import places
 
-PROBE = """import json, os, signal, sys
-top, clock = sys.argv[1:]
+PROBE = """import json, os, signal, subprocess, sys
+top, clock, *report = sys.argv[1:]
 def text(name):
     try:
         with open(name) as f:
@@ -20,16 +21,23 @@ def text(name):
     except FileNotFoundError:
         return ""
 code = text("src/calc.py").splitlines()
-there = {"five": "v5 = 50" in code, "twenty": "v20 = 200" in code, "gone": "v35 = 35" not in code, "extra": text("src/extra.py"),
-         "left out": "# why" in code and "" in code and text("docs/a.md") and text("tests/test_calc.py"),
-         "damage": {"v5 = 5", "v5 = 50"} & set(code) and {"v20 = 20", "v20 = 200"} & set(code) and "v60 = 60" in code}
+there = {"five": "v5 = 50" in code, "twenty": "v20 = 200" in code, "gone": "v35 = 35" not in code, "extra": text("src/docs/needs.txt"),
+         "left out": "# why" in code and "" in code and text("src/a.md") and text("tests/test_k1.py"),
+         "damage": {"v5 = 5", "v5 = 50"} & set(code) and {"v20 = 20", "v20 = 200"} & set(code) and "v60 = 60" in code
+         and ("v5 = 50" in code) == ("v8 = 8" not in code)}
 missing = [name for name, found in there.items() if not found]
-used = os.path.join(os.environ["TMPDIR"], "used")
-with open(os.path.join(top, "runs"), "a") as f:
-    f.write(json.dumps({"missing": missing, "cwd": os.getcwd(), "used": os.path.exists(used), "nice": os.nice(0)}) + "\\n")
-open(used, "w").close()
 plan = json.loads(text(os.path.join(top, "plan")))
 does = plan.get(",".join(missing), "pass")
+if report:
+    with open(report[0], "w") as f:
+        f.write(f'<testsuite><testcase classname="tests.test_k1" name="test_add">{"<failure/>" * (does == "red")}</testcase></testsuite>')
+    sys.exit(does == "red")
+used, ready = (os.path.join(os.environ["TMPDIR"], name) for name in ("used", "ready"))
+asked = subprocess.run(plan["asks"], env=plan["env"]).returncode if "asks" in plan and not missing else None
+with open(os.path.join(top, "runs"), "a") as f:
+    f.write(json.dumps({"missing": missing, "cwd": os.getcwd(), "fresh": os.path.exists(ready) and not os.path.exists(used),
+                        "nice": os.nice(0), "asked": asked}) + "\\n")
+open(used, "w").close()
 later = 3601 if does == "hang" else plan.get("seconds", 0)
 if later:
     with open(clock + ".new", "w") as f:
@@ -43,9 +51,9 @@ if does in ("block", "hang"):
 sys.exit(does == "fail")
 """
 OLD = [f"v{n} = {n}" for n in range(1, 61)]
-NEW = [*OLD[:4], "v5 = 50", *OLD[5:19], "v20 = 200", *OLD[20:34], *OLD[35:45], "# why", *OLD[45:55], "", *OLD[55:]]
-CHANGE = {"src/calc.py": "\n".join(NEW) + "\n", "docs/a.md": "text\n", "tests/test_calc.py": "x = 1\n"}
-PIECES = [("src/calc.py", [5, 5]), ("src/calc.py", [20, 20]), ("src/calc.py", [34, 34]), ("src/extra.py", [1, 2])]
+NEW = [*OLD[:4], "v5 = 50", *OLD[5:7], *OLD[8:19], "v20 = 200", *OLD[20:34], *OLD[35:45], "# why", *OLD[45:55], "", *OLD[55:]]
+CHANGE = {"src/calc.py": "\n".join(NEW) + "\n", "src/docs/needs.txt": "EXTRA = 1\nMORE = 2\n", "tests/test_k1.py": "x = 1\n"}
+PIECES = [("src/calc.py", [5, 7]), ("src/calc.py", [19, 19]), ("src/calc.py", [33, 33]), ("src/docs/needs.txt", [1, 2])]
 
 
 class Issue757(harness.MergeClock, harness.SyncBase):
@@ -55,9 +63,9 @@ class Issue757(harness.MergeClock, harness.SyncBase):
         self.probe = self.path("probe.py")
         with open(self.probe, "w") as f:
             f.write(PROBE)
-        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1",
-                 shlex.join([sys.executable, "-I", self.probe, self.d, self.env["ORK_CLOCK"]]))
-        self.ork("config-set", "loop.loose_max_min", "525600")
+        self.accept = shlex.join([sys.executable, "-I", self.probe, self.d, self.env["ORK_CLOCK"]])
+        self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", self.accept)
+        self.orks(["config-set", "loop.loose_max_min", "525600"], ["config-set", "loop.max_heavy", "1"])
 
     def path(self, name):
         return os.path.join(self.d, name)
@@ -83,6 +91,7 @@ class Issue757(harness.MergeClock, harness.SyncBase):
     def loose(self, *flags):
         found, _ = json.JSONDecoder().raw_decode(self.ork("loose", "L1", *flags))
         self.assertEqual((found["loop"], found["done"]), (1, found["done"] is True), found)
+        self.assertFalse(found["done"] and None in [p["result"] for p in found["pieces"]], found)
         for p in found["pieces"] or ():
             self.assertEqual((bool(p["tests"]), bool(p["why"])), (p["result"] == "held", p["result"] in ("unclear", "left-out")), p)
         return found
@@ -99,31 +108,35 @@ class Issue757(harness.MergeClock, harness.SyncBase):
         return rows, git("status", "--porcelain"), git("for-each-ref"), git("worktree", "list"), len(self.calls("claude"))
 
     def assert_sandboxed(self, wt):
-        """Every run of the probe was a command in the step sandbox with the limits of a step, in a new worktree."""
+        """Every run of the probe was a command in the step sandbox with the limits of a step, in a new worktree after SETUP."""
         runs, mine = self.runs(), lambda name: [x for x in self.calls(name) if any(self.probe in w for w in x["command"])]
-        self.assertEqual([r for r in runs if r["used"] or r["cwd"] in (self.repo, os.path.realpath(self.repo), wt)], [])
-        self.assertEqual(len(mine("bwrap")), len(runs))
+        self.assertEqual([r for r in runs if not r["fresh"] or r["cwd"] in (self.repo, os.path.realpath(self.repo), wt)], [])
+        self.assertEqual(len([b for b in mine("bwrap") if any(self.accept in w and ".xml" not in w for w in b["command"])]), len(runs))
         self.assertEqual([b["options"] for b in mine("bwrap") if ["--unshare-net"] not in b["options"]], [])
         limits = [(x["slice"], x["properties"]["MemoryMax"], int(x["properties"]["RuntimeMaxSec"])) for x in mine("systemd_run")]
         self.assertEqual([x for x in limits if x[:2] != ("ork.slice", "25%") or x[2] > 3660], [])
 
     def test_on_request(self):
+        self.ork("config-set", "loop.loose_check", "yes", code=2)
+        self.ork("plan-set", "j", "--setup", 'touch "$TMPDIR/ready"')
         self.plan()
-        wt = self.approved("src/extra.py", "EXTRA = 1\nMORE = 2\n")[1]
+        _, wt, head = self.approved("src/a.md", "text\n", f"loop.suite_junit_cmd={self.accept} {{junit}}")
         self.ork("loose", "L1", "--run", code=3)
         self.drive()
         self.assertEqual(len(self.events("merged")), 1)
+        self.red_round(head)
         for _ in range(2):
             self.tick(post=False)
         self.assertEqual((self.loose()["pieces"], self.sql("SELECT role FROM loop_units WHERE loop IS NULL")), (None, []))
         before = self.facts()
         os.rename(self.origin, self.origin + ".away")
-        cases = (({"five": "fail", "gone": "fail", "extra": "hang"}, "50", "525600", ("held", "loose", "held", "unclear"), range(4, 5)),
+        heavy = {"asks": [sys.executable, harness.ORK, "heavy", "--wait-max", "0", "--", "true"], "env": self.env}
+        cases = (({"five": "fail", "gone": "red", "extra": "hang", **heavy}, "50", "525600", ("held", "loose", "held", "unclear"), range(4, 5)),
                  ({"": "fail", "five": "fail"}, "50", "525600", ("unclear",) * 4, range(5)),
                  ({"five": "fail"}, "1", "525600", ("held", "left-out", "left-out", "left-out"), range(1, 2)),
                  ({"five": "fail", "seconds": 25}, "50", "1", ("held", None, "left-out", "left-out"), range(1, 3)))
         for does, most, minutes, want, count in cases:
-            with self.subTest(does=does, most=most, minutes=minutes):
+            with self.subTest(want=want, most=most, minutes=minutes):
                 self.plan(**does)
                 self.ork("config-set", "loop.loose_max_pieces", most)
                 self.ork("config-set", "loop.loose_max_min", minutes)
@@ -131,11 +144,24 @@ class Issue757(harness.MergeClock, harness.SyncBase):
                 found = self.loose("--run")
                 self.assert_results(found, *want)
                 self.assertEqual(self.loose(), found)
-                self.assertEqual(self.runs()[earlier]["missing"], [])
+                first = self.runs()[earlier]
+                self.assertEqual((first["missing"], first["asked"]), ([], 75 if "asks" in does else None), "a trial holds a place")
+                named = {p["lines"][0]: p["tests"] for p in found["pieces"] if p["result"] == "held"}
+                self.assertEqual([at for at, test in ((5, self.accept), (33, "tests.test_k1.test_add"))
+                                  if at in named and test not in named[at]], [], named)
                 self.assertIn(len(self.undone()) - tried, count, self.undone())
                 self.assertEqual(self.facts(), before)
         self.assertEqual([m for m in self.undone() if m not in (["five"], ["twenty"], ["gone"], ["extra"])], [])
         self.assert_sandboxed(wt)
+
+    def red_round(self, head):
+        """The merged loop had a red round, whose visible test is in the report of loop.suite_junit_cmd."""
+        os.makedirs(self.udir(1, 90))
+        with open(os.path.join(self.udir(1, 90), "out.json"), "w") as f:
+            json.dump(harness.result({"tests": harness.TESTS}), f)
+        self.sql("INSERT INTO loop_units(loop, seq, kind, role, dir, started, ended, outcome) SELECT 1, 90, 'round', 'red', ?,"
+                 " created, created, 'ok' FROM loops WHERE id=1", self.udir(1, 90))
+        self.sql("UPDATE loops SET red_head=? WHERE id=1", head)
 
     def _open_launches(self):
         """Also the units without a loop: a clock that goes on before a unit is known to the fake systemd makes it a lost one."""
@@ -154,6 +180,15 @@ class Issue757(harness.MergeClock, harness.SyncBase):
         os.remove(self.path("blocked"))
         return pid
 
+    def heavy_waits(self):
+        """A person's ork heavy, in this process, waits for a place: the path of its entry."""
+        path = os.path.join(self.env["ORK_STATE"], "heavy", "0-1.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"boot": places.boot(), "pid": os.getpid(), "pid_start": places.pid_start(os.getpid()), "name": "make",
+                       "unit": "ork-heavy-x", "state": "waiting", "asked": 0, "order": 1, "until": 2_000_000, "started": None}, f)
+        return path
+
     def finish(self):
         self.ticks(lambda: ["extra"] in self.undone(), "the trial at its last piece")
         for _ in range(4):
@@ -165,29 +200,30 @@ class Issue757(harness.MergeClock, harness.SyncBase):
         self.fail(f"the trial does not end: {found}")
 
     def test_by_the_runner(self):
-        self.orks(["config-set", "loop.loose_check", "on"], ["config-set", "loop.max_heavy", "1"], ["plan-new", "Other", "--id", "k"],
-                  ["plan-set", "k", "--repo", self.repo, "--landing", "pr", "--suite", "true", "--done", "true", "--done-cond", "done",
-                   "--loop", "loop.suite_junit_cmd=true {junit}"],
+        self.orks(["config-set", "loop.loose_check", "on"], ["plan-new", "Other", "--id", "k"], ["plan-set", "k", "--repo", self.repo, "--landing",
+                   "pr", "--suite", "true", "--done", "true", "--done-cond", "done", "--loop", "loop.suite_junit_cmd=true {junit}"],
                   ["plan-move", "k", "next"], *(["task-add", job, "2", "--title", "t", "--accept", "true"] for job in ("j", "k")))
         self.plan(five="fail", twenty="block", extra="fail")
-        self.approved("src/extra.py", "EXTRA = 1\nMORE = 2\n")
+        self.approved("src/a.md", "text\n")
         self.drive()
-        for job, wants, free_gb, then in (("k", "place", 24, {"twenty": "block"}), ("j", "memory", 4, {})):
-            with self.subTest(wants=wants):
-                pid = self.blocked()
-                self.assertFalse(self.loose()["done"])
-                self.set_mem(free_gb)
-                lid = int(self.ork("loop", "start", job, "2").split()[0][1:])
-                self.tick(post=False)
-                self.assertTrue(self.gone(pid), "the trial still runs while a loop waits")
-                self.plan(five="fail", extra="fail", **then)
-                self.set_mem(24)
-                self.advance(40)
-                self.tick(post=False)
+        for job, wants, free_gb in (("k", "a loop for a place", 24), (None, "ork heavy", 24), ("j", "a loop for memory", 4)):
+            pid, found = self.blocked(), self.loose()
+            self.assertEqual((found["done"], [p["result"] for p in found["pieces"]]), (False, ["held", None, None, None]))
+            self.set_mem(free_gb)
+            lid = int(self.ork("loop", "start", job, "2").split()[0][1:]) if job else self.heavy_waits()
+            self.tick(post=False)
+            self.assertTrue(self.gone(pid), f"the trial still runs beside {wants}")
+            self.plan(five="fail", extra="fail", **{} if job == "j" else {"twenty": "block"})
+            self.set_mem(24)
+            self.advance(40)
+            self.tick(post=False)
+            if job:
                 self.assertNotEqual(self.sql("SELECT role FROM loop_units WHERE loop=?", lid), [])
                 self.ork("loop", "cancel", f"L{lid}")
+            else:
+                os.remove(lid)
         self.assert_results(self.finish(), "held", "loose", "loose", "held")
-        self.assertEqual([self.undone().count([name]) for name in ("five", "twenty", "gone", "extra")], [1, 3, 1, 1])
+        self.assertEqual([self.undone().count([name]) for name in ("five", "twenty", "gone", "extra")], [1, 4, 1, 1])
         weights = {x["properties"].get("CPUWeight") for x in self.calls("systemd_run") if any(self.probe in w for w in x["command"])}
         self.assertTrue({r["nice"] for r in self.runs() if r["missing"]} == {19} or weights <= {"1", "idle"}, "not at the lowest priority")
         count = len(self.runs())
