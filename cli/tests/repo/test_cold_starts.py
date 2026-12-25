@@ -15,11 +15,15 @@ import harness
 GUARD = os.path.join("doubles", "test_orkfork.py")
 START = "run([sys.executable, harness.ORK, 'plans'])\n"
 LINE = 'COLD_STARTS = 1, "the exit of the process is what it tests"\n'
+RUN = """import os, runpy, sys
+os.pidfd_open = getattr(os, "pidfd_open", None)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")"""
 
 
-@unittest.skipUnless(hasattr(os, "pidfd_open"), "the guard is skipped here")
 class Issue738OwnLine(unittest.TestCase):
-    """#738: the guard runs in a copy of the tests in which each file has a twin under a name that no list can know."""
+    """#738: the guard runs in a copy of the tests in which each file has a twin under a name that no list can know.
+    It only reads files, so RUN lets it run also on a system without pidfd, where its class is left out."""
 
     def guard(self, source, *more):
         """The exit code and the output of the guard beside a new test file with this source and the tests that match more."""
@@ -35,7 +39,7 @@ class Issue738OwnLine(unittest.TestCase):
                     shutil.copyfile(os.path.join(harness.HERE, name), os.path.join(tests, copy))
         with open(os.path.join(tests, "plan", "test_added.py"), "w", encoding="utf-8") as f:
             f.write(source)
-        p = subprocess.run([sys.executable, "-I", os.path.join(tests, GUARD),
+        p = subprocess.run([sys.executable, "-I", "-c", RUN, os.path.join(tests, GUARD),
                             "Issue332ColdStartGuards.test_direct_starts_are_the_known_ones"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
         return p.returncode, p.stdout
