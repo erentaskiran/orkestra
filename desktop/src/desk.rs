@@ -46,6 +46,7 @@ pub struct Desk {
     pub score_follows: bool,
     pub view: Option<View>,
     pub hover: Option<Point<Pixels>>,
+    /// Where the mouse is on the page, while it is over the score.
     /// The work that just changed, for a short glow in the score.
     pub changed: Option<(u32, Instant)>,
     /// Whether the whole request of the chosen work is shown.
@@ -418,13 +419,22 @@ impl Desk {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.resizing && e.dragging() {
+        if !e.dragging() {
+            // The desktop can keep the end of a drag for itself.
+            (self.moving, self.resizing) = (false, false);
+        }
+        if self.resizing {
             let bottom = f32::from(bar::room(window).bottom()) - theme::STATUS_H;
             self.score_height = Some(bottom - f32::from(e.position.y));
             cx.notify();
         }
     }
 }
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        (self.moving, self.resizing) = (false, false);
+        cx.notify();
+    }
+
 
 /// Runs on a thread of its own.
 fn ask(read: Read) -> Result<Answer, Trouble> {
@@ -491,12 +501,11 @@ impl Render for Desk {
             )
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(
+            // Wherever it is let go, also on something that keeps the event, or outside the window.
+            .capture_any_mouse_up(cx.listener(|desk, _: &MouseUpEvent, _, cx| desk.let_go(cx)))
+            .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|desk, _: &MouseUpEvent, _, cx| {
-                    desk.resizing = false;
-                    cx.notify();
-                }),
+                cx.listener(|desk, _: &MouseUpEvent, _, cx| desk.let_go(cx)),
             )
             .relative()
             .size_full()

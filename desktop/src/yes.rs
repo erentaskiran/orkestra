@@ -16,7 +16,7 @@ use crate::wire;
 
 const SIZES: [(f32, f32); 4] = [(960., 600.), (1100., 700.), (1280., 800.), (1920., 1080.)];
 
-fn open(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
+pub fn open(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let mut desk = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -27,7 +27,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     (desk.unwrap(), cx)
 }
 
-fn click(cx: &mut VisualTestContext, x: Pixels, y: Pixels, count: usize) {
+pub fn click(cx: &mut VisualTestContext, x: Pixels, y: Pixels, count: usize) {
     let (position, modifiers, button) = (point(x, y), Modifiers::none(), MouseButton::Left);
     cx.simulate_event(MouseDownEvent {
         position,
@@ -44,7 +44,7 @@ fn click(cx: &mut VisualTestContext, x: Pixels, y: Pixels, count: usize) {
     });
 }
 
-fn place(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+pub fn place(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
     cx.debug_bounds(id)
         .unwrap_or_else(|| panic!("no button {id}"))
 }

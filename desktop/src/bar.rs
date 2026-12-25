@@ -4,8 +4,8 @@
 use gpui_kit::component::{window_corner_radii, window_paddings};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Decorations, Div, MouseButton, PathBuilder, Pixels, Role, Stateful, Window,
-    WindowButton, WindowButtonLayout, WindowControls, canvas, div, point, px, size,
+    Bounds, Context, Decorations, Div, MouseButton, PathBuilder, Pixels, Point, Role, Stateful,
+    Window, WindowButton, WindowButtonLayout, WindowControls, canvas, div, point, px, size,
 };
 
 use crate::desk::Desk;
@@ -32,6 +32,12 @@ pub fn room(window: &Window) -> Bounds<Pixels> {
         point(left, top),
         size(all.width - left - right, all.height - top - bottom),
     )
+}
+
+/// A place that an event names, seen from the corner of the page. Events count from the corner of the
+/// window, and with a bar of our own the page begins further in.
+pub fn on_page(at: Point<Pixels>, window: &Window) -> Point<Pixels> {
+    at - room(window).origin
 }
 
 /// The buttons of one side that this desktop has a use for. Closing is always one.
@@ -131,10 +137,6 @@ impl Desk {
                     window.prevent_default();
                     desk.moving = true;
                 }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|desk, _, _, _| desk.moving = false),
             )
             .on_mouse_move(
                 cx.listener(|desk, e: &gpui_kit::MouseMoveEvent, window, _| {

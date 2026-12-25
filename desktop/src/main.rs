@@ -16,6 +16,8 @@ mod model;
 mod ork;
 mod overview;
 mod palette;
+#[cfg(test)]
+mod pointer;
 mod score;
 mod score_paint;
 mod score_tip;
