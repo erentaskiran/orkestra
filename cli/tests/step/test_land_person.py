@@ -13,9 +13,11 @@ import harness
 HOUR = 3600
 PASS = [{"name": "CI", "state": "SUCCESS", "bucket": "pass"}]
 WAIT = [{"name": "CI", "state": "IN_PROGRESS", "bucket": "pending"}]
+BAD_GH = ("echo oops >&2; exit 1", "echo '<html>sign in to the network</html>'", "kill -9 $PPID")
 
 
 class Person:
+    """The tests for both forges. A class for one of them says how a person and the CI act there."""
     push_other = harness.SyncBase.push_other
     set_mem = harness.MergeClock.set_mem
 
@@ -23,13 +25,16 @@ class Person:
         """A tick may come a day after the last one, else ork takes the time between for a pause of the runner."""
         super().setUp()
         self.ork("config-set", "loop.tick_s", "86400")
+        self.head = self.begin()
+        [(self.branch,)] = self.sql("SELECT branch FROM attempts")
 
     def said(self):
         return [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
 
-    def poll(self, seconds):
-        self.advance(seconds)
-        self.drive()
+    def poll(self, *seconds):
+        for s in seconds:
+            self.advance(s)
+            self.drive()
 
     def waits(self, told):
         """The loop is not parked, the attempt is open after one trial, and told notifications were written."""
@@ -42,8 +47,9 @@ class Person:
         self.assertEqual(len(self.said()), told, self.said())
 
     def ready(self):
-        """Look until ork has told something new; it names the pull request."""
+        """The checks pass; look until ork has told something new, which names the pull request."""
         told = len(self.said())
+        self.checks(True)
         for _ in range(4):
             self.poll(60)
             if len(self.said()) > told:
@@ -51,26 +57,16 @@ class Person:
         self.waits(told + 1)
         self.assertIn("#1", self.said()[-1])
 
-    def merged(self):
-        self.assertEqual(self.sql("SELECT state FROM attempts WHERE n=1"), [("merged",)], self.said())
-        self.assertEqual(self.loop_row()[:2], ("done", "done"), self.said())
-
-
-class GitHub(Person, harness.Land):
-    def setUp(self):
-        super().setUp()
-        self.ork("config-set", "loop.merge_by", "person")
-        self.gh(checks=WAIT)
-        self.head = self.approved()[2]
-        [(self.branch,)] = self.sql("SELECT branch FROM attempts")
-
-    def pr(self, **change):
-        prs = self.prs()
-        prs["1"].update(change)
-        self.gh(prs=prs)
-
     def origin_git(self, *args):
         return harness.run("git", "--git-dir", self.origin, *args)
+
+    def update(self, *command):
+        """The person takes the moved base into the branch with this git command, as the button "Update branch" does."""
+        other = os.path.join(self.d, "other")
+        for args in (("fetch", "-q"), ("checkout", "-q", self.branch), (*command, "origin/main"),
+                     ("push", "-qf", "origin", f"HEAD:{self.branch}", "HEAD:refs/pull/1/head")):
+            subprocess.run(["git", "-C", other, *args], env=self.env, check=True, stdout=subprocess.DEVNULL)
+        self.assertNotEqual(self.origin_git("rev-parse", self.branch), self.head)
 
     def test_it_only_watches_until_a_person_merges(self):
         self.ork("task-add", "j", "20", "--title", "next", "--accept", "true", "--after", "1")
@@ -81,78 +77,132 @@ class GitHub(Person, harness.Land):
         self.waits(0)
         self.poll(3 * HOUR)
         self.waits(1)
-        self.pr(checks=PASS)
         self.ready()
+        self.ork("reconcile", "j")
+        self.waits(2)
+        looks = len(self.roles())
         self.push_other("src/other.txt", "o\n")
-        self.pr(checks=harness.RED)
-        self.poll(HOUR)
-        self.poll(HOUR - 60)
+        self.checks(False)
+        self.poll(60, 60, 60, 60)
+        self.assertEqual(len(self.roles()), looks, "ork looked again within 4 minutes")
+        self.poll(HOUR, HOUR - 300)
         self.waits(2)
         self.poll(120)
         self.waits(3)
         self.assertIn("#1", self.said()[-1])
-        broken = os.path.join(self.d, "broken-pr-view")
-        with open(broken, "w"):
-            self.poll(HOUR)
-        os.remove(broken)
+        for _ in self.bad_looks():
+            self.poll(HOUR, HOUR, HOUR)
+            self.waits(3)
         self.set_mem(4)
-        self.poll(30 * HOUR)
-        self.poll(HOUR)
+        self.poll(30 * HOUR, HOUR)
         self.waits(3)
         self.set_mem(16)
         self.poll(HOUR)
-        self.ork("reconcile", "j")
         self.waits(3)
-        state = json.loads(harness.read_file(self.gh_state))
-        self.assertEqual((state["prs"]["1"]["state"], state.get("reruns")), ("OPEN", None))
+        self.assertEqual(self.pulls()["1"]["state"].lower(), "open")
         self.assertEqual(self.origin_git("rev-parse", self.branch), self.head)
         self.assertEqual(self.sql("SELECT state FROM loops WHERE id=2"), [("queued",)])
-        self.person_updates_and_merges()
+        self.update("merge", "-q", "--no-edit")
+        self.merge()
+        self.origin_git("branch", "-D", self.branch)
         self.poll(HOUR)
-        self.merged()
+        self.assertEqual(self.sql("SELECT state FROM attempts WHERE n=1"), [("merged",)], self.said())
+        self.assertEqual(self.loop_row()[:2], ("done", "done"), self.said())
         self.assertEqual(self.sql("SELECT state FROM loops WHERE id=2"), [("running",)])
 
-    def person_updates_and_merges(self):
-        """As the button "Update branch" does it, then the merge at that new head."""
-        other = os.path.join(self.d, "other")
-        for args in (("fetch", "-q"), ("checkout", "-q", self.branch), ("merge", "-q", "--no-edit", "origin/main"),
-                     ("push", "-q", "origin", f"HEAD:{self.branch}", "HEAD:refs/pull/1/head")):
-            subprocess.run(["git", "-C", other, *args], env=self.env, check=True)
-        new = self.origin_git("rev-parse", self.branch)
-        self.assertNotEqual(new, self.head)
-        subprocess.run([self.env["ORK_GH"], "pr", "merge", "1", "--match-head-commit", new], env=self.env, check=True)
-
-    def test_a_closed_pull_request_is_told_once_and_stays_closed(self):
+    def ends(self, act, words):
+        """What a person does ends the wait without a merge that counts, and ork says so once, with words."""
         self.drive()
-        self.pr(checks=PASS)
         self.ready()
-        self.pr(state="CLOSED")
-        for hours in (1, 24, 24):
-            self.poll(hours * HOUR)
-        self.assertIn(self.loop_row()[1], ("parked", "cancelled", "done"))
-        self.assertEqual(self.sql("SELECT state FROM attempts WHERE n=1"), [("kept",)])
+        self.push_other("src/other.txt", "o\n")
+        act()
+        self.poll(HOUR, 24 * HOUR, 24 * HOUR)
+        self.assertIn(self.loop_row()[1], ("parked", "cancelled"), self.said())
+        self.assertNotEqual(self.sql("SELECT state FROM attempts WHERE n=1"), [("merged",)])
         self.assertEqual(len(self.said()), 2, self.said())
         self.assertIn("#1", self.said()[-1])
-        self.assertIn("closed", self.said()[-1])
-        self.assertEqual([(n, pr["state"]) for n, pr in self.prs().items()], [("1", "CLOSED")])
+        self.assertIn(words, self.said()[-1])
+        self.assertEqual(list(self.pulls()), ["1"])
+
+    def test_a_closed_pull_request(self):
+        self.ends(self.close, "closed")
+        self.assertEqual(self.sql("SELECT state FROM attempts WHERE n=1"), [("kept",)])
+
+    def test_a_merge_into_another_base(self):
+        def act():
+            self.origin_git("branch", "release", "main")
+            self.pr(base="release")
+            self.merge()
+        self.ends(act, "was merged into release")
+
+    def test_a_merge_without_the_verified_commits(self):
+        def act():
+            self.update("rebase", "-q")
+            self.merge()
+        self.ends(act, "was merged")
+
+
+class GitHub(Person, harness.Land):
+    def begin(self):
+        self.ork("config-set", "loop.merge_by", "person")
+        self.gh(checks=WAIT)
+        return self.approved()[2]
+
+    pulls = harness.Land.prs
+
+    def pr(self, **change):
+        prs = self.prs()
+        prs["1"].update(change)
+        self.gh(prs=prs)
+
+    def checks(self, green):
+        self.pr(checks=PASS if green else harness.RED)
+
+    def close(self):
+        self.pr(state="CLOSED")
+
+    def merge(self):
+        subprocess.run([self.env["ORK_GH"], "pr", "merge", "1", "--squash", "--match-head-commit",
+                        self.origin_git("rev-parse", self.branch)], env=self.env, check=True)
+
+    def bad_looks(self):
+        """gh does not work: it fails, it prints a page of a proxy, it takes the step down with it."""
+        gh = self.env["ORK_GH"]
+        os.rename(gh, gh + ".good")
+        for script in BAD_GH:
+            with open(gh, "w") as f:
+                f.write(f"#!/bin/sh\n{script}\n")
+            os.chmod(gh, 0o755)
+            yield
+        os.replace(gh + ".good", gh)
+        self.assertNotIn("reruns", json.loads(harness.read_file(self.gh_state)))
 
 
 class Gitea(Person, harness.GiteaLand):
-    def test_a_job_leaves_the_merge_to_a_person(self):
-        head = self.approved("src/land.txt", "l\n", "loop.merge_by=person")[2]
-        self.scenario("distill", [{"out": harness.result(harness.LAND_DISTILL)}])
-        self.drive()
-        self.waits(0)
-        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
-        self.ready()
-        self.push_other("src/other.txt", "o\n")
-        self.poll(HOUR)
-        self.poll(30 * HOUR)
-        self.waits(2)
-        self.assertFalse(self.gitea.prs[1]["merged"])
+    def begin(self):
+        return self.approved("src/land.txt", "l\n", "loop.merge_by=person")[2]
+
+    def pulls(self):
+        return {str(n): pr for n, pr in self.gitea.prs.items()}
+
+    def pr(self, **change):
+        self.gitea.prs[1].update(change)
+
+    def checks(self, green):
+        self.gitea.statuses[self.head] = [{"context": "CI", "status": "success" if green else "failure"}]
+
+    def close(self):
+        self.pr(state="closed")
+
+    def merge(self):
         self.gitea.merge(1)
-        self.poll(HOUR)
-        self.merged()
+
+    def bad_looks(self):
+        """The file with the token is away."""
+        env = self.env["ORK_GITEA_ENV"]
+        os.rename(env, env + ".good")
+        yield
+        os.rename(env + ".good", env)
 
 
 class Setting(harness.LoopJob):
