@@ -130,8 +130,9 @@ def dossier_path(c, loop, done=None):
 
 def merge_why(c, lid):
     """What the loop's last land or trial step says it waits for: the last line of its detail, or ""."""
-    last = c.execute("SELECT dir FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
-                     " ended IS NOT NULL AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    steps_done = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
+                           " ended IS NOT NULL ORDER BY seq DESC", (lid,))
+    last = next((u for u in steps_done if dict(u).get("outcome") != "ended"), None)
     verdict = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") if last else None
     return core.tail(str((verdict or {}).get("detail") or ""), 1)
 
