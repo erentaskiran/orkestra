@@ -13,7 +13,7 @@ import subprocess
 from . import briefing, mutation, proofrun, quick, redphase, start, steps
 from ..attempt import states, verify
 from ..guards import gaming, t12
-from ..loop import store
+from ..loop import allow, store
 from ..loop.phase import LOOP_PHASES
 from ..round import collect, inputs, launch
 from ..state import briefs, core
@@ -132,11 +132,11 @@ def extra_tests(c, lid, cfg, wt, base, changed):
 
 
 def free_by_hand(c, lid, cfg, wt, base, head, changed):
-    """The paths that the scope check of `ork verify` by hand accepts outside EDIT and CREATE: the extra_tests of changed
-    and each fixed test about which briefing.changed_fixed has no problem."""
+    """The paths that the scope check of `ork verify` by hand accepts outside EDIT and CREATE: the extra_tests of changed,
+    the files a person allowed that are no fixed tests, and each fixed test about which briefing.changed_fixed has no problem."""
     fixed = set(briefing.fixed_tests(c, wt, lid, base)[1])
     kept = fixed - set(briefing.changed_fixed(c, wt, lid, base, head, paths=True))
-    return kept | set(extra_tests(c, lid, cfg, wt, base, changed))
+    return kept | set(allow.files(c, lid)) - fixed | set(extra_tests(c, lid, cfg, wt, base, changed))
 
 
 def step_verify(c, ctx):
@@ -144,7 +144,8 @@ def step_verify(c, ctx):
     attempt's base (proofs_red, #366: one that was not fails the step and starts no green round). Then cmd_verify's
     clean-tree and scope checks (green scope: the brief's EDIT/CREATE; T5: no
     protected or test file; with TDD off the test files that the brief lists are free, and all of them when the task has
-    no brief and no red round ran; extra_tests are free in both; never the tests of the brief round, briefing.changed_fixed), the loop_commits check (L8), the T12 static scan of green's changed non-test files
+    no brief and no red round ran; extra_tests and the files a person allowed (loop/allow) are free in both;
+    never the tests of the brief round, briefing.changed_fixed), the loop_commits check (L8), the T12 static scan of green's changed non-test files
     (t12.t12_problems), then loop.suite_junit_cmd (unset: the task's ACCEPT and the loop's SUITE, #88) on a fresh
     trial worktree in the step sandbox (SETUP first, then the quick check, whose finding ends the run there, the environment hash around the suite, with TDD on a canary
     pair) against the baseline and red's visible tests (T7, visible part); with TDD on the hidden run in its own
@@ -195,11 +196,12 @@ def step_verify(c, ctx):
         tests = [p for p in tests if not briefs.in_scope(p, listed)] if text or task["brief"] or loop["red_head"] else []
     bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
     extra = extra_tests(c, lid, cfg, wt, at["base_sha"], changed)
-    bad = [p for p in bad if p not in extra]
+    free = {*extra, *allow.files(c, lid)}
+    bad = [p for p in bad if p not in free]
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
     if text:
-        problems += verify.scope_problems([p for p in changed if p not in extra], text)
+        problems += verify.scope_problems([p for p in changed if p not in free], text)
     problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
     problems += [p for p in t12.t12_problems(c, ctx, since, head)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]

@@ -11,11 +11,11 @@ import subprocess
 import uuid
 
 from . import collect, dirs as dirs_mod, inputs as inputs_mod, settings as settings_mod
-from ..loop import issue, store, systemd
+from ..loop import allow, issue, store, systemd
 from ..state import briefs, core
 from ..step import briefing, quick, steps
 from ..loop.phase import loop_transition
-from .prompt import build_prompt, load_schema
+from .prompt import build_prompt, load_schema, loop_tokens
 from ..sandbox.isolation import git_config_hash, git_safe_args, round_bwrap_argv
 from ..state.core import Refused, Usage
 
@@ -224,7 +224,8 @@ def loop_prompt(c, loop, cfg, role, seq, retry):
     if role == "acceptance":
         inputs["open_criteria"] = inputs_mod.open_criteria(c, loop["id"], inputs["brief"])
     inputs.update(inputs_mod.with_carried(role, inputs, loop["carried"]))
-    text = build_prompt(role, inputs, int(cfg["loop.context_budget"]))
+    told = allow.note(c, role, loop["id"])
+    text = build_prompt(role, inputs, int(cfg["loop.context_budget"]) - loop_tokens(told)) + told
     if retry is not None and retry["outcome"] == "invalid":
         text += ("\n\n## VALIDATION ERRORS (L4)\nork rejected your previous result for this round. Return a "
                  f"result without these errors:\n{retry['error']}")

@@ -4,12 +4,12 @@ import json
 import os
 import sys
 
-from . import post, queue, store, systemd
+from . import allow, post, queue, store, systemd
 from .admission import loop_usd_limit
 from ..attempt import states
 from ..attempt.prepare import path_problems
 from ..state import core, schema
-from ..step import proofrun, pullrequest
+from ..step import briefing, proofrun, pullrequest, steps, verify
 from .phase import LOOP_PHASES, loop_transition
 from ..state.config import LOOP_KEYS, loop_sets
 from ..state.core import Refused, Usage
@@ -28,6 +28,8 @@ def args_loop_resume(ls):
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")
+    y.add_argument("--allow-file", action="append", metavar="PATH", help="paused or parked loop: the rounds after"
+                   " this may change the file beside what the brief lists (repeatable; exact files only)")
     y.add_argument("--since", type=int, help="refuse when the loop has moved since this number (`since` of ork"
                    " snapshot), or when without --phase the resume would override a block")
     y.set_defaults(f=cmd_loop_resume, move=states.move, note=None)
@@ -39,7 +41,7 @@ def args_loop_answer(ls):
     y.add_argument("--since", type=int, required=True, help="the loop's `since` of ork snapshot; refused when the"
                    " loop has moved")
     y.add_argument("--add-rounds", type=int, help="as for ork loop resume")
-    y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False)
+    y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False, allow_file=None)
 
 
 def args_loop_cancel(ls):
@@ -254,6 +256,9 @@ def cmd_loop_resume(a):
             if a.since != store.since(loop["updated"], ends):
                 raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
                               " answer or resume it")
+        if a.allow_file is not None and loop["state"] not in ("paused", "parked"):
+            raise Refused(f"{ref} is {loop['state']}; --allow-file works only on a paused or parked loop, and nothing"
+                          " is changed")
         queued = a.take_job_suite and loop["state"] == "queued"
         if queued and (sets or a.phase or a.add_rounds is not None):
             raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
@@ -279,6 +284,7 @@ def cmd_loop_resume(a):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
+        allowed = checked_files(c, loop, a.allow_file or ())
         if a.note is not None:
             post.dossier_add(c, lid, post.USER_SECTION, post.USER, a.note)
         config, raised, past = json.loads(loop["config"]), [], ""
@@ -306,6 +312,9 @@ def cmd_loop_resume(a):
                               " that")
             store.loop_apply(c, loop, new)
             reopen_attempt(c, lid, a.move)
+        if allowed:
+            allow.add(c, lid, allowed)
+            core.event(c, loop["job"], ref, "files-allowed", ", ".join(allowed))
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {phase}", *raised]))
         c.commit()
     for key, value in sets.items():
@@ -315,6 +324,24 @@ def cmd_loop_resume(a):
     if past:
         print(f"{past}; ork status lists it as a skipped review")
     print(f"{ref} resumed")
+
+
+def checked_files(c, loop, typed):
+    """The paths of --allow-file, each one checked before anything is written (allow.checked)."""
+    if not typed:
+        return []
+    wt, base, fixed = core.get_job(c, loop["job"])["repo"], "HEAD", []
+    if loop["attempt"]:
+        at = core.get_attempt(c, loop["attempt"])
+        wt, base = at["wt"], at["base_sha"]
+        fixed = briefing.fixed_tests(c, wt, loop["id"], base)[1]
+
+    def folder(path):
+        return any(steps.step_git(wt, "--literal-pathspecs", "ls-tree", ref, "--", path).startswith("040000 ")
+                   for ref in (base, "HEAD"))
+
+    protected = verify._globs(store.loop_cfg(c, loop)["loop.protected_globs"])
+    return list(dict.fromkeys(allow.checked(p, wt, folder, fixed, protected) for p in typed))
 
 
 def cmd_loop_answer(a):
