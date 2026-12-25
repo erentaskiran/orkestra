@@ -12,6 +12,7 @@ Start with the [quick start](../README.md#quick-start). These pages hold the det
 | [Specs and promises](specs.md) | Outcomes that must still hold after later merges |
 | [CLI](cli.md) | Every command by area, and the exit codes |
 | [Desktop window](desktop.md) | Installing and removing the app |
+| [Live agent events](events.md) | The format of what an agent does, and what keeps secrets out of it |
 | [Interactive skill](interactive-skill.md) | `/orkestra` and `/orkestra-setup` for chat agents |
 | [Limits](limits.md) | Known gaps |
 | [Numbers](numbers.md) | How the numbers in the README were counted |
