@@ -94,14 +94,28 @@ def memory_args(cfg):
     return ["-p", f"MemoryMax={value}", "-p", "MemorySwapMax=0", *policy]
 
 
+def memory_record(D):
+    """(memory.max, memory.events as key -> value) of D/memory; the first is "oom-kill" after memory_gone."""
+    limit, *rest = (store.loop_read(D, "memory") or "").split() or [""]
+    return limit, dict(zip(rest[::2], rest[1::2]))
+
+
+def memory_hit(D):
+    """True when the kernel killed a process of D's unit at the unit's own limit, False when it killed one in another
+    way or ork cannot tell, None without a kill for memory."""
+    limit, seen = memory_record(D)
+    if limit != "oom-kill" and seen.get("oom_kill", "0") == "0":
+        return None
+    return limit.isdigit() and seen.get("oom", "0") != "0"
+
+
 def memory_kill(D):
     """What D/memory (memory.max, then memory.events) says about processes the kernel killed for memory, or None.
     `oom` counts only the unit's own limit; a kill without it came from the slice or the machine."""
-    limit, *rest = (store.loop_read(D, "memory") or "").split() or [""]
+    limit, seen = memory_record(D)
     if limit == "oom-kill":
         return ("out of memory: systemd ended the whole unit (Result=oom-kill), at its own limit or because the slice "
                 f"(admission.slice_max) or the machine was full; {MEMORY_RAISE}")
-    seen = dict(zip(rest[::2], rest[1::2]))
     if seen.get("oom_kill", "0") == "0":
         return None
     text = f"out of memory: the kernel killed {seen['oom_kill']} process(es) of this unit"
