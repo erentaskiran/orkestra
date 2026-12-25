@@ -7,7 +7,7 @@
 | Area | Commands |
 |---|---|
 | Issues to loops, a trial for small bugs | `issue` |
-| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
+| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop end-command`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot`, `result`, `diff`, `setup` |
 | Your own suites | `heavy` |
@@ -30,6 +30,7 @@
 - A damaged `ork.db` is exit `1` here, not `65`.
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
+- `short` of each loop is a short title beside the full `title`: what will be different when the work is done, in at most 60 letters. It is `null` when no round gave a good one, as for an older loop.
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
@@ -61,6 +62,10 @@ The `stop` of a parked loop has `about`, `wants` and `command` beside `reason`, 
 - `already`: the loop may do it now.
 - `unknown`: not checked, or no amount is known.
 
+A row of `files` also has `change` and `change_command`. `change` is the exact change that the round wants in the file, `{line, before, after}`: `line` is the number, from 1, of the first line it replaces, or before which it adds; `before` are the lines that stand there now, empty when lines are only added; `after` are the new lines, empty when lines are only taken away. The lines have no line end. `change` is `null` when the round named none, when a verify and not a round named the file, when `before` is not what stands at that line in the work of the loop, when the line lies past the end of the file, when a side has more than 20 lines or an entry holds a line break, when the file cannot be read as UTF-8 text, and when something in it would be hidden as a secret.
+
+`change_command` is one shell line `ork loop resume L<id> ... --since <n> --allow-change <path>` that allows exactly this change for this loop only. It is `null` when `change` is `null` or `answer` is `never` or `unknown`. It does not raise a limit of money.
+
 The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in a `limit` stop are those that are used up. The other rows are:
 
 | stop | row |
@@ -75,6 +80,8 @@ The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in 
 A `failed-twice` after any other kill for memory is `unknown`, and without one it is `other`.
 
 `command` is one shell line `ork loop resume L<id> ...` that allows every row with answer `allow` for this loop only. It is `null` when no row is `allow`, when a row is `never` or `unknown`, or when ork cannot print a command that works.
+
+`ork loop resume L<id> --allow-change <path>` lets a parked loop make the change that its present stop shows for this path, and nothing else in the file. It can be repeated and goes with the same options as `--allow-file`, with the same refused files. A later `ork verify` and the verify step accept the file when its difference to the base is made of the allowed changes, each at the place where it was shown; several changes of one file add up. It exits `3`, with nothing changed, when the stop has no `change` for one of the paths, when the loop is not parked, or when `--since` is given and the loop has moved.
 
 ### What a loop changed and what proves it
 
@@ -143,6 +150,7 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to leave a note | `ork loop say L<id> --by user -- <text>` | Keep this order. The loop stays as it is. |
 | to pause a loop | `ork loop pause L<id>` | The running unit finishes first. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
+| to end a command that hangs in a round | `ork loop end-command L<id> [--started <time>] [--yes]` | Ends only the command that the agent waits for, and the round goes on. Without `--yes`, `ork loop end-command` changes nothing and prints the command line, secrets hidden, with `started <time>`. With `--started <time>`, as printed, it ends nothing when another command runs by then. Exit `3` when no round or no command runs, or when ork cannot tell which processes belong to the command; `1` when a process still runs after the signals. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |
 | to start queued loops again | `ork loop drain --off` | Lifts the drain. |
 | to turn an issue into a loop | `ork issue <n> --job=<job>` | Without `--job` it takes the job of the current folder, and a program has none. |

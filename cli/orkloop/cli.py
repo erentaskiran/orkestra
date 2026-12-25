@@ -51,6 +51,7 @@ from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
 from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
+from .loop.endcommand import args_loop_end_command
 from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
 from .loop.needs import args_setup
@@ -189,6 +190,7 @@ def main(argv=None):
     args_loop_resume(ls)
     args_loop_answer(ls)
     args_loop_cancel(ls)
+    args_loop_end_command(ls)
     args_loop_drain(ls)
     args_loop_say(ls)
     args_loop_event(ls)

@@ -200,6 +200,12 @@ def step_verify(c, ctx):
     bad = sorted(set(changed_protected(changed, _globs(cfg["loop.protected_globs"]))) | set(tests))
     extra = extra_tests(c, lid, cfg, wt, at["base_sha"], changed)
     free = {*extra, *allow.files(c, lid)}
+    closed = {*briefing.fixed_tests(c, wt, lid, at["base_sha"])[1],
+              *changed_protected(changed, _globs(cfg["loop.protected_globs"]))}
+    unlisted = {p for p in changed if text and not briefs.in_scope(p, briefs.brief_paths(text))}
+    made, beyond = allow.judge(c, lid, wt, since, head, {*bad, *unlisted} - free - closed)
+    problems += beyond.values()
+    free |= made | set(beyond)
     bad = [p for p in bad if p not in free]
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
@@ -208,7 +214,7 @@ def step_verify(c, ctx):
         problems += verify.scope_problems(scoped, text)
     problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
     outside = [p for p in scoped if text and not briefs.in_scope(p, briefs.brief_paths(text))]
-    refused = sorted({*bad, *outside, *briefing.changed_fixed(c, wt, lid, at["base_sha"], head, paths=True)})
+    refused = sorted({*bad, *outside, *beyond, *briefing.changed_fixed(c, wt, lid, at["base_sha"], head, paths=True)})
     problems += [p for p in t12.t12_problems(c, ctx, since, head)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]
     marked = gaming.conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
