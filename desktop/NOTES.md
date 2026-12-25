@@ -20,7 +20,7 @@ A real GPUI window with made-up work of a small web shop. It talks to nothing: n
     cd desktop
     cargo run --release
 
-Needs Rust 1.95 or newer. `rust-toolchain.toml` picks 1.101.0 when cargo comes from rustup. Xcode is not needed: the shaders are compiled at start.
+Needs Rust 1.95 or newer. `rust-toolchain.toml` picks 1.101.0 when cargo comes from rustup. It is a Linux app, for Wayland and X11, and needs the headers of wayland, xkbcommon and xkbcommon-x11 to build.
 
 ## Keys
 
@@ -32,9 +32,9 @@ Needs Rust 1.95 or newer. `rust-toolchain.toml` picks 1.101.0 when cargo comes f
 | `/` | filter by title or `#number`; enter opens the first, esc clears |
 | esc | leave a field, then show the day as a whole |
 | `h` `l`, left, right | move the score in time, once it is zoomed |
-| `+` `-` | zoom the score; also pinch, or cmd and scroll |
+| `+` `-` | zoom the score; also pinch, or ctrl and scroll |
 | `0` | the whole day again |
-| cmd-k | commands |
+| ctrl-k | commands |
 | **`t`** | **dark or light** |
 | **`s`** | **busy or all quiet** (also resets the made-up data) |
 

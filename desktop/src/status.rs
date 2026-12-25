@@ -31,7 +31,7 @@ impl Desk {
                 "{} of ${LIMIT:.0} spent today",
                 format::money(cost)
             )))
-            .child(text(12.).text_color(p.ink3).child("Commands ⌘K"))
+            .child(text(12.).text_color(p.ink3).child("Commands Ctrl+K"))
             .child(mono(12.).pl_6().text_color(p.ink3).child("0.8.1"))
     }
 }

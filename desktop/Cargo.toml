@@ -7,7 +7,7 @@ publish = false
 description = "Design study of a desktop window for ork, with made-up data"
 
 [dependencies]
-gpui-kit = { version = "1.1", default-features = false, features = ["gpui-pre", "component"] }
+gpui-kit = { version = "1.1", default-features = false, features = ["gpui-pre", "component", "x11"] }
 
 [features]
 # Lets a script press keys in the window and take pictures of it. Not for normal use.

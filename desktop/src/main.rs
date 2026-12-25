@@ -17,8 +17,8 @@ mod theme;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point,
-    px, size,
+    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
 
 gpui_kit::actions!(ork, [Quit, Commands]);
@@ -29,8 +29,8 @@ fn main() {
         theme::load_fonts(cx);
         theme::dress_inputs(true, cx);
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-k", Commands, None),
+            KeyBinding::new("ctrl-q", Quit, None),
+            KeyBinding::new("ctrl-k", Commands, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("ork").items([
@@ -49,9 +49,9 @@ fn main() {
             window_min_size: Some(size(px(960.), px(600.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ork".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(13.))),
+                ..Default::default()
             }),
+            app_id: Some("orkestra".into()),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

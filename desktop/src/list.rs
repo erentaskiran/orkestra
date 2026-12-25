@@ -64,7 +64,7 @@ impl Desk {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(84.))
+            .pl(px(16.))
             .pr_4()
             .child(
                 Input::new(&self.filter)

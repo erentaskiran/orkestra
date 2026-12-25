@@ -126,7 +126,7 @@ impl Desk {
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
             ScrollDelta::Lines(d) => (d.x * 20., d.y * 20.),
         };
-        if e.modifiers.platform || e.modifiers.alt {
+        if e.modifiers.control || e.modifiers.alt {
             self.zoom((dy * 0.01).exp(), Some(e.position.x), window, cx);
         } else {
             let rows = self.rows(cx).len();
