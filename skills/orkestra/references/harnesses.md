@@ -58,7 +58,7 @@ claude -p --model sonnet "<dispatch>" > report.txt &
 
 If a harness cannot choose a model, tell the user and use what the harness provides. Never downgrade a task that the routing table assigns to Opus without asking first.
 
-If you test orkestra on another harness, pull requests updating this file are welcome (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+If you test orkestra on another harness, pull requests updating this file are welcome (see [CONTRIBUTING.md](../../../CONTRIBUTING.md)).
 
 ## Waking a stalled run
 

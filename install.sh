@@ -55,8 +55,15 @@ need "gh, logged in" 'gh auth status' no "without it ork merges locally instead 
 [ $fail -eq 0 ] || { echo "fix the required items above first" >&2; exit 1; }
 fi
 
+BASE=$SRC
+versions=$HOME/.local/share/orkestra-cli
+name=${SRC##*/}
+if [[ $name =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ ! -L "$versions/$name" ] && [ "$SRC" -ef "$versions/$name" ]; then
+  BASE=$versions/current
+fi
+
 old_place() { [ -L "$1" ] && case $(readlink "$1") in "$SRC"|"$SRC/orkestra-setup") true ;; *) false ;; esac; }
-new_place() { [ -L "$1" ] && case $(readlink "$1") in "$SRC/skills/orkestra"|"$SRC/skills/orkestra-setup") true ;; *) false ;; esac; }
+new_place() { [ -L "$1" ] && case $(readlink "$1") in "$BASE/skills/orkestra"|"$BASE/skills/orkestra-setup") true ;; *) false ;; esac; }
 for d in "${dirs[@]}"; do
   target="$d/orkestra"
   if [ "$mode" = uninstall ]; then
@@ -70,8 +77,8 @@ for d in "${dirs[@]}"; do
     echo "skip  $target is a link to $(readlink "$target"); remove it first" >&2; continue
   fi
   if [ -e "$target" ]; then echo "skip  $target exists and is not a link; move it away first" >&2; continue; fi
-  ln -s "$SRC/skills/orkestra" "$target"
-  echo "linked $target -> $SRC/skills/orkestra"
+  ln -s "$BASE/skills/orkestra" "$target"
+  echo "linked $target -> $BASE/skills/orkestra"
 done
 for d in "${dirs[@]}"; do
   target="$d/orkestra-setup"
@@ -82,11 +89,11 @@ for d in "${dirs[@]}"; do
   if old_place "$target"; then rm "$target"; fi
   if new_place "$target"; then continue; fi
   if [ -e "$target" ] || [ -L "$target" ]; then echo "skip  $target exists; move it away first" >&2; continue; fi
-  ln -s "$SRC/skills/orkestra-setup" "$target"
-  echo "linked $target -> $SRC/skills/orkestra-setup"
+  ln -s "$BASE/skills/orkestra-setup" "$target"
+  echo "linked $target -> $BASE/skills/orkestra-setup"
 done
 if [ "$mode" = install ]; then
-  echo "done. Next, for ork loop: the token, under \"Quick start\" in $SRC/README.md"
+  echo "done. Next, for ork loop: the token, under \"Quick start\" in $BASE/README.md"
   echo "      or, for the chat skill: /orkestra-setup once to pick your models, then /orkestra in your project"
   exit 0
 fi
@@ -103,6 +110,7 @@ for unit in "$units"/ork-*loop-runner.service; do
   left "the runner service; stop it first" "$unit" "systemctl --user disable --now ${unit##*/}; rm"
 done
 for unit in "$units"/ork-*notify@.service; do left "its notification" "$unit" "rm"; done
+for copy in "$units"/ork-*{loop-runner,notify@}.service.old; do left "the old text of a unit" "$copy" "rm"; done
 left "the agent token and other logins" "$HOME/.config/orkestra" "rm -r"
 left "the database: all jobs, loops and decisions" "$HOME/.local/state/orkestra" "rm -r"
 left "worktrees, briefs and memory" "$HOME/.local/share/orkestra" "rm -rf"
@@ -110,5 +118,16 @@ left "sessions of the agents" "$HOME/.local/share/orkestra-sessions" "rm -r"
 left "hidden tests" "$HOME/.local/share/orkestra-hidden" "rm -r"
 left "caches" "$HOME/.cache/orkestra" "rm -rf"
 left "this checkout" "$SRC" "rm -rf"
+left "the versions that ork install made" "$versions" "rm -rf"
+wrapper=$HOME/.local/bin/ork
+if [ -f "$wrapper" ] && [ ! -L "$wrapper" ] && [ -r "$wrapper" ]; then
+  text=
+  IFS= read -r -d '' text < "$wrapper" || true
+  current=${HOME%/}/.local/share/orkestra-cli/current
+  (LC_ALL=C; [[ $current =~ ^[a-zA-Z0-9_@%+=:,./-]+$ ]]) || current="'$current'"
+  printf -v made '#!/bin/sh\nexec python3 "$(readlink -f %s)/cli/ork.py" "$@"\n' "$current"
+  [ "$text" != "$made" ] || left "the wrapper that ork install wrote" "$wrapper" "rm"
+fi
+left "theme and unsent answers of the desktop window" "$HOME/.local/state/orkestra-desktop" "rm -r"
 echo "Not looked for: other links that --dir made, folders that ORK_* variables name, ork/ branches in your repositories (there also run git worktree prune),"
 echo "the alias ork in ~/.bashrc, and lingering (loginctl disable-linger)."
