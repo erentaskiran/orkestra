@@ -58,6 +58,25 @@ class Gitea(Record, harness.GiteaLand):
         self.assertEqual((told, [tuple(x[k] for k in ("name", "result", "started", "ended", "link"))
                                  for x in record["checks"]]), (0, ROWS))
 
+    def test_a_diff_driver_of_the_git_configuration(self):
+        for path in (os.path.join(self.home, ".gitconfig"), os.path.join(self.repo, ".git", "config")):
+            with open(path, "a") as f:
+                f.write("[diff \"default\"]\nbinary = true\n")
+        wt = self.approved()[1]
+        for name, text in ((".gitattributes", "*.dat -diff\n"), ("src/a.dat", "DECLARED\n")):
+            with open(os.path.join(wt, name), "w") as f:
+                f.write(text)
+        harness.run("git", "-C", wt, "add", "-A")
+        harness.run("git", "-C", wt, "commit", "-qm", "more")
+        head = harness.run("git", "-C", wt, "rev-parse", "HEAD")
+        self.sql("UPDATE attempts SET head=?", head)
+        self.sql("UPDATE loops SET verified_head=?", head)
+        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
+        _, record = self.ended()
+        diff = harness.read_file(os.path.join(self.state_dir, "loops", "L1", "merged.diff"))
+        self.assertEqual(({f["path"]: f["added"] for f in record["files"]}, "DECLARED" in diff),
+                         ({".gitattributes": 1, "src/a.dat": None, "src/land.txt": 1}, False))
+
     def unread(self, answer):
         """(failures told, checks, paths) of a loop whose status request is answered by answer after the merge."""
         self.after_merge(answer)

@@ -16,14 +16,25 @@ DIFF_LIMIT = 5 * 1024 * 1024
 NO_TIME = "0001-01-01T00:00:00Z"
 
 
-def _diff_tree(repo, base, head, *form):
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")}
-    cmd = ["git", *git_safe_args(), "--no-replace-objects"]
-    for setting in ("core.attributesFile=/dev/null", "core.bigFileThreshold=512m", "core.quotePath=true",
-                    "diff.suppressBlankEmpty=false", "diff.indentHeuristic=true"):
-        cmd += ["-c", setting]
-    cmd += ["-C", repo, "diff-tree", "-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-            "--diff-algorithm=myers", "--no-relative", "--ignore-submodules=none", "--submodule=short", *form, base, head]
+@contextlib.contextmanager
+def _unconfigured(repo, head):
+    """The environment of a git that reads the objects of repo and the .gitattributes of head, but no configuration:
+    not the user's and not the one of repo, where a diff driver could change what is stored."""
+    objects = core.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    object_format = core.git(repo, "rev-parse", "--show-object-format")
+    with tempfile.TemporaryDirectory() as bare:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_CONFIG") and k not in ("GIT_COMMON_DIR", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")}
+        env.update(HOME=bare, XDG_CONFIG_HOME=bare, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", GIT_DIR=bare)
+        subprocess.run(["git", "init", "-q", "--bare", "--template=", f"--object-format={object_format}", bare],
+                       env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        env.update(GIT_OBJECT_DIRECTORY=objects, GIT_ATTR_SOURCE=head)
+        yield env
+
+
+def _diff_tree(env, base, head, *form):
+    cmd = ["git", *git_safe_args(), "--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-ext-diff",
+           "--no-textconv", *form, base, head]
     with tempfile.TemporaryFile() as err, subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
                                                            stdout=subprocess.PIPE, stderr=err) as p:
         out = p.stdout.read(DIFF_LIMIT + 1)
@@ -39,9 +50,9 @@ def _diff_tree(repo, base, head, *form):
     return out, size
 
 
-def _changed_files(repo, base, head):
+def _changed_files(env, base, head):
     files = []
-    for entry in _diff_tree(repo, base, head, "-z", "--numstat")[0].split(b"\0"):
+    for entry in _diff_tree(env, base, head, "-z", "--numstat")[0].split(b"\0"):
         if entry:
             added, deleted, path = entry.split(b"\t", 2)
             files.append({"path": os.fsdecode(path), "added": None if added == b"-" else int(added),
@@ -49,10 +60,9 @@ def _changed_files(repo, base, head):
     return files
 
 
-def _stored_diff(repo, base, head):
+def _stored_diff(env, base, head):
     """(the first DIFF_LIMIT bytes of the diff at most, cut at a line end, the number of bytes left out)."""
-    out, size = _diff_tree(repo, base, head, "-p", "--full-index", "--unified=3", "--inter-hunk-context=0",
-                           "--src-prefix=a/", "--dst-prefix=b/", "-O/dev/null")
+    out, size = _diff_tree(env, base, head, "-p", "--full-index")
     if size > DIFF_LIMIT:
         out = out[:DIFF_LIMIT]
         out = out[:out.rfind(b"\n") + 1] or out
@@ -108,8 +118,9 @@ def _store_record(job, lid, at):
         return
     repo, head = job["repo"], at["head"]
     base = core.git(repo, "--no-replace-objects", "merge-base", at["base_sha"], head)
-    files = _changed_files(repo, base, head)
-    diff, missing = _stored_diff(repo, base, head)
+    with _unconfigured(repo, head) as env:
+        files = _changed_files(env, base, head)
+        diff, missing = _stored_diff(env, base, head)
     unread = checks = None
     try:
         checks = _pr_check_rows(job, at)
