@@ -1,12 +1,13 @@
-mod answer;
+mod act;
 mod ask;
-mod data;
 mod desk;
 mod detail;
+mod feed;
 mod format;
 mod keys;
 mod list;
 mod model;
+mod ork;
 mod overview;
 mod palette;
 mod score;
@@ -14,11 +15,11 @@ mod score_paint;
 mod score_tip;
 mod status;
 mod theme;
+mod wire;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
 gpui_kit::actions!(ork, [Quit, Commands]);

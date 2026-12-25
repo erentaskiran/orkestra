@@ -1,18 +1,22 @@
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, FontWeight, Hsla, Window, div, px};
+use gpui_kit::{Context, Div, FontWeight, Hsla, Role, SharedString, Stateful, Window, div, px};
+use std::time::{Duration, Instant};
 
 use crate::desk::Desk;
 use crate::format;
-use crate::model::{Group, Kind, Minute, Work};
-use crate::theme::{BAR_H, BASE, Palette, READ, SMALL, TITLE, figure, mono, text};
+use crate::list::now_words;
+use crate::model::{Group, Kind, State, Time, Work};
+use crate::theme::{BAR_H, BASE, LIST_W, Palette, READ, SMALL, TITLE, figure, mono, strong, text};
 
-pub const READ_W: f32 = 680.;
-const FACTS_W: f32 = 232.;
+pub const MAIN_W: f32 = 720.;
+const SIDE_W: f32 = 232.;
+const SIDE_MOST: f32 = 480.;
+/// From this length on a wait may well hold time in which nothing ran.
+pub const LONG_WAIT: Time = 1800.;
+const REQUEST_LETTERS: usize = 700;
 
 impl Desk {
     pub fn detail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = self.pal();
-        let now = self.now();
         let page = div()
             .id("detail")
             .flex_1()
@@ -21,32 +25,11 @@ impl Desk {
             .track_scroll(&self.detail_scroll)
             .px_8()
             .pb_8();
-        let footer = self
-            .work()
-            .is_some_and(|w| w.group() == Group::You)
-            .then(|| self.send_bar(cx));
-        let page = match self.work().cloned() {
+        let work = self.work().cloned();
+        let footer = work.as_ref().and_then(|w| self.action_bar(w, window, cx));
+        let page = match work {
             None => page.child(self.overview(cx)),
-            Some(work) => page.child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap(px(48.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(READ_W))
-                            .child(headline(&work, self.draft().at, now, &p))
-                            .child(match work.group() {
-                                Group::You => self.ask(&work, window, cx),
-                                Group::Finished => finished(&work, &p),
-                                _ => running(&work, now, &p),
-                            })
-                            .child(history(&work, now, &p)),
-                    )
-                    .child(facts(&work, now, &p)),
-            ),
+            Some(work) => page.child(self.work_page(&work, window, cx)),
         };
         div()
             .flex_1()
@@ -54,275 +37,424 @@ impl Desk {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.day_line())
+            .child(self.day_line(cx))
             .child(page)
             .children(footer)
     }
 
-    /// The whole state in one sentence, in the title bar.
-    fn day_line(&self) -> Div {
+    fn work_page(&self, work: &Work, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
-        let you = self.count(Group::You);
-        let running = self.count(Group::Running);
+        let now = self.now();
+        let room = f32::from(window.viewport_size().width) - LIST_W - 64. - 48.;
+        let side = (room - MAIN_W).clamp(SIDE_W, SIDE_MOST);
+        let wide = side >= 340.;
+        div()
+            .flex()
+            .gap(px(48.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(MAIN_W))
+                    .child(headline(work, now, &p))
+                    .child(match work.group() {
+                        Group::You => self.ask(work),
+                        _ => self.standing(work, now),
+                    })
+                    .children(self.unsent(work, cx))
+                    .child(self.history(work, now))
+                    .children((!wide).then(|| self.texts(work, wide, cx))),
+            )
+            .child(
+                div()
+                    .w(px(side))
+                    .flex_none()
+                    .child(self.facts(work, now, cx))
+                    .children(wide.then(|| self.texts(work, wide, cx))),
+            )
+    }
+
+    /// The whole state in one line. When ork does not answer, this is the place that says so.
+    fn day_line(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.pal();
         let line = div()
             .h(px(BAR_H))
             .flex_none()
             .px_8()
             .flex()
             .items_center()
+            .gap_1()
+            .whitespace_nowrap()
             .text_color(p.ink2);
-        let first = match you {
+        if let Some(trouble) = &self.feed.trouble {
+            let old = format::span(self.feed.age(Instant::now()).as_secs_f64());
+            let words = trouble.detail().map_or(trouble.what_to_do(), Into::into);
+            return line
+                .child(
+                    strong(BASE)
+                        .text_color(p.ink)
+                        .child(format!("{}. What you see is {old} old.", trouble.title())),
+                )
+                .child(div().min_w_0().flex_1().truncate().child(words))
+                .child(
+                    quiet_button("read-again", "Look again", &p)
+                        .on_click(cx.listener(|desk, _, window, cx| desk.look_again(window, cx))),
+                );
+        }
+        let first = match self.count(Group::You) {
             0 => div().child("Nothing needs you."),
             1 => div().text_color(p.you).child("1 waits for you."),
             n => div().text_color(p.you).child(format!("{n} wait for you.")),
         };
-        let rest = match running {
-            0 => " Nothing is running.".to_string(),
-            n => format!(" {n} running, {} queued.", self.count(Group::Queued)),
+        let mut rest = match (self.count(Group::Running), self.count(Group::Queued)) {
+            (0, 0) => "Nothing is running.".to_string(),
+            (0, q) => format!("Nothing is running, {q} queued."),
+            (n, 0) => format!("{n} running."),
+            (n, q) => format!("{n} running, {q} queued."),
         };
-        let merged = format!(" {} merged today.", self.count(Group::Finished));
-        line.child(first)
-            .child(div().ml_1().child(rest))
-            .child(div().ml_1().child(merged))
+        match self.count_today(State::Done) {
+            0 => {}
+            n => rest += &format!(" {n} done today."),
+        }
+        line.child(first).child(div().child(rest))
+    }
+
+    /// What a work that needs nobody does now.
+    fn standing(&self, work: &Work, now: Time) -> Div {
+        let p = self.pal();
+        let step = work.step.as_ref();
+        let doing = match (work.state, work.last()) {
+            (State::Paused, Some(span)) if step.is_some() => span.title(),
+            _ => now_words(work),
+        };
+        let words = match (work.state, step) {
+            (State::Done | State::Cancelled, _) => return div(),
+            (_, Some(step)) => match &step.model {
+                Some(model) => format!("{doing}: {} with {model}", step.role),
+                None => format!("{doing}: {}", step.role),
+            },
+            _ => doing,
+        };
+        let since = step.map_or(work.at_it(now), |s| now - s.since);
+        let why = work.last().and_then(|s| s.why.clone());
+        let why = why.filter(|_| work.state != State::Paused);
+        div()
+            .pb_6()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(text(READ + 2.).line_height(px(26.)).child(words))
+                    .child(
+                        figure(BASE)
+                            .text_color(p.ink2)
+                            .child(format::ticking(since)),
+                    ),
+            )
+            .children(why.map(|w| div().text_color(p.ink2).child(w)))
+    }
+
+    /// Everything that happened, the newest first.
+    fn history(&self, work: &Work, now: Time) -> Div {
+        let p = self.pal();
+        let detail = self.feed.detail.as_ref().filter(|d| d.id == work.id);
+        let today = work.created >= format::midnight(now, 0);
+        let when_w = if today { 56. } else { 120. };
+        let lines = work.spans.iter().rev().map(|span| {
+            let error = span
+                .failed
+                .then(|| detail.and_then(|d| d.error_in(span)))
+                .flatten();
+            let words = match (span.failed, error) {
+                (true, Some(error)) => format::cut(error, 400).0,
+                (true, None) => "Ended red".into(),
+                _ => span.why.clone().unwrap_or_default(),
+            };
+            let name = match span.kind.is_stage() {
+                true => p.ink,
+                false => p.ink2,
+            };
+            div()
+                .flex()
+                .py(px(4.))
+                .child(
+                    figure(12.)
+                        .w(px(when_w))
+                        .text_color(p.ink3)
+                        .child(format::moment(span.start, now)),
+                )
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_none()
+                        .text_color(name)
+                        .child(span.title()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(if span.failed { 6 } else { 2 })
+                        .text_ellipsis()
+                        .text_color(if span.failed { p.fail } else { p.ink2 })
+                        .child(words),
+                )
+                .child(
+                    figure(12.)
+                        .w(px(60.))
+                        .text_right()
+                        .text_color(p.ink3)
+                        .child(format::money_or_blank(span.usd)),
+                )
+                .child(
+                    figure(12.)
+                        .w(px(84.))
+                        .text_right()
+                        .text_color(p.ink2)
+                        .child(format::span(span.length(work.end(now)))),
+                )
+        });
+        div()
+            .pt_4()
+            .pb_4()
+            .border_t_1()
+            .border_color(p.line)
+            .children(lines)
+    }
+
+    fn facts(&self, work: &Work, now: Time, cx: &mut Context<Self>) -> Div {
+        let p = self.pal();
+        let stages = Kind::STAGES
+            .into_iter()
+            .filter(|&k| work.rounds(k) > 0)
+            .map(|kind| {
+                let name = match work.rounds(kind) {
+                    1 => kind.name().to_string(),
+                    n => format!("{}, {n} rounds", kind.name()),
+                };
+                let time = format::span(work.time_in(kind, now));
+                let cost = format::money_or_blank(work.cost_in(kind));
+                fact(Some(p.stage(kind)), name, time, cost, &p)
+            });
+        let waits = Kind::WAITS
+            .into_iter()
+            .filter(|&k| work.time_in(k, now) >= 60.)
+            .map(|kind| {
+                let mark = (kind == Kind::You).then_some(p.you);
+                let time = format::span(work.time_in(kind, now));
+                let cost = format::money_or_blank(work.cost_in(kind));
+                fact(mark, kind.name().into(), time, cost, &p)
+            });
+        let long = |s: &crate::model::Span| {
+            !s.kind.is_stage()
+                && !matches!(s.kind, Kind::You | Kind::Paused)
+                && s.length(work.end(now)) >= LONG_WAIT
+        };
+        let doubt = work.spans.iter().any(long).then(|| {
+            text(12.)
+                .pl_4()
+                .pt_1()
+                .text_color(p.ink3)
+                .child("A long wait can hold time in which the runner was off.")
+        });
+        let links = [
+            ("Issue", work.issue, &work.issue_url),
+            ("Pull request", work.pull, &work.pull_url),
+        ];
+        let links = links.into_iter().filter_map(|(name, n, url)| {
+            let row = div()
+                .id(name)
+                .flex()
+                .h(px(22.))
+                .items_center()
+                .pl_4()
+                .child(div().flex_1().text_color(p.ink2).child(name));
+            let number = mono(12.).child(format!("#{}", n?));
+            Some(match url.clone() {
+                None => row.child(number),
+                Some(url) => {
+                    let fresh = |(text, at): &(String, Instant)| {
+                        *text == url && at.elapsed() < Duration::from_secs(2)
+                    };
+                    let copied = self.copied.as_ref().is_some_and(fresh);
+                    row.hover(|s| s.bg(p.hover))
+                        .cursor_pointer()
+                        .child(text(SMALL).pr_2().text_color(p.ink3).child(if copied {
+                            "link copied"
+                        } else {
+                            "copy link"
+                        }))
+                        .child(number)
+                        .on_click(cx.listener(move |desk, _, _, cx| desk.copy(&url, cx)))
+                }
+            })
+        });
+        let links: Vec<_> = links.collect();
+        div()
+            .pt(px(13.))
+            .max_w(px(320.))
+            .child(
+                fact(
+                    None,
+                    "Total".into(),
+                    format::span(work.length(now)),
+                    format::money_or_blank(work.usd),
+                    &p,
+                )
+                .text_color(p.ink),
+            )
+            .child(div().h(px(6.)))
+            .children(stages)
+            .child(div().h(px(6.)))
+            .children(waits)
+            .children(doubt)
+            .child(div().h(px(14.)))
+            .child(
+                div()
+                    .flex()
+                    .h(px(22.))
+                    .items_center()
+                    .pl_4()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.ink2)
+                            .child(work.repo.clone()),
+                    )
+                    .child(mono(12.).child(format!("L{}", work.id))),
+            )
+            .children(links)
+    }
+
+    /// The request, and what the user said about it since.
+    fn texts(&self, work: &Work, indent: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.pal();
+        let head = |s: &'static str| div().pt_6().pb_1().text_color(p.ink3).child(s);
+        let page = div()
+            .when(indent, |d| d.pl_4())
+            .max_w(px(MAIN_W))
+            .text_color(p.ink2);
+        let Some(detail) = self.feed.detail.as_ref().filter(|d| d.id == work.id) else {
+            let why = self.feed.detail_trouble.as_ref();
+            return page
+                .children(why.map(|_| div().pt_6().child("The request could not be read.")));
+        };
+        let told = detail
+            .told
+            .iter()
+            .rev()
+            .map(|t| div().pb_2().child(t.clone()));
+        let most = if self.whole_request {
+            usize::MAX
+        } else {
+            REQUEST_LETTERS
+        };
+        let (request, more) = format::cut(detail.request.trim(), most);
+        let more = more.then(|| {
+            quiet_button("whole-request", "Show all of it", &p)
+                .ml(px(-8.))
+                .on_click(cx.listener(|desk, _, _, cx| {
+                    desk.whole_request = true;
+                    cx.notify();
+                }))
+        });
+        page.when(!detail.told.is_empty(), |d| {
+            d.child(head("What you told ork")).children(told)
+        })
+        .when(!request.is_empty(), |d| {
+            d.child(head("The request")).child(request).children(more)
+        })
     }
 }
 
-fn headline(work: &Work, question: usize, now: Minute, p: &Palette) -> Div {
-    let last = work.last();
-    let when = match work.group() {
-        Group::You => {
-            let since = format!("Waiting for you since {}", format::clock(last.start));
-            match work.questions.len() {
-                1 => since,
-                n => format!("{since}, question {} of {n}", question + 1),
-            }
-        }
-        Group::Running => format!("Running since {}", format::clock(work.start())),
-        Group::Queued => format!("Queued since {}", format::clock(work.start())),
-        Group::Finished => format!("Merged at {}", format::clock(work.end(now))),
+fn fact(mark: Option<Hsla>, name: String, time: String, cost: String, p: &Palette) -> Div {
+    let square = div().w(px(8.)).h(px(8.)).mr_2().flex_none();
+    div()
+        .flex()
+        .h(px(22.))
+        .items_center()
+        .child(square.when_some(mark, |d, c| d.bg(c)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(p.ink2)
+                .child(name),
+        )
+        .child(figure(12.).w(px(76.)).text_right().child(time))
+        .child(
+            figure(12.)
+                .w(px(56.))
+                .text_right()
+                .text_color(p.ink2)
+                .child(cost),
+        )
+}
+
+/// A button that does not call for attention.
+pub fn quiet_button(id: &'static str, name: impl Into<SharedString>, p: &Palette) -> Stateful<Div> {
+    let hover = p.selected;
+    let name = name.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .h(px(28.))
+        .px_2()
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(px(3.))
+        .text_color(p.ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(name)
+}
+
+fn headline(work: &Work, now: Time, p: &Palette) -> Div {
+    let since = |from: Time| {
+        format!(
+            "{} ({})",
+            format::moment(from, now),
+            format::span(now - from)
+        )
+    };
+    let when = match work.state {
+        State::Parked => match work.rests_since() {
+            Some(from) => format!("Waiting for you since {}", since(from)),
+            None => "Waiting for you".into(),
+        },
+        State::Running | State::Waiting => format!("Started {}", since(work.created)),
+        State::Queued => format!("Queued since {}", since(work.created)),
+        State::Paused => match work.rests_since() {
+            Some(from) => format!("Paused since {}", since(from)),
+            None => "Paused, but the step that runs still ends".into(),
+        },
+        State::Done => format!("Done {}", format::moment(work.end(now), now)),
+        State::Cancelled => format!("Cancelled {}", format::moment(work.end(now), now)),
     };
     let color = if work.group() == Group::You {
         p.you
     } else {
         p.ink2
     };
+    let (size, height) = match work.title.chars().count() {
+        0..=140 => (TITLE, 28.),
+        _ => (READ + 2., 24.),
+    };
     div()
         .pt_2()
         .pb_4()
         .child(
-            text(TITLE)
-                .line_height(px(28.))
+            text(size)
+                .line_height(px(height))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(work.title),
+                .child(work.title.clone()),
         )
         .child(div().pt_1().text_color(color).child(when))
-}
-
-fn running(work: &Work, now: Minute, p: &Palette) -> Div {
-    let last = work.last();
-    let what = match last.kind {
-        Kind::Slot => "Next".to_string(),
-        kind if last.round > 1 => format!("{}, {} round", kind.name(), format::nth(last.round)),
-        kind => kind.name().to_string(),
-    };
-    div()
-        .pb_6()
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap_3()
-                .text_color(p.ink2)
-                .child(what)
-                .child(figure(BASE).child(format::ticking(last.length(now)))),
-        )
-        .child(text(READ + 2.).pt_1().line_height(px(26.)).child(work.now))
-}
-
-fn finished(work: &Work, p: &Palette) -> Div {
-    let file = |f: &crate::model::FileChange| {
-        let number = |n: u32, sign: &str| {
-            let shown = if n == 0 {
-                String::new()
-            } else {
-                format!("{sign}{n}")
-            };
-            mono(BASE)
-                .w(px(52.))
-                .flex_none()
-                .text_right()
-                .text_color(p.ink2)
-                .child(shown)
-        };
-        div()
-            .flex()
-            .h(px(24.))
-            .items_center()
-            .child(mono(BASE).flex_1().min_w_0().truncate().child(f.path))
-            .child(number(f.added, "+"))
-            .child(number(f.removed, "−"))
-    };
-    div()
-        .pb_6()
-        .child(text(READ).line_height(px(24.)).child(work.result))
-        .child(div().pt_5().children(work.files.iter().map(file)))
-}
-
-/// Everything that happened, the newest first.
-fn history(work: &Work, now: Minute, p: &Palette) -> Div {
-    let mut lines = vec![];
-    for span in work.spans.iter().rev() {
-        for (i, note) in span.notes.iter().enumerate().rev() {
-            let heads = i + 1 == span.notes.len();
-            let name = match (heads, span.kind) {
-                (false, _) => String::new(),
-                (_, Kind::You) => "You".into(),
-                (_, Kind::Ci) => "CI".into(),
-                (_, Kind::Slot) => "Queue".into(),
-                (_, kind) if span.round > 1 => format!("{} {}", kind.name(), span.round),
-                (_, kind) => kind.name().into(),
-            };
-            let bad = span.failed && heads;
-            let took = if heads {
-                format::span(span.length(now))
-            } else {
-                String::new()
-            };
-            lines.push(
-                div()
-                    .flex()
-                    .py(px(3.))
-                    .when(i == 0, |d| d.pb_3())
-                    .child(
-                        figure(12.)
-                            .w(px(48.))
-                            .text_color(p.ink3)
-                            .child(format::clock(span.start + note.after)),
-                    )
-                    .child(div().w(px(72.)).flex_none().text_color(p.ink2).child(name))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(if bad { p.fail } else { p.ink })
-                            .child(note.text),
-                    )
-                    .child(
-                        figure(12.)
-                            .w(px(80.))
-                            .text_right()
-                            .text_color(p.ink3)
-                            .child(took),
-                    ),
-            );
-        }
-    }
-    div()
-        .pt_4()
-        .border_t_1()
-        .border_color(p.line)
-        .children(lines)
-}
-
-fn facts(work: &Work, now: Minute, p: &Palette) -> Div {
-    let line = |mark: Option<Hsla>, name: String, time: String, cost: String| {
-        div()
-            .flex()
-            .h(px(22.))
-            .items_center()
-            .child(
-                div()
-                    .w(px(8.))
-                    .h(px(8.))
-                    .mr_2()
-                    .flex_none()
-                    .when_some(mark, |d, c| d.bg(c)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(p.ink2)
-                    .child(name),
-            )
-            .child(figure(12.).w(px(64.)).text_right().child(time))
-            .child(
-                figure(12.)
-                    .w(px(52.))
-                    .text_right()
-                    .text_color(p.ink2)
-                    .child(cost),
-            )
-    };
-    let stages = Kind::STAGES
-        .into_iter()
-        .filter(|&k| work.rounds(k) > 0)
-        .map(|kind| {
-            let name = match work.rounds(kind) {
-                1 => kind.name().to_string(),
-                n => format!("{}, {n} rounds", kind.name()),
-            };
-            let cost = work.cost_in(kind, now);
-            line(
-                Some(p.stage(kind)),
-                name,
-                format::span(work.time_in(kind, now)),
-                format::money_or_blank(cost),
-            )
-        });
-    let waits = [(Kind::You, "You"), (Kind::Ci, "CI"), (Kind::Slot, "Queue")];
-    let waits = waits
-        .into_iter()
-        .filter(|&(k, _)| work.rounds(k) > 0)
-        .map(|(kind, name)| {
-            let mark = (kind == Kind::You).then_some(p.you);
-            let name = format!(
-                "Waited for {}",
-                if name == "You" {
-                    "you"
-                } else if name == "CI" {
-                    "CI"
-                } else {
-                    "a slot"
-                }
-            );
-            line(
-                mark,
-                name,
-                format::span(work.time_in(kind, now)),
-                String::new(),
-            )
-        });
-    let links = [("Issue", Some(work.id)), ("Pull request", work.pull)];
-    let links = links
-        .into_iter()
-        .filter_map(|(name, n)| Some((name, n?)))
-        .map(|(name, n)| {
-            div()
-                .flex()
-                .h(px(22.))
-                .items_center()
-                .pl_4()
-                .child(div().flex_1().text_color(p.ink2).child(name))
-                .child(mono(SMALL).child(format!("#{n}")))
-        });
-    div()
-        .w(px(FACTS_W))
-        .flex_none()
-        .pt(px(13.))
-        .child(
-            line(
-                None,
-                "Total".into(),
-                format::span(work.length(now)),
-                format::money_or_blank(work.cost(now)),
-            )
-            .text_color(p.ink),
-        )
-        .child(div().h(px(6.)))
-        .children(stages)
-        .children(waits)
-        .child(div().h(px(14.)))
-        .children(links)
 }

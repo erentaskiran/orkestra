@@ -9,20 +9,26 @@ use gpui_kit::{
 
 use crate::desk::Desk;
 use crate::format;
-use crate::model::{Kind, Minute, Work};
-use crate::score_paint::{self, Row};
-use crate::theme::{BAR_H, LIST_W, SMALL, STATUS_H, figure, text};
+use crate::model::{Kind, State, Time, Work};
+use crate::score_paint::{self, Row, Sheet};
+use crate::theme::{BAR_H, LIST_W, SMALL, STATUS_H, figure, mono, text};
 
 pub const AXIS_H: f32 = 26.;
-pub const TOTALS_W: f32 = 136.;
+/// Room right of the present, so that the line of now does not stick to the edge.
+const AHEAD: f32 = 24.;
 const MIN_ROW: f32 = 16.;
 const MAX_ROW: f32 = 26.;
 
-/// The part of the day that the axis shows. Without one the whole day fits and follows the clock.
-#[derive(Clone, Copy)]
+/// The usual view of a day shows its work from the first on, but no less and no more than this.
+/// A wait of a day would else press the work of minutes into nothing.
+const LEAST_SEEN: Time = 2. * 3600.;
+const MOST_SEEN: Time = 6. * 3600.;
+
+/// The part of time that the axis shows. Without one it is the usual part and follows the clock.
+#[derive(Clone, Copy, Debug)]
 pub struct View {
-    pub from: Minute,
-    pub per_minute: f32,
+    pub from: Time,
+    pub per_second: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -36,12 +42,19 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn x(&self, at: Minute) -> f32 {
-        ((at - self.view.from) * self.view.per_minute as f64) as f32
+    pub fn x(&self, at: Time) -> f32 {
+        ((at - self.view.from) * self.view.per_second) as f32
     }
 
-    pub fn time(&self, x: f32) -> Minute {
-        self.view.from + (x / self.view.per_minute) as f64
+    pub fn time(&self, x: f32) -> Time {
+        self.view.from + x as f64 / self.view.per_second
+    }
+
+    /// The rows that can be seen, the first and the one after the last.
+    pub fn seen(&self, rows: usize) -> (usize, usize) {
+        let first = (self.offset / self.row) as usize;
+        let last = first + ((self.height - AXIS_H) / self.row) as usize + 2;
+        (first.min(rows), last.min(rows))
     }
 }
 
@@ -51,37 +64,63 @@ fn hidden_rows(rows: usize, row: f32, height: f32) -> f32 {
 }
 
 impl Desk {
-    fn geometry(&self, rows: usize, window: &Window) -> Geometry {
+    pub fn geometry(&self, rows: usize, window: &Window) -> Geometry {
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let most = h - BAR_H - STATUS_H - 160.;
-        let wanted = self.score_height.unwrap_or((h * 0.4).min(440.));
+        let wanted = self
+            .score_height
+            .unwrap_or((h * if h < 720. { 0.3 } else { 0.36 }).min(440.));
         let mut height = wanted.clamp(AXIS_H + 3. * MIN_ROW, most.max(120.));
         let row = ((height - AXIS_H - 8.) / rows.max(1) as f32)
             .clamp(MIN_ROW, MAX_ROW)
             .floor();
         if self.score_height.is_none() {
-            height = height.min(AXIS_H + 8. + rows.max(6) as f32 * row);
+            height = height.min(AXIS_H + 8. + rows.max(4) as f32 * row);
         }
-        let width = (w - LIST_W - TOTALS_W).max(100.);
+        let width = (w - LIST_W).max(100.);
         Geometry {
             top: h - STATUS_H - height,
             height,
             width,
             row,
             offset: self.score_offset.clamp(0., hidden_rows(rows, row, height)),
-            view: self.view.unwrap_or_else(|| self.day_view(width)),
+            view: self.view.unwrap_or_else(|| self.usual(width)),
         }
     }
 
-    fn day_view(&self, width: f32) -> View {
+    /// All that there is, or the last hours of a day with much in it.
+    fn usual(&self, width: f32) -> View {
         let now = self.now();
-        let from = self.day.works.iter().map(Work::start).fold(now, f64::min) - 6.;
-        let per_minute = ((width - 28.) as f64 / (now - from)) as f32;
-        View { from, per_minute }
+        let all = self.feed.works.iter();
+        let from = if self.days > 1 {
+            let start = all.map(|w| w.created).fold(now, f64::min);
+            start.max(format::midnight(now, self.days as i32 - 1))
+        } else {
+            usual_start(all, now, format::midnight(now, 0))
+        };
+        view(from - (now - from) * 0.01, now, width)
     }
 
-    pub fn whole_day(&mut self, cx: &mut Context<Self>) {
+    /// As far back as anything goes.
+    fn widest(&self, width: f32) -> View {
+        let now = self.now();
+        let start = self
+            .feed
+            .works
+            .iter()
+            .map(|w| w.created)
+            .fold(now, f64::min);
+        let usual = self.usual(width);
+        let all = view(start - (now - start) * 0.01, now, width);
+        if all.per_second < usual.per_second {
+            all
+        } else {
+            usual
+        }
+    }
+
+    pub fn usual_view(&mut self, cx: &mut Context<Self>) {
         self.view = None;
         cx.notify();
     }
@@ -90,34 +129,32 @@ impl Desk {
         let g = self.geometry(1, window);
         let x = at.map_or(g.x(self.now()).min(g.width), |x| f32::from(x) - LIST_W);
         let held = g.time(x);
-        let least = self.day_view(g.width).per_minute;
-        let per_minute = (g.view.per_minute * by).clamp(least, 60.);
-        self.view = (per_minute > least).then(|| View {
-            from: held - (x / per_minute) as f64,
-            per_minute,
+        let least = self.widest(g.width).per_second;
+        let per_second = (g.view.per_second * by as f64).clamp(least, 1.);
+        self.view = Some(View {
+            from: held - x as f64 / per_second,
+            per_second,
         });
-        self.keep_in_day(g.width);
+        self.keep_in_sight(g.width);
         cx.notify();
     }
 
     pub fn pan(&mut self, pixels: f32, window: &Window, cx: &mut Context<Self>) {
         let g = self.geometry(1, window);
-        if self.view.is_some() {
-            self.view = Some(View {
-                from: g.time(pixels),
-                ..g.view
-            });
-            self.keep_in_day(g.width);
-        }
+        self.view = Some(View {
+            from: g.time(pixels),
+            ..g.view
+        });
+        self.keep_in_sight(g.width);
         cx.notify();
     }
 
-    fn keep_in_day(&mut self, width: f32) {
-        let day = self.day_view(width);
+    fn keep_in_sight(&mut self, width: f32) {
+        let first = self.widest(width).from;
         let now = self.now();
         if let Some(view) = &mut self.view {
-            let last = now - ((width - 28.) / view.per_minute) as f64;
-            view.from = view.from.clamp(day.from, last.max(day.from));
+            let last = now - (width - AHEAD) as f64 / view.per_second;
+            view.from = view.from.clamp(first.min(last), last);
         }
     }
 
@@ -146,8 +183,14 @@ impl Desk {
         let rows = self.rows(cx);
         let at = rows.iter().position(|w| Some(w.id) == self.selected);
         let g = self.geometry(rows.len(), window);
+        let now = self.now();
+        let past = at.map(|at| rows[at]).filter(|w| w.end(now) < g.view.from);
+        let past = past.map(|w| (w.created, w.end(now)));
         self.score_offset = g.offset;
         if let (true, Some(at)) = (std::mem::take(&mut self.score_follows), at) {
+            if let Some((start, end)) = past {
+                self.view = view_of_past(start, end, g.view, self.usual(g.width), g.width);
+            }
             let top = at as f32 * g.row;
             let room = g.height - AXIS_H - g.row - 8.;
             self.score_offset = g.offset.clamp((top - room).max(0.), top.max(0.));
@@ -162,14 +205,18 @@ impl Desk {
         let p = self.pal();
         self.follow_selection(window, cx);
         let now = self.now();
-        let works: Vec<Work> = self.rows(cx).into_iter().cloned().collect();
-        let g = self.geometry(works.len(), window);
+        let all = self.rows(cx);
+        let g = self.geometry(all.len(), window);
+        let (first, last) = g.seen(all.len());
+        let works: Vec<Work> = all[first..last].iter().map(|w| (*w).clone()).collect();
+        let count = all.len();
         let glow = self.glow(window);
         let rows: Vec<Row> = works
             .iter()
             .map(|w| Row {
                 spans: w.spans.clone(),
-                open: w.last().end.is_none(),
+                end: w.end(now),
+                state: w.state,
                 glow: glow
                     .filter(|&(id, _)| id == w.id)
                     .map(|(_, strength)| strength),
@@ -178,10 +225,10 @@ impl Desk {
         let lines: Vec<_> = works
             .iter()
             .enumerate()
-            .map(|(i, w)| self.score_row(i, w, now, &g, cx))
+            .map(|(i, w)| self.score_row(first + i, w, now, &g, cx))
             .collect();
         let tip = self
-            .hovered(&works, &g)
+            .hovered(&works, first, &g)
             .map(|(at, work, span)| self.tip(at, work, span, now, &g));
 
         div()
@@ -222,7 +269,13 @@ impl Desk {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        score_paint::paint(bounds, &g, &rows, now, &p, window, cx)
+                        let sheet = Sheet {
+                            rows: &rows,
+                            first,
+                            count,
+                            now,
+                        };
+                        score_paint::paint(bounds, &g, &sheet, &p, window, cx)
                     },
                 )
                 .absolute()
@@ -261,8 +314,7 @@ impl Desk {
                 .items_center()
                 .gap_1()
                 .child(match kind {
-                    Kind::Merge => div().w(px(3.)).h(px(10.)).bg(p.ink2),
-                    Kind::Check => div().w(px(8.)).h(px(5.)).bg(p.stage(kind)),
+                    Kind::Merge | Kind::Check => div().w(px(8.)).h(px(5.)).bg(p.stage(kind)),
                     _ => div().w(px(8.)).h(px(10.)).bg(p.stage(kind)),
                 })
                 .child(text(SMALL).text_color(p.ink3).child(kind.name()))
@@ -279,11 +331,12 @@ impl Desk {
             .children(Kind::STAGES.map(stage))
     }
 
+    /// The list above has the titles. Here a row has its number, its time and its cost.
     fn score_row(
         &self,
         i: usize,
         work: &Work,
-        now: Minute,
+        now: Time,
         g: &Geometry,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -291,7 +344,12 @@ impl Desk {
         let id = work.id;
         let chosen = self.selected == Some(id);
         let ink = if chosen { p.ink } else { p.ink2 };
-        let cost = format::money_or_blank(work.cost(now));
+        let cost = format::money_or_blank(work.usd);
+        let number = match (work.issue, work.pull) {
+            (Some(n), _) | (None, Some(n)) => format!("#{n}"),
+            _ => String::new(),
+        };
+        let faded = work.state == State::Cancelled;
         div()
             .id(("score", id as usize))
             .absolute()
@@ -303,28 +361,41 @@ impl Desk {
             .items_center()
             .text_color(ink)
             .when(chosen, |d| d.bg(p.selected))
+            .when(!chosen, |d| d.hover(|s| s.bg(p.hover)))
             .child(
-                text(12.)
+                div()
                     .w(px(LIST_W))
                     .flex_none()
                     .pl_4()
-                    .pr_3()
-                    .truncate()
-                    .child(work.title),
+                    .pr_4()
+                    .flex()
+                    .items_center()
+                    .child(
+                        mono(12.)
+                            .w(px(48.))
+                            .when(faded, |d| d.line_through())
+                            .child(format!("L{id}")),
+                    )
+                    .child(
+                        mono(12.)
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.ink3)
+                            .child(number),
+                    )
+                    .child(
+                        figure(12.)
+                            .w(px(76.))
+                            .text_right()
+                            .child(format::span(work.length(now))),
+                    )
+                    .child(figure(12.).w(px(60.)).text_right().child(cost)),
             )
-            .child(div().flex_1())
-            .child(
-                figure(12.)
-                    .w(px(68.))
-                    .text_right()
-                    .child(format::span(work.length(now))),
-            )
-            .child(figure(12.).w(px(52.)).mr_4().text_right().child(cost))
             .on_click(cx.listener(move |desk, _, window, cx| {
                 desk.focus.focus(window, cx);
                 desk.select(Some(id), window, cx);
                 let at = desk.rows(cx).iter().position(|w| w.id == id);
-                desk.reveal(at.unwrap_or(0), cx);
+                desk.reveal(at.unwrap_or(0), window, cx);
             }))
     }
 
@@ -336,5 +407,83 @@ impl Desk {
             window.request_animation_frame();
             (id, left)
         })
+    }
+}
+
+fn view(from: Time, now: Time, width: f32) -> View {
+    let per_second = (width - AHEAD) as f64 / (now - from).max(60.);
+    View { from, per_second }
+}
+
+/// Where to look for a work that ended before the shown part: the usual view when that has it, else
+/// the same scale further back, or a smaller one when the work is longer.
+fn view_of_past(start: Time, end: Time, shown: View, usual: View, width: f32) -> Option<View> {
+    if end >= usual.from {
+        return None;
+    }
+    let fits = width as f64 * 0.7 / (end - start).max(60.);
+    let per_second = shown.per_second.min(fits);
+    let left = width as f64 * 0.15 / per_second;
+    Some(View {
+        from: start - left,
+        per_second,
+    })
+}
+
+/// Where the usual view of a day begins: at its first stage of work, within bounds.
+fn usual_start<'a>(works: impl Iterator<Item = &'a Work>, now: Time, midnight: Time) -> Time {
+    let stages = works
+        .flat_map(|w| &w.spans)
+        .filter(|s| s.kind.is_stage() && s.until(now) >= midnight);
+    let first = stages.map(|s| s.start.max(midnight)).fold(now, f64::min);
+    first.clamp(now - MOST_SEEN, now - LEAST_SEEN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{self, tests::DAY};
+
+    #[test]
+    fn a_long_wait_does_not_press_the_work_of_today_together() {
+        let day = wire::day(DAY).unwrap();
+        let old = day.works.iter().filter(|w| w.id == 377);
+        let tomorrow = day.now + 86400.;
+        let start = usual_start(old, tomorrow, tomorrow - 40_000.);
+        assert_eq!(start, tomorrow - LEAST_SEEN);
+    }
+
+    #[test]
+    fn a_full_day_shows_its_last_hours() {
+        let day = wire::day(DAY).unwrap();
+        let start = usual_start(day.works.iter(), day.now, day.now - 83_400.);
+        assert_eq!(start, day.now - MOST_SEEN);
+        assert_eq!(usual_start([].iter(), 9e8, 8.9e8), 9e8 - LEAST_SEEN);
+    }
+
+    #[test]
+    fn a_work_of_the_past_comes_into_sight() {
+        let usual = view(1_000_000. - LEAST_SEEN, 1_000_000., 1000.);
+        let late = view_of_past(990_000., 999_000., usual, usual, 1000.);
+        assert!(late.is_none(), "the usual view shows it");
+        for (start, end) in [(900_000., 900_600.), (100_000., 900_000.)] {
+            let v = view_of_past(start, end, usual, usual, 1000.).unwrap();
+            let x = |at: f64| (at - v.from) * v.per_second;
+            assert!(x(start) > 100. && x(end) < 900., "{start} to {end}");
+        }
+    }
+
+    #[test]
+    fn only_rows_in_sight_are_drawn() {
+        let g = Geometry {
+            top: 0.,
+            height: AXIS_H + 160.,
+            width: 100.,
+            row: 16.,
+            offset: 1600.,
+            view: view(0., 100., 100.),
+        };
+        assert_eq!(g.seen(400), (100, 112));
+        assert_eq!(g.seen(3), (3, 3));
     }
 }

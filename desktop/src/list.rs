@@ -1,36 +1,75 @@
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, Window, div, px};
+use gpui_kit::{AnyElement, Context, Div, FontWeight, Role, Window, div, point, px};
 
 use crate::desk::Desk;
 use crate::format;
-use crate::model::{Group, Kind, Minute, Work};
+use crate::model::{Group, State, Time, Work};
 use crate::theme::{BAR_H, BASE, LIST_W, Palette, SMALL, figure, mono, strong, text};
+
+const HEADING_H: f32 = 36.;
+const OPEN_H: f32 = 46.;
+const ENDED_H: f32 = 28.;
+
+/// A line of the list. All have a fixed height, so that only those in sight are built.
+enum Line<'a> {
+    Heading(Group, usize),
+    Row(&'a Work),
+}
+
+impl Line<'_> {
+    fn height(&self) -> f32 {
+        match self {
+            Line::Heading(..) => HEADING_H,
+            Line::Row(w) if w.group() == Group::Finished => ENDED_H,
+            Line::Row(_) => OPEN_H,
+        }
+    }
+}
+
+fn lines<'a>(rows: &[&'a Work]) -> Vec<Line<'a>> {
+    let mut lines = vec![];
+    for group in Group::ALL {
+        let same: Vec<&&Work> = rows.iter().filter(|w| w.group() == group).collect();
+        if !same.is_empty() {
+            lines.push(Line::Heading(group, same.len()));
+            lines.extend(same.into_iter().map(|w| Line::Row(w)));
+        }
+    }
+    lines
+}
 
 impl Desk {
     pub fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.pal();
         let now = self.now();
-        let mut items: Vec<AnyElement> = vec![];
-        let mut group = None;
         let rows = self.rows(cx);
-        let shown = |g| rows.iter().filter(|w| w.group() == g).count();
-        for work in &rows {
-            if group != Some(work.group()) {
-                group = Some(work.group());
-                items.push(heading(work.group(), shown(work.group()), &p).into_any_element());
+        let seen_from = -f32::from(self.list_scroll.offset().y);
+        let seen_to = seen_from + f32::from(window.viewport_size().height);
+        let (mut top, mut above, mut below) = (0f32, 0f32, 0f32);
+        let mut items: Vec<AnyElement> = vec![];
+        for line in lines(&rows) {
+            let height = line.height();
+            top += height;
+            if top < seen_from {
+                above += height;
+            } else if top - height > seen_to {
+                below += height;
+            } else {
+                items.push(match line {
+                    Line::Heading(group, n) => self.heading(group, n).into_any_element(),
+                    Line::Row(work) => self.row(work, now, cx),
+                });
             }
-            items.push(self.row(work, now, cx));
         }
-        if items.is_empty() {
-            let nothing = text(BASE).px_4().pt_3().text_color(p.ink2);
-            items.push(
-                nothing
-                    .child("No work has this in its title.")
-                    .into_any_element(),
-            );
-        }
+        let none = rows.is_empty().then(|| {
+            text(BASE)
+                .px_4()
+                .pt_3()
+                .text_color(p.ink2)
+                .child("No work here has this in its title, repository or number.")
+        });
 
         div()
             .w(px(LIST_W))
@@ -50,7 +89,10 @@ impl Desk {
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
                     .pb_3()
-                    .children(items),
+                    .child(div().h(px(above)).flex_none())
+                    .children(items)
+                    .children(none)
+                    .child(div().h(px(below)).flex_none()),
             )
     }
 
@@ -76,16 +118,45 @@ impl Desk {
             .children(idle.then(|| mono(SMALL).text_color(p.ink3).child("/")))
     }
 
-    fn row(&self, work: &Work, now: Minute, cx: &mut Context<Self>) -> AnyElement {
+    fn heading(&self, group: Group, count: usize) -> Div {
+        let p = self.pal();
+        let color = if group == Group::You { p.you } else { p.ink3 };
+        let name = match group {
+            Group::You => "Waiting for you",
+            Group::Running => "Running",
+            Group::Queued => "Queued",
+            Group::Paused => "Paused by you",
+            Group::Finished if self.days > 1 => "Finished, last 7 days",
+            Group::Finished => "Finished today",
+        };
+        div()
+            .h(px(HEADING_H))
+            .flex_none()
+            .px_4()
+            .pb(px(5.))
+            .flex()
+            .items_end()
+            .justify_between()
+            .text_color(color)
+            .child(text(BASE).child(name))
+            .child(figure(12.).child(format!("{count}")))
+    }
+
+    fn row(&self, work: &Work, now: Time, cx: &mut Context<Self>) -> AnyElement {
         let p = self.pal();
         let id = work.id;
         let chosen = self.selected == Some(id);
-        let group = work.group();
-        let title = strong(BASE).flex_1().min_w_0().truncate().child(work.title);
+        let title = strong(BASE)
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(work.title.clone());
         let row = div()
             .id(("work", id as usize))
+            .role(Role::Button)
+            .aria_label(format!("{}. {}", work.title, now_words(work)))
+            .flex_none()
             .px_4()
-            .py(px(5.))
             .when(chosen, |d| d.bg(p.selected))
             .when(!chosen, |d| d.hover(|s| s.bg(p.hover)))
             .on_click(cx.listener(move |desk, _, window, cx| {
@@ -93,98 +164,126 @@ impl Desk {
                 desk.select(Some(id), window, cx);
             }));
 
-        if group == Group::Finished {
-            let time = figure(12.)
-                .text_color(p.ink3)
-                .child(format::clock(work.end(now)));
+        if work.group() == Group::Finished {
+            let end = match work.state {
+                State::Cancelled => "cancelled".to_string(),
+                _ if self.days > 1 => format::moment(work.end(now), now),
+                _ => format::clock(work.end(now)),
+            };
+            let end = figure(12.).text_color(p.ink3).child(end);
             return row
+                .h(px(ENDED_H))
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap_3()
-                .child(
-                    title
-                        .font_weight(gpui_kit::FontWeight::NORMAL)
-                        .text_color(p.ink2),
-                )
-                .child(time)
+                .child(title.font_weight(FontWeight::NORMAL).text_color(p.ink2))
+                .child(end)
                 .into_any_element();
         }
 
-        row.child(div().flex().child(title))
+        row.h(px(OPEN_H))
+            .py(px(5.))
+            .child(div().flex().child(title))
             .child(second_line(work, now, &p))
             .into_any_element()
     }
 
-    /// Scrolls the list so that row `at` and its heading can be seen.
-    pub fn reveal(&self, at: usize, cx: &Context<Self>) {
+    /// Scrolls the list just far enough to see row `at` and, for the first of a group, its heading.
+    pub fn reveal(&self, at: usize, window: &Window, cx: &Context<Self>) {
         let rows = self.rows(cx);
-        let mut groups: Vec<Group> = rows.iter().take(at + 1).map(|w| w.group()).collect();
-        groups.dedup();
-        let item = if at == 0 { 0 } else { at + groups.len() };
-        self.list_scroll.scroll_to_item(item);
+        let Some(work) = rows.get(at) else { return };
+        let (mut top, mut heading) = (0f32, 0f32);
+        for line in lines(&rows) {
+            match line {
+                Line::Row(w) if w.id == work.id => {
+                    let first = top - heading;
+                    let bottom = top + line.height();
+                    let score = self.geometry(rows.len(), window).height;
+                    let room = f32::from(window.viewport_size().height)
+                        - score
+                        - BAR_H
+                        - crate::theme::STATUS_H;
+                    let offset = -f32::from(self.list_scroll.offset().y);
+                    let offset = offset.max(bottom + 12. - room).min(first);
+                    self.list_scroll
+                        .set_offset(point(px(0.), px(-offset.max(0.))));
+                    return;
+                }
+                Line::Heading(..) => heading = HEADING_H,
+                Line::Row(_) => heading = 0.,
+            }
+            top += line.height();
+        }
     }
 }
 
-fn heading(group: Group, count: usize, p: &Palette) -> Div {
-    let first = if group == Group::You { p.you } else { p.ink3 };
-    div()
-        .px_4()
-        .pt_3()
-        .pb_1()
-        .flex()
-        .justify_between()
-        .text_color(first)
-        .child(text(BASE).child(group.name()))
-        .child(figure(12.).child(format!("{count}")))
-}
-
-fn second_line(work: &Work, now: Minute, p: &Palette) -> Div {
-    let last = work.last();
-    let wait = format::span(last.length(now));
+fn second_line(work: &Work, now: Time, p: &Palette) -> Div {
     let words = div().flex_1().min_w_0().truncate();
     let line = div().flex().items_baseline().gap_3().text_color(p.ink2);
+    let time = |t: Time| figure(12.).child(format::span(t));
+    let what = now_words(work);
     match work.group() {
-        Group::You => line
-            .children(work.stopped_by_failure().then(|| {
-                div()
-                    .flex_none()
-                    .mr(px(-9.))
-                    .text_color(p.fail)
-                    .child("Red check,")
-            }))
-            .child(words.text_color(p.you).child(if work.stopped_by_failure() {
-                "needs a decision"
-            } else {
-                work.brief
-            }))
-            .child(figure(12.).text_color(p.you).child(wait)),
-        Group::Running => line
-            .child(words.child(format!(
-                "{}: {}",
-                stage_words(last.kind),
-                lower_first(work.brief)
-            )))
-            .child(
-                figure(12.)
-                    .text_color(p.ink2)
-                    .child(format::span(work.length(now))),
-            ),
-        _ => line
-            .child(words.child(work.brief))
-            .child(figure(12.).child(wait)),
+        Group::You => {
+            let color = if work.stopped_red() { p.fail } else { p.you };
+            line.child(words.text_color(color).child(what))
+                .child(time(work.at_it(now)).text_color(p.you))
+        }
+        Group::Running => line.child(words.child(what)).child(time(work.length(now))),
+        _ => line.child(words.child(what)).child(time(work.at_it(now))),
     }
 }
 
-fn stage_words(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Ci => "CI",
-        _ => kind.name(),
+/// Where a work stands, in a few words.
+pub fn now_words(work: &Work) -> String {
+    if let Some(stop) = &work.stop {
+        return match stop.questions.len() {
+            0 => stop.brief.clone(),
+            n => format::count(n, "question", "questions"),
+        };
+    }
+    if let Some(wait) = &work.wait {
+        return wait.clone();
+    }
+    let last = work.last();
+    match work.state {
+        State::Queued => "Has not started".into(),
+        State::Paused if work.step.is_some() => "Stops after this step".into(),
+        State::Paused => "Goes on when you resume it".into(),
+        State::Done => "Done".into(),
+        State::Cancelled => "Cancelled".into(),
+        _ => match last {
+            Some(s) if s.kind.is_stage() => s.title(),
+            Some(s) if s.kind == crate::model::Kind::Other => "Between two steps".into(),
+            Some(s) => format!("Waits: {}", s.title()),
+            None => "Running".into(),
+        },
     }
 }
 
-fn lower_first(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map_or(String::new(), |c| c.to_lowercase().chain(chars).collect())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{self, tests::DAY};
+
+    #[test]
+    fn a_pause_during_a_step_does_not_claim_that_the_work_stands() {
+        let day = wire::day(DAY).unwrap();
+        let work = |id| day.works.iter().find(|w| w.id == id).unwrap().clone();
+        let mut runs = work(388);
+        runs.state = State::Paused;
+        assert_eq!(runs.rests_since(), None);
+        assert_eq!(now_words(&runs), "Stops after this step");
+        assert!(work(385).rests_since().is_some());
+        assert_eq!(now_words(&work(385)), "Goes on when you resume it");
+    }
+
+    #[test]
+    fn words_say_what_ork_knows_and_no_more() {
+        let day = wire::day(DAY).unwrap();
+        let words = |id| now_words(day.works.iter().find(|w| w.id == id).unwrap());
+        assert_eq!(words(377), "3 questions");
+        assert_eq!(words(380), "Red CI");
+        assert_eq!(words(387), "Waits for its pull request");
+        assert_eq!(words(388), "Plan");
+    }
 }

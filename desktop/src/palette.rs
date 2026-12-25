@@ -2,40 +2,37 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Entity, Window, div, px};
 
+use crate::act::{Act, Acts};
 use crate::desk::Desk;
 use crate::model::Group;
 use crate::theme::{BAR_H, BASE, READ, mono, text};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
-    NextQuestion,
+    NextStop,
     Today,
-    WholeDay,
+    Do(Act),
+    Days,
+    UsualView,
+    LookAgain,
     Theme,
-    State,
-    NotInStudy,
 }
 
-const COMMANDS: [(&str, &str, Command); 11] = [
-    ("Go to what waits for you", "", Command::NextQuestion),
+const COMMANDS: [(&str, &str, Command); 10] = [
+    ("Go to what waits for you", "", Command::NextStop),
     ("Show the day as a whole", "esc", Command::Today),
-    ("Show the whole day in the score", "0", Command::WholeDay),
+    ("Go on without a word", "", Command::Do(Act::Again)),
+    ("Resume this work", "", Command::Do(Act::Resume)),
+    ("Pause this work", "", Command::Do(Act::Pause)),
+    ("Cancel this work…", "", Command::Do(Act::Cancel)),
+    (
+        "Switch between today and the last 7 days",
+        "d",
+        Command::Days,
+    ),
+    ("Show the usual part of the score", "0", Command::UsualView),
+    ("Read ork again now", "r", Command::LookAgain),
     ("Switch between dark and light", "t", Command::Theme),
-    (
-        "Switch between busy and all quiet (study)",
-        "s",
-        Command::State,
-    ),
-    (
-        "Stop the runner after the current work",
-        "",
-        Command::NotInStudy,
-    ),
-    ("Change the daily limit", "", Command::NotInStudy),
-    ("Change the number of slots", "", Command::NotInStudy),
-    ("Choose models for each stage", "", Command::NotInStudy),
-    ("Repositories", "", Command::NotInStudy),
-    ("Open the log folder", "", Command::NotInStudy),
 ];
 
 impl Desk {
@@ -53,6 +50,7 @@ impl Desk {
         cx.notify();
     }
 
+    /// The commands that can be used now and hold every typed word.
     fn matching(&self, cx: &Context<Self>) -> Vec<(&'static str, &'static str, Command)> {
         let typed = self.command.read(cx).value().to_lowercase();
         let fits = |name: &str| {
@@ -60,7 +58,15 @@ impl Desk {
                 .split_whitespace()
                 .all(|w| name.to_lowercase().contains(w))
         };
-        COMMANDS.into_iter().filter(|c| fits(c.0)).collect()
+        let usable = |command: Command| match command {
+            Command::Do(act) => self.work().is_some_and(|w| Acts::is_offered(w, act)),
+            Command::NextStop => self.count(Group::You) > 0,
+            _ => true,
+        };
+        COMMANDS
+            .into_iter()
+            .filter(|c| fits(c.0) && usable(c.2))
+            .collect()
     }
 
     pub fn on_command(
@@ -91,21 +97,28 @@ impl Desk {
         };
         self.toggle_palette(window, cx);
         match command {
-            Command::NextQuestion => {
-                let next = self
-                    .day
-                    .works
-                    .iter()
-                    .find(|w| w.group() == Group::You)
-                    .map(|w| w.id);
-                self.select(next, window, cx);
-            }
+            Command::NextStop => self.next_stop(window, cx),
             Command::Today => self.select(None, window, cx),
-            Command::WholeDay => self.whole_day(cx),
+            Command::Do(act) => self.act(act, window, cx),
+            Command::Days => self.switch_days(window, cx),
+            Command::UsualView => self.usual_view(cx),
+            Command::LookAgain => self.look_again(window, cx),
             Command::Theme => self.switch_theme(cx),
-            Command::State => self.load(!self.quiet, window, cx),
-            Command::NotInStudy => {}
         }
+    }
+
+    /// The stop after the chosen one, or the first.
+    fn next_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.feed.works.iter().filter(|w| w.group() == Group::You);
+        let stops: Vec<u32> = stops.map(|w| w.id).collect();
+        let at = stops.iter().position(|&id| Some(id) == self.selected);
+        let next = at.map_or(0, |at| (at + 1) % stops.len());
+        self.select(stops.get(next).copied(), window, cx);
+        let row = self
+            .rows(cx)
+            .iter()
+            .position(|w| Some(w.id) == self.selected);
+        self.reveal(row.unwrap_or(0), window, cx);
     }
 
     pub fn palette(&self, cx: &mut Context<Self>) -> Div {
@@ -121,19 +134,13 @@ impl Desk {
         let rows: Vec<_> = found
             .into_iter()
             .enumerate()
-            .map(|(i, (name, key, command))| {
-                let color = if command == Command::NotInStudy {
-                    p.ink2
-                } else {
-                    p.ink
-                };
+            .map(|(i, (name, key, _))| {
                 div()
                     .id(("command", i))
                     .h(px(30.))
                     .px_4()
                     .flex()
                     .items_center()
-                    .text_color(color)
                     .when(i == self.palette_at, |d| d.bg(p.selected))
                     .when(i != self.palette_at, |d| d.hover(|s| s.bg(p.hover)))
                     .child(div().flex_1().child(name))

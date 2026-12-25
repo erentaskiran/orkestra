@@ -2,107 +2,226 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, div, px};
 
 use crate::desk::Desk;
+use crate::detail::quiet_button;
 use crate::format;
-use crate::model::{Group, Kind, Work};
+use crate::model::{Group, Kind, State, Work};
 use crate::theme::{BASE, READ, TITLE, figure, mono, strong, text};
+
+/// More than anyone reads here. The list and the score have them all.
+const MOST: usize = 60;
 
 impl Desk {
     /// The day as a whole. Shown when no work is selected.
     pub fn overview(&self, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
-        let now = self.now();
-        let done: Vec<&Work> = self
-            .day
+        let title = match (self.count(Group::You), self.count(Group::Running)) {
+            _ if self.feed.works.is_empty() => "No work now",
+            (0, 0) => "All quiet",
+            (0, _) => "Nothing needs you",
+            (1, _) => "1 waits for you",
+            (n, _) => &format!("{n} wait for you"),
+        };
+        let ended: Vec<&Work> = self
+            .feed
             .works
             .iter()
             .filter(|w| w.group() == Group::Finished)
             .collect();
-        let you = self.count(Group::You);
-        let title = match (you, self.count(Group::Running)) {
-            (0, 0) => "All quiet".to_string(),
-            (0, _) => "Nothing needs you".to_string(),
-            (1, _) => "1 waits for you".to_string(),
-            (n, _) => format!("{n} wait for you"),
-        };
-        let last = done.iter().map(|w| w.end(now)).fold(0., f64::max);
-        let asked: Vec<f64> = done
+        let rows: Vec<AnyElement> = ended
             .iter()
-            .flat_map(|w| &w.spans)
-            .filter(|s| s.kind == Kind::You)
-            .map(|s| s.length(now))
+            .take(MOST)
+            .map(|w| self.done_row(w, cx))
             .collect();
-        let mean = asked.iter().sum::<f64>() / asked.len().max(1) as f64;
-        let story = format!(
-            "The last merge was {} ago, at {}. ork asked you {} today and waited {} for an answer on average.",
-            format::span(now - last),
-            format::clock(last),
-            format::count(asked.len(), "time", "times"),
-            format::span(mean),
-        );
-        let rows: Vec<AnyElement> = done.iter().map(|w| self.done_row(w, cx)).collect();
+        let rest = ended.len().saturating_sub(MOST);
+        let days = match self.days {
+            1 => "Show the last 7 days",
+            _ if self.feed.is_reading_past() => "Reading the last 7 days…",
+            _ => "Show only today",
+        };
         div()
-            .max_w(px(860.))
+            .max_w(px(980.))
             .pt_2()
             .child(
                 text(TITLE)
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(title.to_string()),
             )
             .child(
                 text(READ)
                     .line_height(px(24.))
-                    .max_w(px(600.))
+                    .max_w(px(640.))
                     .pt_1()
-                    .pb_6()
+                    .pb_2()
                     .text_color(p.ink2)
-                    .child(story),
+                    .child(self.story()),
+            )
+            .child(
+                quiet_button("days", days, &p)
+                    .w(px(180.))
+                    .ml(px(-8.))
+                    .mb_3()
+                    .on_click(cx.listener(|desk, _, window, cx| desk.switch_days(window, cx))),
             )
             .children(rows)
+            .children((rest > 0).then(|| {
+                div()
+                    .pt_3()
+                    .text_color(p.ink2)
+                    .child(format!("{rest} more are in the list."))
+            }))
     }
 
-    /// What came out: the title and the first sentence of the result.
+    fn story(&self) -> String {
+        let now = self.now();
+        let today = format::midnight(now, 0);
+        let Some(day) = &self.feed.day else {
+            return String::new();
+        };
+        let mut story = vec![];
+        let done = day.works.iter().filter(|w| w.state == State::Done);
+        match done.map(|w| w.end(now)).reduce(f64::max) {
+            Some(last) => story.push(format!(
+                "The last work was done {} ago, at {}.",
+                format::span(now - last),
+                format::clock(last)
+            )),
+            None => story.push("Nothing was finished today.".into()),
+        }
+        let stops = day.works.iter().flat_map(|w| &w.spans);
+        let stops = stops.filter(|s| s.kind == Kind::You && s.start >= today);
+        match stops.count() {
+            0 => {}
+            n => story.push(format!(
+                "ork stopped for you {} today.",
+                format::count(n, "time", "times")
+            )),
+        }
+        let before = day.spend.iter().rev().nth(1).copied().unwrap_or(0.);
+        let all: f64 = day.spend.iter().sum();
+        if all > 0. {
+            story.push(format!(
+                "It spent {} today, {} yesterday and {} in the last {} days.",
+                format::money(day.today_usd),
+                format::money(before),
+                format::money(all),
+                day.spend.len()
+            ));
+        }
+        if self.feed.works.is_empty() {
+            story.push(
+                "To start work, run ork issue <number> in the folder of a repository.".into(),
+            );
+        }
+        story.join(" ")
+    }
+
     fn done_row(&self, work: &Work, cx: &mut Context<Self>) -> AnyElement {
         let p = self.pal();
         let id = work.id;
-        let added: u32 = work.files.iter().map(|f| f.added).sum();
-        let removed: u32 = work.files.iter().map(|f| f.removed).sum();
+        let now = self.now();
+        let when_w = if self.days > 1 { 120. } else { 56. };
+        let right = |w: f32, s: String| {
+            figure(BASE)
+                .w(px(w))
+                .text_right()
+                .text_color(p.ink2)
+                .child(s)
+        };
+        let end = match (work.state, work.pull) {
+            (State::Cancelled, _) => "cancelled".into(),
+            (_, Some(n)) => format!("#{n}"),
+            _ => String::new(),
+        };
+        let red = work.spans.iter().filter(|s| s.failed).count();
+        let red = match red {
+            0 => None,
+            1 => Some("Went red once".to_string()),
+            n => Some(format!("Went red {n} times")),
+        };
+        let red = red.map(|words| div().text_color(p.ink2).child(words));
         div()
             .id(("done", id as usize))
             .flex()
             .mx(px(-12.))
             .px_3()
-            .py(px(8.))
+            .py(px(7.))
             .hover(|s| s.bg(p.hover))
             .child(
                 figure(BASE)
-                    .w(px(56.))
+                    .w(px(when_w))
                     .text_color(p.ink3)
-                    .child(format::clock(work.end(self.now()))),
+                    .child(format::moment(work.end(now), now)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(strong(BASE).child(work.title))
-                    .child(div().max_w(px(600.)).text_color(p.ink2).child(work.result)),
+                    .child(
+                        strong(BASE)
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(work.title.clone()),
+                    )
+                    .children(red),
             )
-            .child(
-                figure(BASE)
-                    .w(px(112.))
-                    .text_right()
-                    .text_color(p.ink2)
-                    .child(format!("+{added} −{removed}")),
-            )
+            .child(right(84., format::span(work.length(now))))
+            .child(right(72., format::money_or_blank(work.usd)))
             .child(
                 mono(12.)
-                    .w(px(64.))
+                    .w(px(84.))
                     .flex_none()
                     .text_right()
                     .text_color(p.ink2)
-                    .child(format!("#{}", work.pull.unwrap_or_default())),
+                    .child(end),
             )
             .on_click(cx.listener(move |desk, _, window, cx| desk.select(Some(id), window, cx)))
             .into_any_element()
+    }
+
+    /// The whole window before the first answer of ork.
+    pub fn nothing(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.pal();
+        let page = div().flex_1().flex().flex_col().justify_center().px_8();
+        let Some(trouble) = &self.feed.trouble else {
+            return page.items_center().text_color(p.ink2).child("Reading ork…");
+        };
+        let detail = trouble.detail().map(|d| {
+            let block = div().mt_4().pl_3().border_l_1().border_color(p.ink3);
+            block.text_color(p.ink2).child(d.to_string())
+        });
+        page.items_center().child(
+            div()
+                .w(px(600.))
+                .child(
+                    text(TITLE)
+                        .line_height(px(28.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(trouble.title()),
+                )
+                .child(
+                    text(READ)
+                        .line_height(px(24.))
+                        .pt_1()
+                        .text_color(p.ink2)
+                        .child(trouble.what_to_do()),
+                )
+                .children(detail)
+                .child(
+                    div()
+                        .pt_5()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(quiet_button("look", "Look again", &p).ml(px(-8.)).on_click(
+                            cx.listener(|desk, _, window, cx| desk.look_again(window, cx)),
+                        ))
+                        .child(
+                            div()
+                                .text_color(p.ink3)
+                                .child("This window looks again by itself."),
+                        ),
+                ),
+        )
     }
 }

@@ -4,14 +4,23 @@ use gpui_kit::{
 };
 
 use crate::format;
-use crate::model::{Kind, Minute, Span};
+use crate::model::{Kind, Span, State, Time};
 use crate::score::{AXIS_H, Geometry};
 use crate::theme::{Palette, SMALL, TEXT};
 
 pub struct Row {
     pub spans: Vec<Span>,
-    pub open: bool,
+    pub end: Time,
+    pub state: State,
     pub glow: Option<f32>,
+}
+
+/// The rows in sight; `first` is the place of the first of them among all `count`.
+pub struct Sheet<'a> {
+    pub rows: &'a [Row],
+    pub first: usize,
+    pub count: usize,
+    pub now: Time,
 }
 
 struct Pen<'a> {
@@ -26,8 +35,7 @@ struct Pen<'a> {
 pub fn paint(
     bounds: Bounds<Pixels>,
     g: &Geometry,
-    rows: &[Row],
-    now: Minute,
+    sheet: &Sheet,
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
@@ -41,8 +49,8 @@ pub fn paint(
             window,
             cx,
         };
-        pen.axis(now, rows.len());
-        pen.now_line(now);
+        pen.axis(sheet.now, sheet.count);
+        pen.now_line(sheet.now);
         let mut below_axis = bounds;
         below_axis.origin.y += px(AXIS_H);
         below_axis.size.height -= px(AXIS_H);
@@ -56,8 +64,9 @@ pub fn paint(
                     window,
                     cx: pen.cx,
                 };
-                for (i, row) in rows.iter().enumerate() {
-                    pen.row(AXIS_H + i as f32 * g.row - g.offset, row, now);
+                for (i, row) in sheet.rows.iter().enumerate() {
+                    let at = (sheet.first + i) as f32;
+                    pen.row(AXIS_H + at * g.row - g.offset, row, sheet.now);
                 }
             });
     });
@@ -104,34 +113,47 @@ impl Pen<'_> {
         width
     }
 
-    fn axis(&mut self, now: Minute, rows: usize) {
-        let per_minute = self.g.view.per_minute;
-        let steps = [1, 2, 5, 10, 15, 30, 60, 120];
+    fn axis(&mut self, now: Time, rows: usize) {
+        const MINUTE: i64 = 60;
+        const HOUR: i64 = 3600;
+        let steps = [
+            MINUTE,
+            2 * MINUTE,
+            5 * MINUTE,
+            10 * MINUTE,
+            15 * MINUTE,
+            30 * MINUTE,
+            HOUR,
+            2 * HOUR,
+            4 * HOUR,
+            6 * HOUR,
+            12 * HOUR,
+            24 * HOUR,
+            48 * HOUR,
+        ];
         let step = steps
             .into_iter()
-            .find(|&s| s as f32 * per_minute >= 72.)
-            .unwrap_or(240);
+            .find(|&s| s as f64 * self.g.view.per_second >= 72.)
+            .unwrap_or(7 * 24 * HOUR);
         let bottom = (AXIS_H + rows as f32 * self.g.row).min(self.g.height);
-        let mut at = (self.g.view.from as i64 / step) * step;
-        while (at as f64) < now && self.g.x(at as f64) < self.g.width {
-            let x = self.g.x(at as f64).round();
-            self.rect(x, AXIS_H - 6., 1., bottom - AXIS_H + 6., self.p.line);
-            let near_now = self.g.x(now) - x < 84.;
-            if x > 0. && !near_now {
-                self.words(
-                    format::clock(at as f64),
-                    x + 5.,
-                    AXIS_H / 2.,
-                    60.,
-                    TEXT,
-                    self.p.ink3,
-                );
+        let offset = format::offset(now);
+        let from = self.g.view.from as i64 + offset;
+        let mut at = (from.div_euclid(step) * step - offset) as Time;
+        while at < now && self.g.x(at) < self.g.width {
+            let x = self.g.x(at).round();
+            if x >= 0. {
+                self.rect(x, AXIS_H - 6., 1., bottom - AXIS_H + 6., self.p.line);
+                let near_now = self.g.x(now) - x < 84.;
+                if !near_now {
+                    let color = self.p.ink3;
+                    self.words(format::tick(at), x + 5., AXIS_H / 2., 60., TEXT, color);
+                }
             }
-            at += step;
+            at += step as Time;
         }
     }
 
-    fn now_line(&mut self, now: Minute) {
+    fn now_line(&mut self, now: Time) {
         let x = self.g.x(now).round();
         if x > self.g.width {
             return;
@@ -147,30 +169,33 @@ impl Pen<'_> {
         );
     }
 
-    fn row(&mut self, top: f32, row: &Row, now: Minute) {
+    fn row(&mut self, top: f32, row: &Row, now: Time) {
         let gap = if self.g.row >= 20. { 3. } else { 2. };
         let (y, h) = (top + gap, self.g.row - 2. * gap);
         for span in &row.spans {
             let x0 = self.g.x(span.start);
-            let x1 = self.g.x(span.until(now));
+            let x1 = self.g.x(span.until(row.end));
             if x1 < 0. || x0 > self.g.width {
                 continue;
             }
             match span.kind {
                 Kind::You => self.your_gap(x0, x1, y, h, span, now),
-                Kind::Ci | Kind::Slot => self.wait(x0, x1, y, h, span.failed),
-                Kind::Merge => {}
-                Kind::Check => self.check(x0, x1, y, h),
-                _ => self.stage(x0, x1, y, h, span),
+                Kind::Check | Kind::Merge => self.low(x0, x1, y, h, span.kind),
+                kind if kind.is_stage() => self.stage(x0, x1, y, h, span),
+                _ => self.wait(x0, x1, y, h),
+            }
+            if span.failed {
+                self.rect((x1 - 3.).max(x0), y, 3., h, self.p.fail);
             }
         }
-        let Some(last) = row.spans.last() else { return };
-        let end = self.g.x(last.until(now));
-        if last.kind == Kind::Merge && !row.open {
-            self.final_bar(end, y, h);
+        let end = self.g.x(row.end);
+        match row.state {
+            State::Done => self.final_bar(end, y, h),
+            State::Cancelled => self.rect(end, y, 1., h, self.p.ink3),
+            _ => {}
         }
-        if let Some(strength) = row.glow {
-            let from = self.g.x(row.spans[0].start);
+        if let (Some(strength), Some(first)) = (row.glow, row.spans.first()) {
+            let from = self.g.x(first.start).max(0.);
             self.rect(from, y, end - from, h, self.p.you.opacity(strength * 0.6));
         }
     }
@@ -178,29 +203,21 @@ impl Pen<'_> {
     fn stage(&mut self, x0: f32, x1: f32, y: f32, h: f32, span: &Span) {
         let w = (x1 - x0 - 1.).max(1.5);
         self.rect(x0, y, w, h, self.p.stage(span.kind));
-        let name = match span.round {
-            1 => span.kind.name().to_string(),
-            n => format!("{} {n}", span.kind.name()),
-        };
         let seen = x0.max(0.);
         let color = self.p.on_stage(span.kind);
-        self.words(name, seen + 5., y + h / 2., x1 - seen - 10., TEXT, color);
+        let room = x1 - seen - 10.;
+        self.words(span.title(), seen + 5., y + h / 2., room, TEXT, color);
     }
 
-    /// Tests are machine work: lower than the blocks in which an agent thinks.
-    fn check(&mut self, x0: f32, x1: f32, y: f32, h: f32) {
+    /// Tests and the merge are machine work: lower than the blocks in which an agent thinks.
+    fn low(&mut self, x0: f32, x1: f32, y: f32, h: f32, kind: Kind) {
         let low = (h * 0.45).round();
-        self.rect(
-            x0,
-            y + h - low,
-            (x1 - x0 - 1.).max(1.5),
-            low,
-            self.p.stage(Kind::Check),
-        );
+        let w = (x1 - x0 - 1.).max(1.5);
+        self.rect(x0, y + h - low, w, low, self.p.stage(kind));
     }
 
     /// Time that waits for the user: solid while it still waits, an outline once answered.
-    fn your_gap(&mut self, x0: f32, x1: f32, y: f32, h: f32, span: &Span, now: Minute) {
+    fn your_gap(&mut self, x0: f32, x1: f32, y: f32, h: f32, span: &Span, now: Time) {
         let you = self.p.you;
         let w = (x1 - x0 - 1.).max(2.);
         let waits = span.end.is_none();
@@ -221,15 +238,12 @@ impl Pen<'_> {
         }
     }
 
-    fn wait(&mut self, x0: f32, x1: f32, y: f32, h: f32, failed: bool) {
+    fn wait(&mut self, x0: f32, x1: f32, y: f32, h: f32) {
         let middle = (y + h / 2.).floor();
-        self.rect(x0, middle, x1 - x0 - 1., 1., self.p.ink3);
-        if failed {
-            self.rect(x1 - 4., y, 3., h, self.p.fail);
-        }
+        self.rect(x0, middle, (x1 - x0 - 1.).max(1.), 1., self.p.ink3);
     }
 
-    /// The double bar that ends a piece of music. Here it says: merged.
+    /// The double bar that ends a piece of music. Here it says: done.
     fn final_bar(&mut self, x: f32, y: f32, h: f32) {
         self.rect(x - 5., y, 1., h, self.p.ink2);
         self.rect(x - 2.5, y, 3., h, self.p.ink2);

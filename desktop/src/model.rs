@@ -1,5 +1,7 @@
-/// Minutes since midnight. Every time in the study uses it.
-pub type Minute = f64;
+//! What the window shows, without a word about how ork writes it down. `wire` fills it.
+
+/// Seconds since 1970. A fraction only matters for drawing.
+pub type Time = f64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -9,8 +11,12 @@ pub enum Kind {
     Review,
     Merge,
     You,
+    Paused,
     Ci,
-    Slot,
+    Place,
+    Provider,
+    Queue,
+    Other,
 }
 
 impl Kind {
@@ -22,10 +28,21 @@ impl Kind {
         Kind::Merge,
     ];
 
+    pub const WAITS: [Kind; 7] = [
+        Kind::You,
+        Kind::Paused,
+        Kind::Ci,
+        Kind::Place,
+        Kind::Provider,
+        Kind::Queue,
+        Kind::Other,
+    ];
+
     pub fn is_stage(self) -> bool {
         Self::STAGES.contains(&self)
     }
 
+    /// Names a wait by what ork noted for it. That is no proof that nothing else held it up.
     pub fn name(self) -> &'static str {
         match self {
             Kind::Plan => "Plan",
@@ -33,71 +50,54 @@ impl Kind {
             Kind::Check => "Check",
             Kind::Review => "Review",
             Kind::Merge => "Merge",
-            Kind::You => "Waiting for you",
-            Kind::Ci => "Waiting for CI",
-            Kind::Slot => "Waiting for its turn",
-        }
-    }
-
-    fn rate(self) -> f64 {
-        match self {
-            Kind::Plan => 0.062,
-            Kind::Build => 0.094,
-            Kind::Review => 0.081,
-            _ => 0.,
+            Kind::You => "You",
+            Kind::Paused => "Paused",
+            Kind::Ci => "CI",
+            Kind::Place => "Room to run",
+            Kind::Provider => "AI provider",
+            Kind::Queue => "Queue",
+            Kind::Other => "Not known",
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Note {
-    pub after: Minute,
-    pub text: &'static str,
-}
-
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Span {
     pub kind: Kind,
-    pub start: Minute,
-    pub end: Option<Minute>,
-    pub round: usize,
+    pub round: u32,
+    pub start: Time,
+    pub end: Option<Time>,
+    pub usd: f64,
     pub failed: bool,
-    pub notes: Vec<Note>,
+    pub why: Option<String>,
 }
 
 impl Span {
-    pub fn until(&self, now: Minute) -> Minute {
-        self.end.unwrap_or(now)
+    pub fn until(&self, now: Time) -> Time {
+        self.end.unwrap_or(now).max(self.start)
     }
 
-    pub fn length(&self, now: Minute) -> Minute {
-        (self.until(now) - self.start).max(0.)
+    pub fn length(&self, now: Time) -> Time {
+        self.until(now) - self.start
     }
 
-    pub fn cost(&self, now: Minute) -> f64 {
-        self.length(now) * self.kind.rate()
+    pub fn title(&self) -> String {
+        match self.round {
+            0 | 1 => self.kind.name().to_string(),
+            n => format!("{} {n}", self.kind.name()),
+        }
     }
 }
 
-#[derive(Clone)]
-pub struct Choice {
-    pub label: &'static str,
-    pub effect: &'static str,
-}
-
-#[derive(Clone)]
-pub struct Question {
-    pub ask: &'static str,
-    pub why: &'static str,
-    pub choices: Vec<Choice>,
-    pub hint: &'static str,
-}
-
-#[derive(Clone)]
-pub struct FileChange {
-    pub path: &'static str,
-    pub added: u32,
-    pub removed: u32,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Queued,
+    Running,
+    Waiting,
+    Parked,
+    Paused,
+    Done,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,193 +105,164 @@ pub enum Group {
     You,
     Running,
     Queued,
+    Paused,
     Finished,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::You, Group::Running, Group::Queued, Group::Finished];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Group::You => "Waiting for you",
-            Group::Running => "Running",
-            Group::Queued => "Queued",
-            Group::Finished => "Finished today",
-        }
-    }
+    pub const ALL: [Group; 5] = [
+        Group::You,
+        Group::Running,
+        Group::Queued,
+        Group::Paused,
+        Group::Finished,
+    ];
 }
 
-#[derive(Clone)]
+/// Why a work stands still until a person says something.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stop {
+    pub asks: bool,
+    /// The reason in plain words, for a line in the list.
+    pub brief: String,
+    /// The same as a sentence.
+    pub words: String,
+    pub detail: String,
+    pub questions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub role: String,
+    pub model: Option<String>,
+    pub since: Time,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Work {
     pub id: u32,
-    pub title: &'static str,
-    pub spans: Vec<Span>,
-    /// What ork does now, or why it stopped or waits, in a full sentence.
-    pub now: &'static str,
-    /// The part of `now` that fits into a list row.
-    pub brief: &'static str,
-    pub questions: Vec<Question>,
-    pub output: Vec<&'static str>,
-    pub result: &'static str,
-    pub files: Vec<FileChange>,
+    pub repo: String,
+    pub title: String,
+    pub issue: Option<u32>,
+    pub issue_url: Option<String>,
     pub pull: Option<u32>,
+    pub pull_url: Option<String>,
+    pub state: State,
+    pub step: Option<Step>,
+    pub created: Time,
+    pub ended: Option<Time>,
+    /// The moment ork last moved this work. An answer carries it, so that it cannot reach a later
+    /// question.
+    pub since: Option<i64>,
+    pub usd: f64,
+    pub wait: Option<String>,
+    pub stop: Option<Stop>,
+    pub spans: Vec<Span>,
 }
 
 impl Work {
-    pub fn new(id: u32, title: &'static str, start: Minute) -> Self {
-        let first = Span {
-            kind: Kind::Slot,
-            start,
-            end: Some(start),
-            round: 1,
-            failed: false,
-            notes: vec![],
-        };
-        Self {
-            id,
-            title,
-            spans: vec![first],
-            now: "",
-            brief: "",
-            questions: vec![],
-            output: vec![],
-            result: "",
-            files: vec![],
-            pull: None,
-        }
-    }
-
-    fn push(&mut self, kind: Kind, length: Option<Minute>, notes: &[(Minute, &'static str)]) {
-        let start = self.spans.last().map_or(0., |s| s.until(s.start));
-        let round = 1 + self.spans.iter().filter(|s| s.kind == kind).count();
-        self.spans.retain(|s| s.end != Some(s.start));
-        self.spans.push(Span {
-            kind,
-            start,
-            end: length.map(|l| start + l),
-            round,
-            failed: false,
-            notes: notes
-                .iter()
-                .map(|&(after, text)| Note { after, text })
-                .collect(),
-        });
-    }
-
-    pub fn did(mut self, kind: Kind, length: Minute, notes: &[(Minute, &'static str)]) -> Self {
-        self.push(kind, Some(length), notes);
-        self
-    }
-
-    pub fn does(mut self, kind: Kind, notes: &[(Minute, &'static str)]) -> Self {
-        self.push(kind, None, notes);
-        self
-    }
-
-    pub fn failed(mut self) -> Self {
-        if let Some(span) = self.spans.last_mut() {
-            span.failed = true;
-        }
-        self
-    }
-
-    pub fn says(mut self, brief: &'static str, now: &'static str) -> Self {
-        self.brief = brief;
-        self.now = now;
-        self
-    }
-
-    pub fn asks(mut self, questions: Vec<Question>) -> Self {
-        self.questions = questions;
-        self
-    }
-
-    pub fn gave(
-        mut self,
-        pull: u32,
-        result: &'static str,
-        files: &[(&'static str, u32, u32)],
-    ) -> Self {
-        self.pull = Some(pull);
-        self.result = result;
-        self.files = files
-            .iter()
-            .map(|&(path, added, removed)| FileChange {
-                path,
-                added,
-                removed,
-            })
-            .collect();
-        self
-    }
-
-    pub fn shows(mut self, output: &[&'static str]) -> Self {
-        self.output = output.to_vec();
-        self
-    }
-
-    pub fn with_pull(mut self, pull: u32) -> Self {
-        self.pull = Some(pull);
-        self
-    }
-
-    /// Ends the open wait and starts the next step at `now`.
-    pub fn go_on(&mut self, now: Minute, kind: Kind, note: &'static str) {
-        if let Some(open) = self.spans.last_mut() {
-            open.end = Some(now);
-        }
-        self.push(kind, None, &[(0., note)]);
-        self.questions.clear();
-        self.output.clear();
-        self.brief = "Working with your answer";
-        self.now = "Reading your answer and going on from where it stopped.";
-    }
-
-    pub fn last(&self) -> &Span {
-        self.spans.last().expect("a work has at least one span")
-    }
-
     pub fn group(&self) -> Group {
-        let last = self.last();
-        match (last.end, last.kind) {
-            (Some(_), _) => Group::Finished,
-            (None, Kind::You) => Group::You,
-            (None, Kind::Slot) => Group::Queued,
-            _ => Group::Running,
+        match self.state {
+            State::Parked => Group::You,
+            State::Running | State::Waiting => Group::Running,
+            State::Queued => Group::Queued,
+            State::Paused => Group::Paused,
+            State::Done | State::Cancelled => Group::Finished,
         }
     }
 
-    pub fn start(&self) -> Minute {
-        self.spans[0].start
+    pub fn end(&self, now: Time) -> Time {
+        self.ended.unwrap_or(now).max(self.created)
     }
 
-    pub fn end(&self, now: Minute) -> Minute {
-        self.last().until(now)
+    pub fn length(&self, now: Time) -> Time {
+        self.end(now) - self.created
     }
 
-    pub fn length(&self, now: Minute) -> Minute {
-        self.end(now) - self.start()
+    pub fn last(&self) -> Option<&Span> {
+        self.spans.last()
     }
 
-    pub fn cost(&self, now: Minute) -> f64 {
-        self.spans.iter().map(|s| s.cost(now)).sum()
+    /// How long it has stood or run in what it does now.
+    pub fn at_it(&self, now: Time) -> Time {
+        self.last()
+            .map_or(self.length(now), |s| s.length(self.end(now)))
     }
 
-    pub fn time_in(&self, kind: Kind, now: Minute) -> Minute {
+    /// Since when it stands still for the user. None while a step that began before still runs.
+    pub fn rests_since(&self) -> Option<Time> {
+        let last = self.last().filter(|s| s.end.is_none())?;
+        matches!(last.kind, Kind::You | Kind::Paused).then_some(last.start)
+    }
+
+    pub fn time_in(&self, kind: Kind, now: Time) -> Time {
         let same = self.spans.iter().filter(|s| s.kind == kind);
-        same.map(|s| s.length(now)).sum()
+        same.map(|s| s.length(self.end(now))).sum()
     }
 
-    pub fn cost_in(&self, kind: Kind, now: Minute) -> f64 {
+    pub fn cost_in(&self, kind: Kind) -> f64 {
         let same = self.spans.iter().filter(|s| s.kind == kind);
-        same.map(|s| s.cost(now)).sum()
+        same.map(|s| s.usd).sum()
     }
 
-    pub fn rounds(&self, kind: Kind) -> usize {
-        self.spans.iter().filter(|s| s.kind == kind).count()
+    pub fn rounds(&self, kind: Kind) -> u32 {
+        let same = self.spans.iter().filter(|s| s.kind == kind);
+        same.map(|s| s.round.max(1)).max().unwrap_or(0)
     }
 
-    pub fn stopped_by_failure(&self) -> bool {
-        self.group() == Group::You && self.spans.iter().rev().nth(1).is_some_and(|s| s.failed)
+    /// Whether the last stage before the stop ended red.
+    pub fn stopped_red(&self) -> bool {
+        let stage = self.spans.iter().rev().find(|s| s.kind.is_stage());
+        self.state == State::Parked && stage.is_some_and(|s| s.failed)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Health {
+    pub runner: bool,
+    pub failed_checks: Vec<String>,
+    pub drain: bool,
+    pub notify_fails: bool,
+}
+
+/// Everything ork said in one answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Day {
+    pub now: Time,
+    pub version: String,
+    pub health: Health,
+    pub parallel: Option<u32>,
+    pub daily_usd: Option<f64>,
+    pub today_usd: f64,
+    /// Spent on each of the last days, the oldest first, today last.
+    pub spend: Vec<f64>,
+    pub works: Vec<Work>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unit {
+    pub started: Time,
+    pub ended: Option<Time>,
+    pub error: Option<String>,
+}
+
+/// What is only read for the chosen work.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub id: u32,
+    pub units: Vec<Unit>,
+    /// What the user told ork about this work, the oldest first.
+    pub told: Vec<String>,
+    pub request: String,
+}
+
+impl Detail {
+    /// What the last step of `span` said when it ended red.
+    pub fn error_in(&self, span: &Span) -> Option<&str> {
+        let inside = |u: &&Unit| {
+            u.started >= span.start && u.ended.is_some_and(|e| span.end.is_none_or(|s| e <= s))
+        };
+        let last = self.units.iter().rev().find(inside)?;
+        last.error.as_deref()
     }
 }
