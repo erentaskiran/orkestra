@@ -2,6 +2,7 @@
 """Tests for the rows `curl`, `memory` and `disk` of `ork setup` (#736).
 Run: python3 -I cli/tests/loop/test_needs_room.py -v"""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -25,7 +26,8 @@ STATVFS = os.statvfs
 
 
 class Room(harness.Sim):
-    """PATH and loop.step_path are two folders without git, curl and claude. A folder in `free` is a disk of its own."""
+    """PATH and loop.step_path are two folders without git, curl and claude. A folder in `free` is a disk of its own.
+    A text in place of a number of GB is a measurement that fails."""
 
     def setUp(self):
         super().setUp()
@@ -50,16 +52,19 @@ class Room(harness.Sim):
     def statvfs(self, path):
         STATVFS(path)
         real = os.path.realpath(path)
-        folder = max((x for x in self.free if os.path.commonpath([x, real]) == x), key=len)
+        free = self.free[max((x for x in self.free if os.path.commonpath([x, real]) == x), key=len)]
+        if isinstance(free, str):
+            raise PermissionError(errno.EACCES, free, path)
         return types.SimpleNamespace(f_bsize=4096, f_frsize=4096, f_blocks=2 ** 40, f_bfree=2 ** 39,
-                                     f_bavail=int(self.free[folder] * 2 ** 18))
+                                     f_bavail=int(free * 2 ** 18))
 
     def memory(self, gib):
         path = os.path.join(self.env["ORK_PROC_ROOT"], "meminfo")
-        if gib is None:
+        if gib == "no file":
             return os.remove(path)
         with open(path, "w") as f:
-            f.write(f"MemTotal: 32000000 kB\nMemFree: 1024 kB\nMemAvailable: {int(gib * 2 ** 20)} kB\n")
+            f.write("MemTotal: 32000000 kB\nMemFree: 1024 kB\n")
+            f.write("" if gib == "no line" else f"MemAvailable: {int(gib * 2 ** 20)} kB\n")
 
     def ork(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -82,23 +87,24 @@ class Room(harness.Sim):
         self.assertEqual((row["ok"], row["fix"]), (False, None), row)
         self.assertIn(key, row["text"])
         numbers = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", row["text"])]
-        for want in (free, limit):
-            self.assertTrue(any(abs(x - want) < 0.05 for x in numbers), f"no {want} in {row['text']!r}")
+        self.assertTrue(any(abs(x - free) <= 0.1 and x < limit for x in numbers),
+                        f"nothing near {free} and below {limit} in {row['text']!r}")
+        self.assertIn(limit, numbers, row["text"])
 
     def test_a_clean_machine(self):
         self.env["ORK_STATE"] = os.path.join(self.d, "new", "deep", "state")
-        self.free[os.path.realpath(self.d)] = 19.875
-        self.memory(5.875)
+        self.free[os.path.realpath(self.d)] = 19.96875
+        self.memory(5.96875)
         rows = self.rows()
-        self.full(rows["memory"], MEM, 5.875, 6)
-        self.full(rows["disk"], DISK, 19.875, 20)
+        self.full(rows["memory"], MEM, 5.96875, 6)
+        self.full(rows["disk"], DISK, 19.96875, 20)
         self.assertFalse(os.path.exists(os.path.join(self.d, "new")), "ork setup made the folder of the state")
 
     def test_the_limit_that_counts_now(self):
-        self.ork("config-set", MEM, "unset")
         for limits, free, want in ((("unset", "unset"), (5.875, 19.875), (6, 20)), (("3", "7.5"), (2.5, 7.25), (3, 7.5)),
                                    (("3", "7.5"), (3, 7.5), None), (("0", "0"), (0, 0), None),
-                                   (("3", "7.5"), (None, 7.25), (3, 7.5))):
+                                   (("3", "7.5"), ("no file", 7.25), (3, 7.5)),
+                                   (("3", "7.5"), ("no line", "no answer"), (3, 7.5))):
             with self.subTest(limits=limits, free=free):
                 for key, value in zip((MEM, DISK), limits):
                     self.ork("config-set", key, value)
@@ -108,10 +114,12 @@ class Room(harness.Sim):
                 for name, key, is_free, limit in zip(NEW[1:], (MEM, DISK), free, want or (None, None)):
                     row = rows[name]
                     self.assertTrue(row["text"], row)
-                    if want and is_free is not None:
+                    if want and not isinstance(is_free, str):
                         self.full(row, key, is_free, limit)
                     else:
                         self.assertEqual((row["ok"], row["fix"]), (not want, None), row)
+                    if isinstance(is_free, str):
+                        self.assertNotRegex(row["text"], r"\b0(\.0+)? ?Gi?B", "a failed measurement is not 0 GB")
 
     def test_curl(self):
         for there, ok in (((), False), (("on-path/curl",), True), (("on-step/curl",), False), (("on-step/claude",), True),
