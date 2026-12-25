@@ -1,6 +1,6 @@
 # Repository layout
 
-Each product has a folder of its own with its code and its tests. `cli/` is the first.
+Each product has a folder of its own with its code and its tests. `cli/` is the command, `desktop/` the window.
 
 ```text
 orkestra/
@@ -27,6 +27,9 @@ orkestra/
 │       ├── bin/ & doubles/   fakes of claude, systemd, and bwrap, and the tests of these fakes
 │       ├── repo/ & scripts/  rules about the tree and the docs, tests of tools/, the hook and install.sh
 │       └── live/             release scenarios on a real host (run.sh)
+├── desktop/                  the window, in Rust; NOTES.md says how it is built
+│   ├── src/ & tests/         its code and tests
+│   └── package/              .deb, .rpm and .tar.gz: contents, menu entry, icon, build and trial in containers
 ├── skills/                   optional skills for chat agents
 │   ├── orkestra/
 │   │   ├── SKILL.md          interactive orchestrator skill (/orkestra)

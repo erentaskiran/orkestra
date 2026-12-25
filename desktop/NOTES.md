@@ -75,6 +75,27 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 
 The upper edge of the score can be dragged.
 
+## Package
+
+`package/` makes a `.deb`, a `.rpm` and a `.tar.gz` for the release. The version is that of the file `VERSION` at the top; the one in `Cargo.toml` stays 0.0.0. The status line shows it when ork has another one, and `orkestra-desktop --version` prints it.
+
+| File | Does |
+| --- | --- |
+| `ubuntu.sh` | in a fresh container of ubuntu:22.04: fetches Rust and nfpm, checks their SHA-256, builds the program and calls `build.sh` |
+| `build.sh` | makes the three files from a finished program |
+| `nfpm.yaml` | name, contents and dependencies of the `.deb` and the `.rpm` |
+| `install` | goes into the `.tar.gz`: installs into `~/.local`, updates, removes |
+| `try.sh` | in a fresh container of any of the systems: installs, starts and removes the `package` of that system or the `archive` |
+
+The same as in the release, from the top of the repository:
+
+    podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out ubuntu:22.04 /src/desktop/package/ubuntu.sh /out
+    podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out:ro debian:12 /src/desktop/package/try.sh /out package
+
+The container is old on purpose: a program needs the glibc it was built with, or a newer one. `build.sh` reads that version from the program and writes it into the dependencies. A window also needs a Vulkan driver, which the program loads by itself, so `ldd` does not name it. The packages recommend that of Mesa, which can draw without a graphics card; a machine with a driver of its own can do without. All three forms have the same folder: the program, `ork/` with ork but without its tests, and `licenses/` of the fonts. For a new Rust, change `rust-toolchain.toml` and the name and sum in `ubuntu.sh` together; a test compares them.
+
+`package/orkestra.svg` is the icon: the double bar at the end of a piece, as the score shows it for finished work. The names `orkestra.svg` and `orkestra.desktop` follow from the app id in `main.rs`.
+
 ## Tests
 
 `cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced.
