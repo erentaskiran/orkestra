@@ -63,10 +63,11 @@ def waited(c, loop):
     later. The error of the last
     unit is its whole err.log, else the row's: the last 3 lines that the row keeps are only advice when git speaks
     ssh (#198). Writes nothing."""
-    if loop["state"] != "parked" or queue.draining():
+    if loop["state"] != "parked" or queue.holding():
         return None
     lid, ref = loop["id"], f"L{loop['id']}"
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (lid,)).fetchone()
     if last is None or last["ended"] is None:
         return None
     pause = c.execute("SELECT kind FROM events WHERE ref=? AND kind IN ('paused', 'resumed') ORDER BY rowid DESC"

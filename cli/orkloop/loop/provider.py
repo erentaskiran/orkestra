@@ -86,7 +86,7 @@ def streak(c, lid):
     TOKEN_UNREAD or, for an outage, ""."""
     got, reset = [], None
     for u in c.execute("SELECT * FROM loop_units WHERE loop=? AND (kind='round' OR role='commit' AND outcome IN"
-                       " ('ok', 'provider-limit')) ORDER BY seq DESC", (lid,)):
+                       " ('ok', 'provider-limit')) AND outcome IS NOT 'ended' ORDER BY seq DESC", (lid,)):
         if u["outcome"] != "provider-limit" or not u["ended"]:
             break
         started, error = loop_epoch(u["started"]) if u["started"] else loop_epoch(u["ended"]), u["error"] or ""
@@ -111,7 +111,7 @@ def held(c, loop, now):
     """True when another loop waits in waiting:provider for a reset after now and this loop's own last round is
     not a provider-limit one; the loop gets a provider-hold event for the latest such reset."""
     last = c.execute("SELECT outcome FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NOT NULL"
-                     " ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+                     " AND outcome<>'ended' ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if last and last["outcome"] == "provider-limit":
         return False
     until = max((streak(c, r["id"])[1] or 0 for r in c.execute(

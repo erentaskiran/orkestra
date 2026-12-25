@@ -30,6 +30,8 @@
 - A damaged `ork.db` is exit `1` here, not `65`.
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
+- `paused`, one key at the top of both answers, is `null`, or `{since, now}` while `ork loop pause --all` holds: `since` is the time in epoch seconds of the first such command, `now` is true when it was given with `--now`.
+- `step` of a loop with a running unit has `can_end`: true when `ork loop pause L<id> --now` would end the unit, false when the unit would finish first.
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
@@ -107,6 +109,9 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to try again | `ork loop resume L<id> --since <n>` | Exit `3` when the loop has moved since, or when the resume would override a block. |
 | to leave a note | `ork loop say L<id> --by user -- <text>` | Keep this order. The loop stays as it is. |
 | to pause a loop | `ork loop pause L<id>` | The running unit finishes first. |
+| to stop a loop now and go on later | `ork loop pause L<id> --now` | Ends the running unit, unless it pushes, merges or changes the loop's git state; the resume runs it again. One line per loop says `ended` and the unit, or `finishes`. |
+| to pause every loop | `ork loop pause --all` | Also with `--now`. No queued loop starts and no parked loop goes on by itself. |
+| to end that | `ork loop resume --all` | Resumes only the loops that `pause --all` has paused. A drain stays on. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |
 | to start queued loops again | `ork loop drain --off` | Lifts the drain. |

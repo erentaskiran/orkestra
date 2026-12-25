@@ -17,7 +17,9 @@ from ..state.core import Refused, Usage
 
 def args_loop_resume(ls):
     y = ls.add_parser("resume", help="continue a paused or parked loop on the next tick")
-    y.add_argument("loop", help="L<id>")
+    y.add_argument("loop", nargs="?", help="L<id>")
+    y.add_argument("--all", action="store_true", help="end `ork loop pause --all`: resume the loops it has paused and"
+                   " start queued loops again")
     y.add_argument("--phase", help="parked loop: re-enter this phase (one it has reached)")
     y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
                    " enough for one more round)")
@@ -41,7 +43,8 @@ def args_loop_answer(ls):
     y.add_argument("--since", type=int, required=True, help="the loop's `since` of ork snapshot; refused when the"
                    " loop has moved")
     y.add_argument("--add-rounds", type=int, help="as for ork loop resume")
-    y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False, allow_file=None)
+    y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False, allow_file=None,
+                   all=False)
 
 
 def args_loop_cancel(ls):
@@ -244,7 +247,14 @@ def cmd_loop_resume(a):
     --take-job-suite (take_job, #368) also work on a running or waiting loop, and --take-job-suite alone on a
     queued one: they change its config and leave its state. --since refuses a loop that has moved, and without
     --phase a resume that past_block would let override something. a.note, the text of `ork loop answer`, is
-    written in the same transaction."""
+    written in the same transaction. --all is resume_all."""
+    if bool(a.loop) == a.all:
+        raise Usage("ork loop resume needs a loop id or --all, not both")
+    if a.all:
+        if a.phase or a.set or a.take_job_suite or a.allow_file or a.add_rounds is not None or a.since is not None:
+            raise Refused("ork loop resume --all takes no other option")
+        resume_all()
+        return
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
     sets = resume_sets(a.set)
@@ -300,8 +310,9 @@ def cmd_loop_resume(a):
         phase = loop["phase"]
         if loop["state"] == "paused":
             refuse_unverified(c, loop, loop["phase"])
-            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+            run_paused(c, lid)
         else:
+            c.execute("UPDATE loops SET held_all=NULL WHERE id=?", (lid,))
             cfg = store.loop_cfg(c, loop)
             new = loop_transition(store.loop_state(c, loop, cfg), f"resume:{a.phase}" if a.phase else "resume", cfg)
             phase = new["phase"]
@@ -324,6 +335,34 @@ def cmd_loop_resume(a):
     if past:
         print(f"{past}; ork status lists it as a skipped review")
     print(f"{ref} resumed")
+
+
+def run_paused(c, lid):
+    c.execute("UPDATE loops SET state='running', held_all=NULL, updated=? WHERE id=?", (core.now(), lid))
+
+
+def resume_all():
+    """End `ork loop pause --all`: the loops it has paused run again; a loop that a person paused stays paused."""
+    lines = []
+    with core.locked(), contextlib.closing(schema.db()) as c:
+        for loop in c.execute("SELECT * FROM loops WHERE state='paused' AND held_all IS NOT NULL ORDER BY id"
+                              ).fetchall():
+            ref = f"L{loop['id']}"
+            try:
+                refuse_unverified(c, loop, loop["phase"])
+            except Refused as e:
+                lines.append(f"{ref} stays paused: {e}")
+                continue
+            store.end_merge_wait(c, loop["id"])
+            run_paused(c, loop["id"])
+            core.event(c, loop["job"], ref, "resumed", f"in {loop['phase']}")
+            lines.append(f"{ref} resumed")
+        c.execute("UPDATE loops SET held_all=NULL")
+        c.commit()
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(queue.pause_all_flag())
+    for line in lines:
+        print(line)
 
 
 def checked_files(c, loop, typed):
