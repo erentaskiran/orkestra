@@ -13,6 +13,7 @@ PATH_FIELDS = ("tests", "may_change", "must_not_change")
 MAX_TEXT = 700
 MAX_EVIDENCE = 2000
 MAX_QUESTIONS = 3
+MAX_SHORT = 60
 UNPRINTABLE = ("Cc", "Cs", "Zl", "Zp")
 FENCES = ("```", "~~~")
 DIFF_HEAD = re.compile(r"\s*(?:diff --git |--- a/|\+\+\+ b/|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)")
@@ -68,7 +69,7 @@ def result_errors(result):
     asked = result.get("questions")
     if status == "question" and isinstance(asked, list) and len(asked) > MAX_QUESTIONS:
         errs.append(f"$.questions: has {len(asked)} questions, at most {MAX_QUESTIONS} are allowed")
-    for path, text in prompt._strings({k: v for k, v in result.items() if k != "claims"}):
+    for path, text in prompt._strings({k: v for k, v in result.items() if k not in ("claims", "short")}):
         is_evidence = path == "$.evidence"
         problem = _text_problem(text, MAX_EVIDENCE if is_evidence else MAX_TEXT, spaced and is_evidence)
         if problem:
@@ -87,6 +88,13 @@ def result_errors(result):
 def _one_line(text, keep=()):
     spaced = set(UNPRINTABLE) - set(keep)
     return "".join(" " if unicodedata.category(ch) in spaced else ch for ch in text)
+
+
+def short_title(value):
+    """value when it is a text that a loop takes as its short title, else None."""
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_SHORT:
+        return None
+    return None if any(unicodedata.category(ch) in UNPRINTABLE for ch in value) else value
 
 
 def _list(head, items):
