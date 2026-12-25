@@ -154,13 +154,7 @@ impl Desk {
         };
         let page = page.child(self.look_row(cx).child(on));
         page.when(open, |d| {
-            d.child(
-                small_words(
-                    "Without these, ork may not be able to work here. If you go on, the test of the sandbox before the runner starts shows more.",
-                    &p,
-                )
-                .pt_3(),
-            )
+            d.child(small_words(all_the_same(machine.runner.check), &p).pt_3())
         })
     }
 
@@ -604,6 +598,18 @@ fn need_words(need: &Need) -> (&str, &str) {
     (name, &need.text)
 }
 
+/// What going on without a need means. ork tests the sandbox once, not each time the runner is turned on.
+fn all_the_same(tested: bool) -> &'static str {
+    match tested {
+        true => {
+            "Without these, work can fail. The sandbox has passed its test before, so ork does not test it again when the runner is turned on."
+        }
+        false => {
+            "Without these, ork may not be able to work here. If you go on, the test of the sandbox before the runner starts shows more."
+        }
+    }
+}
+
 fn how_to_run(fixes: &[String]) -> &'static str {
     match fixes.iter().any(|f| f.contains("sudo ")) {
         true => "Run this in a terminal. It asks for your password:",
@@ -716,34 +722,31 @@ fn runner_words(machine: &Machine, least: Option<Least>) -> Vec<String> {
         "{} runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}",
         if check { "The" } else { "Then the" }
     );
-    vec![
-        test,
-        then,
-        limits(&machine.budget),
-        room_words(machine, least),
-    ]
+    vec![test, then, limits(&machine.budget)]
+        .into_iter()
+        .chain(room_words(machine, least))
+        .collect()
 }
 
 /// What the machine has to have free. An ork that does not say its limits does not say either why a
 /// queued work does not start, so then there are the numbers that ork begins with, and no promise.
-fn room_words(machine: &Machine, least: Option<Least>) -> String {
+fn room_words(machine: &Machine, least: Option<Least>) -> Option<String> {
     let rule = match least {
-        None => "ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits.".into(),
+        None => Some("ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits.".to_string()),
         Some(least) => {
             let part = |size: Option<f64>, of: &str| size.map(|s| format!("{} of {of}", gb(s)));
             let parts = [part(least.memory, "memory"), part(least.disk, "disk")];
             match parts.into_iter().flatten().collect::<Vec<_>>().join(" and ") {
-                all if all.is_empty() => "ork is set to begin a step however little memory and disk is free.".into(),
-                all => format!("ork begins each step only while the machine has {all} free. Until then the work waits, and this window says so."),
+                all if all.is_empty() => None,
+                all => Some(format!("ork begins each step only while the machine has {all} free. Until then the work waits, and this window says so.")),
             }
         }
     };
     let short = machine.needs.iter().filter(|n| n.is_room() && !n.ok);
     let short: Vec<_> = short.map(|n| n.text.trim_end_matches('.')).collect();
-    match short.is_empty() {
-        true => rule,
-        false => format!("{rule} Now: {}.", short.join("; ")),
-    }
+    let now = (!short.is_empty()).then(|| format!("Now: {}.", short.join("; ")));
+    let all: Vec<_> = rule.into_iter().chain(now).collect();
+    (!all.is_empty()).then(|| all.join(" "))
 }
 
 fn limits(budget: &Budget) -> String {
@@ -883,7 +886,7 @@ mod tests {
         let said = runner_words(&m, None).pop().unwrap();
         assert!(said.contains("6 GB of memory and 20 GB of disk"));
         assert!(said.ends_with("Now: 3.1 GB free, ork needs 6 GB; 9 GB free, ork needs 20 GB."));
-        let rule = |least| room_words(&done(), least);
+        let rule = |least| room_words(&done(), least).unwrap();
         assert!(rule(None).ends_with("the work waits."));
         let least = |memory, disk| Some(Least { memory, disk });
         let said = rule(least(Some(3.5), Some(20.)));
@@ -892,7 +895,9 @@ mod tests {
         );
         assert!(said.ends_with("this window says so."));
         assert!(rule(least(None, Some(20.))).contains("has 20 GB of disk free"));
-        assert!(rule(least(None, None)).contains("however little"));
+        assert_eq!(room_words(&done(), least(None, None)), None);
+        assert!(all_the_same(false).contains("the test of the sandbox"));
+        assert!(all_the_same(true).contains("does not test it again"));
     }
 
     #[test]

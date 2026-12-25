@@ -79,6 +79,7 @@ impl Desk {
         let runner = self.feed.day.as_ref().is_some_and(|d| d.health.runner);
         match (self.count(Group::You), self.count(Group::Running)) {
             _ if self.feed.works.is_empty() => "No work now".into(),
+            (0, _) if self.nothing_starts() => "ork starts nothing now".into(),
             (0, _) if held.is_some() && !runner => "Work waits, and the runner is off".into(),
             (0, _) if held.is_some_and(|h| matches!(h.cause, Cause::Other(_))) => {
                 "Work waits, and ork gives a reason".into()

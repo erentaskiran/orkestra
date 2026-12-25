@@ -374,6 +374,13 @@ impl Desk {
         day.filter(|w| w.is_starved(now)).collect()
     }
 
+    /// Whether only works in the queue are held back for long. What holds them back counts for every
+    /// start, but each may wait for something else too.
+    pub fn nothing_starts(&self) -> bool {
+        let held = self.short_of_room();
+        !held.is_empty() && held.iter().all(|w| w.group() == Group::Queued)
+    }
+
     pub fn count_today(&self, state: State) -> usize {
         let day = self.feed.day.iter().flat_map(|d| &d.works);
         day.filter(|w| w.state == state).count()

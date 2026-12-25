@@ -136,7 +136,7 @@ struct WireHealth {
 struct WireLimits {
     parallel: Option<f64>,
     daily_usd: Option<f64>,
-    /// None inside is no limit, outside an ork that does not say it.
+    /// None inside is no number, outside an ork that does not say it.
     #[serde(default, deserialize_with = "said")]
     min_mem_gb: Option<Option<f64>>,
     #[serde(default, deserialize_with = "said")]
@@ -259,11 +259,15 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
             _ => false,
         };
         if let Some(look) = look.as_ref().filter(|_| held) {
-            work.wait = Some(look.brief());
+            // One in the queue may wait for another work or a check of its brief too.
+            if work.state == State::Waiting {
+                work.wait = Some(look.brief());
+            }
             work.held = Some(look.clone());
         }
     }
     let least = d.limits.min_mem_gb.zip(d.limits.min_disk_gb);
+    let real = |size: Option<f64>| size.filter(|&gb| gb > 0.);
     Ok(Day {
         now: d.now as f64,
         version: d.version,
@@ -275,7 +279,10 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
         },
         parallel: d.limits.parallel.map(|n| n as u32),
         daily_usd: d.limits.daily_usd,
-        least: least.map(|(memory, disk)| Least { memory, disk }),
+        least: least.map(|(memory, disk)| Least {
+            memory: real(memory),
+            disk: real(disk),
+        }),
         today_usd: d.today_usd,
         spend: d.spend.into_iter().map(|s| s.usd).collect(),
         works,
@@ -633,7 +640,7 @@ pub mod tests {
         let look = |since: serde_json::Value| serde_json::json!({"since": since, "why": MEMORY});
         let day = held(look(1000.into()), |_| ());
         let work = queued(&day);
-        assert_eq!(work.wait.as_deref(), Some("Waits for free memory"));
+        assert_eq!(work.wait, None, "it may wait for something else too");
         let why = work.held.as_ref().unwrap();
         assert_eq!((why.lack().unwrap().free, why.since), (4., Some(1000.)));
         assert!(!work.is_starved(1299.) && work.is_starved(1300.));
@@ -691,6 +698,7 @@ pub mod tests {
         assert_eq!(read(3.5.into()).least, Some(least(Some(3.5))));
         let none = read(serde_json::Value::Null);
         assert_eq!(none.least, Some(least(None)));
+        assert_eq!(read(0.into()).least, Some(least(None)), "0 is no limit");
         assert_eq!(super::day(DAY).unwrap().least, None);
     }
 

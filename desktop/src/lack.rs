@@ -87,8 +87,9 @@ impl Held {
         long && self.cause != Cause::Turn
     }
 
-    /// What the user can do about it, for a wait that does not end soon.
-    pub fn way_out(&self, runner: bool) -> String {
+    /// What the user can do about it, for a wait that does not end soon. A work in the queue may wait
+    /// for something else too, which ork does not say.
+    pub fn way_out(&self, runner: bool, queued: bool) -> String {
         let (enough, act) = match &self.cause {
             Cause::Room(lack) => match lack.room {
                 Room::Memory => (
@@ -107,6 +108,7 @@ impl Held {
             Cause::Turn | Cause::Other(_) => ("this is over", ""),
         };
         let goes_on = match runner {
+            true if queued => format!("ork starts nothing before {enough}."),
             true => format!("It goes on by itself, but only when {enough}."),
             false => format!(
                 "The runner is off, so it does not go on by itself. Turn it on with Ctrl+K, “Turn the runner on…”; then it goes on when {enough}."
@@ -230,8 +232,15 @@ mod tests {
             Cause::Other("x".into()),
         ] {
             let held = held(cause, None);
-            assert!(held.way_out(true).starts_with("It goes on by itself, but"));
-            let off = held.way_out(false);
+            assert!(
+                held.way_out(true, false)
+                    .starts_with("It goes on by itself, but")
+            );
+            assert!(
+                held.way_out(true, true)
+                    .starts_with("ork starts nothing before ")
+            );
+            let off = held.way_out(false, false);
             assert!(off.starts_with("The runner is off") && off.contains("Ctrl+K"));
             assert!(!off.contains("It goes on by itself"), "{off}");
         }

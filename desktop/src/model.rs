@@ -244,7 +244,8 @@ pub struct Health {
     pub notify_fails: bool,
 }
 
-/// What the machine has to have free before ork begins a step, in GB. None is no limit.
+/// What the machine has to have free before ork begins a step, in GB. None where
+/// there is no limit, or ork gives no number: then there is nothing to say.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Least {
     pub memory: Option<f64>,

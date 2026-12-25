@@ -105,8 +105,12 @@ impl Desk {
                         .on_click(cx.listener(|desk, _, window, cx| desk.look_again(window, cx))),
                 );
         }
+        // Those that the first words tell of are not told of twice.
+        let mut told = self.short_of_room();
+        told.retain(|w| w.group() == Group::Running && self.count(Group::You) == 0);
         let first = match self.count(Group::You) {
-            0 => match self.short_of_room().as_slice() {
+            0 if self.nothing_starts() => div().text_color(p.ink).child("ork starts nothing now."),
+            0 => match told.as_slice() {
                 [] => div().child("Nothing needs you."),
                 [one] => {
                     let words = one.held.as_ref().map(|h| h.brief().to_lowercase());
@@ -121,13 +125,8 @@ impl Desk {
             1 => div().text_color(p.you).child("1 waits for you."),
             n => div().text_color(p.you).child(format!("{n} wait for you.")),
         };
-        // Those that the first words tell of are not told of twice.
-        let told = match self.count(Group::You) {
-            0 => self.short_of_room(),
-            _ => vec![],
-        };
-        let others = |g| self.count(g) - told.iter().filter(|w| w.group() == g).count();
-        let mut rest = match (others(Group::Running), others(Group::Queued)) {
+        let running = self.count(Group::Running) - told.len();
+        let mut rest = match (running, self.count(Group::Queued)) {
             (0, 0) => "Nothing is running.".to_string(),
             (0, q) => format!("Nothing is running, {q} queued."),
             (n, 0) => format!("{n} running."),
@@ -193,7 +192,7 @@ impl Desk {
             div()
                 .pt_3()
                 .line_height(px(20.))
-                .child(held.way_out(runner)),
+                .child(held.way_out(runner, work.state == State::Queued)),
         );
         let Some(lack) = held.lack() else {
             return Some(page);

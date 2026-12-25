@@ -179,7 +179,7 @@ fn a_queued_work_that_cannot_start_is_not_all_quiet(cx: &mut TestAppContext) {
     );
     assert!(!story.contains("Choose"), "{story}");
     let (title, story) = show(cx, Some(400), true);
-    assert_eq!(title, "Work waits for room on this machine");
+    assert_eq!(title, "ork starts nothing now");
     assert!(story.contains("Choose the waiting work"), "{story}");
     assert_eq!(
         show(cx, Some(400), false).0,
