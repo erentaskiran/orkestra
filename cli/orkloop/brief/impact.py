@@ -257,7 +257,11 @@ def test_folders(globs):
 
 
 def pinned_tests(root, edit_paths, changes, folders=("tests",)):
-    """Return sorted (test_path, line, why) for test files outside `edit_paths` that pin the edit's names or the CHANGES tokens."""
+    """Return sorted (test_path, line, why) for test files outside `edit_paths` that pin the edit's names or the CHANGES tokens.
+    A folder that is a link counts as the folder it leads to."""
+    root = os.path.realpath(root)
+    real = {os.path.relpath(os.path.realpath(os.path.join(root, f)), root).replace(os.sep, "/") for f in folders}
+    folders = sorted(f for f in real if f.split("/")[0] != "..")
     edit_paths = [p for p in edit_paths if isinstance(p, str)]
     defs, modules = _edit_modules(root, edit_paths, folders)
     ints, strs = _tokens(changes)

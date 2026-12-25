@@ -229,6 +229,7 @@ class Issue190DenyRule(harness.DenyRules):
         for cmd in ("python3 scripts/ork.py loops", "python3 -I scripts/ork.py loop show L1",
                     "./scripts/ork.py loops", "/abs/path/scripts/ork.py loops", "python3 ork.py loops",
                     "python3 cli/ork.py loops", "python3 -I ./cli/ork.py loops",
+                    "python3 skills/orkestra/scripts/ork.py loops",
                     "ork loops"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.denied(cmd))

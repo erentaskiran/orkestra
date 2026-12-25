@@ -137,9 +137,9 @@ def accept_repeats(accept, suite):
     return found
 
 
-def edit_warnings(c, job, n, repo, tree, edited):
+def edit_warnings(c, job, n, repo, tree, edited, target):
     """One warning per file of tree with edited(file) that the proof of a built promise of the repository names, for the
-    promises that task <job> T<n> does not cover itself."""
+    promises that task <job> T<n> does not cover itself. target: see proof.named_files."""
     from ..guards import proof
     from ..plan import recheck, spec
     own, named = spec.stored_covers(c, job, n), {}
@@ -148,7 +148,7 @@ def edit_warnings(c, job, n, repo, tree, edited):
             if word != "built" or p["id"] in own:
                 continue
             command = recheck.holding(c, p)[1]["proof"]
-            for path in filter(edited, proof.named_files(command, tree)):
+            for path in filter(edited, proof.named_files(command, tree, target)):
                 named.setdefault(path, []).append(f"the proof of {p['id']} (built) runs {command}")
     out = [f"EDIT {path}: {'; '.join(named[path])}; keep those tests under the same names" for path in sorted(named)]
     more = len(out) - EDIT_WARNINGS
@@ -272,7 +272,8 @@ def cmd_brief_check(a):
     scope = brief_paths(text)
     if base:
         edited = [e for line in text.splitlines() if line.startswith("EDIT:") for e in brief_paths(line) if e]
-        warnings += edit_warnings(c, a.job, a.n, spec.repo_key(job["repo"]), tree, lambda p: in_scope(p, edited))
+        warnings += edit_warnings(c, a.job, a.n, spec.repo_key(job["repo"]), tree, lambda p: in_scope(p, edited),
+                                  lambda p: git(job["repo"], "show", f"{base}:{p}", check=False))
     plan_ds = {f"D{r['n']}" for r in c.execute("SELECT n FROM decisions WHERE job=?", (a.job,))}
     if job["program"]:
         plan_ds |= {f"P{r['n']}" for r in c.execute("SELECT n FROM decisions WHERE job=?", (job["program"],))}

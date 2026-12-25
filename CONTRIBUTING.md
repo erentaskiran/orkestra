@@ -29,7 +29,6 @@ An `ork loop` job that works on this repository needs settings with these paths:
 ```bash
 ork plan-set <job> --suite "python3 -I tools/junit_unittest.py --by class --jobs 8 - cli/tests/*/test_*.py"
 ork plan-set <job> --loop "loop.quick_check=.githooks/pre-commit {base}"
-ork plan-set <job> --loop "loop.test_globs=test_*.py, *_test.py, cli/tests/**, **/*.test.*, **/*.spec.*"
 ```
 
 With `loop.ci.expect`, name the checks as a pull request shows them.

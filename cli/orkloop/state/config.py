@@ -78,7 +78,7 @@ def _loop_keys():
         "loop.hidden_ratio": ("0.3", "PJTS", False, "minimum share of hidden tests"),
         "loop.property_tests": ("auto", "PJTS", False, "auto | on | off"),
         "loop.property_lib": ("hypothesis", "PJTS", False, "property-testing library"),
-        "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/*.test.*, **/*.spec.*", "PJ", False,
+        "loop.test_globs": ("test_*.py, *_test.py, tests/**, **/tests/**, **/*.test.*, **/*.spec.*", "PJ", False,
                             "paths that are tests"),
         "loop.protected_globs": (PROTECTED_GLOBS, "PJ", False, "paths green may not change"),
         "loop.step_ro_paths": ("~/.local/bin, ~/.local/share/uv/python, ~/.cargo/bin, ~/.rustup/toolchains, "

@@ -5,6 +5,7 @@ A passed trial merge records proof-trial with its tree, and proof-merged says wh
 commit (#385).
 spec imports this module too, so neither uses the other's names while it loads."""
 import hashlib
+import posixpath
 import re
 import shlex
 
@@ -115,9 +116,10 @@ def problems(c, job, n, text):
                   for line in lines if PROOF_LINE.match(line) and line.rstrip() not in wanted]
 
 
-def named_files(command, tree):
+def named_files(command, tree, target=lambda path: ""):
     """The files of `tree` that a word of the command names, each once: as a path, without ./ in front and ::... behind,
-    or as a dotted Python name whose longest beginning is a file."""
+    or as a dotted Python name whose longest beginning is a file. target gives the text of a file of `tree`: a path
+    below a file goes through a link, and the text is where the link leads."""
     try:
         words = shlex.split(command)
     except ValueError:
@@ -129,6 +131,9 @@ def named_files(command, tree):
         if re.fullmatch(r"\w+(?:\.\w+)+", word):
             parts = word.split(".")
             names += ["/".join(parts[:k]) + ".py" for k in range(len(parts), 0, -1)]
+        for link in (path[:m.start()] for m in re.finditer("/", path)):
+            if link in tree:
+                names.append(posixpath.normpath(posixpath.join(posixpath.dirname(link), target(link), path[len(link) + 1:])))
         hit = next((name for name in names if name in tree), None)
         if hit and hit not in found:
             found.append(hit)

@@ -11,6 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.guards import guards
+from orkloop.state import config
 
 NAMED = re.compile(r"<(skill dir|orkestra skill dir|checkout)>/([\w./-]*\w)")
 
@@ -52,6 +54,14 @@ class OldPlaces(unittest.TestCase):
     def test_a_class_has_its_own_cost_under_the_old_path(self):
         with mock.patch.object(sys.modules[__name__], "__file__", os.path.join(harness.ROOT, "tests", "repo", "test_old_places.py")):
             self.assertEqual(harness.cost_name(OldPlaces), "repo/test_old_places.OldPlaces")
+
+    def test_the_default_settings_know_the_tests_of_this_repository(self):
+        """Rounds that build ork may not weaken a test file or a helper of the tests, wherever the folder is."""
+        globs = [g.strip() for g in config.LOOP_KEYS["loop.test_globs"][0].split(",")]
+        files = [os.path.relpath(os.path.join(folder, name), harness.ROOT)
+                 for folder, _, names in os.walk(os.path.join(harness.ROOT, "cli", "tests")) for name in names]
+        self.assertIn("cli/tests/harness.py", files)
+        self.assertEqual([path for path in files if not guards.match_globs(path, globs)], [])
 
     def test_a_skill_finds_the_files_that_it_names(self):
         for name, (skill, setup) in self.links.items():

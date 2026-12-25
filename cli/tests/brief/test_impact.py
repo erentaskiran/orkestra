@@ -140,6 +140,12 @@ class Issue240PinnedTests(unittest.TestCase):
             with self.subTest(globs=globs):
                 self.assertEqual(impact.test_folders(globs), want)
 
+    def test_a_folder_that_is_a_link(self):
+        want = self.hits(["src/timer.py"], ["1800"])
+        os.symlink("tests", os.path.join(self.root, "old"))
+        os.symlink(os.path.dirname(self.root), os.path.join(self.root, "outside"))
+        self.assertEqual(impact.pinned_tests(self.root, ["src/timer.py"], ["1800"], ["old", "outside", "tests"]), want)
+
     def test_real_repo(self):
         h = impact.pinned_tests(REPO, ["cli/orkloop/loop/store.py", "cli/tests/harness.py"], ["parked", "3600", "loop.tdd"], impact.test_folders("test_*.py, cli/tests/**"))
         self.assertTrue(h)

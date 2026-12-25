@@ -572,6 +572,15 @@ class Issue432BriefCheck(harness.Issue365Base):
         self.assertEqual(self.warned("a.txt"), [])
         self.assertEqual(self.warned("a.txt", create="src/t1.txt"), [])
 
+    def test_a_proof_that_goes_through_a_link(self):
+        os.symlink("src", os.path.join(self.repo, "old"))
+        self.commit_main("a.txt", "y\n")
+        through = "test -f old/t1.txt"
+        self.q("UPDATE task_promises SET proof=? WHERE n=1 AND promise='S-1'", through)
+        self.q("UPDATE checks SET key=? WHERE key=?", self.key("S-1", through), self.key("S-1", self.ONE))
+        [line] = self.warned("src/t1.txt")
+        self.assertIn(f"the proof of S-1 (built) runs {through}", line)
+
     def test_own_open_and_many(self):
         [line] = self.warned("src/*", ("S-1", "test -f src/t2.txt"))
         self.assertNotIn("S-1", line)

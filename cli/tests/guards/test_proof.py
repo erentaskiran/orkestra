@@ -147,6 +147,14 @@ class Issue432NamedFiles(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(proof.named_files(command, tree), want)
 
+    def test_a_path_through_a_link(self):
+        links = {"tests": "cli/tests", "old/tests": "../cli/tests"}
+        tree = {"cli/tests/test_x.py", *links}
+        for command in ("python3 -I tests/test_x.py K", "pytest ./old/tests/test_x.py::K", "cli/tests/test_x.py tests/test_x.py"):
+            with self.subTest(command=command):
+                self.assertEqual(proof.named_files(command, tree, links.get), ["cli/tests/test_x.py"])
+        self.assertEqual(proof.named_files("tests/gone.py", tree, links.get), [])
+
 
 class Issue364Passed(unittest.TestCase):
     def test_quoted_outputs(self):
