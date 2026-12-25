@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 
-from . import alive, notify, queue, store
+from . import alive, notify, queue, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
@@ -160,7 +160,7 @@ def detail(c, now, lid):
 
 def loops(c, ids, now, keep=None):
     """The Loop objects of ids, in the order of ids; keep, when given, gets their unit rows."""
-    rows, units, parked = {}, {}, {}
+    rows, units, parked, events = {}, {}, {}, {}
     for group in groups(ids):
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
@@ -176,14 +176,18 @@ def loops(c, ids, now, keep=None):
             units.setdefault(u["loop"], []).append(u)
             if keep is not None:
                 keep.append(u)
-        for e in c.execute(f"SELECT ref, detail FROM events WHERE kind='parked' AND ref IN ({marks(group)})"
-                           " ORDER BY rowid", [f"L{lid}" for lid in group]):
-            parked[e["ref"]] = e["detail"]
+        for e in c.execute(
+                f"SELECT ref, kind, detail, ts FROM events WHERE kind IN ({marks(timeline.KINDS)})"
+                f" AND ref IN ({marks(group)}) ORDER BY rowid", [*timeline.KINDS, *(f"L{lid}" for lid in group)]):
+            events.setdefault(e["ref"], []).append(e)
+            if e["kind"] == "parked":
+                parked[e["ref"]] = e["detail"]
     link = linker()
-    return [loop_object(rows[lid], units.get(lid, []), parked.get(f"L{lid}"), link, now) for lid in ids]
+    return [loop_object(rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now)
+            for lid in ids]
 
 
-def loop_object(r, units, parked, link, now):
+def loop_object(r, units, events, parked, link, now):
     ended_loop = r["state"] in ENDED
     since = store.since(r["updated"], [u["ended"] for u in units])
     opened = [u for u in units if u["ended"] is None]
@@ -206,7 +210,8 @@ def loop_object(r, units, parked, link, now):
            "ended": since if ended_loop else None, "since": since, "usd": number(r["usd"]) or 0.0,
            "rounds": number(r["total_rounds"]) or 0,
            "wait": state[len("waiting:"):] if state.startswith("waiting:") else None,
-           "pr": pr, "pr_url": f"{web[0]}/{web[1]}/{pr}" if web and pr is not None else None}
+           "pr": pr, "pr_url": f"{web[0]}/{web[1]}/{pr}" if web and pr is not None else None,
+           "spans": timeline.spans(r, units, events, since if ended_loop else None)}
     if state == "parked":
         out["stop"] = stop(r["park_reason"], parked, units)
     return out

@@ -25,7 +25,7 @@ from orkloop.state import core, schema
 NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
 ZONE = "UTC-3"
 LOOP = {"id", "job", "repo", "title", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
-        "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url"}
+        "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",
             "lessons", "promises"}
 KEYS_MESSAGE = ("the keys of the answer changed: snapshot.FORMAT goes up when a key goes away or changes its meaning; "
@@ -506,6 +506,25 @@ class SnapshotDamage(Snapshot):
         self.assertEqual((bad["job"], bad["repo"], bad["state"]), ("nojob", "nojob", "running"))
         self.assertEqual((out[1]["usd"], out[1]["stage"], out[1]["title"]), (1.5, "build", "t"))
         self.assertIsNone(self.snap("L2")["units"][0]["stage"])
+
+
+class SnapshotSpans(Snapshot):
+    def test_spans_of_a_running_and_an_ended_loop(self):
+        for lid, state in ((1, "running"), (2, "done")):
+            self.loop(lid, state=state, updated=local(NOW - 60))
+            self.unit(lid, 1, started=utc(NOW - 3600), ended=utc(NOW - 3500))
+            self.event(f"L{lid}", "unit-start", "u1 green m session s")
+            self.event(f"L{lid}", "unit-end", "u1 green ok")
+            self.event(f"L{lid}", "parked", "question: which?", ts=local(NOW - 3480))
+        out = self.snap()
+        self.assertEqual(out["format"], 1)
+        for lid, shown, end in ((1, out["loops"], None), (2, out["recent"], NOW - 60)):
+            [loop] = shown
+            self.assertEqual([(s["kind"], s["why"]) for s in loop["spans"]],
+                             [("queue", None), ("build", None), ("person", "question")])
+            self.assertEqual((loop["spans"][0]["start"], loop["spans"][-1]["end"], loop["ended"]),
+                             (loop["created"], end, end))
+            self.assertEqual(self.snap(f"L{lid}")["spans"], loop["spans"])
 
 
 class SnapshotCost(Snapshot):
