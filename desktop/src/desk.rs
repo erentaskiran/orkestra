@@ -157,6 +157,24 @@ impl Desk {
         desk
     }
 
+    /// Shows this day as if ork had just told it.
+    #[cfg(test)]
+    pub fn show_day(
+        &mut self,
+        day: crate::model::Day,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.feed = Feed::default();
+        let want = Want {
+            visible: true,
+            days: 1,
+            chosen: None,
+        };
+        self.feed.next(want, Instant::now());
+        self.got(Ok(Answer::Day(Box::new(day))), window, cx);
+    }
+
     /// Starts the next read when one is due.
     pub fn pump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = Want {

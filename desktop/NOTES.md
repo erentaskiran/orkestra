@@ -90,7 +90,8 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 10. **Motion** only where something changed: a row glows for a second after your action, and running work grows.
 11. **A title stands once.** The list has the titles. The score has numbers, times and cost, and shows a title under the mouse.
 12. **The setup** has the names of its steps left of the line at 288 px and what there is to do right of it. Only one step is wide, and only it has the blue: a square, and one button for the thing that it waits for. What came of a command stands at the top of the fields when those are many, so that a small window shows it. The double bar marks a step that is done. The one-time code of GitHub is set in 34, because it is read here and typed elsewhere.
-13. **The score** opens on the work of today, at least 2 and at most 6 hours of it, so that a wait of a day does not press the work of minutes into nothing. Move it or zoom out for the rest.
+13. **A question** that cannot be taken back has its yes and no at the left, in a row below it, away from the button that asked. A yes counts from 0.6 s after the question, and the second half of a double click never does. `src/yes.rs` proves it with the places of the buttons.
+14. **The score** opens on the work of today, at least 2 and at most 6 hours of it, so that a wait of a day does not press the work of minutes into nothing. Move it or zoom out for the rest.
 
 ## Keys
 

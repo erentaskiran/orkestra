@@ -18,6 +18,11 @@ const WORKS: [&str; 14] = [
     "ready", "check", "on",
 ];
 
+/// Long enough after a question for a yes that was meant.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(1)
+}
+
 struct Trial {
     fake: Fake,
     guide: Guide,
@@ -197,13 +202,17 @@ fn an_update_beside_another_ork_needs_a_second_yes_and_then_works() {
         let call = t.guide.start_update();
         t.run(call);
         assert!(t.guide.outcome(Task::Update).unwrap().is_other_ork());
-        assert!(t.guide.go_beside().is_none(), "nobody was asked");
+        assert!(t.guide.go_beside(later()).is_none(), "nobody was asked");
     }
-    t.guide.ask_beside(Task::Update);
+    t.guide.ask_beside(Task::Update, Instant::now());
     t.guide.no_beside();
-    assert!(t.guide.go_beside().is_none(), "the answer was no");
-    t.guide.ask_beside(Task::Update);
-    let call = t.guide.go_beside();
+    assert!(t.guide.go_beside(later()).is_none(), "the answer was no");
+    t.guide.ask_beside(Task::Update, Instant::now());
+    assert!(
+        t.guide.go_beside(Instant::now()).is_none(),
+        "a double click"
+    );
+    let call = t.guide.go_beside(later());
     assert_eq!(call.as_ref().unwrap().args, ["install", "--anyway"]);
     t.run(call);
     assert!(t.guide.outcome(Task::Update).unwrap().good);
@@ -254,8 +263,8 @@ fn anyway_is_offered_only_where_it_helps() {
             "{outcome:?}"
         );
         assert_eq!(outcome.text.contains("another ork"), asks);
-        t.guide.ask_beside(Task::Install);
-        assert_eq!(t.guide.go_beside().is_some(), asks);
+        t.guide.ask_beside(Task::Install, Instant::now());
+        assert_eq!(t.guide.go_beside(later()).is_some(), asks);
     }
 }
 

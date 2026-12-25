@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::act::NO_YES_BEFORE;
 use crate::machine::{Known, Machine, Standing, Step, is_newer};
 use crate::making::{Making, Next, Wish, same_folder};
 use crate::ork::{Call, Output, Trouble};
@@ -123,7 +124,7 @@ pub struct Guide {
     /// The ork in the package of this window.
     pub package: Option<PathBuf>,
     /// The installation or update for which the user is asked whether to go on beside another ork.
-    asked_beside: Option<Task>,
+    asked_beside: Option<(Task, Instant)>,
     /// The user left a refused update, while the runner belonged to this other ork.
     left_update: Option<Option<String>>,
 }
@@ -300,7 +301,7 @@ impl Guide {
 
     pub fn forget(&mut self, task: Task) {
         self.outcomes.remove(&task);
-        self.asked_beside.take_if(|t| *t == task);
+        self.asked_beside.take_if(|(t, _)| *t == task);
     }
 
     /// The user has read what came of a task. A refused update is not offered again before something
@@ -335,13 +336,13 @@ impl Guide {
     }
 
     /// Asks whether to go on beside another ork, when ork has just refused the task because of one.
-    pub fn ask_beside(&mut self, task: Task) {
+    pub fn ask_beside(&mut self, task: Task, now: Instant) {
         let refused = self.outcome(task).is_some_and(Outcome::is_other_ork);
-        self.asked_beside = refused.then_some(task);
+        self.asked_beside = refused.then_some((task, now));
     }
 
     pub fn asks_beside(&self, task: Task) -> bool {
-        self.asked_beside == Some(task)
+        self.asked_beside.is_some_and(|(t, _)| t == task)
     }
 
     pub fn no_beside(&mut self) {
@@ -349,8 +350,9 @@ impl Guide {
     }
 
     /// The yes to that question. Nothing else ever says `--anyway`.
-    pub fn go_beside(&mut self) -> Option<Call> {
-        let task = self.asked_beside.take()?;
+    pub fn go_beside(&mut self, now: Instant) -> Option<Call> {
+        let read = |at| now.saturating_duration_since(at) >= NO_YES_BEFORE;
+        let (task, _) = self.asked_beside.take_if(|(_, at)| read(*at))?;
         self.begin(task, wire::install_call(true), None)
     }
 
@@ -632,8 +634,9 @@ mod tests {
         assert!(outcome.refused && outcome.ork.starts_with("another ork"));
         assert!(!guide.got(Err(Trouble::Missing), t), "not by itself again");
         assert!(!guide.outcome(Task::Install).unwrap().is_other_ork());
-        guide.ask_beside(Task::Install);
-        assert!(guide.go_beside().is_none(), "--anyway would not help");
+        guide.ask_beside(Task::Install, t);
+        let later = after(t, 5);
+        assert!(guide.go_beside(later).is_none(), "--anyway would not help");
         assert!(!guide.got(Err(Trouble::WrongSetting("/x".into())), t));
     }
 

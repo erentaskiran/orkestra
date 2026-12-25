@@ -26,6 +26,8 @@ mod theme;
 #[cfg(test)]
 mod walk;
 mod wire;
+#[cfg(test)]
+mod yes;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{

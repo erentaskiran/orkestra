@@ -7,6 +7,7 @@ use gpui_kit::{Context, Entity, PathPromptOptions, ScrollHandle, Subscription, W
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::act::NO_YES_BEFORE;
 use crate::desk::Desk;
 use crate::guide::{After, Guide, Memory, Task};
 use crate::machine::{Machine, Step};
@@ -34,6 +35,8 @@ pub struct Setup {
     pub prepare: Entity<InputState>,
     /// The step that was wide when the fields were last put in order.
     wide: Option<Step>,
+    /// Since when the user can read what the open step says.
+    wide_since: Instant,
     pub no_chooser: bool,
     pub scroll: ScrollHandle,
 }
@@ -56,6 +59,7 @@ impl Setup {
             suite: field("npm test"),
             prepare: field("npm ci"),
             wide: None,
+            wide_since: Instant::now(),
             no_chooser: false,
             scroll: ScrollHandle::new(),
         }
@@ -158,6 +162,7 @@ impl Desk {
             return;
         }
         self.setup.wide = wide;
+        self.setup.wide_since = Instant::now();
         guard_memory(wide == Some(Step::Token));
         self.setup.token = None;
         self.setup.token_events = None;
@@ -318,7 +323,7 @@ impl Desk {
     /// Asks whether to go on beside another ork, or takes the question back.
     pub fn ask_beside(&mut self, task: Option<Task>, window: &mut Window, cx: &mut Context<Self>) {
         match task {
-            Some(task) => self.setup.guide.ask_beside(task),
+            Some(task) => self.setup.guide.ask_beside(task, Instant::now()),
             None => self.setup.guide.no_beside(),
         }
         self.focus.focus(window, cx);
@@ -335,6 +340,7 @@ impl Desk {
 
     pub fn show_setup(&mut self, step: Option<Step>, window: &mut Window, cx: &mut Context<Self>) {
         self.setup.guide.show(step);
+        self.setup.wide_since = Instant::now();
         self.focus.focus(window, cx);
         self.settle_setup(window, cx);
         cx.notify();
@@ -353,7 +359,7 @@ impl Desk {
     }
 
     pub fn go_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let call = self.setup.guide.go_beside();
+        let call = self.setup.guide.go_beside(Instant::now());
         self.launch(call, window, cx);
     }
 
@@ -371,7 +377,15 @@ impl Desk {
         self.launch(call, window, cx);
     }
 
+    /// Whether a click now may still be the second half of the one that opened the step.
+    fn is_step_new(&self) -> bool {
+        self.setup.wide_since.elapsed() < NO_YES_BEFORE
+    }
+
     pub fn log_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_step_new() {
+            return;
+        }
         let call = self.setup.guide.log_in();
         self.launch(call, window, cx);
     }
@@ -401,6 +415,9 @@ impl Desk {
     }
 
     pub fn make_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_step_new() {
+            return;
+        }
         let wish = self.wish(cx);
         let home = self.setup.home.clone();
         let call = self.setup.guide.make(&wish, &home);
@@ -437,6 +454,9 @@ impl Desk {
     }
 
     pub fn turn_runner(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on && self.is_step_new() {
+            return;
+        }
         let call = self.setup.guide.turn(on);
         self.launch(call, window, cx);
     }

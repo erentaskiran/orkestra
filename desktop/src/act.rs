@@ -9,8 +9,8 @@ use crate::model::{Group, State, Work};
 use crate::ork::{Call, Output, Trouble};
 use crate::wire::{self, End};
 
-/// A second click this soon after "Cancel" is the end of a double click, not a yes.
-const NO_YES_BEFORE: Duration = Duration::from_millis(600);
+/// A second click this soon after a question is the end of a double click, not a yes.
+pub const NO_YES_BEFORE: Duration = Duration::from_millis(600);
 
 /// How long a good outcome is shown. A bad one stays until the next action.
 const GOOD_FOR: Duration = Duration::from_secs(12);

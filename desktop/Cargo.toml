@@ -16,6 +16,10 @@ jiff = "1.1"
 # Ends a hanging ork together with what a wrapper started; std can only end the wrapper. In the tree already.
 rustix = { version = "1.1", features = ["process"] }
 
+[dev-dependencies]
+# A window without a screen, that says where its buttons are.
+gpui-kit = { version = "1.1", default-features = false, features = ["test-support"] }
+
 [features]
 # Lets a script press keys in the window and take pictures of it. Not for normal use.
 drive = ["gpui-kit/driver-in-release"]

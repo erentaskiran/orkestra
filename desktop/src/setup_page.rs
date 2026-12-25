@@ -7,7 +7,7 @@ use gpui_kit::{Context, Div, Entity, FontWeight, Role, SharedString, Stateful, W
 
 use crate::VERSION;
 use crate::desk::Desk;
-use crate::detail::{MAIN_W, quiet_button};
+use crate::detail::{MAIN_W, question, quiet_button, single};
 use crate::guide::{Outcome, Task};
 use crate::machine::{Machine, Standing, Step};
 use crate::ork::{Trouble, is_installed_by_us};
@@ -25,6 +25,7 @@ pub fn main_button(
     let ring = p.ink;
     div()
         .id(id)
+        .debug_selector(|| id.to_string())
         .role(Role::Button)
         .aria_label(name)
         .tab_index(0)
@@ -345,15 +346,16 @@ impl Desk {
         if guide.asks_beside(Task::Install) {
             let yes =
                 side_button("yes-install", "Yes, install a second ork", &p).border_color(p.ink3);
-            let yes = yes.on_click(cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)));
+            let yes = yes.on_click(single(
+                cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)),
+            ));
             let no =
                 side_button("no-install", "No", &p).on_click(cx.listener(|desk, _, window, cx| {
                     desk.ask_beside(None, window, cx);
                 }));
-            let question = strong(BASE).flex_1().min_w_0().max_w(px(420.)).child(
-                "Two orks would work on the same loops and can get in each other's way. The other one and its runner stay as they are.",
-            );
-            return Some(page.child(row.child(question).child(yes).child(no)));
+            let words = "Two orks would work on the same loops and can get in each other's way. The other one and its runner stay as they are.";
+            let asked = question(words, yes, no).max_w(px(MAIN_W));
+            return Some(page.child(div().pt_4().flex().child(asked)));
         }
         let anyway = side_button("anyway", "Install anyway…", &p).on_click(cx.listener(
             |desk, _, window, cx| {
@@ -492,15 +494,16 @@ impl Desk {
             if let Some(outcome) = guide.outcome(task) {
                 if guide.asks_beside(task) {
                     let yes = side_button("yes-update", "Yes, update", &p).border_color(p.ink3);
-                    let yes =
-                        yes.on_click(cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)));
+                    let yes = yes.on_click(single(
+                        cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)),
+                    ));
                     let no = side_button("no-update", "No", &p).on_click(
                         cx.listener(|desk, _, window, cx| desk.ask_beside(None, window, cx)),
                     );
-                    let question = format!(
+                    let words = format!(
                         "Only the ork of this window changes to {VERSION}. The other ork and its runner stay as they are. Update?"
                     );
-                    return Some(line.child(say(question)).child(yes).child(no));
+                    return Some(line.child(question(words, yes, no)));
                 }
                 let anyway = outcome.is_other_ork().then(|| {
                     side_button("update-anyway", "Update anyway…", &p).on_click(cx.listener(
@@ -529,8 +532,9 @@ impl Desk {
         let new = guide.update(&self.setup.home)?;
         let words = update_words(new, machine);
         let update = side_button("update", "Update ork", &p).border_color(p.ink3);
-        let update =
-            update.on_click(cx.listener(|desk, _, window, cx| desk.update_ork(window, cx)));
+        let update = update.on_click(single(
+            cx.listener(|desk, _, window, cx| desk.update_ork(window, cx)),
+        ));
         Some(line.child(say(words)).child(update))
     }
 }

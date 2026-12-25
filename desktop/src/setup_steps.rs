@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Window, div, px};
 
 use crate::desk::Desk;
-use crate::detail::MAIN_W;
+use crate::detail::{MAIN_W, single};
 use crate::format;
 use crate::guide::Task;
 use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
@@ -431,8 +431,9 @@ impl Desk {
         } else {
             "Test the sandbox and turn it on"
         };
-        let on = main_button("turn-on", name, true, &p)
-            .on_click(cx.listener(|desk, _, window, cx| desk.turn_runner(true, window, cx)));
+        let on = main_button("turn-on", name, true, &p).on_click(single(
+            cx.listener(|desk, _, window, cx| desk.turn_runner(true, window, cx)),
+        ));
         page.child(words(
             "The runner is the part of ork that does the work, in the background.",
         ))

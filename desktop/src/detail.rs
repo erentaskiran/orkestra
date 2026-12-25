@@ -1,6 +1,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, Window, div, px,
+    App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful,
+    Window, div, px,
 };
 use std::time::{Duration, Instant};
 
@@ -398,6 +399,31 @@ fn fact(mark: Option<Hsla>, name: String, time: String, cost: String, p: &Palett
         )
 }
 
+/// A question, and in a row of its own below it, at the left, the yes and the no. No button that
+/// asks one stands there, so that a double click on it cannot be the yes.
+pub fn question(words: impl Into<SharedString>, yes: Stateful<Div>, no: Stateful<Div>) -> Div {
+    let words = strong(BASE)
+        .line_height(px(20.))
+        .min_h(px(28.))
+        .flex()
+        .items_center()
+        .child(div().min_w_0().child(words.into()));
+    let row = div().flex().items_center().gap_2().child(yes).child(no);
+    div().min_w_0().flex_1().child(words).child(row)
+}
+
+/// Lets only a single click through. The second one of a double click was meant for what stood there
+/// before.
+pub fn single(
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if event.click_count() == 1 {
+            on_click(event, window, cx);
+        }
+    }
+}
+
 /// A button that does not call for attention.
 pub fn quiet_button(
     id: impl Into<ElementId>,
@@ -406,8 +432,11 @@ pub fn quiet_button(
 ) -> Stateful<Div> {
     let hover = p.selected;
     let name = name.into();
+    let id = id.into();
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .role(Role::Button)
         .aria_label(name.clone())
         .h(px(28.))
