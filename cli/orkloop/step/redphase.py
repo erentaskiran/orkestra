@@ -322,10 +322,13 @@ def _setup_for_rounds(c, ctx, cmd):
     if not worktree_pointer_ok(wt, ctx["common"]):
         return tampered
     mark = os.path.join(u["dir"], TIDY_FILE)
-    first = u["retry_of"] and c.execute("SELECT dir FROM loop_units WHERE id=? AND retry_of IS NULL",
-                                        (u["retry_of"],)).fetchone()
-    if first and store.loop_read(first["dir"], TIDY_FILE):
-        _tidy(wt)
+    uid = u["retry_of"]
+    while uid:
+        before = c.execute("SELECT dir, retry_of FROM loop_units WHERE id=?", (uid,)).fetchone()
+        if store.loop_read(before["dir"], TIDY_FILE):
+            _tidy(wt)
+            break
+        uid = before["retry_of"]
     if (steps.step_git(wt, "status", "--porcelain", "--untracked-files=normal").strip()
             or steps.step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()):
         return {"event": "pass", "detail": "uncommitted work or a merge in the loop worktree: SETUP not run"}

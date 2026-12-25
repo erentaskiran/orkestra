@@ -5,6 +5,7 @@ import os
 import shlex
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
@@ -56,6 +57,19 @@ class FailedSetup(harness.Flow):
         """SETUP fails only in the worktree of the rounds, the one with a branch checked out."""
         self.run_loop("if test -e LATER && git symbolic-ref -q HEAD; then echo rewritten > lock.txt; echo new > new.lock; echo ran >> RAN; exit 1; fi")
         self.assertTrue(harness.read_file(self.ran))
+        names = harness.run("git", "-C", self.repo, "ls-tree", "-r", "--name-only", "main").splitlines()
+        self.assertEqual((self.main("lock.txt"), "new.lock" in names), ("kept", False))
+
+    def test_what_two_dead_setup_steps_left_is_removed(self):
+        """A fork of the test server has no command line of its own for SETUP to find, so ork starts cold here."""
+        with unittest.mock.patch.dict(os.environ, ORK_TEST_SPAWN="1"):
+            self.run_loop("if test -e LATER && git symbolic-ref -q HEAD; then echo ran >> RAN; n=$(grep -c ran RAN); "
+                          "if test $n -le 2; then echo rewritten > lock.txt; echo new > new.lock; p=$PPID; "
+                          "while ! tr '\\0' ' ' < /proc/$p/cmdline | grep -q ' loop [s]tep L'; do "
+                          "p=$(awk '/^PPid:/ {print $2}' /proc/$p/status); done; "
+                          "if test $n = 1; then kill -TERM $p; else kill -KILL $p; fi; fi; fi")
+        setups = [r[0] for r in self.sql("SELECT outcome FROM loop_units WHERE role='setup' ORDER BY id")]
+        self.assertEqual(setups[:3], ["failed", "timeout", "ok"])
         names = harness.run("git", "-C", self.repo, "ls-tree", "-r", "--name-only", "main").splitlines()
         self.assertEqual((self.main("lock.txt"), "new.lock" in names), ("kept", False))
 
