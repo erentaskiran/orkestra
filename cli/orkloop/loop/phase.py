@@ -5,6 +5,9 @@ from ..state.core import Refused, Usage
 
 LOOP_PHASES = ("start", "brief", "challenge", "contract", "red", "green", "verify", "review", "judge", "acceptance", "land",
                "sync", "distill", "done")
+STAGES = {"start": "plan", "brief": "plan", "challenge": "plan", "contract": "plan", "red": "build", "green": "build",
+          "verify": "check", "review": "review", "judge": "review", "acceptance": "review", "land": "merge",
+          "sync": "merge", "distill": "merge", "done": "merge"}
 MOST_CHALLENGES = 3
 PHASE_EDGES = {
     ("start", "started"): (("brief", "brief"), (None, "contract")),

@@ -71,6 +71,7 @@ loop/queue: the loop queue: create, entry gate, enqueue, pause
 loop/recheck: which built promise the runner checks next: starts and collects its unit
 loop/resume: which parks resume by themselves, and how often
 loop/service: the runner service and its systemd user units (ork loop runner)
+loop/snapshot: what a program shows of the loops, as one line of JSON, read only (ork snapshot)
 loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
 loop/postfolders: removes the folder of an ended post step some days after its end
 loop/store: the loop row and its frozen config: read, apply an event, park; unit clock
