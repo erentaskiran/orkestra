@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 
-from . import admission, alive, notify, queue, store, timeline
+from . import admission, alive, notify, queue, stops, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
@@ -174,7 +174,8 @@ def loops(c, ids, now, keep=None):
     for group in groups(ids):
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
-                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing FROM loops l"
+                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config"
+                " FROM loops l"
                 " LEFT JOIN tasks t ON t.job=l.job AND t.n=l.n"
                 " LEFT JOIN issue_runs i ON i.job=l.job AND i.n=l.n"
                 " LEFT JOIN attempts a ON a.id=l.attempt"
@@ -193,11 +194,11 @@ def loops(c, ids, now, keep=None):
             if e["kind"] == "parked":
                 parked[e["ref"]] = e["detail"]
     link = linker()
-    return [loop_object(rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now)
+    return [loop_object(c, rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now)
             for lid in ids]
 
 
-def loop_object(r, units, events, parked, link, now):
+def loop_object(c, r, units, events, parked, link, now):
     ended_loop = r["state"] in ENDED
     since = store.since(r["updated"], [u["ended"] for u in units])
     opened = [u for u in units if u["ended"] is None]
@@ -222,8 +223,13 @@ def loop_object(r, units, events, parked, link, now):
            "wait": state[len("waiting:"):] if state.startswith("waiting:") else None,
            "pr": pr, "pr_url": f"{web[0]}/{web[1]}/{pr}" if web and pr is not None else None,
            "spans": timeline.spans(r, units, events, since if ended_loop else None)}
-    if state == "parked":
-        out["stop"] = stop(r["park_reason"], parked, units)
+    if not ended_loop:
+        cfg = stops.frozen(r["config"])
+        out["limits"] = None if cfg is None else stops.rows(r, cfg, units, out["rounds"],
+                                                            number(r["blocked_rounds"]) or 0, out["usd"])
+        if state == "parked":
+            out["stop"] = {**stop(r["park_reason"], parked, units),
+                           **stops.stop_data(c, r, cfg, units, out["limits"])}
     return out
 
 

@@ -34,6 +34,48 @@
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
 
+### Limits of a loop and what a stop wants
+
+Every loop that has not ended has `limits`, rows `{limit, unit, used, allowed}`. `allowed` is `null` when the limit is off. The whole `limits` is `null` when the stored config of the loop cannot be read.
+
+| `limit` | `unit` | `used` counts |
+|---|---|---|
+| `loop.max_total_rounds` | `rounds` | all counted rounds |
+| `loop.max_rounds` | `rounds` | blocked rounds |
+| `loop.max_syncs` | `syncs` | sync steps that ended ok |
+| `budget.loop_usd` | `usd` | money spent; `allowed` is `null` for `none` or `unset` |
+| `challenges` | `rounds` | accepted challenge rounds, only for a loop of `ork issue` |
+
+The `stop` of a parked loop has `about`, `wants` and `command` beside `reason`, `detail` and `questions`.
+
+`about` is:
+
+- `limit`: ork has checked that a limit stops the loop.
+- `other`: something else stops it, such as a red check, a conflict or a question about no file.
+- `unknown`: ork cannot tell.
+
+`wants` is a list of rows `{limit, unit, wants, claimed, answer}`, empty when there is nothing to name. `wants` in a row is the new value of the limit, or for `files` (unit `file`) the path of one file from the top of the repository. It is `null` when no amount is known. `claimed` is true when only the agent says so. `answer` is:
+
+- `allow`: a person can allow it.
+- `never`: no answer may, such as for a protected or fixed file, or for `budget.round_usd`.
+- `already`: the loop may do it now.
+- `unknown`: not checked, or no amount is known.
+
+The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in a `limit` stop are those that are used up. The other rows are:
+
+| stop | row |
+|---|---|
+| `max-rounds` | `files` for each file that the last verify refused, or that a blocked green round names |
+| `question` | `files` for each file that the round names |
+| `max-challenges` | `challenges` |
+| `timeout-twice` | `loop.round_timeout_min` or `loop.step_timeout_min` (`minutes`), answer `unknown` |
+| `budget-hit-twice` | `budget.round_usd` (`usd`), answer `never` |
+| `failed-twice` after a kill at the unit's own memory limit | `loop.unit_memory_max` (`bytes`), answer `unknown` |
+
+A `failed-twice` after any other kill for memory is `unknown`, and without one it is `other`.
+
+`command` is one shell line `ork loop resume L<id> ...` that allows every row with answer `allow` for this loop only. It is `null` when no row is `allow`, when a row is `never` or `unknown`, or when ork cannot print a command that works.
+
 ### Setup
 
 `ork setup` prints what this machine still lacks before the first loop. It repairs, downloads and starts nothing that is missing; it only names the command for a person.

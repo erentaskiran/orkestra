@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2030-01-03T10:00:00Z","message":{"content":[{"type":"text","text":"The first content of the file."}]}}
+{"type":"assistant","timestamp":"2030-01-03T10:00:01Z","message":{"content":[{"type":"text","text":"A second line of the first content."}]}}

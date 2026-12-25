@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2030-01-06T10:00:00Z","message":{"content":[{"type":"tool_use","id":"made-up-call-1","name":"Bash","input":{"command":"python3 build/print_report.py","description":"Print the invented report"}}]}}
+{"type":"user","timestamp":"2030-01-06T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-1","content":"{{x*300000}}\nDone: the report has 12 parts."}]}}

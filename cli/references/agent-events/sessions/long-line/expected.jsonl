@@ -1,0 +1,4 @@
+{"kind":"hello","format":1,"rules":1}
+{"kind":"say","time":"2030-01-02T10:00:00Z","text":"Before the very long line."}
+{"kind":"gap","reason":"a line longer than line_max was not read","lines":1}
+{"kind":"say","time":"2030-01-02T10:00:02Z","text":"After the very long line."}

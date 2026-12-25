@@ -78,6 +78,7 @@ loop/service_switch: turns the runner service on, after a passed sandbox check, 
 loop/snapshot: what a program shows of the loops, as one line of JSON, read only (ork snapshot)
 loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
 loop/postfolders: removes the folder of an ended post step some days after its end
+loop/stops: the limits of a loop and what its stop wants, as data and as a command (ork snapshot), read only
 loop/store: the loop row and its frozen config: read, apply an event, park; unit clock
 loop/systemd: systemctl calls and the state of a unit's scope
 loop/timeline: the spans of one loop, its stages and what it waited for between them; pure (ork snapshot)
@@ -119,6 +120,7 @@ step/commit: the commit step, and the collect that step/proofrun builds on
 step/failure: the excerpt of a failed test run that a green round gets
 step/kinds: the table of step kinds and ork loop step
 step/land: the land step
+step/mergerecord: the record of what a loop's merged pull request changed: commits, files, diff, checks
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
 step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks
