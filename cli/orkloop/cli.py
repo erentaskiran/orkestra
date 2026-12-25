@@ -58,6 +58,7 @@ from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_
 from .loop.queue import args_loop_enqueue, args_loop_pause
 from .loop.service import args_loop_runner
 from .loop.service_switch import args_service
+from .loop.result import args_result
 from .loop.snapshot import args_snapshot
 from .loop.tick import args_loop_start
 from .loop.versions import args_install
@@ -193,6 +194,7 @@ def main(argv=None):
     args_loop_event(ls)
     args_loops(s)
     args_snapshot(s)
+    args_result(s)
     args_setup(s)
     args_heavy(s)
     args_service(s)

@@ -9,7 +9,7 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot`, `setup` |
+| For programs | `snapshot`, `result`, `diff`, `setup` |
 | Your own suites | `heavy` |
 | Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
@@ -75,6 +75,41 @@ The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in 
 A `failed-twice` after any other kill for memory is `unknown`, and without one it is `other`.
 
 `command` is one shell line `ork loop resume L<id> ...` that allows every row with answer `allow` for this loop only. It is `null` when no row is `allow`, when a row is `never` or `unknown`, or when ork cannot print a command that works.
+
+### What a loop changed and what proves it
+
+`ork result L<id>` says what one loop changed and what proves it. `ork diff L<id>` prints its diff, for all files or with `--file <path>` for one file, given as a path from the top of the repository. Both read `ork.db`, the files of the loop and the objects of its repository. They write nothing, take no lock, call no network and run no program that a git configuration names. They work for a running loop, for one that ended without a merge and for a merged one. A merged loop is answered from [the record of the merge](configuration.md), and without a usable record from git while git has the commit. Work that is not committed yet is in neither answer.
+
+- Success is exit `0` and exactly one line of JSON on stdout.
+- Any other exit has nothing on stdout: `2` with one line on stderr for an unknown loop, a `--file` that is not in the diff or a `--file` outside the repository, `1` for an `ork.db` that cannot be read, `3` when an agent round calls them.
+- `format` is `1` in both answers. It goes up when a key goes away or changes its meaning, not when a key is added.
+- `null` for a fact means that it was not recorded, and its key then stands in `not_recorded`. Nothing is guessed. An empty list says that there were none.
+- Every string goes through the same hiding of secrets as `ork snapshot`.
+
+The keys of `ork result`:
+
+| key | what it holds |
+|---|---|
+| `format`, `id` | the version of the format and the number of the loop |
+| `title`, `issue`, `pr`, `state`, `started`, `ended`, `usd` | as in `ork snapshot L<id>` |
+| `base`, `head` | the commit the work stands on and the newest commit of the work |
+| `files` | `{path, added, deleted}` for each changed file; both counts are `null` for a binary file |
+| `failed_before` | `{kind, name}` for what ork saw failing before the change and passing at `head`. `kind` is `test` (a visible test of the red round, by its id), `hidden` (one row for each hidden test, `name` is `null`), `accept` (the ACCEPT that the briefcheck saw failing, `name` is the command) or `proof` (the command of a promise proof). It is `null` while no verify step has passed `head` |
+| `tests` | `{unit, passed, failed, skipped}` of the newest complete test run of ork whose counts it can read, from a verify or trial step; `unit` is the number of the step and an error counts as failed. It is `null` when a newer red SUITE does not say how many tests failed |
+| `checks` | the checks of the pull request as stored at the merge, `null` before a merge or when they could not be read |
+| `claimed` | what agents say, apart from what ork checked. `claimed.reviews` has `{unit, findings, passed_later}` for each review that blocked, oldest first: `findings` are `{id, text}` of its blocking findings without those that ork dismissed, and `passed_later` says whether a later review passed |
+| `not_recorded` | the keys among `base`, `head`, `files`, `failed_before`, `tests` and `checks` that are `null` |
+
+The keys of `ork diff`:
+
+| key | what it holds |
+|---|---|
+| `format`, `id` | as above |
+| `base`, `head` | as above |
+| `file` | the path of `--file`, else `null` |
+| `diff` | the git patch, at most 1 MiB (1048576 bytes of UTF-8). A longer one ends at a line end, and a line that does not fit is left out whole. Bytes that are not UTF-8 become the replacement character |
+| `missing` | the number of bytes left out, `0` when nothing is. It is `null` when `diff` is `null`, and for the last file of a stored diff that was cut at the merge, as ork cannot tell whether that file is whole. It never stands in `not_recorded` |
+| `not_recorded` | the keys among `base`, `head` and `diff` that are `null` |
 
 ### Setup
 

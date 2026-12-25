@@ -73,6 +73,7 @@ loop/provider: provider limits with a reset time
 loop/queue: the loop queue: create, entry gate, enqueue, pause
 loop/recheck: which built promise the runner checks next: starts and collects its unit
 loop/resume: which parks resume by themselves, and how often
+loop/result: what one loop changed and what proves it, as one line of JSON, read only (ork result, ork diff)
 loop/service: the runner service and its systemd user units (ork loop runner)
 loop/service_switch: turns the runner service on, after a passed sandbox check, and off (ork service)
 loop/snapshot: what a program shows of the loops, as one line of JSON, read only (ork snapshot)

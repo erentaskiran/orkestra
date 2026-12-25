@@ -22,6 +22,9 @@ from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
 from .failure import failure_text
 
 
+SUITE_FILE = "suite.json"
+
+
 def _globs(value):
     return [g.strip() for g in value.split(",") if g.strip()]
 
@@ -308,6 +311,8 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
             return [err]
         before = mutation.env_hash(t)
         for name, cmd in cmds:
+            if name == "SUITE":
+                _write_json(os.path.join(ctx["unit"]["dir"], SUITE_FILE), {"k": ctx.get("k", 0) + 1})
             k, rc = redphase.step_cmd(ctx, "suite", t, cmd)
             ran.append(name)
             d = os.path.join(ctx["unit"]["dir"], f"c{k}")

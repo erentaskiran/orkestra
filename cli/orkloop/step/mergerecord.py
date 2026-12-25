@@ -32,9 +32,13 @@ def _unconfigured(repo, head):
         yield env
 
 
+def _diff_command(base, head, *form):
+    return ["git", *git_safe_args(), "--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-ext-diff",
+            "--no-textconv", *form, base, head]
+
+
 def _diff_tree(env, base, head, *form):
-    cmd = ["git", *git_safe_args(), "--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-ext-diff",
-           "--no-textconv", *form, base, head]
+    cmd = _diff_command(base, head, *form)
     with tempfile.TemporaryFile() as err, subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
                                                            stdout=subprocess.PIPE, stderr=err) as p:
         out = p.stdout.read(DIFF_LIMIT + 1)
