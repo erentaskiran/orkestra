@@ -82,6 +82,11 @@ def classify_round(out, err, rc):
                                          else "no structured_output") + (f"; {core.tail(err, 3)}" if err else "")
 
 
+def limit_named(detail):
+    """Whether the detail of a provider-limit outcome names a limit; one without a token cause is else an outage."""
+    return detail.startswith("api_error_status 429") or bool(LOOP_RATE.search(detail))
+
+
 def own_output(tool, paths, session):
     """Whether a refused call is a Read of an output that the CLI stored for this session (#468): the CLI tells the
     model to read <config dir>/projects/<cwd>/<session>/tool-results/<file>, and the deny rule on the sessions dir
