@@ -16,6 +16,13 @@ import fakelib
 
 PACKAGE = ("LICENSE", "README.md", "install.sh", "cli", "docs", "skills", "scripts/ork.py")
 SKILLS = ("orkestra", "orkestra-setup")
+KILLED = """import os, runpy, sys
+folder, script = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(script))
+sys.argv = [script, "install"]
+sys.addaudithook(lambda *event: os.path.isdir(folder) and os._exit(9))
+runpy.run_path(script, run_name="__main__")
+"""
 
 
 class Issue722Skills(unittest.TestCase):
@@ -40,14 +47,28 @@ class Issue722Skills(unittest.TestCase):
         self.env = {"HOME": self.home, "PATH": os.environ["PATH"], "ORK_PROC_ROOT": proc, "PYTHONDONTWRITEBYTECODE": "1"}
         self.install("0.9.0")
 
+    def run_any(self, *command):
+        return subprocess.run(command, cwd=self.d, env=self.env, capture_output=True, text=True, errors="replace", timeout=60)
+
     def run_ok(self, *command):
-        p = subprocess.run(command, cwd=self.d, env=self.env, capture_output=True, text=True, errors="replace")
+        p = self.run_any(*command)
         self.assertEqual((p.returncode, p.stderr), (0, ""), f"{command}\n{p.stdout}")
         return p.stdout
 
-    def install(self, version):
+    def installer(self, version):
         fakelib.write_text(os.path.join(self.package, "VERSION"), version + "\n")
-        self.run_ok(sys.executable, os.path.join(self.package, "cli", "ork.py"), "install")
+        return os.path.join(self.package, "cli", "ork.py")
+
+    def install(self, version):
+        self.run_ok(sys.executable, self.installer(version), "install")
+
+    def paths(self, version):
+        """{path below the folder of this version: its real folder and its own name} of all that is in it."""
+        top = os.path.realpath(os.path.join(self.r, version))
+        return {os.path.relpath(os.path.join(f, n), top): os.path.join(f, n) for f, ds, fs in os.walk(top) for n in ds + fs}
+
+    def sizes(self, version):
+        return {(name, os.path.isdir(p) or os.lstat(p).st_size) for name, p in self.paths(version).items()}
 
     def link_skills(self, top, folder):
         """Run the install.sh of top for this folder of skills; the file that its hint names is there."""
@@ -67,12 +88,27 @@ class Issue722Skills(unittest.TestCase):
         astray = {}
         for version in ("0.9.0", "0.9.1"):
             top = os.path.realpath(os.path.join(self.r, version))
-            for folder, folders, names in os.walk(top):
-                for path in (os.path.join(folder, x) for x in folders + names):
-                    real = os.path.realpath(path)
-                    if os.path.islink(path) and not (os.path.exists(real) and real.startswith(top + os.sep)):
-                        astray[os.path.relpath(path, top)] = os.readlink(path)
+            for name, path in self.paths(version).items():
+                real = os.path.realpath(path)
+                if os.path.islink(path) and not (os.path.exists(real) and real.startswith(top + os.sep)):
+                    astray[name] = os.readlink(path)
         self.assertEqual(astray, {}, "links that lead nowhere or out of their version")
+
+    def test_a_folder_of_a_version_is_complete_whenever_it_is_there(self):
+        whole = self.sizes("0.9.0")
+        for version, name in (("0.9.1", "README.md"), ("0.9.2", "scripts/ork.py"), ("0.9.3", None)):
+            with self.subTest(unreadable=name, killed=not name):
+                if name:
+                    path = os.path.join(self.package, name)
+                    os.rename(path, path + ".kept")
+                    os.mkfifo(path)
+                    self.run_any(sys.executable, self.installer(version), "install")
+                    os.replace(path + ".kept", path)
+                else:
+                    p = self.run_any(sys.executable, "-c", KILLED, os.path.join(self.r, version), self.installer(version))
+                    self.assertEqual(p.returncode, 9, p.stdout + p.stderr)
+                there = os.path.isdir(os.path.join(self.r, version))
+                self.assertEqual(sorted(whole ^ self.sizes(version)) if there else [], [], "differs from a whole copy")
 
     def test_linked_skills_outlive_updates_and_each_install_sh_removes_its_own(self):
         by_current, by_version, by_package = folders = [os.path.join(self.home, x) for x in ("current", "version", "package")]
