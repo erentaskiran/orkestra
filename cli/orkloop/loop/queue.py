@@ -90,7 +90,7 @@ def refusal():
             since, _, reason = f.read().strip().partition(" ")
     except OSError:
         return None
-    return int(since) if since.isdecimal() else None, reason
+    return int(since) if since.isdecimal() and len(since) <= 18 else None, reason
 
 
 def loop_create(c, job, n, start, state):

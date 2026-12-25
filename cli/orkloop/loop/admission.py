@@ -36,8 +36,8 @@ def _val(cfg, key):
         return v
 
 
-def min_free(cfg, key):
-    """The least free GiB that admit() asks for under `admission.min_mem_gb` or `admission.min_disk_gb`."""
+def effective(cfg, key):
+    """The value admit() counts with for key: see _val."""
     return _val(cfg, key)
 
 

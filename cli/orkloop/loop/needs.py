@@ -249,7 +249,7 @@ def room_row(cfg, name, key, measure):
     except (OSError, ValueError, KeyError) as e:
         why = f"no {e} in meminfo" if isinstance(e, KeyError) else snapshot.one_line(e)
         return row(name, False, f"free {name} could not be measured: {why}", None)
-    limit = admission.min_free(cfg, key)
+    limit = admission.effective(cfg, key)
     ok = free >= limit
     text = f"{math.floor(free * 100) / 100:.2f} GB of {name} free"
     if not ok:
