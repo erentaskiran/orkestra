@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
-from orkloop.loop import issue_watch, post, store
+from orkloop.loop import issue, issue_watch, post, store
 from orkloop.state import core, schema
 from orkloop.step import pullrequest
 
@@ -103,13 +103,14 @@ class FullPlaces(harness.Land):
             self.look()
         self.assertEqual(len(self.told()), 1, self.told())
         self.names(self.told()[0], ("L1", "L2", "8101", "8102"))
-        self.loop(1, "parked", reason="pr-closed")
-        for _ in range(3):
-            self.look()
-        self.assertEqual(len(self.told()), 1, f"told again although no place got free: {self.told()}")
+        for state, phase, reason in (("parked", "land", "pr-closed"), ("running", "green", None), ("parked", "green", "failed-twice")):
+            self.loop(1, state, phase, reason)
+            for _ in range(3):
+                self.look()
+            self.assertEqual(len(self.told()), 1, f"told again with L1 {state} {reason}, although no place got free: {self.told()}")
 
         self.loop(1, "cancelled")
-        self.look()
+        issue.start(self.c, "j", 5)
         self.assertEqual(self.sql("SELECT number FROM issue_runs ORDER BY rowid"), [(3,), (4,), (5,)])
         self.issue(6)
         self.pull(3, 8103)
@@ -126,7 +127,7 @@ class FullPlaces(harness.Land):
         self.loop(3, "paused", "green")
         for _ in range(3):
             self.look()
-        self.assertEqual(len(self.told()), 2, self.told())
+        self.assertEqual(len(self.told()), 2, f"not told once more after L3 got the place of L1: {self.told()}")
         self.names(self.told()[1], ("L2", "L3", "8102"), ("L1", "8101"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM issue_runs"), [(3,)])
 
