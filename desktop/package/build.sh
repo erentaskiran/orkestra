@@ -4,11 +4,11 @@ fail() { echo "build.sh: $1" >&2; exit 1; }
 [ $# -eq 2 ] || fail "usage: build.sh <finished orkestra-desktop> <folder for the .deb, the .rpm and the .tar.gz>
 needs nfpm, cargo and python3 on PATH; ubuntu.sh builds the program too, for older systems than yours"
 
-here=$(cd "$(dirname "$0")" && pwd -P)
-top=$(cd "$here/../.." && pwd -P)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+top=$(CDPATH= cd -- "$here/../.." && pwd -P)
 program=$(realpath "$1")
 mkdir -p "$2"
-out=$(cd "$2" && pwd -P)
+out=$(CDPATH= cd -- "$2" && pwd -P)
 VERSION=$(tr -d '[:space:]' < "$top/VERSION")
 [ "$("$program" --version)" = "orkestra-desktop $VERSION" ] || fail "$1 is not version $VERSION, build it again"
 GLIBC=$(LC_ALL=C grep -aoE 'GLIBC_2\.[0-9]+' "$program" | sort -uV | tail -n 1 | cut -d_ -f2)
@@ -27,7 +27,7 @@ tar -C "$top" -cf "$work/ork.tar" --exclude=cli/tests --exclude=__pycache__ \
   VERSION LICENSE README.md install.sh cli docs skills scripts/ork.py
 tar -C "$app/ork" -xf "$work/ork.tar"
 chmod -R u=rwX,go=rX "$app"
-cp "$here/nfpm.yaml" "$here/before-remove.sh" "$here/orkestra.desktop" "$here/orkestra.svg" "$work/"
+cp "$here/nfpm.yaml" "$here/before-remove.sh" "$here/copyright" "$here/orkestra.desktop" "$here/orkestra.svg" "$work/"
 
 cd "$work"
 nfpm package -f nfpm.yaml -p deb -t "$out/"

@@ -1,0 +1,10 @@
+orkestra-desktop, https://github.com/erentaskiran/orkestra
+
+Copyright (c) 2026 Eren Taşkıran
+License: PolyForm Noncommercial License 1.0.0
+ The full text is in /usr/lib/orkestra-desktop/licenses/LICENSE and at
+ <https://polyformproject.org/licenses/noncommercial/1.0.0>.
+
+The program contains Rust crates, the library of Rust and two fonts by others.
+Their copyright notices and licences are in /usr/lib/orkestra-desktop/licenses:
+third-party.txt, rust-library.html and OFL-*.txt.

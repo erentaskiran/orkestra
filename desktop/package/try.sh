@@ -2,7 +2,7 @@
 set -eu
 fail() { echo "try.sh: $1" >&2; exit 1; }
 case $#:${2:-} in 2:package|2:archive) ;; *) fail "usage, as root in a fresh container: try.sh <folder with the packages> package|archive" ;; esac
-packages=$(cd "$1" && pwd -P)
+packages=$(CDPATH= cd -- "$1" && pwd -P)
 export HOME=/tmp/try-home XDG_STATE_HOME=/tmp/try-state DEBIAN_FRONTEND=noninteractive
 mkdir "$HOME"
 
@@ -14,6 +14,9 @@ look() {
   said=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 20 "$1/orkestra-desktop" 2>&1) || code=$?
   echo "$said" | head -n 5
   case $code:$said in 1:*"needs a display"*) ;; *) fail "it ends with $code, and not for want of a display" ;; esac
+  env -u DISPLAY -u WAYLAND_DISPLAY "$1/orkestra-desktop" --help > /dev/null
+  said=$(env -u WAYLAND_DISPLAY DISPLAY=:77 "$1/orkestra-desktop" 2>&1) && fail "it runs on a display that is not there"
+  case $said in "orkestra-desktop needs a display: "*) echo "$said" ;; *) fail "a dead display gives: $said" ;; esac
   for text in LICENSE OFL-AtkinsonHyperlegibleMono.txt OFL-AtkinsonHyperlegibleNext.txt rust-library.html third-party.txt; do
     [ -s "$1/licenses/$text" ] || fail "no licenses/$text"
   done
@@ -37,6 +40,7 @@ fi
 if [ "$2" = package ]; then
   quiet $install "$file"
   look /usr/lib/orkestra-desktop
+  if command -v dpkg > /dev/null; then dpkg -L orkestra-desktop | grep -qx /usr/share/doc/orkestra-desktop/copyright || fail "no copyright file"; fi
   quiet $remove orkestra-desktop
 else
   mkdir /tmp/try-tar

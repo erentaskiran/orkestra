@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 [ $# -eq 1 ] || { echo "usage, in a fresh container of ubuntu:22.04: ubuntu.sh <folder for the packages>" >&2; exit 2; }
-desktop=$(cd "$(dirname "$0")/.." && pwd -P)
+desktop=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 mkdir -p "$1"
-out=$(cd "$1" && pwd -P)
+out=$(CDPATH= cd -- "$1" && pwd -P)
 tools=$(mktemp -d)
 
 fetch() {
