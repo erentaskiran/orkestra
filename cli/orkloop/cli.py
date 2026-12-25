@@ -60,6 +60,7 @@ from .loop.service import args_loop_runner
 from .loop.service_switch import args_service
 from .loop.snapshot import args_snapshot
 from .loop.tick import args_loop_start
+from .loop.versions import args_install
 from .plan.close import args_close, args_discard, args_followups
 from .plan.jobs import args_plan_move, args_plan_new, args_plan_set, args_plans
 from .plan.notes import args_decide, args_note, args_note_close, args_program_new, args_program_show
@@ -195,6 +196,7 @@ def main(argv=None):
     args_setup(s)
     args_heavy(s)
     args_service(s)
+    args_install(s)
     x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")
     cs = x.add_subparsers(dest="claim_cmd", required=True)
     args_claim_list(cs)

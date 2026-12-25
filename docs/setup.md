@@ -50,6 +50,16 @@ Flags of the installer:
 - `./install.sh --dir <path>` links into `<path>` and not into `~/.claude/skills`. You can repeat it.
 - `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service, the token, the database and all work, and prints each of them with the command that removes it. Stop the service first when its unit starts ork through `~/.claude/skills`: that link is then gone.
 
+## The ork of a package
+
+A package that brings ork along keeps it in a folder of the system, which the next package update overwrites. `ork install`, run from that ork, copies it into `~/.local/share/orkestra-cli`, one folder per version, so an update never changes the code under a runner that works. `current` there leads to the version in use and `previous` to the one before. When nothing is at `~/.local/bin/ork`, it also puts a small wrapper there that starts `current`.
+
+To update, run `ork install` from the newer package. When the runner is installed as a service, its units are written anew, and a runner that is on is restarted with the new version. Rounds and steps that run go on with the old one. When the new version does not start, or a unit cannot be written or reloaded, the old units come back, a runner that was on is restarted with them, and the command ends with exit 1. A runner that was off stays off. A runner that you started in a terminal keeps its version until you start it again.
+
+`ork install --back` changes to the version before, in the same way. A second `--back` returns.
+
+When the runner service starts another ork, or `ork.db` comes from one, `ork install` is refused. `--anyway` installs beside it and leaves its units alone.
+
 ## The token
 
 The token file must be under `~/.config/`; no round starts with a file elsewhere. Give it mode `600`, so that only you can read it.

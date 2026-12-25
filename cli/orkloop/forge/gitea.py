@@ -151,7 +151,7 @@ def install_credential_helper(repo):
     if not url or not parts or urllib.parse.urlsplit(url).hostname != parts[0].lower():
         return
     key = f"credential.{url}.helper"
-    helper = f"!{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)} git-credential"
+    helper = f"!{shlex.quote(sys.executable)} {shlex.quote(core.lasting_script())} git-credential"
     git(repo, "config", "--local", "--unset-all", key, check=False)
     git(repo, "config", "--local", "--add", key, "")
     git(repo, "config", "--local", "--add", key, helper)

@@ -86,7 +86,10 @@ def installed_ork(unit):
 
 
 def same_ork(path):
-    """Whether path is cli/ork.py or scripts/ork.py of the checkout that runs now."""
+    """Whether path is cli/ork.py or scripts/ork.py of the checkout that runs now, or, for an ork that is a version in
+    core.versions_root(), the ork.py of any version there."""
+    if core.version_of(os.path.join(core.CHECKOUT, "cli", "ork.py")) and core.version_of(path):
+        return True
     folder = os.path.dirname(os.path.realpath(path))
     return (os.path.basename(folder) in ("cli", "scripts")
             and os.path.dirname(folder) == os.path.realpath(core.CHECKOUT))
