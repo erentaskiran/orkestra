@@ -333,10 +333,10 @@ impl Desk {
         let (command, known) = wrapper(&outcome.ork);
         let how = match known {
             true => {
-                "Is that ork yours? Then use it here too. This line lets the window, and every terminal, find it:"
+                "Is that ork yours? Then use it here too. This line lets the window find it, and every terminal after your next login:"
             }
             false => {
-                "Is that ork yours? Then use it here too. This line lets the window, and every terminal, find it. Put the path of your ork.py into it:"
+                "Is that ork yours? Then use it here too. This line lets the window find it, and every terminal after your next login. Put the path of your ork.py into it:"
             }
         };
         let page = page

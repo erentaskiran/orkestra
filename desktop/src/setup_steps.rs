@@ -5,6 +5,8 @@ use gpui_kit::component::input::InputContentType;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Window, div, px};
 
+use std::path::Path;
+
 use crate::desk::Desk;
 use crate::detail::{MAIN_W, single};
 use crate::format;
@@ -180,7 +182,7 @@ impl Desk {
         let page = page
             .child(words(first))
             .children(why.map(|w| self.ork_words(&w)))
-            .child(self.command("setup-token", "claude setup-token", cx));
+            .child(self.command("setup-token", &setup_token(machine, &self.setup.home), cx));
         let Some(field) = &self.setup.token else {
             return page;
         };
@@ -550,6 +552,17 @@ fn remove_runner(unit: &str) -> String {
     )
 }
 
+/// With the path of the claude that ork found. The bare name fails right after Claude Code was
+/// installed: its folder is new, and terminals have it on their PATH only after the next login.
+fn setup_token(machine: &Machine, home: &Path) -> String {
+    let found = machine.need("claude").filter(|n| n.ok);
+    let path = found
+        .map(|n| Path::new(n.text.trim()))
+        .filter(|p| p.is_absolute());
+    let claude = path.map_or("claude".into(), |p| ork::path_in_terminal(p, home));
+    format!("{claude} setup-token")
+}
+
 /// What is missing, for a person, and what ork says about it.
 fn need_words(need: &Need) -> (&str, &str) {
     let name = match need.id.as_str() {
@@ -749,6 +762,26 @@ mod tests {
             done_words(Step::Git, &m).ends_with(" Without GitHub."),
             "not known yet"
         );
+    }
+
+    #[test]
+    fn the_token_command_has_the_path_that_ork_found() {
+        let mut m = done();
+        let home = Path::new("/home/ada");
+        let mut at = |ok, text: &str| {
+            let need = m.needs.iter_mut().find(|n| n.id == "claude").unwrap();
+            (need.ok, need.text) = (ok, text.into());
+            setup_token(&m, home)
+        };
+        assert_eq!(
+            at(true, "/home/ada/.local/bin/claude"),
+            "~/.local/bin/claude setup-token"
+        );
+        assert_eq!(
+            at(true, "/opt/my claude/claude"),
+            "'/opt/my claude/claude' setup-token"
+        );
+        assert_eq!(at(false, "claude is not on /x"), "claude setup-token");
     }
 
     #[test]

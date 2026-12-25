@@ -125,9 +125,10 @@ impl Desk {
             ));
         }
         if self.feed.works.is_empty() {
-            story.push(
-                "To start work, run ork issue <number> in the folder of a repository.".into(),
-            );
+            story.push(format!(
+                "To start work, run {} issue <number> in the folder of a repository.",
+                crate::ork::called()
+            ));
         }
         story.join(" ")
     }
