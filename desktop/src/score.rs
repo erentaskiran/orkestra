@@ -110,6 +110,7 @@ impl Desk {
             .works
             .iter()
             .map(|w| w.created)
+            .filter(|&at| at > 0.)
             .fold(now, f64::min);
         let usual = self.usual(width);
         let all = view(start - (now - start) * 0.01, now, width);
@@ -130,7 +131,7 @@ impl Desk {
         let x = at.map_or(g.x(self.now()).min(g.width), |x| f32::from(x) - LIST_W);
         let held = g.time(x);
         let least = self.widest(g.width).per_second;
-        let per_second = (g.view.per_second * by as f64).clamp(least, 1.);
+        let per_second = zoomed(g.view.per_second, by, least);
         self.view = Some(View {
             from: held - x as f64 / per_second,
             per_second,
@@ -193,7 +194,7 @@ impl Desk {
             }
             let top = at as f32 * g.row;
             let room = g.height - AXIS_H - g.row - 8.;
-            self.score_offset = g.offset.clamp((top - room).max(0.), top.max(0.));
+            self.score_offset = scrolled(g.offset, top, room);
         }
     }
 
@@ -410,6 +411,17 @@ impl Desk {
     }
 }
 
+/// The next scale. Work that is only minutes old may already fill the width at more than the usual
+/// limit of a second for each pixel, so the limit gives way to it.
+fn zoomed(per_second: f64, by: f32, least: f64) -> f64 {
+    (per_second * by as f64).max(least).min(least.max(1.))
+}
+
+/// The offset nearest to `offset` at which a row that begins at `top` is in a `room` of rows.
+fn scrolled(offset: f32, top: f32, room: f32) -> f32 {
+    offset.max(top - room.max(0.)).min(top).max(0.)
+}
+
 fn view(from: Time, now: Time, width: f32) -> View {
     let per_second = (width - AHEAD) as f64 / (now - from).max(60.);
     View { from, per_second }
@@ -471,6 +483,29 @@ mod tests {
             let x = |at: f64| (at - v.from) * v.per_second;
             assert!(x(start) > 100. && x(end) < 900., "{start} to {end}");
         }
+    }
+
+    #[test]
+    fn zoom_never_panics_and_keeps_its_limits() {
+        for least in [1e-7, 0.05, 1., 1.0001, 15., 60.] {
+            for by in [0., -1., 1. / 1.4, 1.4, f32::MAX, f32::INFINITY] {
+                let next = zoomed(least, by, least);
+                assert!(
+                    next >= least && next <= least.max(1.),
+                    "{least} {by}: {next}"
+                );
+            }
+        }
+        let young = view(1_000_000. - 60., 1_000_000., 1152.);
+        assert!(young.per_second > 1., "the case that did panic");
+    }
+
+    #[test]
+    fn a_row_comes_into_sight_in_any_room() {
+        assert_eq!(scrolled(0., 160., 48.), 112.);
+        assert_eq!(scrolled(300., 160., 48.), 160.);
+        assert_eq!(scrolled(130., 160., 48.), 130.);
+        assert_eq!(scrolled(0., 0., -10.), 0.);
     }
 
     #[test]
