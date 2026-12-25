@@ -27,6 +27,9 @@ look() {
   python3 "$1/ork/skills/orkestra/scripts/ork.py" --help > /dev/null
   [ ! -e "$1/ork/cli/tests" ] || fail "the tests of ork are in the package"
 }
+tools() {
+  for tool in git python3 bwrap socat curl; do command -v "$tool" > /dev/null || fail "$1 does not bring $tool, which the setup in the window needs"; done
+}
 left() { find / -xdev -iname '*orkestra*' -not -path "$packages/*" -not -path "$packages" -not -path '/proc/*' 2>/dev/null; }
 
 before=$(left)
@@ -39,6 +42,7 @@ fi
 
 if [ "$2" = package ]; then
   quiet $install "$file"
+  tools "the package"
   look /usr/lib/orkestra-desktop
   if command -v dpkg > /dev/null; then dpkg -L orkestra-desktop | grep -qx /usr/share/doc/orkestra-desktop/copyright || fail "no copyright file"; fi
   quiet $remove orkestra-desktop
@@ -50,6 +54,7 @@ else
   [ -z "$advice" ] || quiet $advice
   /tmp/try-tar/*/install | tee /tmp/try-said
   if grep -q '^Still missing' /tmp/try-said; then fail "the command above does not bring all"; fi
+  tools "the command above"
   rm -r /tmp/try-tar
   look "$HOME/.local/lib/orkestra-desktop"
   "$HOME/.local/lib/orkestra-desktop/install" --remove
