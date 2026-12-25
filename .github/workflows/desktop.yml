@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Headers of the window system
-        run: sudo apt-get update -q && sudo apt-get install -qy pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+        run: sudo apt-get update -q && sudo apt-get install -qy pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Rust as in rust-toolchain.toml
         run: rustup toolchain install
       - uses: actions/cache@v4
