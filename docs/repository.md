@@ -1,6 +1,6 @@
 # Repository layout
 
-Each product has a folder of its own with its code and its tests. `cli/` is the command, `desktop/` the window.
+Each product has a folder of its own with its code and its tests. `cli/` is the command, `desktop/` the window, `blood/` its fast parts.
 
 ```text
 orkestra/
@@ -30,6 +30,10 @@ orkestra/
 ├── desktop/                  the window, in Rust; NOTES.md says how it is built
 │   ├── src/ & tests/         its code and tests
 │   └── package/              .deb, .rpm and .tar.gz: contents, menu entry, icon, build and trial in containers
+├── blood/                    the fast parts of the window, in Blood; README.md says how they are built
+│   ├── reader/ & painter/    ork-read, which turns session files into events, and the library that draws the time view
+│   ├── join/                 the Rust crate around the painter
+│   └── tests/                tests of ork-read, and the answers it has to give
 ├── skills/                   optional skills for chat agents
 │   ├── orkestra/
 │   │   ├── SKILL.md          interactive orchestrator skill (/orkestra)
