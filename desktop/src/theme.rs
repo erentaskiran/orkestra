@@ -56,10 +56,10 @@ impl Palette {
             you: c(0x8FAEFF),
             on_you: c(0x0E1530),
             fail: c(0xFF8573),
-            plan: c(0x565B51),
-            build: c(0xA9AE9F),
-            check: c(0x7D8275),
-            review: c(0x696F62),
+            plan: c(0x4C5247),
+            build: c(0xB4B9AA),
+            check: c(0x8D9385),
+            review: c(0x7E8576),
             merge: c(0xD6D8CC),
         }
     }
@@ -77,10 +77,10 @@ impl Palette {
             you: c(0x2443CF),
             on_you: c(0xFFFFFF),
             fail: c(0xB0241B),
-            plan: c(0xB9BDB0),
-            build: c(0x5D6256),
-            check: c(0x868B7C),
-            review: c(0x979C8D),
+            plan: c(0xCACDC1),
+            build: c(0x50554A),
+            check: c(0x7F8475),
+            review: c(0x8F9584),
             merge: c(0x2E312B),
         }
     }
@@ -97,14 +97,18 @@ impl Palette {
             Kind::Review => self.review,
             Kind::Merge => self.merge,
             Kind::You => self.you,
-            Kind::Ci | Kind::Slot => self.ink3,
+            _ => self.ink3,
         }
     }
 
     /// The colour for a word set on a stage block.
     pub fn on_stage(&self, kind: Kind) -> Hsla {
-        let strong = matches!(kind, Kind::Build | Kind::Merge);
-        if strong { self.ground } else { self.ink }
+        let light = self.ground.l > 0.5;
+        match kind {
+            Kind::Build => self.ground,
+            Kind::Review if !light => self.on_you,
+            _ => self.ink,
+        }
     }
 }
 
