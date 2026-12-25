@@ -33,7 +33,11 @@ jobs:
       - name: Test and build the reader and the painter
         run: blood/build.sh blood/out "$RUNNER_TEMP/blood"
       - name: Test the reader as a program
-        run: python3 -I blood/tests/test_reader.py -v
+        run: |
+          python3 -I blood/tests/test_reader.py -v
+          python3 -I blood/tests/test_passwords.py -v
+      - name: Test the build script
+        run: python3 -I blood/tests/test_build.py -v
       - name: Rust as in rust-toolchain.toml
         working-directory: blood/join
         run: rustup toolchain install
