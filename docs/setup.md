@@ -58,6 +58,8 @@ To update, run `ork install` from the newer package. When the runner is installe
 
 `ork install --back` changes to the version before, in the same way. A second `--back` returns.
 
+To link the skills of an installed ork, run its `install.sh`: `~/.local/share/orkestra-cli/current/install.sh`. The links lead through `current`, so they follow every later update and `ork install --back`. Its `--uninstall` removes these links, whichever installed version made them.
+
 When the runner service starts another ork, or `ork.db` comes from one, `ork install` is refused. `--anyway` installs beside it and leaves its units alone.
 
 ## The token

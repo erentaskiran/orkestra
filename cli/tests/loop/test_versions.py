@@ -85,7 +85,8 @@ class Install(harness.Sim):
         for name in ("cli", "skills", "docs"):
             shutil.copytree(os.path.join(REPO, name), os.path.join(top, name), symlinks=True,
                             ignore=shutil.ignore_patterns("__pycache__", "tests"))
-        for name in ("LICENSE", "install.sh"):
+        os.makedirs(os.path.join(top, "scripts"))
+        for name in ("LICENSE", "README.md", "install.sh", "scripts/ork.py"):
             shutil.copy2(os.path.join(REPO, name), os.path.join(top, name))
         fakelib.write_text(os.path.join(top, "VERSION"), version + "\n")
         fakelib.write_text(os.path.join(top, "cli", "tests", "test_x.py"), "")
@@ -146,7 +147,8 @@ class InstallNew(Install):
     def test_copies_the_package_into_one_folder(self):
         self.install("0.9.0")
         top = self.version("0.9.0")
-        self.assertEqual(sorted(os.listdir(top)), ["LICENSE", "VERSION", "cli", "docs", "install.sh", "skills"])
+        self.assertEqual(sorted(os.listdir(top)), ["LICENSE", "README.md", "VERSION", "cli", "docs", "install.sh", "scripts",
+                                                  "skills"])
         self.assertNotIn("tests", os.listdir(os.path.join(top, "cli")))
         self.assertEqual([d for _, dirs, _ in os.walk(top) for d in dirs if d == "__pycache__"], [])
         self.assertTrue(os.path.islink(self.version("current")))
