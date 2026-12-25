@@ -133,10 +133,10 @@ def extra_tests(c, lid, cfg, wt, base, changed):
 
 def free_by_hand(c, lid, cfg, wt, base, head, changed):
     """The paths that the scope check of `ork verify` by hand accepts outside EDIT and CREATE: the extra_tests of changed,
-    the files a person allowed and each fixed test about which briefing.changed_fixed has no problem."""
+    the files a person allowed that are no fixed tests, and each fixed test about which briefing.changed_fixed has no problem."""
     fixed = set(briefing.fixed_tests(c, wt, lid, base)[1])
     kept = fixed - set(briefing.changed_fixed(c, wt, lid, base, head, paths=True))
-    return kept | {*allow.files(c, lid), *extra_tests(c, lid, cfg, wt, base, changed)}
+    return kept | set(allow.files(c, lid)) - fixed | set(extra_tests(c, lid, cfg, wt, base, changed))
 
 
 def step_verify(c, ctx):
