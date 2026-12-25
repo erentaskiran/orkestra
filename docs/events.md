@@ -157,7 +157,7 @@ When one of them matches, the call is closed. Its result, what it writes and its
 
 ## Secrets
 
-The rules in `secrets` hide known forms of tokens, private keys (also one that is cut at its end or its start), passwords in an address, authorization and cookie headers, and the value beside a name that marks a secret. They remove colour codes first, so a secret with codes inside is found.
+The rules in `secrets` hide known forms of tokens, private keys (also one that is cut at its end or its start), passwords in an address, authorization and cookie headers with their parameters, also quoted ones, and the value beside a name that marks a secret. They remove colour codes first, so a secret with codes inside is found.
 
 A value is hidden when the name beside it ends, in any case of letters, in `password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`, `secret_key`, `private_key` or `credential`. The underscore may also be a hyphen or be missing: `DB_SECRET`, `clientSecret`, `apiKey`, `--api-key`. A value beside such a name is hidden also when it is ordinary code, such as `token: str`. Names such as `max_tokens` or `token_count` do not end in one of these.
 

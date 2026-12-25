@@ -116,6 +116,32 @@ class Issue747Cases(unittest.TestCase):
         self.assertIn("kept", self.hide(after))
         self.assertEqual(self.hide("password: 'Tq8mZ2vK''wN7pX3rL4hB6'"), "password: '[secret]'")
 
+    def test_a_quoted_value_in_a_header_is_hidden(self):
+        for value in ("Tq8mZ2vK9rL4wN7pX3", SPACED):
+            for header, text in (("Authorization", f"Token token=\"{value}\""), ("Authorization", f"Token token='{value}'"),
+                                 ("Authorization", f"token=\"{value}\""), ("Authorization", f"token = \"{value}\""),
+                                 ("Authorization", f"Bearer \"{value}\""), ("Proxy-Authorization", f"Custom key=\"{value}\""),
+                                 ("Authorization", f"Digest username=\"a\", response=\"{value}\""),
+                                 ("Cookie", f"a=1; session=\"{value}\"; b=2")):
+                line = f"{header}: {text}"
+                escaped = line.replace("\"", "\\\"")
+                double = f"curl -H \"{escaped}\" https://api.example.com"
+                forms = {"plain": f"{line}\nHost: api.example.com", "cut": line.rstrip("\"'"), "option": double,
+                         "option-in-json": json.dumps({"command": double}),
+                         "json": json.dumps({header: text, "host": "api.example.com"}),
+                         "json-in-string": json.dumps({"body": json.dumps({header: text, "host": "api.example.com"})})}
+                if "'" not in line:
+                    forms["option-single"] = f"curl -H '{line}' https://api.example.com"
+                for form, given in forms.items():
+                    with self.subTest(text=line, form=form):
+                        shown = self.hide(given)
+                        self.assertEqual([value[i:i + 8] for i in range(len(value) - 7) if value[i:i + 8] in shown], [])
+                        if form != "cut":
+                            self.assertIn("api.example.com", shown)
+        for text in ("curl -H 'Authorization: Basic [secret]' -d 'x=1'", "{\"Authorization\": \"Bearer \" + key, \"n\": 1}"):
+            with self.subTest(text=text):
+                self.assertEqual(self.hide(text.replace("[secret]", "Zm9vOmJhcg==")), text)
+
     def calls(self):
         """(case, entries of the case that are read, tool_use block) for every call."""
         for case, files in self.sessions.items():
