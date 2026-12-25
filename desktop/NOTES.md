@@ -34,6 +34,7 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 | `secret.rs` | a text that does not print itself, and the guard on the memory |
 | `setup.rs` | starts what the three above decide on; the fields |
 | `setup_page.rs`, `setup_steps.rs` | drawing the setup |
+| `lack.rs` | why ork begins no step, in words, and what can be done about it |
 | `model.rs` | what the window shows, without a word about the format |
 | `desk.rs` | the window's state; starts the reads and actions that the two above decide on |
 | the others | drawing |
@@ -42,7 +43,7 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 - **No answer.** The last good data stay, with their age, and time stands still in them.
 - **Actions.** One at a time, never ended by the window. An answer and a resume carry the `since` that was read, so ork refuses them when the work moved on. A text stays until ork has it or its work has ended, also when the window is closed, and also the part that was written during a send. When ork stopped again in the meantime, the text must be confirmed for the new stop. Only the button "Yes, cancel it" cancels.
 - **No clear end.** When ork dies or fails during an answer, it may have the text all the same. The window says so. It takes the text as received once the notes of the loop hold it once more than before.
-- **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. For a wait for memory or disk ork notes the limit and what was free, once, when the wait begins; the window gives that with its time, and after 5 minutes it stops to say that nothing needs you and shows what can be done. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
+- **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. Why a work does not begin its next step is in two places. `held` at the top of the snapshot is what the runner found when it last looked, with the time since when it has held work back; a work in the queue has only that. After 5 minutes of it the window stops to say that all is quiet and shows what can be done; while the runner is off, that it has to be turned on first. The note of a waiting work itself says what was short once, but not when: ork makes one piece of several waits in a row, with the start of the first and the reason of the last. So the window gives a note without a time, and never counts the 5 minutes from it. An ork without `held` does not say why a work in the queue does not start, and then the window does not either. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
 
 ## Setup
 

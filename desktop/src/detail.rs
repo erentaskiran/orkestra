@@ -109,20 +109,25 @@ impl Desk {
             0 => match self.short_of_room().as_slice() {
                 [] => div().child("Nothing needs you."),
                 [one] => {
-                    let words = one.lack.as_ref().map(|l| l.brief().to_lowercase());
+                    let words = one.held.as_ref().map(|h| h.brief().to_lowercase());
                     let words = format!("1 {}.", words.unwrap_or_default());
                     div().text_color(p.ink).child(words)
                 }
                 more => {
-                    let words = format!("{} wait for free memory or disk space.", more.len());
+                    let words = format!("{} wait for room to run.", more.len());
                     div().text_color(p.ink).child(words)
                 }
             },
             1 => div().text_color(p.you).child("1 waits for you."),
             n => div().text_color(p.you).child(format!("{n} wait for you.")),
         };
-        let running = self.count(Group::Running) - self.short_of_room().len();
-        let mut rest = match (running, self.count(Group::Queued)) {
+        // Those that the first words tell of are not told of twice.
+        let told = match self.count(Group::You) {
+            0 => self.short_of_room(),
+            _ => vec![],
+        };
+        let others = |g| self.count(g) - told.iter().filter(|w| w.group() == g).count();
+        let mut rest = match (others(Group::Running), others(Group::Queued)) {
             (0, 0) => "Nothing is running.".to_string(),
             (0, q) => format!("Nothing is running, {q} queued."),
             (n, 0) => format!("{n} running."),
@@ -152,7 +157,11 @@ impl Desk {
             _ => doing,
         };
         let since = step.map_or(work.at_it(now), |s| now - s.since);
-        let why = work.last().and_then(|s| s.why.clone());
+        let looked = work.held.as_ref().filter(|h| h.is_last_look);
+        let why = match looked {
+            Some(held) => Some(held.words(now)),
+            None => work.last().and_then(|s| s.why.clone()),
+        };
         let why = why.filter(|_| work.state != State::Paused);
         div()
             .pb_6()
@@ -178,7 +187,17 @@ impl Desk {
 
     /// What to do about a wait that may last for ever on a small machine.
     fn starved(&self, work: &Work, cx: &mut Context<Self>) -> Option<Div> {
-        let lack = work.lack.as_ref()?;
+        let held = work.held.as_ref()?;
+        let runner = self.feed.day.as_ref().is_some_and(|d| d.health.runner);
+        let page = div().child(
+            div()
+                .pt_3()
+                .line_height(px(20.))
+                .child(held.way_out(runner)),
+        );
+        let Some(lack) = held.lack() else {
+            return Some(page);
+        };
         let ork = crate::ork::called();
         let words = |s: &'static str| div().pt_3().line_height(px(20.)).child(s);
         let clean = (lack.room == Room::Disk)
@@ -192,7 +211,6 @@ impl Desk {
         let small = lower.is_none().then(|| {
             words("If this happens often, the machine is too small for ork as it is set now.")
         });
-        let page = div().child(words(lack.way_out()));
         Some(page.children(clean).children(lower).children(small))
     }
 

@@ -4,6 +4,7 @@ use gpui_kit::{AnyElement, Context, Div, FontWeight, div, px};
 use crate::desk::Desk;
 use crate::detail::quiet_button;
 use crate::format;
+use crate::lack::Cause;
 use crate::model::{Group, Kind, State, Work};
 use crate::ork::Trouble;
 use crate::theme::{BASE, READ, TITLE, figure, mono, strong, text};
@@ -15,14 +16,7 @@ impl Desk {
     /// The day as a whole. Shown when no work is selected.
     pub fn overview(&self, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
-        let title = match (self.count(Group::You), self.count(Group::Running)) {
-            _ if self.feed.works.is_empty() => "No work now",
-            (0, 0) => "All quiet",
-            (0, _) if !self.short_of_room().is_empty() => "Work waits for room on this machine",
-            (0, _) => "Nothing needs you",
-            (1, _) => "1 waits for you",
-            (n, _) => &format!("{n} wait for you"),
-        };
+        let title = self.title();
         let ended: Vec<&Work> = self
             .feed
             .works
@@ -47,7 +41,7 @@ impl Desk {
                 text(TITLE)
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_string()),
+                    .child(title),
             )
             .child(
                 text(READ)
@@ -78,6 +72,25 @@ impl Desk {
             }))
     }
 
+    /// The day in a few words.
+    pub fn title(&self) -> String {
+        let held = self.short_of_room();
+        let held = held.first().and_then(|w| w.held.as_ref());
+        let runner = self.feed.day.as_ref().is_some_and(|d| d.health.runner);
+        match (self.count(Group::You), self.count(Group::Running)) {
+            _ if self.feed.works.is_empty() => "No work now".into(),
+            (0, _) if held.is_some() && !runner => "Work waits, and the runner is off".into(),
+            (0, _) if held.is_some_and(|h| matches!(h.cause, Cause::Other(_))) => {
+                "Work waits, and ork gives a reason".into()
+            }
+            (0, _) if held.is_some() => "Work waits for room on this machine".into(),
+            (0, 0) if self.held().is_none() => "All quiet".into(),
+            (0, _) => "Nothing needs you".into(),
+            (1, _) => "1 waits for you".into(),
+            (n, _) => format!("{n} wait for you"),
+        }
+    }
+
     /// Why there are not as many days as the user wants to see.
     pub fn past_trouble(&self) -> Option<String> {
         let trouble = self.feed.past_trouble.as_ref()?;
@@ -89,18 +102,19 @@ impl Desk {
         Some(format!("{what}: {why}"))
     }
 
-    fn story(&self) -> String {
+    pub fn story(&self) -> String {
         let now = self.now();
         let today = format::midnight(now, 0);
         let Some(day) = &self.feed.day else {
             return String::new();
         };
         let mut story = vec![];
-        if let Some(lack) = self.short_of_room().first().and_then(|w| w.lack.as_ref()) {
-            story.push(format!(
-                "{} Choose the waiting work to see what you can do.",
-                lack.words()
-            ));
+        if let Some(held) = self.held().filter(|h| h.cause != Cause::Turn) {
+            story.push(held.words(now));
+        }
+        let known = |w: &&Work| !matches!(w.held.as_ref().map(|h| &h.cause), Some(Cause::Other(_)));
+        if self.short_of_room().iter().any(known) {
+            story.push("Choose the waiting work to see what you can do.".into());
         }
         let done = day.works.iter().filter(|w| w.state == State::Done);
         match done.map(|w| w.end(now)).reduce(f64::max) {

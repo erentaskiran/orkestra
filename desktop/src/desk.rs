@@ -10,6 +10,7 @@ use crate::act::{Act, Acts};
 use crate::bar;
 use crate::feed::{Answer, Feed, Read, Want};
 use crate::keep::{Keeper, Kept};
+use crate::lack::Held;
 use crate::model::{Group, State, Time, Work};
 use crate::ork::{self, Call, Trouble};
 use crate::score::View;
@@ -45,8 +46,8 @@ pub struct Desk {
     /// Set when the selection moved, so that the score brings its row into sight once.
     pub score_follows: bool,
     pub view: Option<View>,
-    pub hover: Option<Point<Pixels>>,
     /// Where the mouse is on the page, while it is over the score.
+    pub hover: Option<Point<Pixels>>,
     /// The work that just changed, for a short glow in the score.
     pub changed: Option<(u32, Instant)>,
     /// Whether the whole request of the chosen work is shown.
@@ -359,7 +360,14 @@ impl Desk {
         day.filter(|w| w.group() == group).count()
     }
 
-    /// The works that have waited long for memory or disk.
+    /// Why the runner did not begin anything when it last looked, if a work waits for that.
+    pub fn held(&self) -> Option<&Held> {
+        let day = self.feed.day.iter().flat_map(|d| &d.works);
+        let mut held = day.filter_map(|w| w.held.as_ref());
+        held.find(|h| h.is_last_look)
+    }
+
+    /// The works that ork has held back for long, most often for memory or disk.
     pub fn short_of_room(&self) -> Vec<&Work> {
         let now = self.now();
         let day = self.feed.day.iter().flat_map(|d| &d.works);
@@ -418,6 +426,11 @@ impl Desk {
         cx.notify();
     }
 
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        (self.moving, self.resizing) = (false, false);
+        cx.notify();
+    }
+
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !e.dragging() {
             // The desktop can keep the end of a drag for itself.
@@ -430,11 +443,6 @@ impl Desk {
         }
     }
 }
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        (self.moving, self.resizing) = (false, false);
-        cx.notify();
-    }
-
 
 /// Runs on a thread of its own.
 fn ask(read: Read) -> Result<Answer, Trouble> {

@@ -11,7 +11,9 @@ use crate::desk::Desk;
 use crate::detail::{MAIN_W, single};
 use crate::format;
 use crate::guide::Task;
+use crate::lack::gb;
 use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
+use crate::model::Least;
 use crate::ork::{self, in_terminal};
 use crate::setup_page::{main_button, side_button, small_words, still, words};
 use crate::theme::{BASE, READ, mono, text};
@@ -444,7 +446,11 @@ impl Desk {
         page.child(words(
             "The runner is the part of ork that does the work, in the background.",
         ))
-        .children(runner_words(machine).into_iter().map(|s| words(s).pt_3()))
+        .children(
+            runner_words(machine, least)
+                .into_iter()
+                .map(|s| words(s).pt_3()),
+        )
         .children(failed)
         .child(div().pt_4().flex().child(on))
         .children(self.outcome_words(Task::TurnOn))
@@ -456,6 +462,7 @@ impl Desk {
             .pt_4(),
         )
     }
+        let least = self.feed.day.as_ref().and_then(|d| d.least);
 
     fn first_work(&self, page: Div, machine: &Machine, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
@@ -667,7 +674,7 @@ fn git_words(machine: &Machine) -> String {
 }
 
 /// What the button of the runner costs and does, in the numbers of this ork.
-fn runner_words(machine: &Machine) -> Vec<String> {
+fn runner_words(machine: &Machine, least: Option<Least>) -> Vec<String> {
     let Runner {
         check,
         check_rounds,
@@ -690,17 +697,32 @@ fn runner_words(machine: &Machine) -> Vec<String> {
         "{} runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}",
         if check { "The" } else { "Then the" }
     );
-    vec![test, then, limits(&machine.budget), room_words(machine)]
+    vec![
+        test,
+        then,
+        limits(&machine.budget),
+        room_words(machine, least),
+    ]
 }
 
-/// What the machine has to have free. ork gives the numbers only when something is short; else these
-/// are the ones that it begins with.
-fn room_words(machine: &Machine) -> String {
-    let rule = "ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits, and this window says so.";
+/// What the machine has to have free. An ork that does not say its limits does not say either why a
+/// queued work does not start, so then there are the numbers that ork begins with, and no promise.
+fn room_words(machine: &Machine, least: Option<Least>) -> String {
+    let rule = match least {
+        None => "ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits.".into(),
+        Some(least) => {
+            let part = |size: Option<f64>, of: &str| size.map(|s| format!("{} of {of}", gb(s)));
+            let parts = [part(least.memory, "memory"), part(least.disk, "disk")];
+            match parts.into_iter().flatten().collect::<Vec<_>>().join(" and ") {
+                all if all.is_empty() => "ork is set to begin a step however little memory and disk is free.".into(),
+                all => format!("ork begins each step only while the machine has {all} free. Until then the work waits, and this window says so."),
+            }
+        }
+    };
     let short = machine.needs.iter().filter(|n| n.is_room() && !n.ok);
     let short: Vec<_> = short.map(|n| n.text.trim_end_matches('.')).collect();
     match short.is_empty() {
-        true => rule.into(),
+        true => rule,
         false => format!("{rule} Now: {}.", short.join("; ")),
     }
 }
@@ -726,7 +748,7 @@ mod tests {
     #[test]
     fn the_runner_says_what_it_costs_in_the_numbers_of_ork() {
         let mut machine = new();
-        let text = |m: &Machine| runner_words(m).join(" ");
+        let text = |m: &Machine| runner_words(m, None).join(" ");
         let told = text(&machine);
         for part in [
             "10 short sessions",
@@ -839,10 +861,19 @@ mod tests {
             .push(row("disk", "9 GB free, ork needs 20 GB", None));
         let words = done_words(Step::System, &m);
         assert!(words.starts_with("The packages are there, but: 3.1 GB free"));
-        let said = runner_words(&m).pop().unwrap();
+        let said = runner_words(&m, None).pop().unwrap();
         assert!(said.contains("6 GB of memory and 20 GB of disk"));
         assert!(said.ends_with("Now: 3.1 GB free, ork needs 6 GB; 9 GB free, ork needs 20 GB."));
-        assert!(runner_words(&done()).pop().unwrap().ends_with("says so."));
+        let rule = |least| room_words(&done(), least);
+        assert!(rule(None).ends_with("the work waits."));
+        let least = |memory, disk| Some(Least { memory, disk });
+        let said = rule(least(Some(3.5), Some(20.)));
+        assert!(
+            said.contains("3.5 GB of memory and 20 GB of disk free") && !said.contains("unless")
+        );
+        assert!(said.ends_with("this window says so."));
+        assert!(rule(least(None, Some(20.))).contains("has 20 GB of disk free"));
+        assert!(rule(least(None, None)).contains("however little"));
     }
 
     #[test]
