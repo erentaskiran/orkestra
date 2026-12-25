@@ -39,7 +39,7 @@ priv fn has_program(d: [u8], program: [u8]) -> bool {
 /// `name:x` at `at`: only what stands behind the colon.
 @overflow(wrap)
 priv fn user_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range {
-    let q: Quote = quote_at(d, at)
+    let q: Quote = seen_bare(quote_at(d, at), shell && s.quote == 0)
     let from: u64 = if q.mark != 0 { q.to } else { at }
     let to: u64 = if q.mark != 0 { close_any(d, from, q, shell).from } else if shell && s.quote == 0 { shell_word_end(d, at, true) } else { solid_end(d, at) }
     if q.mark != 0 && to == 0 { to = line_end(d, from) }
@@ -54,7 +54,7 @@ priv fn user_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range {
 
 @overflow(wrap)
 priv fn attached_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range {
-    let q: Quote = quote_at(d, at)
+    let q: Quote = seen_bare(quote_at(d, at), shell && s.quote == 0)
     if q.mark != 0 {
         if shell && s.quote == q.mark && q.slashes == 0 { return NOTHING }
         let e = close_any(d, q.to, q, shell)

@@ -623,10 +623,11 @@ pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes, shell: bool) {
     }
     if changed { find_runs(s, mut g.runs); changed = false }
     if starts & PREFIX != 0 && drop_prefixes(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    // Before the names: a password in an address can look like a name with its value.
+    if s.view_of().find_byte(0, s.len(), '@') < s.len() && drop_url_users(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
     if drop_program_flags(s, g, shell, mut out) { std.mem.swap(mut s, mut out); changed = true }
     if drop_values(s, g, shell, mut out) { std.mem.swap(mut s, mut out); changed = true }
     if s.view_of().find_byte(0, s.len(), '@') < s.len() {
-        if drop_url_users(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
         if drop_plain_users(s, b"@tcp(", mut out) { std.mem.swap(mut s, mut out); changed = true }
         if drop_plain_users(s, b"@unix(", mut out) { std.mem.swap(mut s, mut out); changed = true }
         if drop_mails(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
@@ -640,36 +641,47 @@ pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes, shell: bool) {
 /// Most letters that are looked at. Of a longer text the middle goes, at line ends.
 priv const HIDE_MOST: u64 = 0x8_0000
 priv const HIDE_PART: u64 = 0x1_0000
+priv const LEFT_OUT: [u8] = b"\n[...]\n"
 
 /// Hides first and cuts after it, so that no half of a secret stays. Of `most` letters the last
 /// `tail` come from the end. Gives how many letters were left out.
 @overflow(wrap)
 pub fn Gate.cut(mut g: Gate, mut s: std.bytes.Bytes, most: u64, tail: u64, shell: bool) -> u64 {
+    // What goes from the middle before anything is hidden.
+    let gone: u64 = 0
     if s.len() > HIDE_MOST && letters(s) > HIDE_MOST {
+        gone = letters(s)
         let short = std.bytes.Bytes.with_capacity(2 * HIDE_PART + 1)
         let a: [u8] = first_letters(s, HIDE_PART)
         let b: [u8] = last_letters(s, HIDE_PART)
         let ae: u64 = a.len()
         while ae > 0 && a[ae - 1] != '\n' { ae -= 1 }
+        if ae == 0 {
+            ae = a.len()
+            while ae > 0 && a[ae - 1] != ' ' { ae -= 1 }
+        }
         // The end starts at a line, or else behind a blank: before it can stand half a token.
         let bs: u64 = find(b, 0, b"\n")
         if bs == b.len() { bs = find(b, 0, b" ") }
         short.push_bytes(a[0..ae])
-        short.push_byte('\n')
-        if bs < b.len() { short.push_bytes(b[bs + 1..]) }
+        if tail > 0 {
+            short.push_bytes(LEFT_OUT)
+            if bs < b.len() { short.push_bytes(b[bs + 1..]) }
+        }
+        gone -= letters(short)
         std.mem.swap(mut s, mut short)
     }
     g.hide(mut s, shell)
-    if s.len() <= most { return 0 }
-    let n: u64 = letters(s)
-    if n <= most { return 0 }
-    if tail == 0 { s.truncate(after_letters(s, most)); return n - most }
+    let n: u64 = if s.len() <= most { 0 } else { letters(s) }
+    // The mark in the middle is no letter of the text.
+    if n <= most { return if gone > 0 && tail > 0 { gone + LEFT_OUT.len() } else { gone } }
+    if tail == 0 { s.truncate(after_letters(s, most)); return gone + n - most }
     let out = std.mem.replace(mut g.spare, std.bytes.Bytes.new())
     out.clear()
     out.push_bytes(first_letters(s, most - tail))
-    out.push_bytes(b"\n[...]\n")
+    out.push_bytes(LEFT_OUT)
     out.push_bytes(last_letters(s, tail))
     std.mem.swap(mut s, mut out)
     g.spare = move out
-    n - most
+    gone + n - most
 }

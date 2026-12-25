@@ -109,6 +109,32 @@ test "hides first and cuts after" {
     }
 }
 
+test "says how much of a very long text is left out" {
+    let g = gate()
+    for tail in [0u64, 20] {
+        for part in ["x", "word ", "line\n"] {
+            let b = std.bytes.Bytes.new()
+            for _ in 0u64..600_000 / part.len() { b.push_str(part) }
+            let all: u64 = letters(b)
+            let left: u64 = g.cut(mut b, 40, tail, false)
+            let shown: u64 = if has(b, b"[...]") { letters(b) - 7 } else { letters(b) }
+            assert left + shown == all
+            assert part == "x" || shown == 40
+        }
+    }
+}
+
+fn ms(s: str) -> i64 { parse_time(s, 0, s.len()) }
+
+test "times" {
+    assert ms("\"2030-01-09T10:00:01.234Z\"") - ms("\"2030-01-09T10:00:00Z\"") == 1234
+    assert ms("\"2030-01-09T10:00:00.5Z\"") - ms("\"2030-01-09T10:00:00Z\"") == 500
+    assert ms("\"2030-01-09T10:00:00.123456789Z\"") == ms("\"2030-01-09T10:00:00.123Z\"")
+    for bad in ["\"2030-01-09T10:00:00.Z\"", "\"2030-01-09T10:00:00.1x3Z\"", "\"2030-01-09T10:00:00.1234x6Z\"", "\"2030-01-09T10:00:00+1Z\"", "\"2030-01-09T10:00:00\"", "\"\""] {
+        assert ms(bad) == 0
+    }
+}
+
 test "letters, not bytes" {
     let s = "a\u{e9}\u{1f600}b"
     assert letters(s) == 4

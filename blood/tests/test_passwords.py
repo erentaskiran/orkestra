@@ -2,7 +2,7 @@
 """Random passwords in the forms in which they stand in files, code, headers and commands: none may show, not even in part.
 Run: ORK_READ=<program> python3 -I blood/tests/test_passwords.py -v
 
-SEED and COUNT choose other passwords and how many. A form writes its value as its language does, with its escapes."""
+A password that looks like `<name>`, `$NAME` or `./name` is a known limit in docs/events.md and not tried. SEED and COUNT choose other passwords and how many. A form writes its value as its language does, with its escapes."""
 import json
 import os
 import random
@@ -90,6 +90,8 @@ TEXTS = {
     "kubernetes": (lambda n, v: f"- name: {upper(n)}\n  value: {quoted(v)}\n- name: X", None),
     "connection string": (lambda n, v: f"Server=db;Uid=app;Pwd={v};", lambda v: no_quote_first(v) and ";" not in v),
 }
+PLACEHOLDER = re.compile(r"<[a-z_ -]+>|<[A-Z_-]+>|\{[a-z_.]+\}|\$\{\w+\}|\.\.?/[\w./-]+|\$[A-Z_][A-Z0-9_]*\W*|\$(?i:\w*(pass|pwd|token|secret|key)\w*)\W*")
+SPACED = {"export", "in front", "option", "option with =", "sh -c"}
 COMMANDS = {
     "export": lambda n, v: f"export {upper(n)}={shlex.quote(v)}; make x",
     "in front": lambda n, v: f"cd a && {upper(n)}={shlex.quote(v)} ./go --fast",
@@ -111,15 +113,15 @@ class Passwords(Reader):
         self.random = random.Random(int(os.environ.get("SEED", "1")))
         self.each = int(os.environ.get("COUNT", "8800")) // (len(TEXTS) + len(COMMANDS)) + 1
 
-    def pick(self, form, fits):
+    def pick(self, form, fits, more=""):
         """(password, the text of form with it) often enough; not one whose letters stand in the form itself."""
         out = []
         while len(out) < self.each:
-            letters = self.random.choice(SETS)
+            letters = self.random.choice(SETS) + self.random.choice(["", more])
             value = "".join(self.random.choice(letters) for _ in range(self.random.choice([8, 10, 12, 14, 16, 20, 24, 32])))
             name = self.random.choice(NAMES)
-            empty = form(name, "\x01" * 9) + "[hidden]"
-            if (not fits or fits(value)) and not any(value[i:i + 4] in empty for i in range(len(value) - 3)):
+            empty = urllib.parse.unquote(form(name, "[hidden]"))
+            if not PLACEHOLDER.fullmatch(value) and (not fits or fits(value)) and not any(value[i:i + 4] in empty for i in range(len(value) - 3)):
                 out.append((value, form(name, value)))
         return out
 
@@ -137,7 +139,7 @@ class Passwords(Reader):
     def test_commands(self):
         for name, form in COMMANDS.items():
             with self.subTest(name):
-                cases = self.pick(form, lambda v: v[0] != "-" and (name != "file in a command" or no_quote_first(v)))
+                cases = self.pick(form, lambda v: v[0] != "-" and (name != "file in a command" or no_quote_first(v)), "  '\"" if name in SPACED else "")
                 got = self.events(opened(self.file(b"".join(call(i, t) for i, (_, t) in enumerate(cases)))))
                 self.check(name, cases, [e.get("cmd", "") for e in got if e["k"] == "call"])
 

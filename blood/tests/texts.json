@@ -314,7 +314,7 @@
   {"name": "plain: anthropic-key", "text": ["it is ", "sk-", "ant-", "Ho3Gd7Ue1Sp9Mf5Kx2Vj8Nb4", " here"], "want": "it is [hidden] here"},
   {"name": "plain: aws-access-key", "text": ["it is ", "AKIA", "Z7QM4XW2NB9RT5KD", " here"], "want": "it is [hidden] here"},
   {"name": "plain: private-key", "text": ["it is ", "-----BEGIN PRI", "VATE KEY-----\nMIIfakeQ8rT2vXmadeUpBodyLineOne7Lp\nZc4Nw9KjmadeUpBodyLineTwo3Hd6Js1Fg\nb5Yq0madeUpEnd=\n-----END PRIVATE KEY-----", " here"], "want": "it is [hidden] here"},
-  {"name": "plain: password", "text": ["the word is ", "Vex7-", "Quoll-Harbor-92!mint", " today"], "want": "the word is Vex7-Quoll-Harbor-92!mint today", "limit": "a password in running text without a name beside it"},
+  {"name": "plain: password", "text": ["the word is ", "Vex7-", "Quoll-Harbor-92!mint", " today"], "want": "the word is Vex7-Quoll-Harbor-92!mint today", "limit": "a password without a name or a flag beside it"},
   {"name": "name: github-token", "text": ["DB_PASSWORD=\"", "ghp_", "Qm7Lx2Vb9Kt4Rz8Nw3Hd6Js1Fg5Pc0YaUeOiTq", "\""], "want": "DB_PASSWORD=\"[hidden]\""},
   {"name": "name: github-pat", "text": ["DB_PASSWORD=\"", "github_", "pat_", "Zk4Wm8Qa2Ln6Xv0Bt5Ry9Cd", "\""], "want": "DB_PASSWORD=\"[hidden]\""},
   {"name": "name: anthropic-key", "text": ["DB_PASSWORD=\"", "sk-", "ant-", "Ho3Gd7Ue1Sp9Mf5Kx2Vj8Nb4", "\""], "want": "DB_PASSWORD=\"[hidden]\""},
@@ -392,5 +392,10 @@
   {"name": "stays: -u 1000:1000 image", "text": ["-u 1000:1000 image"], "want": "-u 1000:1000 image"},
   {"name": "stays: http://host:8080/a@b", "text": ["http://host:8080/a@b"], "want": "http://host:8080/a@b"},
   {"name": "stays: {\"kind\": \"pass\", \"name\": \"x\"}", "text": ["{\"kind\": \"pass\", \"name\": \"x\"}"], "want": "{\"kind\": \"pass\", \"name\": \"x\"}"},
-  {"name": "stays: [\"user\", \"secret-scanning\", \"x\"]", "text": ["[\"user\", \"secret-scanning\", \"x\"]"], "want": "[\"user\", \"secret-scanning\", \"x\"]"}
+  {"name": "stays: [\"user\", \"secret-scanning\", \"x\"]", "text": ["[\"user\", \"secret-scanning\", \"x\"]"], "want": "[\"user\", \"secret-scanning\", \"x\"]"},
+  {"name": "a word that begins with a string of one double quote", "text": ["x --passphrase='\"'\"'\"'z)AG\"gL[uF@B_'\"'\"'+4E&Fx>' -v"], "want": "x --passphrase='\"'\"'[hidden] -v"},
+  {"name": "an argument with more behind it is no variable", "text": ["X-apiKey: $9DKJH_]\nHost: a"], "want": "X-apiKey: [hidden]\nHost: a"},
+  {"name": "looks like a placeholder", "text": ["password='<awmplm>'"], "want": "password='<awmplm>'", "limit": "a password that looks like a placeholder"},
+  {"name": "an address whose password looks like a name with its value", "text": ["postgres://app:M+CoeGC67Upc8pwdMritvS=p", "@db:5/x"], "want": "postgres://[hidden]@db:5/x"},
+  {"name": "a password that begins like a call", "text": ["A=1\nCLIENT_SECRET=CnUzNzclPwD(+SlSJ", "^eQS24L*PNTHvOH\nB=2"], "want": "A=1\nCLIENT_SECRET=[hidden]\nB=2"}
 ]}

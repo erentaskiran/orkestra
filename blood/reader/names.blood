@@ -260,6 +260,26 @@ priv fn quote_before(d: [u8], at: u64) -> Quote {
     Quote { from: i, to: at, slashes: at - 1 - i, mark: d[at - 1] }
 }
 
+/// `q` as the shell sees it. In no string, `'"'"'` begins with a string that holds only `"`.
+@overflow(wrap)
+priv fn seen_bare(q: Quote, bare: bool) -> Quote {
+    if bare && q.slashes == WRAPPED { Quote { from: q.from, to: q.from + 1, slashes: 0, mark: '\'' } } else { q }
+}
+
+/// Behind a quote of the content that starts at `at` right behind the wrapped quote that seems to close it, or 0:
+/// the `'"'"'` of a string that stands in a string itself, where each `'` of it is written like that again.
+@overflow(wrap)
+priv fn twice_wrapped(d: [u8], at: u64) -> u64 {
+    let c: u8 = byte_at(d, at)
+    if c != '"' && c != '\\' { return 0 }
+    let a: u64 = wrapped_len(d, at + 1)
+    if a == 0 { return 0 }
+    let i: u64 = at + 1 + a
+    if c == '"' { if byte_at(d, i) != '"' { return 0 }; i += 1 }
+    let b: u64 = wrapped_len(d, i)
+    if b == 0 { 0 } else { i + b }
+}
+
 @overflow(wrap)
 priv fn line_end(d: [u8], at: u64) -> u64 { d.find_byte(std.num.min(at, d.len()), d.len(), '\n') }
 
@@ -275,7 +295,11 @@ priv fn close_quote(d: [u8], at: u64, q: Quote, plain: bool) -> Range {
     let i: u64 = at
     while i < d.len() && d[i] != '\n' {
         let w: u64 = wrapped_len(d, i)
-        if w != 0 && q.slashes == WRAPPED && (plain || run % 2 == 0) { return Range { from: i, to: i + w } }
+        if w != 0 && q.slashes == WRAPPED {
+            let on: u64 = twice_wrapped(d, i + w)
+            if on != 0 { i = on; run = 0; continue }
+            if plain || run % 2 == 0 { return Range { from: i, to: i + w } }
+        }
         // One such quote is a letter of the string around it.
         if w != 0 { i += w; run = 0; continue }
         if q.slashes == WRAPPED { run = if d[i] == '\\' { run + 1 } else { 0 }; i += 1; continue }
@@ -383,6 +407,8 @@ priv fn stands_for_value(g: Gate, v: [u8], shell: bool) -> bool {
         if n == 1 { return false }
         if v[1] == '(' { return last == ')' && has(v, b" ") && !has(v, b"echo ") && !has(v, b"printf ") }
         if v[1] == '{' { return last == '}' && n > 3 && all_of(v[2..n - 1], { x => is_word8(x) || x == '.' }) }
+        // `$9` is an argument, and no name begins with a digit.
+        if n > 2 && is_digit8(v[1]) { return false }
         return all_of(v[1..], is_word8) && (shell || n < 4 || (n < 8 && !has_lower(v)) || names_secret(g, v[1..]))
     }
     if c == '<' && last == '>' && n > 2 { return all_of(v[1..n - 1], { x => is_lower8(x) || x == '-' || x == '_' || x == ' ' }) || all_of(v[1..n - 1], { x => is_upper8(x) || x == '-' || x == '_' }) }
@@ -424,7 +450,13 @@ priv fn starts_as_one(d: [u8], at: u64, words: [[u8]]) -> bool {
 priv fn calls_secret(g: Gate, d: [u8], at: u64) -> bool {
     let i: u64 = at
     while i - at < NAME_MOST && (is_word8(byte_at(d, i)) || byte_at(d, i) == '.') { i += 1 }
-    i > at && byte_at(d, i) == '(' && !has_digit(d[at..i]) && names_secret(g, d[at..i])
+    if i == at || byte_at(d, i) != '(' || has_digit(d[at..i]) || !names_secret(g, d[at..i]) { return false }
+    // A password can hold a bracket too, but its rest is not written like arguments.
+    let rest: [u8] = d[i + 1..solid_end(d, i)]
+    if rest.len() == 0 { return true }
+    let c: u8 = rest[0]
+    let last: u8 = rest[rest.len() - 1]
+    (is_word8(c) || is_quote(c) || has(b")*[{&($.-<", [c])) && (has(rest, b")") || last == ',' || last == '(' || last == '[' || last == '{' || is_word8(last) || is_quote(last))
 }
 
 /// Whether the value without quotes at `at` is none, or is code that holds no secret.
@@ -501,7 +533,8 @@ priv fn is_key(d: [u8], n: Name, word: [u8]) -> bool { behind_word(d, n.key.from
 
 /// The content of the string that `q` opens, with all that hangs on it.
 @overflow(wrap)
-priv fn quoted_value(g: Gate, d: [u8], n: Name, q: Quote, shell: bool) -> Range {
+priv fn quoted_value(g: Gate, d: [u8], n: Name, q0: Quote, shell: bool) -> Range {
+    let q: Quote = seen_bare(q0, n.bare)
     let e = close_any(d, q.to, q, shell)
     if e.to == 0 {
         let from: u64 = skip_scheme(d, q.to)
@@ -520,6 +553,10 @@ priv fn quoted_value(g: Gate, d: [u8], n: Name, q: Quote, shell: bool) -> Range 
     let goes_on: bool = is_word8(next) || (next == '$' && q.slashes == 0) || (next == q.mark && q.slashes == 0)
         || (q.slashes == 0 && q.mark == '\'' && starts(d, e.to, b"\\''"))
     if q.slashes == WRAPPED && next == '"' { return Range { from: q.to, to: solid_end(d, e.to) } }
+    if q.slashes == WRAPPED && !(next == 0 || next == '\'' || is_blank(letter_at(d, e.to).c) || is_tail(next)) {
+        // It was no such quote, but a word that begins with a string of one `"`.
+        return Range { from: q.to, to: shell_word_end(d, q.from, false) }
+    }
     if q.slashes == 0 {
         // The value of a line that only looks like a string: `a'b'?c`.
         goes_on = goes_on || next == '?' || next == '#' || next == '@' || next == '^' || next == '~' || next == '$' || next == '['

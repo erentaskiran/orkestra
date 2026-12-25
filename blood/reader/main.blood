@@ -151,7 +151,7 @@ priv fn Tail.look(mut t: Tail, mut k: Desk, mut buffer: std.bytes.Bytes) needs {
                 continue
             }
             t.at = next - n + (nl - seen) + 1
-            t.gap(mut k, b"too long", t.skipping + (nl - seen))
+            if t.at > t.upto { t.gap(mut k, b"too long", t.skipping + (nl - seen)) }
             t.skipping = 0
             from = nl + 1
             nl = buffer.view_of().find_byte(from, buffer.len(), '\n')
@@ -167,7 +167,9 @@ priv fn Tail.look(mut t: Tail, mut k: Desk, mut buffer: std.bytes.Bytes) needs {
         }
         while nl < buffer.len() {
             t.at += nl + 1 - from
-            if !is_silent(buffer.view_range(from, nl)) {
+            if nl - from > LINE_MOST {
+                if t.at > t.upto { t.gap(mut k, b"too long", nl - from) }
+            } else if !is_silent(buffer.view_range(from, nl)) {
                 place.clear()
                 t.put_place(mut place)
                 let start: u64 = k.out.len()
