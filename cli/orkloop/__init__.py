@@ -56,7 +56,7 @@ loop/answer: reads the owner's answer to the question of a brief round from the 
 loop/backup: the daily copy of ork.db
 loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/comment: the comments that ork writes on the issue of a loop: queued as outbox rows, written by the post step
-loop/control: ork loop resume, cancel and drain
+loop/control: ork loop resume, answer, cancel and drain
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses

@@ -1,8 +1,9 @@
-"""Ork loop resume, cancel and drain."""
+"""Ork loop resume, answer, cancel and drain."""
 import json
 import os
+import sys
 
-from . import queue, store, systemd
+from . import post, queue, store, systemd
 from ..attempt import states
 from ..attempt.prepare import path_problems
 from ..state import core, schema
@@ -24,7 +25,18 @@ def args_loop_resume(ls):
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")
-    y.set_defaults(f=cmd_loop_resume, move=states.move)
+    y.add_argument("--since", type=int, help="refuse when the loop has moved since this number (`since` of ork"
+                   " snapshot), or when without --phase the resume would override a block")
+    y.set_defaults(f=cmd_loop_resume, move=states.move, note=None)
+
+
+def args_loop_answer(ls):
+    y = ls.add_parser("answer", help="write the text on stdin as the user's note and resume the loop, both or nothing")
+    y.add_argument("loop", help="L<id>")
+    y.add_argument("--since", type=int, required=True, help="the loop's `since` of ork snapshot; refused when the"
+                   " loop has moved")
+    y.add_argument("--add-rounds", type=int, help="as for ork loop resume")
+    y.set_defaults(f=cmd_loop_answer, move=states.move, phase=None, set=None, take_job_suite=False)
 
 
 def args_loop_cancel(ls):
@@ -208,7 +220,9 @@ def cmd_loop_resume(a):
     --phase, a phase it reached), with max_rounds and max_total_rounds raised by --add-rounds (default: enough
     for one more round), and may move its attempt (reopen_attempt; a.move is states.move). --set and
     --take-job-suite (take_job, #368) also work on a running or waiting loop, and --take-job-suite alone on a
-    queued one: they change its config and leave its state."""
+    queued one: they change its config and leave its state. --since refuses a loop that has moved, and without
+    --phase a resume that past_block would let override something. a.note, the text of `ork loop answer`, is
+    written in the same transaction."""
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
     sets = resume_sets(a.set)
@@ -216,6 +230,11 @@ def cmd_loop_resume(a):
         c = schema.db()
         loop = queue.get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
+        if a.since is not None:
+            ends = [u["ended"] for u in c.execute("SELECT ended FROM loop_units WHERE loop=?", (lid,))]
+            if a.since != store.since(loop["updated"], ends):
+                raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
+                              " answer or resume it")
         queued = a.take_job_suite and loop["state"] == "queued"
         if queued and (sets or a.phase or a.add_rounds is not None):
             raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
@@ -239,6 +258,8 @@ def cmd_loop_resume(a):
             raise Refused(f"{ref} is {loop['state']}; only a paused or parked loop can be resumed")
         if loop["state"] == "paused" and a.phase:
             raise Refused(f"{ref} is paused, not parked: --phase applies to a parked loop")
+        if a.note is not None:
+            post.dossier_add(c, lid, post.USER_SECTION, post.USER, a.note)
         config, raised, past = json.loads(loop["config"]), [], ""
         raised += apply_sets(config, sets)
         if a.take_job_suite:
@@ -259,6 +280,9 @@ def cmd_loop_resume(a):
             phase = new["phase"]
             refuse_unverified(c, loop, phase)
             past = past_block(c, loop, new)
+            if past and a.since is not None and not a.phase:
+                raise Refused(f"{ref} is not resumed, and nothing is changed: {past}. With --since only --phase does"
+                              " that")
             store.loop_apply(c, loop, new)
             reopen_attempt(c, lid, a.move)
         core.event(c, loop["job"], ref, "resumed", "; ".join([f"in {phase}", *raised]))
@@ -270,6 +294,18 @@ def cmd_loop_resume(a):
     if past:
         print(f"{past}; ork status lists it as a skipped review")
     print(f"{ref} resumed")
+
+
+def cmd_loop_answer(a):
+    """The user's answer to a loop: the note of `ork loop say --by user` and the resume, both or nothing. stdin is
+    read before the state lock is taken: one that nobody closes would hold up the runner."""
+    try:
+        a.note = sys.stdin.buffer.read().decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise Usage("ork loop answer needs UTF-8 text on stdin") from None
+    if not a.note or "\0" in a.note:
+        raise Usage("ork loop answer needs a non-empty text without NUL on stdin")
+    cmd_loop_resume(a)
 
 
 def cmd_loop_cancel(a):
