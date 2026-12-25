@@ -200,9 +200,12 @@ def step_verify(c, ctx):
     bad = [p for p in bad if p not in free]
     if bad:
         problems.append("green changed protected or test file(s) (T5): " + ", ".join(bad))
+    scoped = [p for p in changed if p not in free]
     if text:
-        problems += verify.scope_problems([p for p in changed if p not in free], text)
+        problems += verify.scope_problems(scoped, text)
     problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
+    outside = [p for p in scoped if text and not briefs.in_scope(p, briefs.brief_paths(text))]
+    refused = sorted({*bad, *outside, *briefing.changed_fixed(c, wt, lid, at["base_sha"], head, paths=True)})
     problems += [p for p in t12.t12_problems(c, ctx, since, head)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]
     marked = gaming.conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
@@ -253,7 +256,7 @@ def step_verify(c, ctx):
     rng = f"{at['base_sha']}..{head}"
     with open(os.path.join(u["dir"], inputs.DIFF_FILE), "w") as f:
         f.write(steps.step_git(wt, "diff", "--no-color", rng))
-    report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory,
+    report = {"head": head, "base": at["base_sha"], "visible": visible, "problems": problems, "advisory": advisory, "refused": refused,
               "files": list(filter(None, steps.step_git(wt, "diff", "--name-only", "-z", rng).split("\0"))),
               "stat": steps.step_git(wt, "diff", "--stat", rng), "seen": seen}
     _write_json(os.path.join(u["dir"], inputs.VERIFY_FILE), report)

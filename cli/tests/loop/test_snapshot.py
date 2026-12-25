@@ -26,6 +26,7 @@ NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
 ZONE = "UTC-3"
 LOOP = {"id", "job", "repo", "title", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
         "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
+STOP = {"reason", "detail", "questions", "about", "wants", "command"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",
             "lessons", "promises", "held"}
 KEYS_MESSAGE = ("the keys of the answer changed: snapshot.FORMAT goes up when a key goes away or changes its meaning; "
@@ -132,9 +133,9 @@ class SnapshotState(Snapshot):
         out = self.snap()
         self.assertEqual(set(out), OVERVIEW, KEYS_MESSAGE)
         loops = self.by_id(out)
-        self.assertEqual(set(loops[1]), LOOP, KEYS_MESSAGE)
-        self.assertEqual(set(loops[2]), LOOP | {"stop"}, KEYS_MESSAGE)
-        self.assertEqual(set(loops[2]["stop"]), {"reason", "detail", "questions"}, KEYS_MESSAGE)
+        self.assertEqual(set(loops[1]), LOOP | {"limits"}, KEYS_MESSAGE)
+        self.assertEqual(set(loops[2]), LOOP | {"limits", "stop"}, KEYS_MESSAGE)
+        self.assertEqual(set(loops[2]["stop"]), STOP, KEYS_MESSAGE)
         self.assertEqual(set(loops[1]["stages"]["build"]), {"work_s", "usd", "from", "to"}, KEYS_MESSAGE)
         self.assertEqual(set(loops[1]["step"]), {"role", "model", "since"}, KEYS_MESSAGE)
         self.assertEqual(set(out["health"]), {"runner", "runner_since", "check", "check_failed", "drain", "notify"},
@@ -146,7 +147,7 @@ class SnapshotState(Snapshot):
                          KEYS_MESSAGE)
         self.assertEqual(out["promises"], [{"id": "s.1", "text": "p", "ask": "add", "why": "because"}])
         one = self.snap("L1")
-        self.assertEqual(set(one), LOOP | {"format", "now", "held", "units", "notes", "request"}, KEYS_MESSAGE)
+        self.assertEqual(set(one), LOOP | {"limits", "format", "now", "held", "units", "notes", "request"}, KEYS_MESSAGE)
         self.assertEqual(set(one["units"][0]), {"seq", "kind", "role", "stage", "model", "started", "ended", "outcome",
                                                "usd", "error"}, KEYS_MESSAGE)
         self.assertEqual((out["format"], one["format"], out["now"]), (1, 1, NOW))
@@ -324,7 +325,8 @@ class SnapshotState(Snapshot):
         self.put_file(os.path.join(self.unit_dir(1, 1), "out.json"), json.dumps(result))
         [loop] = self.snap()["loops"]
         self.assertEqual(loop["stop"], {"reason": "question", "detail": "which colour?",
-                                        "questions": ["which colour?"]})
+                                        "questions": ["which colour?"], "about": "unknown", "wants": [],
+                                        "command": None})
         shutil.rmtree(self.unit_dir(1, 1))
         self.assertEqual(self.snap("L1")["stop"]["questions"], [])
 

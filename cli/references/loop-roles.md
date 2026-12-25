@@ -93,7 +93,9 @@ read-only: you cannot change the worktree.
    files; ork's verify proves that. Do not write that as a `manual` criterion either. Nor does it run a whole test
    file when a class or a test name proves the criterion: ork runs these commands again after every review.
 9. Status: `done`, or `question` when the request has two readings that lead to different criteria. Put each
-   question in `questions[]`; the loop parks until the user answers.
+   question in `questions[]`; the loop parks until the user answers. With each `question` give `needs_files`: the
+   files that the loop must be allowed to change beside the brief before the question is settled, each a path
+   from the top of the repository, and `[]` when the question is about no file.
 10. notes[] sections allowed: `Open questions`.
 
 ## red
@@ -169,7 +171,9 @@ files.
    runs it. Run test commands one after another.
 10. Status: `done`; `blocked` when you cannot make progress, with the reason in `summary` (it counts as a
     blocked round); `question` when the request or contract is ambiguous in a way only the user can settle, with
-    each question in `questions[]` (the loop parks).
+    each question in `questions[]` (the loop parks). With each `question`, and with a `blocked` that a file outside
+    the brief causes, give `needs_files`: the files you need to change, each a path from the top of the
+    repository. With a `question` about no file, give `[]`.
 11. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review
