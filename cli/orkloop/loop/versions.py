@@ -16,7 +16,7 @@ from ..state import core
 from ..state.core import Failed, Refused, Usage
 
 
-FILES = ("VERSION", "LICENSE", "install.sh")
+FILES = ("VERSION", "LICENSE", "README.md", "install.sh", "scripts/ork.py")
 FOLDERS = ("cli", "skills", "docs")
 VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 ON = (*service_switch.UP, "activating")
@@ -179,6 +179,7 @@ def copy_package(version):
     try:
         stage = tempfile.mkdtemp(prefix=".new-", dir=core.versions_root())
         for name in FILES:
+            os.makedirs(os.path.dirname(os.path.join(stage, name)), exist_ok=True)
             durable_copy(os.path.join(core.CHECKOUT, name), os.path.join(stage, name))
         for name in FOLDERS:
             shutil.copytree(os.path.join(core.CHECKOUT, name), os.path.join(stage, name), symlinks=True,
