@@ -83,7 +83,6 @@ class Issue729AsAUser(harness.Rounds):
                            text=True, errors="replace", timeout=60)
         self.assertNotIn("ermission denied", p.stdout + p.stderr, text)
 
-    @unittest.skipIf(os.getuid() == 0, "root writes into a folder without write permission")
     def test_every_step_runs_as_root(self):
         fix = next(x for x in json.loads(self.ork("setup"))["needs"] if x["id"] == "userns")["fix"]
         with open(os.path.join(harness.ROOT, "docs", "setup.md"), encoding="utf-8") as f:
