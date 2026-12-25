@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import unittest
 
@@ -18,11 +17,12 @@ class Relative(harness.Sim):
         self.env.pop("ORK_DISK_FREE_GB", None)
         here = os.path.join(self.d, "here")
         os.makedirs(here)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(here)
         for state in ("state", "new/deep/state"):
             with self.subTest(state):
                 self.env["ORK_STATE"] = state
-                done = subprocess.run([sys.executable, harness.ORK, "setup"], cwd=here, env=self.env,
-                                      capture_output=True, text=True, timeout=60)
+                done = harness.orkfork.run(["setup"], self.env, timeout=60)
                 self.assertEqual((done.returncode, done.stdout.count("\n")), (0, 1), done.stderr)
                 row = {x["id"]: x for x in json.loads(done.stdout)["needs"]}["disk"]
                 found = re.match(r"(\d+\.\d\d) GB of disk free", row["text"])
