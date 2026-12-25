@@ -13,7 +13,15 @@ $HOME/.fake/log/systemctl.jsonl. State: $HOME/.fake/units.json and $HOME/.fake/s
   reset-failed [unit]                     removes failed units
   --version                               the version line of a systemd that knows OOMPolicy on scopes
   list-jobs [flags]                       one `<id> <unit> <type> <state>` line per job in
-                                          $HOME/.fake/jobs.json (missing file = no jobs)"""
+                                          $HOME/.fake/jobs.json (missing file = no jobs)
+  daemon-reload                           reads the *.service files of $HOME/.config/systemd/user
+                                          into loaded.json; show gives a unit's FragmentPath from
+                                          there, or from $HOME/.fake/fragment when that file exists
+  enable <service>                        marks Enabled; the unit file has to be there
+  disable [--now] <service>...            removes Enabled; with --now also ActiveState=inactive
+  start|restart <service>                 marks ActiveState=active with the text of the last
+                                          daemon-reload as Text, and runs nothing; fails for a unit
+                                          no reload has read, and while $HOME/.fake/fail-start exists"""
 import os, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +69,64 @@ def resolve(units, name):
     return name
 
 
+def unit_dir():
+    return os.path.join(os.environ["HOME"], ".config", "systemd", "user")
+
+
+def fragment(name):
+    try:
+        with open(fakelib.path("fragment")) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return fakelib.load("loaded.json").get(name, {}).get("path", "")
+
+
+def daemon_reload():
+    found = {}
+    if os.path.isdir(unit_dir()):
+        for name in os.listdir(unit_dir()):
+            if name.endswith(".service"):
+                path = os.path.join(unit_dir(), name)
+                with open(path, errors="surrogateescape") as f:
+                    found[name] = {"path": path, "text": f.read()}
+    with fakelib.state("loaded.json") as loaded:
+        loaded.clear()
+        loaded.update(found)
+    return 0
+
+
+def enable(name):
+    if not os.path.isfile(os.path.join(unit_dir(), name)):
+        print(f"Failed to enable unit: Unit file {name} does not exist.", file=sys.stderr)
+        return 1
+    with fakelib.state("units.json") as units:
+        units.setdefault(name, {"ActiveState": "inactive", "Result": "success"})["Enabled"] = True
+    return 0
+
+
+def disable(names, now):
+    with fakelib.state("units.json") as units:
+        for name in names:
+            u = units.setdefault(name, {"ActiveState": "inactive", "Result": "success"})
+            u["Enabled"] = False
+            if now:
+                u["ActiveState"] = "inactive"
+    return 0
+
+
+def start(name):
+    loaded = fakelib.load("loaded.json").get(name)
+    if loaded is None:
+        print(f"Failed to start {name}: Unit {name} not found.", file=sys.stderr)
+        return 5
+    failed = os.path.exists(fakelib.path("fail-start"))
+    with fakelib.state("units.json") as units:
+        u = units.setdefault(name, {})
+        u.update(ActiveState="activating" if failed else "active", Result="exit-code" if failed else "success",
+                 Text=loaded["text"])
+    return 1 if failed else 0
+
+
 def show(name, props, value):
     if name in fakelib.load("slices.json") or name.endswith(".slice"):
         d = dict(SLICE, **fakelib.load("slices.json").get(name, {}), LoadState="loaded")
@@ -70,6 +136,8 @@ def show(name, props, value):
         d = MISSING if u is None else dict(
             {"ActiveState": u.get("ActiveState"), "Result": u.get("Result"), "LoadState": "loaded"},
             **u.get("props", {}))
+        if name.endswith(".service") and fragment(name):
+            d = dict(d, FragmentPath=fragment(name))
     for k in props or list(d):
         print(d.get(k, "") if value else f"{k}={d.get(k, '')}")
     return 0
@@ -144,6 +212,14 @@ def main(a):
         return reset_failed(rest)
     if cmd == "list-jobs":
         return list_jobs()
+    if cmd == "daemon-reload":
+        return daemon_reload()
+    if cmd == "enable" and len(rest) == 1 and rest[0].endswith(".service"):
+        return enable(rest[0])
+    if cmd == "disable" and rest and all(n.endswith(".service") for n in rest):
+        return disable(rest, "--now" in flags)
+    if cmd in ("start", "restart") and len(rest) == 1 and rest[0].endswith(".service"):
+        return start(rest[0])
     print(f"fake systemctl: unsupported command {cmd}", file=sys.stderr)
     return 1
 

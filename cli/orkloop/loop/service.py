@@ -59,9 +59,9 @@ def sd_notify(state):
         s.sendall(state.encode())
 
 
-def runner_units():
-    """Q2: the runner's systemd user service (Type=notify, watchdog, outside the admission slice) and the
-    OnFailure= template that runs notify.cmd."""
+def unit_texts():
+    """{file name: text} of the runner's systemd user service (Q2: Type=notify, watchdog, outside the admission slice)
+    and of the OnFailure= template that runs notify.cmd."""
     def unit(v):
         return v.replace("%", "%%")
 
@@ -83,18 +83,25 @@ def runner_units():
     cmd = row["value"].strip() if row and row["value"].strip() not in ("", "unset") else None
     run = (f"/bin/sh -c {cmdline(shlex.quote(cmd))}" if cmd else
            "/bin/sh -c 'echo \"ork: $$ORK_NOTIFY_REASON (notify.cmd is unset)\" >&2'")
-    runner, notify, old = runner_unit(), unit_file("notify@"), old_unit()
+    runner, notify = runner_unit(), unit_file("notify@")
+    return {runner: f"[Unit]\nDescription=ork loop runner\n"
+                    f"OnFailure={notify}%n.service\n\n[Service]\nType=notify\nNotifyAccess=main\n"
+                    f"ExecStart={cmdline(me)} loop runner\nWatchdogSec=300\nRestart=on-failure\nRestartSec=30\n"
+                    f"RestartPreventExitStatus={core.DAMAGED_EXIT}\n"
+                    f"Environment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n{env}\n"
+                    f"[Install]\nWantedBy=default.target\n",
+            f"{notify}.service": f"[Unit]\nDescription=ork notify: %i failed\n\n"
+                    f"[Service]\nType=oneshot\nEnvironment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n"
+                    f"Environment=\"ORK_NOTIFY_REASON=runner failure: %i\"\n{env}ExecStart={run}\n"}
+
+
+def runner_units():
+    """Print the units of unit_texts, each under a line with its path, and the command that starts them."""
+    texts, runner, old = unit_texts(), runner_unit(), old_unit()
+    for name, text in texts.items():
+        print(f"# ~/.config/systemd/user/{name}\n{text}")
     leave = f"systemctl --user disable --now {old} && rm ~/.config/systemd/user/{old} && " if old else ""
-    print(f"# ~/.config/systemd/user/{runner}\n[Unit]\nDescription=ork loop runner\n"
-          f"OnFailure={notify}%n.service\n\n[Service]\nType=notify\nNotifyAccess=main\n"
-          f"ExecStart={cmdline(me)} loop runner\nWatchdogSec=300\nRestart=on-failure\nRestartSec=30\n"
-          f"RestartPreventExitStatus={core.DAMAGED_EXIT}\n"
-          f"Environment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n{env}\n"
-          f"[Install]\nWantedBy=default.target\n\n"
-          f"# ~/.config/systemd/user/{notify}.service\n[Unit]\nDescription=ork notify: %i failed\n\n"
-          f"[Service]\nType=oneshot\nEnvironment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n"
-          f"Environment=\"ORK_NOTIFY_REASON=runner failure: %i\"\n{env}ExecStart={run}\n\n"
-          f"# then: {leave}systemctl --user daemon-reload && systemctl --user enable --now {runner}")
+    print(f"# then: {leave}systemctl --user daemon-reload && systemctl --user enable --now {runner}")
 
 
 def cmd_loop_runner(a):
