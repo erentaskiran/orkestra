@@ -86,6 +86,25 @@ class Issue747Cases(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.hide(text), text)
 
+    def test_a_value_with_a_quote_inside_is_hidden_whole(self):
+        for quote in ("'", "\""):
+            value = f"Tq8mZ2vK{quote}wN7pX3rL4hB6"
+            body = json.dumps({"client_secret": value})
+            other = "'" if quote == "\"" else "\""
+            escaped = value.replace("\"", "\\\"")
+            forms = {"json": body, "json-in-string": json.dumps({"body": body}),
+                     "json-twice-in-string": json.dumps({"log": json.dumps({"body": body})}),
+                     "name": f"DB_PASSWORD={value}", "name-escaped": f"DB_PASSWORD=Tq8mZ2vK\\{quote}wN7pX3rL4hB6",
+                     "yaml": f"password: {value}", "option": f"run --api-key {value}",
+                     "quoted": f"password={other}{value}{other}", "quoted-escaped": f"password=\"{escaped}\""}
+            for form, text in forms.items():
+                with self.subTest(quote=quote, form=form):
+                    shown = self.hide(text)
+                    self.assertEqual([part for part in ("Tq8mZ2vK", "wN7pX3rL4hB6") if part in shown], [])
+        after = json.dumps({"body": json.dumps({"token": "Tq8mZ2vK\\", "note": "kept"})})
+        self.assertIn("kept", self.hide(after))
+        self.assertEqual(self.hide("password: 'Tq8mZ2vK''wN7pX3rL4hB6'"), "password: '[secret]'")
+
     def calls(self):
         """(case, entries of the case that are read, tool_use block) for every call."""
         for case, files in self.sessions.items():

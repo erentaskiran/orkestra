@@ -109,16 +109,16 @@
       "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)\")(?!\\[secret\\])(?:\\\\.|[^\"\\\\\\n])+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)')(?!\\[secret\\])(?:\\\\.|[^'\\\\\\n])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)')(?!\\[secret\\])(?:''|\\\\.|[^'\\\\\\n])+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)\\\\+[\"'])(?!\\[secret\\])(?:(?!\\\\+[\"'])[^\\n\"'])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)(?P<slashes>\\\\+)(?P<quote>[\"']))(?!\\[secret\\])(?:(?!(?<!\\\\)(?:(?P=slashes){2}\\\\{2})*(?P=slashes)(?P=quote))[^\\n])+"
     },
     {
       "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*)[|>][-+]?[ \\t]*\\n)(?![ \\t]*\\[secret\\])(?:[ \\t]+[^\\n]*(?:\\n|$))+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+))(?!\\[secret\\]|[\\[{(]+(?:[\\s\"'\\\\]|$)|[|>][-+]?[ \\t]*\\n)(?:(?!\\\\+[nrt\"']|[,;&}\\])]*(?:[\\s\"']|$))[^\\s\"'])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+))(?!\\[secret\\]|\\\\*[\"']|[\\[{(]+(?:[\\s\"'\\\\]|$)|[|>][-+]?[ \\t]*\\n)(?:(?!\\\\+[nrt]|[,;&}\\])]*(?:\\s|$|\\\\*[\"'][,;&}\\]):.]*(?:[\\s\"'\\\\]|$)))\\S)+"
     }
   ]
 }

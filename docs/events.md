@@ -185,7 +185,7 @@ The rules and the made-up test data are in [`cli/references/agent-events/`](../c
 | `take` | for each `type` of a session entry the paths that may be used, such as `message.content[].text`. What is not listed never leaves the session file |
 | `places` | the input keys of a call in which `closed` is searched: `*` for every call, the name of a tool for that tool alone |
 | `closed` | regular expressions of closed places and commands |
-| `secrets` | regular expressions, applied in their order. Each match becomes the rule's `mark`, or else the common `mark`. A group named `keep` at the start of the match stays |
+| `secrets` | a list of rules, applied in their order. Each is an object with `pattern`, a regular expression, and an optional `mark` of its own. Each match becomes that `mark`, or else the common `mark`. A group named `keep` at the start of the match stays |
 
 The expressions are those of the Python module `re`. `take` and `places` have the shape of the session files of the `claude` CLI, the only one whose rounds ork runs. Another CLI gets rules of its own; the kinds of events stay the same.
 
