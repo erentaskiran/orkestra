@@ -100,7 +100,10 @@ class AllowChange(harness.Flow):
         self.drive(stop_at=self.sql("SELECT MAX(seq) FROM loop_units")[0][0] + 4)
 
     def test_a_loop_makes_the_allowed_change_and_no_other(self):
-        wanted, right = change(2, [], ["added"]), [BASE[0], "added", *BASE[1:]]
+        fakelib.write_text(os.path.join(self.wt, NAMES), text([*BASE, "red line"]))
+        self.sql("INSERT INTO loop_commits(loop, unit, sha, role) VALUES(1, 1, ?, 'red')", red := self.commit(self.wt))
+        self.sql("UPDATE loops SET red_head=?", red)
+        wanted, right = change(2, [], ["zebra"]), [BASE[0], "zebra", *BASE[1:], "red line"]
         self.scenario("green", [{"out": harness.result(asked("blocked", NAMES, wanted))},
                                 dict(harness.green(2), write={LISTED: "x = 2\n", NAMES: text([*right, "evil"])}),
                                 dict(harness.green(3), write={LISTED: "x = 3\n", NAMES: text(right)})])
@@ -121,8 +124,8 @@ class AllowChange(harness.Flow):
         self.ork("loop", "resume", "L1", "--phase", "green")
         self.next_verify()
         self.assertEqual(self.loop_row()[:2], ("review", "running"), self.rounds()[-1])
-        greens = self.prompts("green")
-        self.assertEqual([[needle in said for needle in (NAMES, "added", TOLD)] for said in greens[:2]], [[False] * 3, [True] * 3])
+        needles = [NAMES, "zebra", TOLD]
+        self.assertEqual([[x for x in needles if x in said] for said in self.prompts("green")[:2]], [[], needles], "told before and after")
         self.assertIn(TOLD, self.prompts("review")[0])
 
     def test_which_change_is_shown_and_what_is_refused(self):
@@ -180,6 +183,7 @@ class AllowChange(harness.Flow):
         verify("a line more", text(["one", "added", "evil", "TWO", "three", *rest]), NAMES, "evil")
         verify("a line less", text(["one", "added", "TWO", "three", *rest[1:]]), NAMES, "five")
         verify("one change twice", text(["one", "added", "TWO", "three", *rest, "added"]), NAMES, "added")
+        verify("the change at another place", text(["one", "TWO", "three", *rest, "added"]), NAMES, "added")
         verify("another line end", right.replace("three\n", "three\r\n"), NAMES, "three")
         verify("no line end at the end", right[:-1], NAMES)
         verify("another file mode", right, NAMES, mode=0o755)
