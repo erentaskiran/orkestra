@@ -93,7 +93,7 @@ class Issue368Loop(Values, harness.Flow):
 
     def words(self, name):
         """The commands of the verify step, the SETUP of the proofs step and the commands of the trial step."""
-        return [f"{name}-{kind}" for kind in [*self.ONCE, "setup", *self.ONCE]]
+        return [f"{name}-{kind}" for kind in ["setup", *self.ONCE, "setup", "setup", *self.ONCE]]
 
     def finish(self):
         self.drive()
@@ -140,7 +140,7 @@ class Issue368Loop(Values, harness.Flow):
         self.ork("loop", "resume", "L1", "--phase", "verify")
         self.drive()
         self.assertEqual(self.loop_row()[1:3], ("parked", "max-rounds"))
-        self.assertEqual(self.runs(), ["old-setup", "broken-suite"] * 2)
+        self.assertEqual(self.runs(), ["old-setup", "old-setup", "broken-suite", "old-setup", "broken-suite"])
         self.assertEqual(self.ork("loop", "resume", "L1", "--phase", "verify", "--take-job-suite", "--add-rounds", "2"),
                          TAKEN + "L1 resumed\n")
         text = f"SUITE {broken!r} -> 'echo new-suite'"
@@ -148,7 +148,7 @@ class Issue368Loop(Values, harness.Flow):
                         self.changes("resumed"))
         self.assertEqual(self.changes(), [])
         self.finish()
-        self.assertEqual(self.runs()[4:], ["old-setup", "new-suite", "old-setup", "old-setup",
+        self.assertEqual(self.runs()[5:], ["old-setup", "new-suite", "old-setup", "old-setup", "old-setup",
                                            "old-setup", "new-suite", "old-setup"])
 
     def test_d_a_loop_without_values_stores_them_at_its_next_step(self):

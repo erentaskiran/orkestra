@@ -20,12 +20,15 @@ from ..loop import store
 from ..round import collect, dirs as dirs_mod
 from ..state import core
 from ..guards.guards import find_markers, marker_set, match_globs, parse_junit
+from ..sandbox.isolation import worktree_pointer_ok
 from ..state.core import Failed, Refused
 
 
 MARKERS_FILE = "markers.json"
 SMALL = 256 * 1024
 GENERIC_NAMES = ("__init__.py", "conftest.py")
+ROUND_SETUP_PHASES = ("green", "review", "acceptance")
+TIDY_FILE = "tidy-after-setup"
 
 
 def loop_setup(cfg):
@@ -283,13 +286,73 @@ def setup_due(c, loop):
                                       " AND outcome='ok' AND seq>?", (loop["id"], rnd["seq"] if rnd else 0)))
 
 
+def rounds_setup_due(c, loop):
+    """True when a loop with TDD off needs SETUP in its worktree before a round of ROUND_SETUP_PHASES (#627): it has
+    SETUP, and since the last such setup step that passed a commit was recorded or a brief round, whose clean-up removes
+    ignored folders, ran."""
+    if loop["phase"] not in ROUND_SETUP_PHASES or not loop["attempt"]:
+        return False
+    cfg = store.loop_cfg(c, loop)
+    baseline = c.execute("SELECT 1 FROM baseline WHERE loop=?", (loop["id"],)).fetchone() is not None
+    if not loop_setup(cfg) or store.loop_tdd(cfg, baseline):
+        return False
+    marks = ",".join("?" * len(ROUND_SETUP_PHASES))
+    last = c.execute(f"SELECT MAX(id) FROM loop_units WHERE loop=? AND kind='step' AND role='setup' AND phase IN ({marks})"
+                     " AND outcome='ok'", (loop["id"], *ROUND_SETUP_PHASES)).fetchone()[0]
+    if last is None:
+        return True
+    return bool(c.execute("SELECT 1 FROM loop_commits WHERE loop=? AND unit>? UNION ALL SELECT 1 FROM loop_units"
+                          " WHERE loop=? AND kind='round' AND role='brief' AND id>?",
+                          (loop["id"], last, loop["id"], last)).fetchone())
+
+
+def _tidy(wt):
+    """Remove what SETUP wrote beside ignored files, in a worktree that was clean before it ran. The tracked files come
+    first, because a changed .gitignore must not decide what stays."""
+    steps.step_git(wt, "reset", "-q", "--hard")
+    steps.step_git(wt, "clean", "-ffdq")
+
+
+def _setup_for_rounds(c, ctx, cmd):
+    """SETUP in the loop worktree for the rounds of a loop with TDD off (#627). A failing SETUP passes the step. With
+    uncommitted work or a merge in progress SETUP does not run, so nothing of that is lost. Otherwise what SETUP wrote
+    beside ignored files is removed (_tidy), also by the retry of a step that did not get so far."""
+    u, wt = ctx["unit"], ctx["wt"]
+    tampered = {"event": "git-tamper", "detail": f"{wt}/.git does not point to {ctx['common']}/worktrees/<name>"}
+    if not worktree_pointer_ok(wt, ctx["common"]):
+        return tampered
+    mark = os.path.join(u["dir"], TIDY_FILE)
+    first = u["retry_of"] and c.execute("SELECT dir FROM loop_units WHERE id=? AND retry_of IS NULL",
+                                        (u["retry_of"],)).fetchone()
+    if first and store.loop_read(first["dir"], TIDY_FILE):
+        _tidy(wt)
+    if (steps.step_git(wt, "status", "--porcelain", "--untracked-files=normal").strip()
+            or steps.step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()):
+        return {"event": "pass", "detail": "uncommitted work or a merge in the loop worktree: SETUP not run"}
+    with open(mark, "w") as f:
+        f.write("clean before SETUP\n")
+    try:
+        rc = _run_setup(ctx, wt, cmd)
+        failed = f"SETUP failed in the loop worktree (exit {rc}); see {u['dir']}/c{ctx['k']}" if rc != 0 else None
+    except Failed as e:
+        failed = f"SETUP failed in the loop worktree: {e}"
+    if not worktree_pointer_ok(wt, ctx["common"]):
+        return tampered
+    _tidy(wt)
+    os.remove(mark)
+    return {"event": "pass", "detail": failed or "SETUP ran in the loop worktree"}
+
+
 def step_setup(c, ctx):
     """Design §3: SETUP in the loop worktree (UV_LINK_MODE=copy, network, PKG), before red and after red's
-    cleanup when red changed a contract deps file. A failing SETUP fails the step (Failed, exit 1)."""
+    cleanup when red changed a contract deps file. A failing SETUP fails the step (Failed, exit 1). In the phases
+    of ROUND_SETUP_PHASES it runs for the rounds of a loop with TDD off (_setup_for_rounds)."""
     loop, u, wt = ctx["loop"], ctx["unit"], ctx["wt"]
     cmd = loop_setup(ctx["cfg"])
     if not cmd:
         return {"event": "pass", "detail": "the loop has no SETUP"}
+    if u["phase"] in ROUND_SETUP_PHASES:
+        return _setup_for_rounds(c, ctx, cmd)
     if start.held_round(c, u)["role"] == "red":
         base = core.get_attempt(c, loop["attempt"])["base_sha"]
         deps = {d["file"] for d in (collect.loop_contract(c, loop["id"]) or {}).get("deps", ())}
