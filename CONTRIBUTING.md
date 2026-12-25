@@ -24,6 +24,8 @@ CI runs `bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scri
 
 A change below `desktop/` runs `.github/workflows/desktop.yml` too: `cargo fmt --check`, clippy without warnings and `cargo test`, with the Rust version of `desktop/rust-toolchain.toml`.
 
+A change below `blood/` runs `.github/workflows/blood.yml`: it builds and tests `ork-read` and the painter with the pinned compiler and keeps them as an artifact. [blood/README.md](blood/README.md) says how to do the same here and how to change the pin.
+
 To try the packages of the window before a release, start the workflow `desktop-package` by hand on your branch: `gh workflow run desktop-package.yml --ref <branch>`. It builds them, installs, starts and removes them on five systems, and keeps them as an artifact of the run. It has no right to publish. [desktop/NOTES.md](desktop/NOTES.md#package) has the same for your own machine.
 
 The names of a CI job start with the folder it tests, such as `cli`. A new product gets jobs, checks and rules of its own beside these.
@@ -72,7 +74,7 @@ Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG
 
 After a half failed release, merge nothing before it is repaired, because the next push to `main` would be released under that version. Delete the draft release if there is one, then run the failed jobs again: `gh run rerun <run> --failed`.
 
-`release.yml` and `desktop-package.yml` name actions by commit and images by digest; nothing updates them by itself. Before a release, look for newer ones with `gh api repos/actions/checkout/commits/v4 --jq .sha` and `docker buildx imagetools inspect ubuntu:22.04`, and change the version in the name of the step too. Rust and nfpm stand with their SHA-256 in `desktop/package/ubuntu.sh`.
+`release.yml`, `desktop-package.yml` and `blood.yml` name actions by commit and images by digest; nothing updates them by itself. Before a release, look for newer ones with `gh api repos/actions/checkout/commits/v4 --jq .sha` and `docker buildx imagetools inspect ubuntu:22.04`, and change the version in the name of the step too. Rust and nfpm stand with their SHA-256 in `desktop/package/ubuntu.sh`.
 
 ## Roadmap
 
