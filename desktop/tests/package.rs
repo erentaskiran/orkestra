@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("package")
@@ -39,7 +40,15 @@ fn the_menu_entry_belongs_to_the_window() {
     assert!(package().join(format!("{id}.svg")).is_file());
 }
 
-struct Trial(PathBuf);
+/// One test at a time: a program started by another thread would inherit the open file of a script
+/// that is being written here, and the script could then not be started ("Text file busy").
+static ALONE: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Trial(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 
 fn said(output: &Output) -> String {
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -49,6 +58,7 @@ fn said(output: &Output) -> String {
 
 impl Trial {
     fn new(name: &str) -> Self {
+        let alone = alone();
         let dir = std::env::temp_dir().join(format!("ork {name} {}", std::process::id()));
         fs::create_dir_all(dir.join("archive")).unwrap();
         fs::create_dir_all(dir.join("home")).unwrap();
@@ -56,7 +66,7 @@ impl Trial {
             fs::copy(package().join(file), dir.join("archive").join(file)).unwrap();
         }
         fs::write(dir.join("archive/orkestra-desktop"), "one").unwrap();
-        Self(dir)
+        Self(dir, alone)
     }
 
     fn home(&self) -> PathBuf {
@@ -303,6 +313,8 @@ fn nothing_is_written_through_a_link() {
     trial.install("one");
     assert!(targets.iter().all(|t| read(t) == "not yours"));
 
+    drop(trial);
+
     let trial = Trial::new("own links");
     trial.install("one");
     let target = trial.home().join("moved");
@@ -441,6 +453,7 @@ fn window(args: &[&str], display: Option<&str>) -> (Option<i32>, String) {
 
 #[test]
 fn a_dead_display_gives_a_sentence_and_help_needs_none() {
+    let _alone = alone();
     let (code, text) = window(&[], Some(":7654"));
     assert_eq!(code, Some(1), "{text}");
     assert!(
