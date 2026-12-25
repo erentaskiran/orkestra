@@ -26,6 +26,8 @@ from orkloop.loop import service as service_mod, store, tick as tick_mod
 from orkloop.sandbox import check, probe
 from orkloop.state import core, integrity, schema
 
+COLD_STARTS = 1, "a runner has to run on as a process while the test damages its database under it"
+
 
 def args(**kw):
     return argparse.Namespace(**{"units": False, "check": False, "once": False, **kw})

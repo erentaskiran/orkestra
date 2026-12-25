@@ -14,6 +14,8 @@ import harness
 from orkloop.forge import issues
 from orkloop.state import schema
 
+COLD_STARTS = 1, "the fake gh runs this command line itself while ork land waits for it"
+
 
 class PRFlow(harness.Base):
     def test_happy_path_with_dependency_and_cleanup(self):

@@ -28,6 +28,8 @@ import time
 import unittest
 from unittest import mock
 
+COLD_STARTS = 1, "ork_behind_state_lock needs an ork that runs on while the test holds the state lock"
+
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [os.path.join(HERE, "bin"), os.path.dirname(HERE)]

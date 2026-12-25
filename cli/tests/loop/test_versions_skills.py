@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 import fakelib
 
+COLD_STARTS = 1, "install --back has to run from the installed copy of ork, not from the one that self.ork runs"
+
 
 PACKAGE = ("LICENSE", "README.md", "install.sh", "cli", "docs", "skills", "scripts/ork.py")
 SKILLS = ("orkestra", "orkestra-setup")

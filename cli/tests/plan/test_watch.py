@@ -9,6 +9,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
+COLD_STARTS = 3, "ORK_NOW needs an environment per call, and watchdog.wake is a command line that ork runs itself"
+
 
 class Watch(harness.Base):
     @staticmethod

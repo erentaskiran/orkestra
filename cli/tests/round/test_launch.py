@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.round import launch, prompt
 
+COLD_STARTS = 2, "ork is called from the shell of a round and with environments other than that of the test"
+
 
 ROUND_ENV = {"HOME", "PATH", "LANG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
              "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_TMPDIR", "ORK_ROUND",

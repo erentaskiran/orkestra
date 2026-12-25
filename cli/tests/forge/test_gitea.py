@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.forge import gitea
 
+COLD_STARTS = 2, "git-credential reads stdin, and the hook of the fake Gitea runs a second ork while ork land waits"
+
 
 class GiteaFlow(harness.GiteaBase):
     """The same flow on a Gitea origin (CI green and reviewed by the fake's default)."""

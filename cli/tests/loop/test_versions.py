@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 import fakelib
 
+COLD_STARTS = 1, "the ork.py of a copied ork has to run on as its own process while versions change under it"
+
 
 RUNNER = "ork-loop-runner.service"
 NOTIFY = "ork-notify@.service"
