@@ -48,7 +48,7 @@ impl Desk {
     fn work_page(&self, work: &Work, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let now = self.now();
-        let room = f32::from(window.viewport_size().width) - LIST_W - 64. - 48.;
+        let room = f32::from(crate::bar::room(window).size.width) - LIST_W - 64. - 48.;
         let side = (room - MAIN_W).clamp(SIDE_W, SIDE_MOST);
         let wide = side >= 340.;
         div()

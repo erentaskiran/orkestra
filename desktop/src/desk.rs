@@ -7,6 +7,7 @@ use gpui_kit::{
 use std::time::{Duration, Instant};
 
 use crate::act::{Act, Acts};
+use crate::bar;
 use crate::feed::{Answer, Feed, Read, Want};
 use crate::keep::{Keeper, Kept};
 use crate::model::{Group, State, Time, Work};
@@ -37,6 +38,8 @@ pub struct Desk {
     pub palette_at: usize,
     pub score_height: Option<f32>,
     pub resizing: bool,
+    /// The mouse went down on the bar of the window.
+    pub moving: bool,
     /// How far the rows of the score are scrolled up, when they do not all fit.
     pub score_offset: f32,
     /// Set when the selection moved, so that the score brings its row into sight once.
@@ -140,6 +143,7 @@ impl Desk {
             palette_at: 0,
             score_height: None,
             resizing: false,
+            moving: false,
             score_offset: 0.,
             score_follows: false,
             view: None,
@@ -267,7 +271,7 @@ impl Desk {
         }
     }
 
-    fn last_things(&mut self) {
+    pub fn last_things(&mut self) {
         self.keep_now();
         self.setup.end_with_window();
     }
@@ -408,7 +412,7 @@ impl Desk {
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.resizing && e.dragging() {
-            let bottom = f32::from(window.viewport_size().height) - theme::STATUS_H;
+            let bottom = f32::from(bar::room(window).bottom()) - theme::STATUS_H;
             self.score_height = Some(bottom - f32::from(e.position.y));
             cx.notify();
         }
@@ -467,6 +471,8 @@ impl Render for Desk {
                 .children(has_work.then(|| self.list(window, cx)))
                 .child(self.detail(window, cx))
         };
+        let corners = bar::inner_corners(window, cx);
+        let status = self.status().rounded_bl(corners[2]).rounded_br(corners[3]);
         div()
             .id("desk")
             .key_context("Desk")
@@ -490,15 +496,20 @@ impl Render for Desk {
             .flex()
             .flex_col()
             .bg(p.ground)
+            .rounded_tl(corners[0])
+            .rounded_tr(corners[1])
+            .rounded_bl(corners[2])
+            .rounded_br(corners[3])
             .text_color(p.ink)
             .font_family(TEXT)
             .font_features(theme::tabular())
             .text_size(px(BASE))
             .line_height(px(18.))
+            .children(self.title_bar(window, cx))
             .children(notice)
             .child(body)
             .children(has_work.then(|| self.score(window, cx)))
-            .child(self.status())
+            .child(status)
             .children(self.palette_open.then(|| self.palette(cx)))
     }
 }

@@ -65,7 +65,7 @@ fn hidden_rows(rows: usize, row: f32, height: f32) -> f32 {
 
 impl Desk {
     pub fn geometry(&self, rows: usize, window: &Window) -> Geometry {
-        let size = window.viewport_size();
+        let size = crate::bar::room(window).size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let most = h - BAR_H - STATUS_H - 160.;
         let wanted = self

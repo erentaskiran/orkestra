@@ -1,5 +1,6 @@
 mod act;
 mod ask;
+mod bar;
 mod desk;
 mod detail;
 mod feed;
