@@ -50,6 +50,8 @@ PHASE_EDGES = {
     ("land", "land-ci-missing"): ((None, "park:ci-missing"),),
     ("land", "merge-wait-max"): ((None, "park:merge-wait-max"),),
     ("land", "land-refused"): ((None, "park:refused-5-times"),),
+    ("land", "pr-closed"): ((None, "park:pr-closed"),),
+    ("land", "merge-not-counted"): ((None, "park:merge-not-counted"),),
     ("distill", "distilled"): ((None, "done"),),
 }
 BLOCKED_EDGES = (("below-max", "green"), ("judge-due", "judge"), (None, "park:max-rounds"))

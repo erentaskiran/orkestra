@@ -43,13 +43,18 @@ the trial right before the merge. The suite still runs locally, in a trial step 
 - the job no longer lands with pull requests;
 - loop.ci.expect names no check.
 
+With loop.merge_by=person nothing is merged: where the merge would be, the pull request is ready, which is told once.
+From then on the step only reads it (_person): no trial, no rerun, no push; one reminder after notify.wait_hours. A
+merge by a person counts when it went into the job's base and its head holds the verified head; else the loop parks
+merge-not-counted, and pr-closed after a close. The same holds for a merge or a close before it is ready.
+
 The dossier moves to the project's ork/archive/ (M7) in the post step's render once the loop is done
 (post.render_loop)."""
 import subprocess
 
 from . import pullrequest, trial
 from ..attempt import settle, states, tree
-from ..forge import gitea
+from ..forge import gitea, pull
 from ..loop import post, store
 from ..state import core
 from ..state.config import LOOP_KEYS, expected_checks
@@ -58,12 +63,71 @@ from ..state.config import LOOP_KEYS, expected_checks
 UNTRIED = "no passed trial with the loop's SUITE and SETUP is recorded"
 
 
+def _remind(c, ctx, at, ready):
+    """The one reminder for a pull request that was just read as open notify.wait_hours after it became ready."""
+    loop, hours = ctx["loop"], float(ctx["cfg"]["notify.wait_hours"])
+    if store.loop_clock() < ready + hours * 3600:
+        return
+    ref = f"L{loop['id']}"
+    with core.locked():
+        if not store.reminded(c, loop):
+            core.event(c, loop["job"], ref, store.REMINDED, store.ready_mark(c, loop))
+            post.outbox_add(c, "notify", loop["id"], {
+                "loop": loop["id"], "reason": store.REMINDED,
+                "text": f"{ref} {loop['job']} T{loop['n']}: PR #{at['pr']} is still open {hours:g} h after it was ready"})
+        c.commit()
+
+
+def _person(c, ctx, job, at):
+    """The verdict for a pull request whose merge is left to a person, as far as the person or the readiness decides it:
+    None while it is not ready and was neither merged nor closed, so that the land step goes on as always."""
+    ready, n = store.ready_since(c, ctx["loop"]), at["pr"]
+    closed = at["state"] == "kept" and (at["note"] or "").endswith(settle.CLOSED)
+
+    def wait(why):
+        return {"event": "merge-pending", "detail": f"PR #{n} {why}"}
+    found = settle.read_pr(job, at)
+    if found is None:
+        return wait("could not be read") if ready is not None or at["state"] == "kept" else None
+    state, base, head, commit = found
+    if state == "OPEN" and not closed:
+        if ready is None:
+            return None
+        _remind(c, ctx, at, ready)
+        return wait("is ready and waits for a person")
+    if state != "MERGED":
+        with core.locked():
+            now = core.get_attempt(c, at["id"])
+            if now["state"] in ("approved", "pr_open"):
+                states.move(c, now, "kept", f"pr #{n} {settle.CLOSED}")
+            c.commit()
+        return {"event": "pr-closed", "detail": f"PR #{n} was closed without a merge; the attempt is kept"}
+    away = settle.elsewhere(job, at, base, commit)
+    holds = None if away else settle.contains(job, at, head)
+    if not away and holds is None:
+        return wait("was merged, but the merged head cannot be fetched")
+    if settle.record(c, job, at, state, base, head, commit) == "merged":
+        return pullrequest._merged(c, ctx["loop"], core.get_attempt(c, at["id"]), f"PR #{n} merged")
+    if away:
+        return {"event": "merge-not-counted", "detail": f"PR #{n}: {pull.merged_elsewhere(job, base)}"}
+    if holds:
+        return wait("changed while it was read")
+    return {"event": "merge-not-counted",
+            "detail": f"PR #{n} was merged at {(head or '?')[:12]}, which lacks the verified commits at {at['head'][:12]}, "
+                      "so it does not count and no task after this one starts"}
+
+
 def _land(c, ctx):
     loop, u = ctx["loop"], ctx["unit"]
     at = core.get_attempt(c, loop["attempt"])
     job = core.get_job(c, loop["job"])
     if at["state"] in ("merged", "cleaned"):
         return pullrequest._merged(c, loop, at, f"attempt already {at['state']}")
+    if store.person_merges(ctx["cfg"]) and job["landing"] in ("pr", "gitea") and at["pr"] and (
+            at["state"] in ("approved", "pr_open", "kept") or store.ready_since(c, loop) is not None):
+        verdict = _person(c, ctx, job, at)
+        if verdict:
+            return verdict
     if at["state"] == "pr_open":
         settle.settle_pr(c, job, at)
         at = core.get_attempt(c, at["id"])
@@ -96,6 +160,8 @@ def _land(c, ctx):
     if seen.get("kind") == "base-moved":
         return {"event": "merge-pending", "detail": seen["info"]}
     at = core.get_attempt(c, at["id"])
+    if seen.get("ready"):
+        return pullrequest._ready(c, loop, at)
     if at["state"] == "merged":
         return pullrequest._merged(c, loop, at, f"PR #{at['pr']} merged" if at["pr"] else "local merge")
     if err is None and at["state"] == "pr_open":

@@ -21,7 +21,7 @@ RED_PARKS = ("max-rounds", "max-challenges", "failed-ci", "ci-missing", "red-sui
 OTHER_PARKS = ("start-refused", "question", "not-for-a-loop", "request-gap", "cannot-tell", "merge-wait-max",
                "max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
                "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
-               "failed-twice", "worktree-missing")
+               "failed-twice", "worktree-missing", "pr-closed", "merge-not-counted")
 PRECISION_S = 60
 UNIT = re.compile(r"u([0-9]{1,18}) ")
 PENDING = re.compile(r"u[0-9]+ step \S+ ok merge-pending: (.*)", re.S)

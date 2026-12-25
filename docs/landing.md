@@ -66,6 +66,19 @@ All of these must hold for the exact commit:
 
 `ork pr <attempt>` shows statuses and reviews. With `--wait` it polls until they are settled, for at most `--timeout` seconds (default `3600`). Then run `ork land <attempt>` again: it repeats the trial on the newest base and merges, without a second pull request. `ork reconcile` records Gitea pull requests that someone merged or closed elsewhere.
 
+## A person merges (`loop.merge_by=person`)
+
+With `loop.merge_by=person` ([default `ork`](configuration.md#who-merges)) a loop on GitHub or Gitea opens the pull request and looks at its checks, reviews and trial as usual. Until these allow a merge nothing changes: the limits and parks of every loop hold. Where ork would merge, it does not, and `ork reconcile` does not either. The pull request is then ready.
+
+- **What it tells.** One notification with the number of the pull request when it is ready. One reminder when it is still open `notify.wait_hours` later, and no more.
+- **What it leaves alone.** From then on the loop only watches. When the base moves or a check turns red, it runs no trial, no rerun, no sync and no round, and pushes nothing. It does not park while the pull request is open, however long that takes: `loop.merge_wait_max_h` does not count, and a look that fails changes nothing.
+- **How often it looks.** About every 10 minutes, never less than 5 or more than 60 minutes apart while the runner ticks and admission lets the look start.
+- **After a merge.** The attempt is merged, the loop ends as after its own merge, and the tasks that come after it start. This also holds when you added commits on top, for example with **Update branch**, and when the branch is deleted.
+- **After a close.** The loop parks (`pr-closed`), the attempt is kept, one notification says that the pull request was closed, and ork opens no other one. A pull request that you open again is not watched.
+- **After a merge that does not count** (into another base than the job's, or with a head that lacks the verified commits, as after an update by rebase): the loop parks (`merge-not-counted`), no task after it starts, and one notification says why. When the other base reaches the job's base later, resume the loop.
+
+A merge or a close before the pull request is ready counts the same way. A job with local landing has no pull request and merges as before.
+
 ## Local (`local`)
 
 After the trial, `ork` makes the merge commit with `git merge --no-ff` in a temporary worktree, where your git hooks run. It then only fast-forwards your checkout, and with it the local base branch, to that commit; when a hook refuses the merge commit, the checkout stays as it was. It does not push.
@@ -74,7 +87,7 @@ The checkout of your repository must be on the base branch, without uncommitted 
 
 ## What may land
 
-`ork land` lands only an approved attempt, or on Gitea also one whose pull request is already open. Anything else is refused (exit `3`). `ork reconcile` merges an open pull request only while its attempt is approved.
+`ork land` lands only an approved attempt, or on Gitea also one whose pull request is already open. Anything else is refused (exit `3`). `ork reconcile` merges an open pull request only while its attempt is approved, and never one of a loop with [`loop.merge_by=person`](#a-person-merges-loopmerge_byperson).
 
 When a later review or acceptance of the loop does not pass, the attempt loses its approval. The pull request stays open, both commands say why, and the next pass approves it again.
 

@@ -54,14 +54,17 @@ def _check(c, ctx, seen):
 
 def _cmd_land(c, ctx, at, seen):
     """landing.cmd_land on the attempt with the loop's trial hook: (Failed or None, what it printed). It only pushes
-    and opens the PR when the trial left the suite to the PR's checks (#342)."""
-    no_merge = trial._left_to_ci(c, ctx)
+    and opens the PR when the trial left the suite to the PR's checks (#342), or on GitHub when a person merges; on
+    Gitea it then ends where it would merge, with seen ready."""
+    landing_way = core.get_job(c, ctx["loop"]["job"])["landing"]
+    person = store.person_merges(ctx["cfg"])
+    no_merge = trial._left_to_ci(c, ctx) or person and landing_way == "pr"
     c.commit()
     out = io.StringIO()
-    squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and \
-        core.get_job(c, ctx["loop"]["job"])["landing"] != "gitea"
+    squash = ctx["cfg"].get("loop.merge_method", "merge") == "squash" and landing_way != "gitea"
     args = argparse.Namespace(id=at["id"], squash=squash, no_merge=no_merge, body=None,
-                              trial=_check(c, ctx, seen), loop=ctx["loop"])
+                              trial=_check(c, ctx, seen), loop=ctx["loop"],
+                              hold=(lambda: seen.update(ready=True)) if person else None)
     try:
         with contextlib.redirect_stdout(out):
             landing.cmd_land(args)
@@ -121,6 +124,20 @@ def _merged(c, loop, at, how):
                 "text": f"L{loop['id']} {loop['job']} T{loop['n']} landed: {how}"})
         c.commit()
     return {"event": "merged", "detail": how}
+
+
+def _ready(c, loop, at):
+    """The verdict for a pull request that a person can merge now, told once. The caller holds no lock."""
+    ref, n = f"L{loop['id']}", at["pr"]
+    with core.locked():
+        if store.ready_since(c, loop) is None:
+            core.event(c, loop["job"], ref, store.READY,
+                       f"{store.ready_mark(c, loop)} {store.loop_ts(store.loop_clock())}")
+            post.outbox_add(c, "notify", loop["id"], {
+                "loop": loop["id"], "reason": store.READY,
+                "text": f"{ref} {loop['job']} T{loop['n']}: PR #{n} is ready; merge or close it, ork waits for you"})
+        c.commit()
+    return {"event": "merge-pending", "detail": f"PR #{n} is ready and waits for a person"}
 
 
 def _read_checks(out):
@@ -384,7 +401,8 @@ def _github(c, ctx, job, at, seen, asked=False):
         with core.locked(job["repo"]):
             names, still = gate.compared(c, job, at, expect, ctx["loop"])
             how, pending = pull.pr_merge(c, job, at, "--squash" if ctx["cfg"].get("loop.merge_method", "merge") == "squash"
-                                         else "--merge", before_merge=before_merge, expect=names, still=still)
+                                         else "--merge", before_merge=before_merge, expect=names, still=still,
+                                         hold=store.person_merges(ctx["cfg"]))
     except core.ChecksFailed as e:
         failed = _ci_failed(c, ctx, e)
         return failed if job["landing"] == "gitea" else _ci_rerun(c, ctx, job, at, failed)
@@ -399,4 +417,6 @@ def _github(c, ctx, job, at, seen, asked=False):
     if how == "merged":
         return _merged(c, ctx["loop"], at, f"PR #{at['pr']} merged" + (
             "; its checks ran the suite on the merge" if seen.get("ci") else ""))
+    if how == "ready":
+        return _ready(c, ctx["loop"], at)
     return _ci_missing(c, ctx, at, pending, pull.pr_waiting(at, how, pending))

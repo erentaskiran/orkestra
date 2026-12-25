@@ -124,7 +124,7 @@ def try_land(a):
             return trial_mod.trial_gate(c, job if trial else verify.attempt_job(c, job, at["id"]), at, trial)
         if reenter:
             gitea_land(c, job, at, api, None, None, a.no_merge, before_merge=checked_merge, expect=expect,
-                       loop=getattr(a, "loop", None))
+                       loop=getattr(a, "loop", None), hold=getattr(a, "hold", None))
             return
         tried = checked_merge()
         title = f"{job['id']}: T{at['n']} {t['title']}"
@@ -161,7 +161,7 @@ def try_land(a):
         body = a.body or land_body(job, at, t, run)
         if job["landing"] == "gitea":
             gitea_land(c, job, at, api, title, body, a.no_merge, before_merge=lambda: tried, expect=expect,
-                       loop=getattr(a, "loop", None))
+                       loop=getattr(a, "loop", None), hold=getattr(a, "hold", None))
             return
         if not at["pr"]:
             code, out = pull.gh("pr", "create", "--base", job["base"], "--head", at["branch"],
@@ -208,12 +208,13 @@ def gitea_same(c, job, at, api):
     raise Failed(f"PR #{at['pr']} not merged: {why}")
 
 
-def gitea_land(c, job, at, api, title, body, no_merge, before_merge, expect=list, loop=None):
+def gitea_land(c, job, at, api, title, body, no_merge, before_merge, expect=list, loop=None, hold=None):
     """Open the PR (once), then merge it only if its head is the verified commit and the
     CI and review gates hold on that commit (gitea_gates); otherwise exit 1 naming what blocks. before_merge returns
     tried of gate.last_look. expect() gives the names of the expected statuses; it is called once the PR is open. loop is
     that of a land step. Gitea answers last_look in the middle, so ork.db is compared once more after it, without the
-    state lock: that would be held while Gitea merges (#645)."""
+    state lock: that would be held while Gitea merges (#645). With hold nothing is merged: hold() is called where the
+    merge would be."""
     if not at["pr"]:
         status, pr = api.call("POST", "/pulls", {"base": job["base"], "head": at["branch"],
                                                  "title": title, "body": body})
@@ -237,6 +238,9 @@ def gitea_land(c, job, at, api, title, body, no_merge, before_merge, expect=list
         core.event(c, job["id"], at["id"], "merge-waiting", why)
         c.commit()
         raise Failed(f"PR #{at['pr']} not merged: {why}")
+    if hold:
+        hold()
+        return
     status, out = api.call("POST", f"/pulls/{at['pr']}/merge", {"do": "merge", "head_commit_id": at["head"]})
     if status != 200:
         why = f"HTTP {status} {message(out)}".strip()

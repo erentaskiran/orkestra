@@ -93,6 +93,9 @@ def _loop_keys():
                                       "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
         "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
+        "loop.merge_by": ("ork", "PJT", False,
+                          "ork | person: who merges the pull request of a loop; with person ork leaves it open once it is "
+                          "ready and only watches for the merge or the close"),
         "loop.trial_suite": ("always", "PJ", False,
                              "always | moved | ci: always runs the suite in every trial merge; moved leaves it out "
                              "before the push of a new head to a GitHub PR, and there the checks named in "
@@ -198,6 +201,10 @@ def _trial_suite_ok(value):
     return value in ("always", "moved", "ci")
 
 
+def _merge_by_ok(value):
+    return value in ("ork", "person")
+
+
 def expected_checks(cfg):
     """The check names of loop.ci.expect in cfg (key -> value): split at ";", stripped, without empty names and
     repeats; unset, empty or no key: []."""
@@ -254,6 +261,7 @@ VALUE_CHECKS = {
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
     "loop.unit_memory_max": ("none, a share from 1% to 100% or a size such as 8G or 900M", _memory_ok),
     "loop.trial_suite": ("always, moved or ci", _trial_suite_ok),
+    "loop.merge_by": ("ork or person", _merge_by_ok),
     "admission.cpu_weight": ("a whole number from 1 to 10000", _weight_ok),
     "admission.cpus": ("unset, none or a number of cores above 0 and below 10000 with at most 2 decimals", _cpus_ok),
 }

@@ -45,13 +45,14 @@ def cmd_pr(a):
         raise Failed(f"timed out after {a.timeout:g} s: {gate_problem(pending, [], missing)}")
 
 
-def settle_merged(c, at, head, commit):
+def settle_merged(c, at, head, commit, contains=False):
     """Move an attempt whose PR a person merged at head; returns the new state. A pr_open or approved attempt is
     merged at its recorded head and kept at any other; one whose approval a review took back is merged at its recorded
     head too (#487). An attempt in repair is merged when the newest review at head approved it, and head becomes its
-    recorded head; else it stays as it is (#375)."""
+    recorded head; else it stays as it is (#375). contains: head is not the recorded head of a pr_open or approved
+    attempt but holds it, and the loop counts that (loop.merge_by=person)."""
     if at["state"] in ("pr_open", "approved") or states.taken_back(at) and head == at["head"]:
-        if head != at["head"]:
+        if head != at["head"] and not contains:
             states.move(c, at, "kept", f"merged head {head[:12]} is not the verified head")
             return "kept"
     else:

@@ -106,11 +106,11 @@ def pr_checks(job, at, expect=()):
     return pending, failed
 
 
-def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
+def pr_merge(c, job, at, method, *, before_merge, still, expect=(), hold=False):
     """D15: merge GitHub PR at['pr'] with --match-head-commit only once every check on the verified head passed
     and each name of expect is among them (pr_checks). Returns (how, pending): "waiting" with the pending check
     names, "stopped" with the reason of before_merge, or "merged". Failed checks, a moved head or a refused merge are
-    Failed, logged as merge-refused.
+    Failed, logged as merge-refused. With hold nothing is merged: "ready" where gh pr merge would be called.
     After a gh pr merge that did not end with success the PR is read once, because GitHub may have merged it. When it is
     not merged and gh pr merge was cut off, that is not known for sure: merge-waiting and Failed.
     A refused merge is never queued with --auto: GitHub would merge later without a look at the base and at a review
@@ -159,6 +159,8 @@ def pr_merge(c, job, at, method, *, before_merge, still, expect=()):
             core.event(c, job["id"], at["id"], "merge-waiting", wait)
             c.commit()
             return "stopped", [wait]
+        if hold:
+            return "ready", []
         core.event(c, job["id"], at["id"], "merge-called", f"PR #{at['pr']} at {at['head']}")
         c.commit()
         args = ["pr", "merge", str(at["pr"]), method, "--match-head-commit", at["head"]]

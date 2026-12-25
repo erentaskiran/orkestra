@@ -9,12 +9,14 @@ from .control import LIVE_STATES
 from .listing import budget_today, merge_why, spend_day
 from .phase import loop_transition
 from .queue import frozen, refusal
-from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts
+from .store import loop_apply, loop_cfg, loop_clock, loop_epoch, loop_live, loop_state, loop_ts, ready_since, reminded
 from .systemd import loop_systemctl
 from ..round.collect import TOKEN_REFUSED
 
 
 MERGE_BACKOFF_MAX = 60
+READY_LOOK_S = 600
+READY_LOOK_MIN_S = 300
 OUTAGE_BACKOFF_MAX = 1800
 OUTAGE_LONG_S = 3600
 UNREACHED = re.compile(
@@ -144,13 +146,25 @@ def merge_expired(c, loop):
     return True
 
 
+def ready_look_due(c, loop, prof, ready, ended):
+    """Whether a ready pull request that waits for a person is looked at now: READY_LOOK_S after the last look ended.
+    While the reminder is owed, a look is due at its time, at least READY_LOOK_MIN_S after the last one, and none starts
+    in the READY_LOOK_MIN_S before it."""
+    now, owed = loop_clock(), not reminded(c, loop)
+    remind = ready + float(loop_live(prof, "notify.wait_hours")) * 3600
+    if owed and remind - READY_LOOK_MIN_S < now < remind:
+        return False
+    return now >= ended + READY_LOOK_S or owed and ended < remind <= now and now >= ended + READY_LOOK_MIN_S
+
+
 def merge_wait(c, loop, prof):
     """S1, Q7: waiting:merge. The merge wait starts at the first trial-due verdict of a land step, or else at the
     end of the land step that first reported merge-pending (wait_kind merge, backoff loop.tick_s), and runs on over
     the trial steps; any other verdict of a land step, every park and every resume end it. Past
     loop.merge_wait_max_h it parks; otherwise the loop runs again, so its land step is due (steps.step_due), once
     the backoff after the last land or trial step has passed, the next backoff doubled up to MERGE_BACKOFF_MAX, or up to
-    OUTAGE_BACKOFF_MAX while the steps have not reached the server for OUTAGE_LONG_S."""
+    OUTAGE_BACKOFF_MAX while the steps have not reached the server for OUTAGE_LONG_S. A ready pull request that waits
+    for a person has no limit and no wait-long notification and is looked at as ready_look_due says."""
     lid, now = loop["id"], loop_clock()
     last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
                      " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
@@ -161,6 +175,11 @@ def merge_wait(c, loop, prof):
                   (loop_ts(ended), tick, lid))
         core.event(c, loop["job"], f"L{lid}", "merge-wait", f"land step re-run after {tick} s")
         loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
+    ready = ready_since(c, loop)
+    if ready is not None:
+        if ready_look_due(c, loop, prof, ready, ended):
+            c.execute("UPDATE loops SET state='running', updated=? WHERE id=?", (core.now(), lid))
+        return
     if merge_expired(c, loop):
         return
     wait_long(c, loop, "merge", loop_epoch(loop["wait_since"]), prof)
@@ -182,6 +201,9 @@ def loop_wait(c, lid, prof):
     now = loop_clock()
     if loop["state"] == "waiting:merge":
         merge_wait(c, loop, prof)
+        return
+    if loop["wait_kind"] == "merge" and loop["state"] in ("running", "waiting:admission") \
+            and ready_since(c, loop) is not None:
         return
     if loop["state"] == "running":
         if loop["phase"] == "land" and loop["wait_kind"] == "merge" and not merge_expired(c, loop):
