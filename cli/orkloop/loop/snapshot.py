@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 
-from . import alive, notify, queue, store, timeline
+from . import admission, alive, notify, queue, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
@@ -101,7 +101,13 @@ def answer(path, lid, days):
     finally:
         c.close()
     hidden = secrets(prof)
-    return hide({"format": FORMAT, "now": now, **out}, hidden)
+    return hide({"format": FORMAT, "now": now, "held": held(), **out}, hidden)
+
+
+def held():
+    """Why the last tick refused a start (queue.refusal), None when it refused none."""
+    refused = queue.refusal()
+    return None if refused is None else {"since": refused[0], "why": refused[1]}
 
 
 def groups(values):
@@ -382,7 +388,10 @@ def limit_value(text):
 
 def limits(prof):
     keys = {"parallel": "loop.parallel", "heavy": "loop.max_heavy", "daily_usd": "budget.daily_usd"}
-    return {name: limit_value(store.loop_live(prof, key)) for name, key in keys.items()}
+    out = {name: limit_value(store.loop_live(prof, key)) for name, key in keys.items()}
+    for name in ("min_mem_gb", "min_disk_gb"):
+        out[name] = limit_value(admission.effective(prof, f"admission.{name}"))
+    return out
 
 
 def spend(c, now):

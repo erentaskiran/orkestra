@@ -27,7 +27,7 @@ ZONE = "UTC-3"
 LOOP = {"id", "job", "repo", "title", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
         "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",
-            "lessons", "promises"}
+            "lessons", "promises", "held"}
 KEYS_MESSAGE = ("the keys of the answer changed: snapshot.FORMAT goes up when a key goes away or changes its meaning; "
                 "it does not go up when a key is added")
 
@@ -139,13 +139,14 @@ class SnapshotState(Snapshot):
         self.assertEqual(set(loops[1]["step"]), {"role", "model", "since"}, KEYS_MESSAGE)
         self.assertEqual(set(out["health"]), {"runner", "runner_since", "check", "check_failed", "drain", "notify"},
                          KEYS_MESSAGE)
-        self.assertEqual(set(out["limits"]), {"parallel", "heavy", "daily_usd"}, KEYS_MESSAGE)
+        self.assertEqual(set(out["limits"]), {"parallel", "heavy", "daily_usd", "min_mem_gb", "min_disk_gb"},
+                         KEYS_MESSAGE)
         self.assertEqual(set(out["spend"][0]), {"day", "usd"}, KEYS_MESSAGE)
         self.assertEqual(set(out["claims"][0]), {"id", "kind", "state", "title", "body", "evidence", "loop", "at"},
                          KEYS_MESSAGE)
         self.assertEqual(out["promises"], [{"id": "s.1", "text": "p", "ask": "add", "why": "because"}])
         one = self.snap("L1")
-        self.assertEqual(set(one), LOOP | {"format", "now", "units", "notes", "request"}, KEYS_MESSAGE)
+        self.assertEqual(set(one), LOOP | {"format", "now", "held", "units", "notes", "request"}, KEYS_MESSAGE)
         self.assertEqual(set(one["units"][0]), {"seq", "kind", "role", "stage", "model", "started", "ended", "outcome",
                                                "usd", "error"}, KEYS_MESSAGE)
         self.assertEqual((out["format"], one["format"], out["now"]), (1, 1, NOW))
@@ -255,14 +256,16 @@ class SnapshotState(Snapshot):
 
     def test_limits_and_spend(self):
         out = self.snap()
-        self.assertEqual(out["limits"], {"parallel": None, "heavy": 1, "daily_usd": None})
+        self.assertEqual(out["limits"], {"parallel": None, "heavy": 1, "daily_usd": None, "min_mem_gb": 6,
+                                         "min_disk_gb": 20})
         self.config("loop.max_heavy", "none")
         self.config("loop.parallel", "0")
         self.config("budget.daily_usd", "0")
         for day, usd in (("2026-06-15", 3.5), ("2026-06-02", 1.0), ("2026-06-01", 9.0)):
             self.insert("spend", day=day, usd=usd)
         out = self.snap()
-        self.assertEqual(out["limits"], {"parallel": 0, "heavy": None, "daily_usd": 0})
+        self.assertEqual(out["limits"], {"parallel": 0, "heavy": None, "daily_usd": 0, "min_mem_gb": 6,
+                                         "min_disk_gb": 20})
         self.assertEqual([x["day"] for x in out["spend"]], [f"2026-06-{d:02}" for d in range(2, 16)])
         self.assertEqual([x["usd"] for x in out["spend"]], [1.0] + [0] * 12 + [3.5])
         self.assertEqual(out["today_usd"], 3.5)

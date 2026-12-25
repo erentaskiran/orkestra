@@ -36,6 +36,11 @@ def _val(cfg, key):
         return v
 
 
+def effective(cfg, key):
+    """The value admit() counts with for key: see _val."""
+    return _val(cfg, key)
+
+
 def read_meminfo(proc_root):
     """Parse <proc_root>/meminfo into {name: bytes} (design §7.4, requirement B2)."""
     out = {}
