@@ -211,12 +211,13 @@ def _json(u, name):
 
 
 def _passed_verify(units, head):
-    """The report of a verify step that passed exactly head, or None."""
+    """The report of the newest verify step that judged exactly head, when it passed; else None."""
     for u in reversed(units):
-        if u["role"] == "verify" and u["outcome"] == "ok" and _json(u, "out.json").get("event") == PASSED_VERIFY:
+        if u["role"] == "verify" and u["outcome"] == "ok":
             report = _json(u, inputs.VERIFY_FILE)
-            if head and report.get("head") == head and not report.get("problems"):
-                return report
+            if head and report.get("head") == head:
+                passed = _json(u, "out.json").get("event") == PASSED_VERIFY and not report.get("problems")
+                return report if passed else None
     return None
 
 

@@ -5,12 +5,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 import orkfork
 from orkloop.guards import proof
+from orkloop.loop import result
 
 MIB = 1024 * 1024
 FACTS = ["base", "head", "files", "failed_before", "tests", "checks"]
@@ -84,6 +86,32 @@ class RedSuite(Cases):
 
     def test_no_summary_with_a_failing_exit(self):
         self.assertIsNone(self.red_after_green("echo broken")[0])
+
+
+class Summaries(unittest.TestCase):
+    def test_an_expected_failure_is_skipped_not_failed(self):
+        for end, counted in (("OK (expected failures=1)", (2, 0, 1)),
+                             ("FAILED (failures=1, expected failures=1)", (1, 1, 1))):
+            self.assertEqual(proof.counts(f"Ran 3 tests in 0.1s\n\n{end}\n"), counted, end)
+
+
+class NewestVerify(unittest.TestCase):
+    def test_a_later_refusal_of_head_takes_back_its_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def unit(name, event, **report):
+                folder = os.path.join(tmp, name)
+                os.mkdir(folder)
+                for file, value in (("out.json", {"event": event}), ("verify.json", report)):
+                    if value:
+                        with open(os.path.join(folder, file), "w") as f:
+                            json.dump(value, f)
+                return {"role": "verify", "outcome": "ok", "dir": folder}
+
+            passed = unit("passed", "verify-pass", head="h", problems=[])
+            unchanged = unit("unchanged", "verify-unchanged")
+            refused = unit("refused", "verify-fail", head="h", problems=["SUITE failed"])
+            self.assertIsNotNone(result._passed_verify([passed, unchanged], "h"))
+            self.assertIsNone(result._passed_verify([passed, refused], "h"))
 
 
 class NoCommit(Cases):

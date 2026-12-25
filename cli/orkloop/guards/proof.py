@@ -15,7 +15,7 @@ from ..plan import spec
 ANSI = re.compile(r"\x1b(?:\[[0-9;]*m|\(B)")
 UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n+(OK|FAILED|NO TESTS RAN)[ \t]*(?:\((.*)\))?", re.M)
 UNITTEST_SKIPPED = re.compile(r"(?:skipped|expected failures)=(\d+)")
-UNITTEST_FAILED = re.compile(r"(?:failures|errors|unexpected successes)=(\d+)")
+UNITTEST_FAILED = re.compile(r"(?<!expected )(?:failures|errors|unexpected successes)=(\d+)")
 PYTEST = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?: [a-z]+)?, )*\d+ [a-z]+(?: [a-z]+)?|no tests ran) in \d[\d.]*s\b", re.M)
 CARGO = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored;", re.M)
 CARGO_NO_TARGET = re.compile(r"^warning: target filter .* this is a no-op$", re.M)
