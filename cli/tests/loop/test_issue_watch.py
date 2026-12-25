@@ -409,7 +409,7 @@ class IssueWatch(harness.Land):
             self.assertIn(part, text)
         self.loops("paused", None, "id=2")
         self.look(times=15)
-        self.assertEqual((len(self.told()), self.gh_calls()), (2, []))
+        self.assertEqual((len(self.told()), self.gh_calls()), (1, [["issue", "list"]]))
         self.loops("cancelled", None, "id=2")
         self.look()
         self.assertEqual(self.taken(), [3, 4, 5])
