@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
-"""ork: orkestra's state and git tool. The code is in the package orkloop beside this file; orkloop/cli.py starts it."""
+"""ork.py at a place that stays: aliases, wrappers, hooks and systemd units name it. It runs cli/ork.py, which has the code."""
 import os
-import sys
+import runpy
 
-if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from orkloop.cli import main
-from orkloop.state import core
-
-core.load_env(__file__)
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "cli", "ork.py"), run_name=__name__)

@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: test (${{ matrix.python }}) ${{ matrix.shard }}/6
+  cli:
+    name: cli (${{ matrix.python }}) ${{ matrix.shard }}/6
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -29,31 +29,31 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Shell syntax
-        run: bash -n install.sh scripts/snap.sh scripts/overlap.sh
+        run: bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scripts/overlap.sh
       - name: Tests (one process per test class)
         env:
           ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
-          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.shard }}/6 --jobs 4 --timeout 480 .test-logs/junit.xml tests/*/test_*.py
+          python3 -I tools/junit_unittest.py --by class --shard ${{ matrix.shard }}/6 --jobs 4 --timeout 480 .test-logs/junit.xml cli/tests/*/test_*.py
       - name: Upload test logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs-${{ matrix.python }}-${{ matrix.shard }}
+          name: test-logs-cli-${{ matrix.python }}-${{ matrix.shard }}
           path: .test-logs
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
 
-  spawn:
+  cli-spawn:
     name: ${{ matrix.run.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        run: ${{ fromJSON(github.event_name == 'pull_request' && '[{"id":"pr","name":"test-spawn","shard":"1/1","files":"tests/attempt/test_create.py tests/attempt/test_landing.py tests/attempt/test_preflight.py tests/attempt/test_prepare.py tests/attempt/test_review.py tests/attempt/test_settle.py tests/brief/test_dispatch.py tests/brief/test_lint.py tests/forge/test_gitea.py tests/forge/test_pull.py tests/plan/test_close.py tests/plan/test_jobs.py tests/plan/test_notes.py tests/plan/test_watch.py tests/repo/test_comments.py tests/state/test_briefs.py tests/state/test_profile.py"}]' || '[{"id":"1","name":"test-spawn 1/3","shard":"1/3","files":"tests/*/test_*.py"},{"id":"2","name":"test-spawn 2/3","shard":"2/3","files":"tests/*/test_*.py"},{"id":"3","name":"test-spawn 3/3","shard":"3/3","files":"tests/*/test_*.py"}]') }}
+        run: ${{ fromJSON(github.event_name == 'pull_request' && '[{"id":"pr","name":"cli-spawn","shard":"1/1","files":"cli/tests/attempt/test_create.py cli/tests/attempt/test_landing.py cli/tests/attempt/test_preflight.py cli/tests/attempt/test_prepare.py cli/tests/attempt/test_review.py cli/tests/attempt/test_settle.py cli/tests/brief/test_dispatch.py cli/tests/brief/test_lint.py cli/tests/forge/test_gitea.py cli/tests/forge/test_pull.py cli/tests/plan/test_close.py cli/tests/plan/test_jobs.py cli/tests/plan/test_notes.py cli/tests/plan/test_watch.py cli/tests/repo/test_comments.py cli/tests/state/test_briefs.py cli/tests/state/test_profile.py"}]' || '[{"id":"1","name":"cli-spawn 1/3","shard":"1/3","files":"cli/tests/*/test_*.py"},{"id":"2","name":"cli-spawn 2/3","shard":"2/3","files":"cli/tests/*/test_*.py"},{"id":"3","name":"cli-spawn 3/3","shard":"3/3","files":"cli/tests/*/test_*.py"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -65,12 +65,12 @@ jobs:
           ORK_TEST_KEEP: ${{ github.workspace }}/.test-logs/keep
         run: |
           mkdir -p .test-logs
-          python3 -I scripts/junit_unittest.py --by class --shard ${{ matrix.run.shard }} --jobs 4 --timeout 900 .test-logs/junit.xml ${{ matrix.run.files }}
+          python3 -I tools/junit_unittest.py --by class --shard ${{ matrix.run.shard }} --jobs 4 --timeout 900 .test-logs/junit.xml ${{ matrix.run.files }}
       - name: Upload test logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs-spawn-${{ matrix.run.id }}
+          name: test-logs-cli-spawn-${{ matrix.run.id }}
           path: .test-logs
           include-hidden-files: true
           retention-days: 7

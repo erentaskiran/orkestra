@@ -55,31 +55,35 @@ need "gh, logged in" 'gh auth status' no "without it ork merges locally instead 
 [ $fail -eq 0 ] || { echo "fix the required items above first" >&2; exit 1; }
 fi
 
+old_place() { [ -L "$1" ] && case $(readlink "$1") in "$SRC"|"$SRC/orkestra-setup") true ;; *) false ;; esac; }
+new_place() { [ -L "$1" ] && case $(readlink "$1") in "$SRC/skills/orkestra"|"$SRC/skills/orkestra-setup") true ;; *) false ;; esac; }
 for d in "${dirs[@]}"; do
   target="$d/orkestra"
   if [ "$mode" = uninstall ]; then
-    if [ -L "$target" ] && [ "$(readlink "$target")" = "$SRC" ]; then rm "$target"; echo "removed $target"; fi
+    if old_place "$target" || new_place "$target"; then rm "$target"; echo "removed $target"; fi
     continue
   fi
   mkdir -p "$d"
+  if old_place "$target"; then rm "$target"; fi
   if [ -L "$target" ]; then
-    [ "$(readlink "$target")" = "$SRC" ] && { echo "already linked $target"; continue; }
+    new_place "$target" && { echo "already linked $target"; continue; }
     echo "skip  $target is a link to $(readlink "$target"); remove it first" >&2; continue
   fi
   if [ -e "$target" ]; then echo "skip  $target exists and is not a link; move it away first" >&2; continue; fi
-  ln -s "$SRC" "$target"
-  echo "linked $target -> $SRC"
+  ln -s "$SRC/skills/orkestra" "$target"
+  echo "linked $target -> $SRC/skills/orkestra"
 done
 for d in "${dirs[@]}"; do
   target="$d/orkestra-setup"
   if [ "$mode" = uninstall ]; then
-    if [ -L "$target" ] && [ "$(readlink "$target")" = "$SRC/orkestra-setup" ]; then rm "$target"; echo "removed $target"; fi
+    if old_place "$target" || new_place "$target"; then rm "$target"; echo "removed $target"; fi
     continue
   fi
-  if [ -L "$target" ] && [ "$(readlink "$target")" = "$SRC/orkestra-setup" ]; then continue; fi
+  if old_place "$target"; then rm "$target"; fi
+  if new_place "$target"; then continue; fi
   if [ -e "$target" ] || [ -L "$target" ]; then echo "skip  $target exists; move it away first" >&2; continue; fi
-  ln -s "$SRC/orkestra-setup" "$target"
-  echo "linked $target -> $SRC/orkestra-setup"
+  ln -s "$SRC/skills/orkestra-setup" "$target"
+  echo "linked $target -> $SRC/skills/orkestra-setup"
 done
 if [ "$mode" = install ]; then
   echo "done. Next, for ork loop: the token, under \"Quick start\" in $SRC/README.md"
@@ -93,7 +97,7 @@ left() {
 units=$HOME/.config/systemd/user
 echo "Nothing else is removed. Still there, each with the command that removes it for good:"
 for link in "$HOME"/.{claude,agents,codex}/skills/orkestra{,-setup}; do
-  case $(readlink "$link") in "$SRC"|"$SRC/orkestra-setup") left "a link that --all or --dir made" "$link" "rm" ;; esac
+  if old_place "$link" || new_place "$link"; then left "a link that --all or --dir made" "$link" "rm"; fi
 done
 for unit in "$units"/ork-*loop-runner.service; do
   left "the runner service; stop it first" "$unit" "systemctl --user disable --now ${unit##*/}; rm"

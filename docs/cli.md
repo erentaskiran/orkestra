@@ -36,4 +36,4 @@ Any command that finds the damage prints the steps to restore a daily copy, and 
 - After the restore, the runner drains the queue and pauses the loops of the copy. Run `ork loop resume <L-id>` for each loop that is to go on, then `ork loop drain --off`.
 - Copies made by 0.6.0 or by hand lack the mark for this. Run `ork loop drain` and pause their loops yourself before you start the runner.
 
-The [protocol](../references/protocol.md#9-loops) has the steps in full.
+The [protocol](../skills/orkestra/references/protocol.md#9-loops) has the steps in full.

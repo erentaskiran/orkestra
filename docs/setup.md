@@ -26,7 +26,7 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 
 ## Install, update, uninstall
 
-`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
+`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links into `skills/` of this checkout: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
 
 Instead of the alias you can put a small wrapper into `~/.local/bin/ork`.
 
@@ -39,6 +39,8 @@ To update while the runner is a service:
 
 In a terminal, end the runner with Ctrl-C and start `ork loop runner` again after the update.
 
+Aliases, wrappers and units that name `scripts/ork.py`, and skill links that lead to the top of the checkout, are from the time before `cli/` and `skills/`. They go on working. `./install.sh` puts new links in the place of such links.
+
 Some versions need more steps. See **Upgrading** under each newer version in the [changelog](../CHANGELOG.md).
 
 Flags of the installer:
@@ -46,7 +48,7 @@ Flags of the installer:
 - `./install.sh` links into `~/.claude/skills`.
 - `./install.sh --all` also links into `~/.agents/skills` and `~/.codex/skills`, when they exist.
 - `./install.sh --dir <path>` links into `<path>` and not into `~/.claude/skills`. You can repeat it.
-- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service, the token, the database and all work, and prints each of them with the command that removes it. Stop the service first, because it starts ork through the removed link.
+- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service, the token, the database and all work, and prints each of them with the command that removes it. Stop the service first when its unit starts ork through `~/.claude/skills`: that link is then gone.
 
 ## The token
 

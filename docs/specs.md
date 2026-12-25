@@ -61,4 +61,4 @@ A promise that fails there is shown as `broken`, and `ork spec gaps` lists it.
 
 To stop such a merge beforehand, put every proof test into the `SUITE` of every job of the repository, and keep it out of the `EDIT` lines of other tasks. `ork brief-check` warns when it is in one.
 
-The [protocol](../references/protocol.md#8-specs-and-promises) has the whole life of a promise, `ork spec drop`, `ork spec accept` and `ork spec keep`, and the `PROMISES` lines of a brief.
+The [protocol](../skills/orkestra/references/protocol.md#8-specs-and-promises) has the whole life of a promise, `ork spec drop`, `ork spec accept` and `ork spec keep`, and the `PROMISES` lines of a brief.
