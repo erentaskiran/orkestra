@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::machine::{Known, Machine, Standing, Step, is_newer};
-use crate::making::{Making, Next, Wish};
+use crate::making::{Making, Next, Wish, same_folder};
 use crate::ork::{Call, Output, Trouble};
 use crate::secret::Secret;
 use crate::wire::setup as wire;
@@ -354,7 +354,7 @@ impl Guide {
             let there = machine
                 .repos
                 .iter()
-                .find(|r| r.ready && r.folder == w.folder);
+                .find(|r| r.ready && same_folder(&r.folder, &w.folder));
             match there {
                 Some(_) => Err("ork can work in this folder already."),
                 None => Ok(w),
@@ -669,6 +669,28 @@ mod tests {
         guide.end(out(1, "PREFLIGHT FAILED\n- the suite fails"));
         let outcome = guide.outcome(Task::Repo).unwrap();
         assert!(!outcome.good && outcome.ork.contains("the suite fails"));
+    }
+
+    #[test]
+    fn a_ready_folder_is_known_again_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("ork-desktop-link-{}", std::process::id()));
+        let (real, link) = (dir.join("app"), dir.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut machine = done();
+        machine.repos[0].folder = real.to_string_lossy().into();
+        let mut guide = with(machine);
+        for folder in [&real, &link] {
+            let wish = Wish {
+                folder: folder.to_string_lossy().into(),
+                suite: "true".into(),
+                setup: String::new(),
+            };
+            assert!(guide.make(&wish, &dir).is_none(), "{folder:?}");
+            let text = guide.outcome(Task::Repo).unwrap().text;
+            assert_eq!(text, "ork can work in this folder already.");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

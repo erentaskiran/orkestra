@@ -75,7 +75,8 @@ pub enum Next {
     Failed,
 }
 
-fn same_folder(a: &str, b: &str) -> bool {
+/// Whether both paths lead to one folder, whatever links are in them.
+pub fn same_folder(a: &str, b: &str) -> bool {
     let real = |p: &str| Path::new(p).canonicalize().unwrap_or(p.into());
     a == b || real(a) == real(b)
 }
