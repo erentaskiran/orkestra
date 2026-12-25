@@ -41,7 +41,7 @@ class Course:
             self.advance(60)
             self.tick(post=False)
             if not self.sql("SELECT 1 FROM loop_units WHERE loop=1 AND outcome IS NULL"):
-                errors = self.sql("SELECT role, error FROM loop_units WHERE loop=1 AND error IS NOT NULL")
+                errors = self.sql("SELECT kind, detail FROM events WHERE kind IN ('parked', 'invalid-result')")
                 self.assertIsNone(role, f"no {role} round {nth}: {self.loop_row()}, {errors}")
                 return
         self.fail(f"no {role} round {nth}")
@@ -77,11 +77,12 @@ class SnapshotEnded(Course, harness.Flow):
 
     def test_failing_tests_and_why_a_loop_ended(self):
         self.sql("UPDATE tasks SET accept='cat src/out; exit $(cat src/code)'")
+        self.ork("plan-set", "j", "--suite", "test ! -e src/more")
         self.started("loop.max_rounds=4", "loop.max_total_rounds=13", "budget.loop_usd=28")
         seven = "".join(f"FAILED {name} - boom\n" for name in NAMES[:7])
         self.scenario("green", [self.printed("".join(f"FAILED {name} - boom\n" for name in [*NAMES, NAMES[0]])),
                                 dict(harness.green(2), write={"src/x.py": MARKED}),
-                                dict(self.printed("boom\n"), sh="rm src/x.py"), self.printed(seven)])
+                                dict(self.printed(seven), sh="rm src/x.py; touch src/more"), dict(self.printed(seven), sh="rm src/more")])
         self.reach("green", 2)
         for path in glob.glob(os.path.join(self.state_dir, "loops", "L1", "u*", "c[0-9]*")):
             shutil.rmtree(path)
@@ -92,7 +93,7 @@ class SnapshotEnded(Course, harness.Flow):
         self.reach("green", 3)
         self.failing(None)
         self.reach("green", 4)
-        self.failing(None)
+        self.assertIsNone(self.loop()["failing"], "ACCEPT names its failing tests, but the SUITE fails too and names none")
         self.reach()
         self.assertEqual(self.loop_row()[1:3], ("parked", "max-rounds"))
         self.assertEqual(sorted(self.loop()["failing"] or ()), NAMES[:7])
@@ -152,28 +153,30 @@ class SnapshotEnded(Course, harness.Flow):
     def test_findings(self):
         self.sql(UNIT, 99, 1, "round", "green", "green", "other", *AT)
         self.sql("UPDATE tasks SET accept='test -f src/x.py'")
-        self.started("loop.max_rounds=9", "loop.max_total_rounds=40")
+        self.started("loop.max_rounds=9", "loop.max_total_rounds=10")
         outside, hexed = os.path.join(self.d, "outside"), f"src/{HEX}.py"
         fakelib.write_text(outside, "1\n2\n3\n4\n5\n")
         places = {"in the change": ("src/x.py", 3), "behind the end": ("src/x.py", 4), "line zero": ("src/x.py", 0),
                   "not in the change": ("src/m.txt", 1), "deleted": ("a.txt", 1), "a link": ("src/link.py", 3),
-                  f"secret {HEX}": (hexed, 1)}
+                  "line null": ("src/x.py", None), "line as text": ("src/x.py", "3"), "file null": (None, 1), f"secret {HEX}": (hexed, 1)}
         said = [dict(harness.finding(f"F{i}"), text=text, file=file, line=line) for i, (text, (file, line)) in enumerate(places.items())]
         said += [dict(harness.finding("F20"), text="file alone", file="src/x.py"),
                  dict(harness.finding("F22", path="src/x.py", line=1, quote="not there"), text="dismissed", file="src/x.py", line=1),
                  dict(harness.finding("F23", blocks=False), text="follow-up", file="src/x.py", line=1)]
-        again = dict(said[0], line=1)
         self.scenario("green", [
             dict(harness.green(1), write={"src/x.py": "x = 1\ny = 2\nz = 3\n", hexed: "h = 1\n"},
                  sh=f"rm a.txt; ln -s {shlex.quote(outside)} src/link.py"), *map(harness.green, (2, 3, 4))])
         self.scenario("review", [
-            harness.review("block", *said), harness.review("block", again),
-            harness.review("block", *(harness.finding(f"G{i}") for i in range(22))),
-            harness.review("block", dict(harness.finding("G1", path="src/x.py", line=1, quote="not there")))])
-        self.scenario("acceptance", [{"out": harness.result(harness.FLOW_MET)}])
+            harness.review("block", *said), harness.review("block", dict(said[0], line=1)),
+            harness.review("block", harness.finding("G1", cmd="cat src/x.py", expect="not there")),
+            harness.review("block", *(harness.finding(f"H{i}") for i in range(22))), harness.review("pass")])
+        unmet = dict(harness.FLOW_MET, request_met="not met", per_criterion=[
+            {"id": k, "result": "not met", "evidence": "e"} for k in ("K1", "K2")])
+        self.scenario("acceptance", [{"out": harness.result(x)} for x in (unmet, harness.FLOW_MET)])
         self.scenario("distill", [{"out": harness.result(harness.DISTILL)}])
 
         self.reach("green", 2)
+        self.assertEqual(self.sql("SELECT detail FROM events WHERE kind='invalid-result'"), [], "a place never makes a result invalid")
         found, first = self.rows(1)
         nowhere = {text: (None, None) for text in (*places, "file alone")}
         del nowhere[f"secret {HEX}"]
@@ -189,24 +192,34 @@ class SnapshotEnded(Course, harness.Flow):
 
         self.reach("green", 4)
         found, third = self.rows(3)
-        self.assertEqual((len(found), len(third)), (20, 20), "the newest 20 of 33")
+        self.assertEqual((len(found), third), (len(first) + 1, []), "the output of the only command proof refutes the third review")
+        self.assertLessEqual({r["repaired"] for r in found}, {self.ended("green")[2][1], self.ended("review")[2][1]},
+                             "the round that repaired them, or the review that found nothing")
 
+        self.reach()
+        self.assertEqual(self.loop_row()[1:3], ("parked", "max-total-rounds"))
+        found, fourth = self.rows(4)
+        self.assertEqual((len(found), len(fourth), {r["repaired"] for r in found}), (20, 20, {None}), "the newest 20 of 34")
+        self.ork("loop", "resume", "L1", "--phase", "review", "--add-rounds", "9")
         self.reach()
         self.assertEqual(self.loop_row()[:2], ("done", "done"))
         self.failing([])
         self.assertIsNone(self.loop()["ended_why"], "a loop that has merged")
-        found, third = self.rows(3)
-        self.assertEqual(len(third), 20, found)
-        ends = {self.ended("green")[3][1], self.ended("review")[3][1]}
-        self.assertLessEqual({r["repaired"] for r in found}, ends, "the round that repaired them, or the review that found nothing")
+        found, fourth = self.rows(4)
+        self.assertEqual(len(fourth), 20, found)
+        self.assertEqual({r["repaired"] for r in found}, {self.ended("review")[4][1]},
+                         "no round has worked between the two reviews, so only the later one can end the findings of the older")
 
     def test_the_rules_and_the_docs_name_the_keys(self):
         roles = harness.read_file(os.path.join(harness.ROOT, "cli", "references", "loop-roles.md"))
         docs = harness.read_file(os.path.join(harness.ROOT, "docs", "cli.md"))
-        for text, head, keys in ((roles, "review", {"file", "line"}), (docs, "For programs", {*KEYS, *ROW})):
-            part = ("\n" + text).partition(f"\n## {head}\n")[2].partition("\n## ")[0]
-            named = {word for span in re.findall(r"`([^`\n]+)`", part) for word in re.findall(r"\w+", span)}
-            self.assertEqual(keys - named, set(), f"{head} does not name these keys")
+        for text, head, keys, old in ((roles, "review", {"file", "line"}, ("file scope", "path, line, quote")),
+                                      (docs, "For programs", {*KEYS, *ROW}, ())):
+            with self.subTest(head):
+                part = ("\n" + text).partition(f"\n## {head}\n")[2].partition("\n## ")[0]
+                spans = [span for span in re.findall(r"`([^`\n]+)`", part) if not any(x in span for x in old)]
+                named = {word for span in spans for word in re.findall(r"\w+", span)}
+                self.assertEqual(keys - named, set(), f"{head} does not name these keys, beside {old}")
 
 
 class SnapshotJunit(Course, harness.Tdd):
