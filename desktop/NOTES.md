@@ -72,6 +72,8 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 | The runner belongs to another ork | The step names it and offers no button. When it is on, it counts as on |
 | An ork without `ork setup`, but with a snapshot | The normal window. The setup says whose ork it is and that it is too old |
 
+`no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
+
 Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot. All four are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
 
 ## Visual language

@@ -6,12 +6,11 @@ FORMAT goes up when a key goes away or changes its meaning, not when a key is ad
 import json
 import os
 import re
-import shlex
 import shutil
 import sqlite3
 import subprocess
 
-from . import service, snapshot, store
+from . import service, service_switch, snapshot, store
 from ..forge import pull
 from ..round import collect, launch
 from ..sandbox import check, probe
@@ -239,18 +238,9 @@ def runner(cfg, on):
 
 
 def other_ork():
-    """The ork.py that the installed runner unit starts when it is not of this checkout, else None."""
+    """The ork.py that the installed runner unit starts when it is another ork, else None."""
     try:
-        with open(os.path.expanduser(f"~/.config/systemd/user/{service.runner_unit()}"), encoding="utf-8",
-                  errors="replace") as f:
-            start = re.search(r"(?m)^ExecStart=(.+)$", f.read())
-        words = shlex.split(start.group(1).replace("%%", "%").replace("$$", "$")) if start else []
-    except (OSError, ValueError):
+        script = service_switch.installed_ork(service.runner_unit())
+    except core.Refused:
         return None
-    script = next((w for w in words if os.path.basename(w) == "ork.py"), None)
-    if script is None:
-        return None
-    ours = os.path.realpath(core.CHECKOUT)
-    own = {os.path.join(ours, folder, "ork.py") for folder in ("cli", "scripts")}
-    found = {os.path.realpath(script), os.path.join(os.path.realpath(os.path.dirname(script)), "ork.py")}
-    return None if own & found else script
+    return None if script is None or service_switch.same_ork(script) else script

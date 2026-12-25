@@ -249,6 +249,25 @@ MERGED_ATTEMPT = ("(a.role='implement' AND a.head IS NOT NULL AND (a.state='merg
                   " (SELECT 1 FROM events e WHERE e.ref=a.id AND e.kind='merged'))))")
 
 
+def versions_root():
+    """The folder that `ork install` keeps one folder per version of ork in."""
+    return os.path.expanduser("~/.local/share/orkestra-cli")
+
+
+def version_of(script):
+    """The version whose folder in versions_root() holds this cli/ork.py, real paths compared; else None."""
+    cli = os.path.dirname(os.path.realpath(script))
+    folder = os.path.dirname(cli)
+    name = os.path.basename(folder)
+    ours = os.path.basename(cli) == "cli" and os.path.dirname(folder) == os.path.realpath(versions_root())
+    return name if ours and not name.startswith(".") else None
+
+
+def lasting_script():
+    """The path of ork.py for a file that outlives a version: through R/current when this ork is a version in R."""
+    return os.path.join(versions_root(), "current", "cli", "ork.py") if version_of(ORK_SCRIPT) else ORK_SCRIPT
+
+
 class Refused(Exception):
     """A rule says no. Exit 3."""
 

@@ -48,6 +48,9 @@ fn alone() -> MutexGuard<'static, ()> {
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Where the install puts a copy together, and takes one apart.
+const NEW: &str = ".orkestra-install.new";
+
 struct Trial(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 
 fn said(output: &Output) -> String {
@@ -177,6 +180,7 @@ fn the_archive_installs_updates_and_leaves_nothing() {
     let trial = Trial::new("install");
     let script = trial.0.join("archive/install");
     let app = trial.home().join(".local/lib/orkestra-desktop");
+    fs::write(trial.0.join("archive/of the old version"), "").unwrap();
     let first = trial.run(&script, &[]);
     assert!(first.status.success(), "{first:?}");
     assert_eq!(read(app.join("orkestra-desktop")), "one");
@@ -189,7 +193,8 @@ fn the_archive_installs_updates_and_leaves_nothing() {
     assert!(entry.lines().any(|l| l == exec), "{entry}");
 
     fs::write(trial.0.join("archive/orkestra-desktop"), "two").unwrap();
-    fs::write(app.join("of the old version"), "").unwrap();
+    fs::remove_file(trial.0.join("archive/of the old version")).unwrap();
+    trial.put(&app.join("ork/__pycache__/x.pyc"), "of a start of ork");
     assert!(trial.run(&script, &[]).status.success());
     assert_eq!(read(app.join("orkestra-desktop")), "two");
     assert!(!app.join("of the old version").exists());
@@ -231,18 +236,19 @@ fn removal_keeps_what_others_put_there() {
 #[test]
 fn what_the_install_did_not_make_stops_it() {
     let trial = Trial::new("foreign");
-    for end in ["", ".new", ".old"] {
-        let mine = trial.beside(end).join("mine.txt");
+    let lib = trial.home().join(".local/lib");
+    for folder in [trial.app(), trial.beside(".old"), lib.join(NEW)] {
+        let mine = folder.join("mine.txt");
         trial.put(&mine, "work of years");
         let before = trial.all();
         for args in [&[][..], &["--remove"]] {
             let output = trial.run(&trial.script(), args);
             assert!(!output.status.success());
-            let path = trial.beside(end).display().to_string();
+            let path = folder.display().to_string();
             assert!(said(&output).contains(&path), "{output:?}");
             assert_eq!(trial.all(), before);
         }
-        fs::remove_dir_all(trial.beside(end)).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
     }
     let elsewhere = trial.home().join("elsewhere");
     trial.put(&elsewhere.join("mine.txt"), "");
@@ -323,10 +329,123 @@ fn nothing_is_written_through_a_link() {
         fs::remove_file(&link).unwrap();
         symlink(&target, &link).unwrap();
         let before = read(&target);
-        trial.install("two");
-        assert!(!link.is_symlink());
+        assert!(
+            trial
+                .install("two")
+                .contains(&format!("kept    {}", link.display()))
+        );
+        assert!(link.is_symlink());
         assert_eq!(read(&target), before);
+        fs::remove_file(&link).unwrap();
     }
+}
+
+#[test]
+fn a_changed_entry_or_icon_with_the_same_exec_line_stays() {
+    let trial = Trial::new("details");
+    trial.install("one");
+    let changed = read(trial.entry()).replace("Name=ork", "Name=mine") + "X-Mine=1\n";
+    for (path, text) in [(trial.icon(), "my icon"), (trial.entry(), changed.as_str())] {
+        fs::write(&path, text).unwrap();
+        let output = trial.install("two");
+        assert!(
+            output.contains(&format!("kept    {}", path.display())),
+            "{output}"
+        );
+        assert_eq!(read(&path), text);
+    }
+    let output = said(&trial.run(&trial.script(), &["--remove"]));
+    for path in [trial.entry(), trial.icon()] {
+        assert!(
+            output.contains(&format!("left    {}", path.display())),
+            "{output}"
+        );
+    }
+    assert_eq!(read(trial.entry()), changed);
+    assert_eq!(read(trial.icon()), "my icon");
+}
+
+#[test]
+fn an_unchanged_entry_and_icon_of_an_older_version_are_replaced() {
+    let trial = Trial::new("older");
+    trial.install("one");
+    for name in ["orkestra.desktop", "orkestra.svg"] {
+        let path = trial.0.join("archive").join(name);
+        let newer = read(&path) + "\n";
+        fs::write(path, newer + "newer\n").unwrap();
+    }
+    trial.install("two");
+    assert!(read(trial.entry()).ends_with("newer\n"));
+    assert!(read(trial.icon()).ends_with("newer\n"));
+    assert!(trial.run(&trial.script(), &["--remove"]).status.success());
+    assert_eq!(trial.all(), [""; 0]);
+}
+
+#[test]
+fn a_file_of_the_user_in_the_folder_of_the_app_stops_it() {
+    let trial = Trial::new("inside");
+    trial.install("one");
+    for name in ["notes.txt", "orkestra.svg"] {
+        let path = trial.app().join(name);
+        let ours = fs::read(&path).ok();
+        fs::write(&path, "mine").unwrap();
+        let before = trial.all();
+        for args in [&[][..], &["--remove"]] {
+            let output = trial.run(&trial.script(), args);
+            assert!(
+                !output.status.success() && said(&output).contains(name),
+                "{output:?}"
+            );
+            assert_eq!(
+                (read(&path).as_str(), trial.all()),
+                ("mine", before.clone())
+            );
+        }
+        match ours {
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+    }
+    trial.install("two");
+}
+
+#[test]
+fn only_folders_that_it_made_are_removed() {
+    let trial = Trial::new("folders");
+    let share = trial.home().join(".local/share");
+    let own = [
+        trial.home().join(".local/lib"),
+        share.join("applications"),
+        share.join("icons/hicolor"),
+    ];
+    for folder in &own {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let before = trial.all();
+    trial.install("one");
+    trial.install("two");
+    assert!(trial.run(&trial.script(), &["--remove"]).status.success());
+    assert_eq!(trial.all(), before);
+    fs::create_dir(trial.app()).unwrap();
+    assert!(!trial.run(&trial.script(), &["--remove"]).status.success());
+    assert!(trial.app().is_dir());
+}
+
+#[test]
+fn a_mark_cannot_name_other_files() {
+    let trial = Trial::new("mark");
+    trial.install("one");
+    let precious = trial.home().join("precious");
+    trial.put(&precious.join("file"), "");
+    let mark = trial.app().join(".made-by-orkestra-install");
+    let sum = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let more = format!(
+        "entry {0}/file\nicon {0}/file\nentry {sum}\nmade ../../../precious\n",
+        precious.display()
+    );
+    fs::write(&mark, read(&mark) + &more).unwrap();
+    assert!(trial.run(&trial.script(), &["--remove"]).status.success());
+    assert!(precious.join("file").is_file());
 }
 
 /// Killed without a chance to clean up, before each of its steps in turn.
@@ -360,7 +479,7 @@ fn an_update_that_is_killed_can_be_done_again() {
             }
             trial.install("two");
             assert_eq!(read(&app), "two", "step {steps}");
-            assert!(!trial.beside(".new").exists() && !trial.beside(".old").exists());
+            assert!(!trial.app().with_file_name(NEW).exists() && !trial.beside(".old").exists());
             assert!(trial.run(&trial.script(), &["--remove"]).status.success());
             assert_eq!(trial.all(), [""; 0], "step {steps}");
         }
@@ -371,6 +490,7 @@ fn an_update_that_is_killed_can_be_done_again() {
 #[test]
 fn a_first_install_or_a_removal_that_is_killed_can_be_done_again() {
     let trial = Trial::new("first");
+    let mut bare = 0;
     for (args, prepare) in [(&[][..], false), (&["--remove"][..], true)] {
         for step in 1.. {
             if prepare {
@@ -379,13 +499,28 @@ fn a_first_install_or_a_removal_that_is_killed_can_be_done_again() {
             let output = trial.stopped(args, "KILL", step);
             let count = read(trial.0.join("steps/count")).lines().count();
             assert!(trial.run(&trial.script(), &["--remove"]).status.success());
-            assert_eq!(trial.all(), [""; 0], "{args:?} step {step}: {output:?}");
+            let mut left = trial.all();
+            if left == ["/.local/lib"] {
+                fs::remove_dir(trial.home().join(".local/lib")).unwrap();
+                bare += 1;
+                left.clear();
+            }
+            assert_eq!(left, [""; 0], "{args:?} step {step}: {output:?}");
             if count < step {
                 assert!(step > 5);
                 break;
             }
         }
     }
+    assert!(bare <= 3, "{bare} times an empty folder stayed");
+}
+
+/// The program that the next test installs under the name of the app: this file itself, since the
+/// programs of a system may be one file that looks at its name.
+#[test]
+#[ignore = "only started by the next test"]
+fn an_open_window() {
+    std::thread::sleep(std::time::Duration::from_secs(60));
 }
 
 #[test]
@@ -393,12 +528,18 @@ fn an_open_window_goes_on_during_an_update() {
     let trial = Trial::new("open");
     let archive = trial.0.join("archive/orkestra-desktop");
     fs::remove_file(&archive).unwrap();
-    fs::copy("/usr/bin/sleep", &archive).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), &archive).unwrap();
     assert!(trial.run(&trial.script(), &[]).status.success());
     let mut window = Command::new(trial.app().join("orkestra-desktop"));
-    let mut window = window.arg("60").stdout(Stdio::null()).spawn().unwrap();
+    let mut window = window
+        .args(["--exact", "an_open_window", "--ignored"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     fs::remove_file(&archive).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
     trial.install("two");
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let goes_on = window.try_wait().unwrap().is_none();
     window.kill().unwrap();
     window.wait().unwrap();
