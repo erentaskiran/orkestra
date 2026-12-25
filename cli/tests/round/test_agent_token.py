@@ -79,6 +79,10 @@ class Token(harness.LoopJob):
     def called(self):
         return os.path.exists(os.path.join(self.seen, "argv"))
 
+    def forget(self):
+        for name in os.listdir(self.seen):
+            os.remove(os.path.join(self.seen, name))
+
     def recorded(self, name):
         with open(os.path.join(self.seen, name)) as f:
             return f.read()
@@ -181,8 +185,10 @@ class TokenKept(Token):
             with self.subTest(answer=answer):
                 self.put_file(self.default)
                 self.fake_claude(answer, rc=1)
+                self.forget()
                 code, _, err = self.call()
                 self.assertEqual(code, 0, err)
+                self.assertTrue(self.called())
                 self.assertEqual(self.recorded("file"), OLD)
                 self.assertEqual(self.content(self.default), TOKEN + "\n")
 
@@ -190,6 +196,7 @@ class TokenKept(Token):
         with mock.patch.object(getpass, "getpass", return_value=f" {TOKEN[:9]} {TOKEN[9:]} ") as asked:
             code, _, err = self.call(stdin=Terminal())
         self.assertEqual(code, 0, err)
+        self.assertTrue(self.called())
         self.assertIn("one line", asked.call_args.args[0])
         self.assertEqual(self.content(self.default), TOKEN + "\n")
 
@@ -204,8 +211,10 @@ class TokenKept(Token):
             with self.subTest(setting=setting):
                 self.set_setting(setting)
                 before = self.setting(), self.events()
+                self.forget()
                 code, _, err = self.call()
                 self.assertEqual(code, 0, err)
+                self.assertTrue(self.called())
                 self.assertEqual(self.content(file), TOKEN + "\n")
                 self.assertEqual((self.setting(), self.events()), before)
         self.assertTrue(os.path.islink(link))
@@ -218,8 +227,10 @@ class TokenKept(Token):
                         os.path.join(config, "folder")):
             with self.subTest(setting=setting):
                 self.set_setting(setting)
+                self.forget()
                 code, _, err = self.call()
                 self.assertEqual(code, 0, err)
+                self.assertTrue(self.called())
                 self.assertEqual(self.content(self.default), TOKEN + "\n")
                 self.assertEqual([r[1] for r in self.setting()], [DEFAULT])
 
@@ -245,6 +256,7 @@ class TokenKept(Token):
                 mock.patch.object(os, "fsync", flushed):
             code, _, err = self.call()
         self.assertEqual(code, 0, err)
+        self.assertTrue(self.called())
         self.assertEqual([c[0] for c in calls], ["open", "fsync", "replace", "fsync"])
         made, first, rename, last = calls
         self.assertTrue(made[2] & os.O_EXCL)
@@ -312,12 +324,14 @@ class TokenRefused(Token):
         with mock.patch.object(ctypes, "CDLL", return_value=object()):
             code, _, err = self.call()
         self.assertEqual(code, 0, err)
+        self.assertTrue(self.called())
 
     def test_claude_refuses_the_token(self):
         for answer in ({"api_error_status": 401, "result": f"bad {TOKEN}"},
                        {"api_error_status": 403, "api_error": "token_revoked", "result": "revoked"}):
             with self.subTest(status=answer["api_error_status"]):
                 self.fake_claude({**answer, "is_error": True}, rc=1)
+                self.forget()
                 code, out, err = self.call()
                 self.unchanged(code, 3, out, err)
                 self.assertIn("Claude refuses this token", err)
@@ -340,7 +354,7 @@ class TokenRefused(Token):
                 self.assertIn("try again", err)
                 self.assertTrue(self.called())
                 self.assertFalse(os.path.exists(self.child_env()["CLAUDE_CONFIG_DIR"]))
-                os.remove(os.path.join(self.seen, "argv"))
+                self.forget()
 
     def test_time_limit(self):
         self.fake_claude(text="", last="exec sleep 30")
@@ -387,8 +401,11 @@ class TokenRefused(Token):
 
         for name, fault in (("write", write), ("fsync", OSError(5, TOKEN)), ("replace", OSError(5, TOKEN))):
             with self.subTest(name), mock.patch.object(os, name, side_effect=fault):
+                self.forget()
                 code, out, err = self.call()
                 self.unchanged(code, 1, out, err)
+                self.assertTrue(self.called())
+                self.assertIn("cannot be written", err)
 
     def test_a_fault_after_the_rename(self):
         real = os.fsync
@@ -402,8 +419,10 @@ class TokenRefused(Token):
                   mock.patch.object(profile, "cmd_config_set", side_effect=sqlite3.OperationalError("locked")))
         for fault in faults:
             self.put_file(self.default)
+            self.forget()
             with fault:
                 code, out, err = self.call()
+            self.assertTrue(self.called())
             self.assertEqual(code, 1, out + err)
             self.assertEqual(self.content(self.default), TOKEN + "\n")
             self.assertIn("the token is in", err)
@@ -411,8 +430,10 @@ class TokenRefused(Token):
             self.assertNotIn("nothing was changed", err)
             self.assertNotIn("Traceback", err)
             self.assertNotIn(ROOT_OF_TOKEN, out + err)
+            self.forget()
             code, _, err = self.call()
             self.assertEqual(code, 0, err)
+            self.assertTrue(self.called())
             self.assertEqual([r[1] for r in self.setting()], [DEFAULT])
             self.sql("DELETE FROM config WHERE key='loop.auth_token_file'")
 
