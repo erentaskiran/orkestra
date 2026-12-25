@@ -193,12 +193,25 @@ class GhLogin(unittest.TestCase):
             self.run_login(Broken())
         self.assertFalse(alive(self.pid()))
 
-    def test_ctrl_c_leaves_no_gh_which_shares_the_group(self):
-        self.fake("cut -d' ' -f5 /proc/$$/stat > group\n" + SAY + "exec sleep 30\n")
+    def ork(self):
         program = (f"import sys\nsys.path.insert(0, {harness.CLI!r})\nfrom orkloop import cli\n"
                    "sys.exit(cli.main(['gh-login']))")
-        p = subprocess.Popen([sys.executable, "-I", "-c", program],
-                             env=dict(os.environ, ORK_GH=self.path("gh")), stdout=subprocess.PIPE,
+        return [sys.executable, "-I", "-c", program], dict(os.environ, ORK_GH=self.path("gh"))
+
+    def test_the_stdout_of_the_process_holds_the_line_alone(self):
+        line = json.dumps(LINE, separators=(",", ":")) + "\n"
+        for login, setup, code, out in ((SAY, "exit 0\n", 0, line), (SAY + "exit 1\n", "exit 0\n", 1, line),
+                                        (SAY, "exit 1\n", 1, line), ("exit 1\n", "exit 0\n", 1, "")):
+            with self.subTest(login=login, setup=setup):
+                self.fake("echo MARK-login; echo MARK-login >&2\n" + login, setup)
+                argv, env = self.ork()
+                p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual((p.returncode, p.stdout), (code, out), p.stderr)
+
+    def test_ctrl_c_leaves_no_gh_which_shares_the_group(self):
+        self.fake("cut -d' ' -f5 /proc/$$/stat > group\n" + SAY + "exec sleep 30\n")
+        argv, env = self.ork()
+        p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait)
