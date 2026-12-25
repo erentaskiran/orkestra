@@ -36,6 +36,12 @@ fn main() {
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
+        if cx.compositor_name() == "headless" {
+            eprintln!(
+                "orkestra-desktop needs a display: neither WAYLAND_DISPLAY nor DISPLAY is set"
+            );
+            std::process::exit(1);
+        }
         cx.bind_keys([
             KeyBinding::new("ctrl-q", Quit, None),
             KeyBinding::new("ctrl-k", Commands, None),
@@ -62,8 +68,14 @@ fn main() {
             app_id: Some("orkestra".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| desk::Desk::new(window, cx))
+        });
+        cx.spawn(async move |_| {
+            if let Err(e) = opened.await {
+                eprintln!("orkestra-desktop cannot open its window: {e:#}");
+                std::process::exit(1);
+            }
         })
         .detach();
         cx.activate(true);
