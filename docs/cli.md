@@ -7,7 +7,7 @@
 | Area | Commands |
 |---|---|
 | Issues to loops, a trial for small bugs | `issue` |
-| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
+| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop end-command`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot`, `setup` |
 | Your own suites | `heavy` |
@@ -109,6 +109,7 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to leave a note | `ork loop say L<id> --by user -- <text>` | Keep this order. The loop stays as it is. |
 | to pause a loop | `ork loop pause L<id>` | The running unit finishes first. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
+| to end a command that hangs in a round | `ork loop end-command L<id> [--started <time>] [--yes]` | Ends only the command that the agent waits for, and the round goes on. Without `--yes`, `ork loop end-command` changes nothing and prints the command line, secrets hidden, with `started <time>`. With `--started <time>`, as printed, it ends nothing when another command runs by then. Exit `3` when no round or no command runs, or when ork cannot tell which processes belong to the command; `1` when a process still runs after the signals. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |
 | to start queued loops again | `ork loop drain --off` | Lifts the drain. |
 | to turn an issue into a loop | `ork issue <n> --job=<job>` | Without `--job` it takes the job of the current folder, and a program has none. |
