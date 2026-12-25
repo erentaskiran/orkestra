@@ -48,7 +48,7 @@ def cmd_watchdog(a):
     stale period) with ORK_WATCHDOG_REASON in its environment, to wake the orchestrator or
     notify the user."""
     if a.units:
-        me = f"{shlex.quote(sys.executable)} {shlex.quote(core.ORK_SCRIPT)}"
+        me = f"{shlex.quote(sys.executable)} {shlex.quote(core.lasting_script())}"
         env = "".join(f"Environment={k}={shlex.quote(os.environ[k])}\n" for k in ("ORK_STATE", "ORK_WORKTREES")
                       if k in os.environ)
         print(f"# ~/.config/systemd/user/orkestra-watchdog.service\n[Unit]\nDescription=orkestra watchdog\n\n"

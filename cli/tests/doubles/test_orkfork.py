@@ -425,6 +425,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
         "harness.py": 1,
         "live/scenarios.py": 2,
         "loop/test_service.py": 2,
+        "loop/test_versions.py": 1,
         "plan/test_watch.py": 3,
         "repo/test_old_places.py": 1,
         "round/test_dirs.py": 2,
