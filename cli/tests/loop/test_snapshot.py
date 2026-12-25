@@ -24,7 +24,7 @@ from orkloop.state import core, schema
 
 NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
 ZONE = "UTC-3"
-LOOP = {"id", "job", "repo", "title", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
+LOOP = {"id", "job", "repo", "title", "short", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
         "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
 STOP = {"reason", "detail", "questions", "about", "wants", "command"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",

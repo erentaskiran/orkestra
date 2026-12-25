@@ -30,6 +30,7 @@
 - A damaged `ork.db` is exit `1` here, not `65`.
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
+- `short` of each loop is a short title beside the full `title`: what will be different when the work is done, in at most 60 letters. It is `null` when no round gave a good one, as for an older loop.
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.

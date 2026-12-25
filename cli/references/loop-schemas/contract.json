@@ -1,6 +1,9 @@
 {
   "type": "object",
   "properties": {
+    "short": {
+      "type": "string"
+    },
     "status": {
       "type": "string",
       "enum": [

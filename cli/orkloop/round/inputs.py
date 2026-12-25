@@ -4,6 +4,7 @@ import re
 
 from . import collect
 from ..attempt import states
+from ..brief import render
 from ..claims import claims
 from ..loop import listing, post, store
 from ..loop.phase import MOST_CHALLENGES
@@ -291,6 +292,10 @@ def recorded(c, loop, u, result, ev, st):
         comment.add(c, lid, "question" if ev == "question" else "no")
     if ev in NOT_PASSED and loop["attempt"]:
         states.unapprove(c, loop["attempt"], lid, f"{ev} in L{lid} u{seq} at {(loop['verified_head'] or '-')[:12]}")
+    if ev == "brief-done" or role == "contract":
+        short = render.short_title(result.get("short"))
+        if short is not None:
+            c.execute("UPDATE loops SET short=? WHERE id=?", (short, lid))
     author = f"{role}@{u['model']}"
     if ev == "question":
         for q in result.get("questions") or ():

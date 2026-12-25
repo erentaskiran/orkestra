@@ -53,6 +53,8 @@ Role: turn the user's request and the brief into the contract every later round 
 read-only: you cannot change the worktree.
 
 1. Read REQUEST (verbatim from the user), BRIEF and USER NOTES. Read the code you need in the worktree.
+   Give `short`: the short title of the loop for lists, at most 60 letters on one line, in plain words, what will be
+   different when the work is done.
 2. Write `criteria[]`, numbered `K1`, `K2`, … in order. Each criterion is one checkable statement in `text`.
 3. Cover the request, not only the brief. Where the brief and the request differ, the criterion follows the
    request and you add a question. When the limits under NOT IN THIS TASK leave nothing of what the first line of
@@ -356,6 +358,8 @@ You never give the fix. You may write new test files in the worktree and nothing
    ork refuses the same text with the same test.
 14. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
 15. Status: `done`, `question` or `no`. No notes[] sections.
+16. With a `done`, give `short`: the short title of the loop for lists, at most 60 letters on one line, in plain words,
+    what will be different when the work is done.
 
 ## challenge
 

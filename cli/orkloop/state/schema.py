@@ -78,7 +78,7 @@ def db():
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
                        ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config"),
-                       ("loop_units", "runner_build"), ("loops", "heavy_since")):
+                       ("loop_units", "runner_build"), ("loops", "heavy_since"), ("loops", "short")):
         if col not in columns(c, table):
             try:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
