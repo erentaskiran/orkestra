@@ -146,7 +146,22 @@ impl Desk {
                 page.children(blocks.collect::<Vec<_>>())
             }
         };
-        page.child(self.look_row(cx))
+        let open = self.setup.guide.standing(Step::System, self.has_work()) == Standing::Open;
+        let on = match open {
+            true => side_button("go-on", "Go on all the same", &p)
+                .on_click(cx.listener(|desk, _, window, cx| desk.go_without_the_rest(window, cx))),
+            false => self.back_button(cx),
+        };
+        let page = page.child(self.look_row(cx).child(on));
+        page.when(open, |d| {
+            d.child(
+                small_words(
+                    "Without these, ork may not be able to work here. If you go on, the test of the sandbox before the runner starts shows more.",
+                    &p,
+                )
+                .pt_3(),
+            )
+        })
     }
 
     fn claude(&self, page: Div, machine: &Machine, cx: &mut Context<Self>) -> Div {
@@ -443,6 +458,7 @@ impl Desk {
         let on = main_button("turn-on", name, true, &p).on_click(single(
             cx.listener(|desk, _, window, cx| desk.turn_runner(true, window, cx)),
         ));
+        let least = self.feed.day.as_ref().and_then(|d| d.least);
         page.child(words(
             "The runner is the part of ork that does the work, in the background.",
         ))
@@ -462,7 +478,6 @@ impl Desk {
             .pt_4(),
         )
     }
-        let least = self.feed.day.as_ref().and_then(|d| d.least);
 
     fn first_work(&self, page: Div, machine: &Machine, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
@@ -617,7 +632,11 @@ fn done_words(step: Step, machine: &Machine) -> String {
             }
             missing => {
                 let texts: Vec<_> = missing.iter().map(|n| n.text.as_str()).collect();
-                format!("Work goes on here, but: {}", texts.join("; "))
+                let begin = match machine.works() {
+                    true => "Work goes on here, but",
+                    false => "You went on without all of it",
+                };
+                format!("{begin}: {}", texts.join("; "))
             }
         },
         Step::Claude => match machine.need("claude") {

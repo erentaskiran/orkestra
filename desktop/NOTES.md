@@ -71,8 +71,9 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 | Claude Code was updated, the runner is on | Done. The step says that ork tests its sandbox again first |
 | Claude Code was updated, the runner is off | Open when the screen is opened, and the button says that the test comes first |
 | The runner belongs to another ork | The step names it and offers no button. It has a line for a terminal that stops that runner and then removes its unit, but only when the window has read a unit file that starts that very ork: the name has a tag that the window cannot know, and a wrong one would remove the runner of this ork. Else it says in words what to do. When it is on, it counts as on |
-| Little free memory or disk | A note at the first step, not a step to do: it changes from hour to hour. The runner step names the limits before anything runs |
-| A need that this window does not know | Shown with the name, the text and the commands of ork, and it holds up the first step |
+| Little free memory or disk | A note at the first step, not a step to do: it changes from hour to hour. The runner step names the limits before anything runs: the ones of this ork when the snapshot has them, else the ones that ork begins with |
+| A need that this window does not know | Shown with the name, the text and the commands of ork, and it holds up the first step until the user says “Go on all the same” |
+| Something of the system is missing, and the user went on all the same | A note at the first step. The window keeps the names of what was missing, so another one opens the step again |
 | An ork without `ork setup`, but with a snapshot | The normal window. The setup says whose ork it is and that it is too old |
 
 `no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.

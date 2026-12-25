@@ -147,6 +147,8 @@ pub enum Standing {
 pub struct Known {
     /// The user wants to go on without GitHub.
     pub no_github: bool,
+    /// The user wants to go on without what the system lacks now.
+    pub skips: bool,
     /// ork has work, or had some in the last days.
     pub has_work: bool,
 }
@@ -197,6 +199,7 @@ impl Machine {
             Step::System => match self.missing() {
                 missing if missing.is_empty() => Standing::Done,
                 missing if missing.iter().all(|n| n.is_room()) => Standing::Note,
+                _ if known.skips => Standing::Note,
                 _ => wrong,
             },
             Step::Claude => when(self.lacks("claude"), wrong),
@@ -258,6 +261,7 @@ pub mod tests {
 
     const NOTHING: Known = Known {
         no_github: false,
+        skips: false,
         has_work: false,
     };
 

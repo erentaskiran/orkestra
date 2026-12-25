@@ -11,8 +11,10 @@ use crate::act::Act;
 use crate::desk::Desk;
 use crate::guide::Task;
 use crate::machine::tests::done;
+use crate::machine::{Need, Step};
+use crate::model::State;
 use crate::ork::{Output, Trouble};
-use crate::wire;
+use crate::wire::{self, tests::DAY};
 
 const SIZES: [(f32, f32); 4] = [(960., 600.), (1100., 700.), (1280., 800.), (1920., 1080.)];
 
@@ -112,6 +114,78 @@ fn update_anyway(cx: &mut TestAppContext) {
     };
     let went = |desk: &Desk| !desk.setup.guide.asks_beside(Task::Update);
     double_clicks(cx, &desk, ("update-anyway", "yes-update"), reset, went);
+}
+
+/// ork may ask for something new that nothing here can bring.
+#[gpui_kit::test]
+fn a_need_without_a_command_does_not_lock_the_setup(cx: &mut TestAppContext) {
+    let (desk, cx) = open(cx);
+    cx.simulate_resize(size(px(960.), px(600.)));
+    let look = |cx: &mut VisualTestContext, ids: &[&str]| {
+        let mut machine = crate::machine::tests::new();
+        for need in &mut machine.needs {
+            need.ok = true;
+        }
+        machine.needs.extend(ids.iter().map(|id| Need {
+            id: id.to_string(),
+            ok: false,
+            text: "ork cannot find it".into(),
+            fix: None,
+        }));
+        desk.update(cx, |desk, cx| {
+            desk.setup.guide.got(Ok(machine), Instant::now());
+            desk.setup.guide.show(None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        desk.read_with(cx, |desk, _| desk.setup.guide.wide(false))
+    };
+    assert_eq!(look(cx, &["moon"]), Some(Step::System));
+    let button = place(cx, "go-on").center();
+    click(cx, button.x, button.y, 1);
+    cx.run_until_parked();
+    let after = look(cx, &["moon"]);
+    assert!(after.is_some_and(|s| s != Step::System), "{after:?}");
+    assert_eq!(look(cx, &["moon", "memory"]), after, "room comes and goes");
+    assert_eq!(look(cx, &["moon", "sun"]), Some(Step::System), "a new one");
+    let kept = desk.read_with(cx, |desk, _| desk.setup.guide.memory.clone());
+    assert_eq!(kept.skipped, ["moon"]);
+}
+
+/// The first work of somebody whose machine is too small for ork as it is set.
+#[gpui_kit::test]
+fn a_queued_work_that_cannot_start_is_not_all_quiet(cx: &mut TestAppContext) {
+    let (desk, cx) = open(cx);
+    let show = |cx: &mut VisualTestContext, ago: Option<i64>, runner: bool| {
+        let mut held = serde_json::Value::Null;
+        let now = wire::day(DAY).unwrap().now as i64;
+        if let Some(ago) = ago {
+            held = serde_json::json!({"since": now - ago, "why":
+                "memory: 4.00 GB available - 0.00 GB reserved = 4.00 GB < min 6 GB"});
+        }
+        let mut day = wire::tests::held(held, |day| day["health"]["runner"] = runner.into());
+        day.works.retain(|w| w.state == State::Queued);
+        assert!(!day.works.is_empty());
+        cx.update(|window, cx| desk.update(cx, |desk, cx| desk.show_day(day, window, cx)));
+        cx.run_until_parked();
+        desk.read_with(cx, |desk, _| (desk.title(), desk.story()))
+    };
+    assert_eq!(show(cx, None, true).0, "All quiet");
+    let (title, story) = show(cx, Some(60), true);
+    assert_eq!(title, "Nothing needs you");
+    assert!(
+        story.starts_with("ork has held work back since "),
+        "{story}"
+    );
+    assert!(!story.contains("Choose"), "{story}");
+    let (title, story) = show(cx, Some(400), true);
+    assert_eq!(title, "Work waits for room on this machine");
+    assert!(story.contains("Choose the waiting work"), "{story}");
+    assert_eq!(
+        show(cx, Some(400), false).0,
+        "All quiet",
+        "as without the key"
+    );
 }
 
 #[gpui_kit::test]
