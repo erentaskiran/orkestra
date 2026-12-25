@@ -13,7 +13,8 @@ import harness
 import fakelib
 from orkloop.round import prompt
 
-LISTED, OUT, OLD, FIXED, PROTECTED = "src/x.py", "more/it's a.txt", "tests/test_old.py", "tests/test_fixed.py", "ci/x.yml"
+LISTED, OUT, MORE, OLD = "src/x.py", "more/it's a.txt", "more/b.txt", "tests/test_old.py"
+FIXED, PROTECTED = "tests/test_fixed.py", "ci/x.yml"
 ACCEPT = f"test -f {LISTED}"
 BRIEF = f"ROLE: implement\nTASK: set x\nEDIT: none\nCREATE: {LISTED}\nACCEPT: {ACCEPT}"
 TOTAL, BLOCKED, USD = "loop.max_total_rounds", "loop.max_rounds", "budget.loop_usd"
@@ -96,7 +97,8 @@ class SnapshotLimits(harness.Flow):
         if said is not None:
             fakelib.write_text(os.path.join(self.udir(1, self.seq), "out.json"), json.dumps(harness.result(said, **out)))
 
-    def park(self, reason, said=None, phase="green", last="green", rounds=2, blocked=0, usd=1.0, before=("green",)):
+    def park(self, reason, said=None, phase="green", last="green", rounds=2, blocked=0, usd=1.0, before=("green",),
+             blockers=()):
         """L1 as it parks with reason after a unit of the role last, whose result is said, and after the step that follows a round."""
         self.sql("DELETE FROM loop_units WHERE seq>1")
         self.sql("DELETE FROM loop_allowed")
@@ -107,27 +109,35 @@ class SnapshotLimits(harness.Flow):
             if not step and outcome == "ok":
                 self.unit("step", "commit" if role == "green" else "collect", {}, event="pass")
         config = json.dumps({key: {"value": value, "level": "S"} for key, value in self.frozen.items()})
-        self.sql("UPDATE loops SET state='parked', park_reason=?, phase=?, seq=?, total_rounds=?, blocked_rounds=?, usd=?, config=?",
-                 reason, phase, self.seq, rounds, blocked, usd, config)
+        self.sql("UPDATE loops SET state='parked', park_reason=?, phase=?, seq=?, total_rounds=?, blocked_rounds=?, usd=?, config=?,"
+                 " open_blockers=?", reason, phase, self.seq, rounds, blocked, usd, config, json.dumps([{"id": i} for i in blockers]))
+
+    def stopped(self, blocked, *files):
+        """The stop of L1 after a real course that ended at its blocked rounds."""
+        self.assertEqual(self.loop_row()[1:3], ("parked", "max-rounds"), self.rounds())
+        stop = self.stop()
+        self.wants(stop, "limit", want(BLOCKED, "rounds", blocked), *files)
+        return stop
 
     def test_files_that_verify_refused(self):
         self.begin("loop.max_rounds=1")
-        quoted = shlex.quote(OUT)
-        self.scenario("green", [dict(harness.green(1), sh=f"mkdir -p more; echo 1 > {quoted}; echo 1 > {PROTECTED}"),
-                                dict(harness.green(2), sh=f"echo old > {PROTECTED}; echo 2 >> {OLD}")])
+        marked = {LISTED: "<<<<<<< a\nx = 3\n=======\nx = 4\n>>>>>>> b\n"}
+        self.scenario("green", [dict(harness.green(1), sh=f"mkdir -p more; echo 1 > {shlex.quote(OUT)}; echo 1 > {PROTECTED}"),
+                                {"out": harness.result(asked(OUT, MORE, status="blocked"))},
+                                dict(harness.green(3), write=marked, sh=f"echo old > {PROTECTED}; echo 2 >> {OLD}"),
+                                harness.green(4)])
         self.scenario("review", [{"hang": True}])
         self.drive()
-        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"), self.rounds())
-        stop, out = self.stop(), want("files", "file", OUT)
-        self.wants(stop, "limit", want(BLOCKED, "rounds", 2), out, want("files", "file", PROTECTED, answer="never"))
+        refused = want("files", "file", OUT)
+        stop = self.stopped(2, refused, want("files", "file", PROTECTED, answer="never"))
         self.assertIsNone(stop["command"], "no answer opens a protected file")
         self.ork("loop", "resume", "L1", "--phase", "green")
         self.drive()
-        self.assertEqual(self.loop_row()[:3], ("verify", "parked", "max-rounds"), self.rounds())
-        stop = self.stop()
-        self.wants(stop, "limit", want(BLOCKED, "rounds", 3), out, want("files", "file", OLD))
-        self.obey(stop, [OUT, OLD], **{BLOCKED: 3})
-        self.drive(stop_at=self.sql("SELECT MAX(seq) FROM loop_units")[0][0] + 2)
+        self.obey(self.stopped(3, refused, claimed(MORE, "allow")), [OUT, MORE], **{BLOCKED: 3})
+        self.drive()
+        self.assertIn("conflict markers left in", self.rounds()[-1])
+        self.obey(self.stopped(4, want("files", "file", OLD)), [OUT, MORE, OLD], **{BLOCKED: 4})
+        self.drive(stop_at=self.sql("SELECT MAX(seq) FROM loop_units")[0][0] + 4)
         self.assertEqual(self.loop_row()[:2], ("review", "running"), self.rounds()[-1])
 
     def test_a_stop_and_the_command_that_ends_it(self):
@@ -135,14 +145,14 @@ class SnapshotLimits(harness.Flow):
         self.scenario("green", [{"hang": True}] * 9)
         total, blocked = want(TOTAL, "rounds", 13), want(BLOCKED, "rounds", 4)
         for name, how, rows, files, raised in (
-                ("rounds", dict(reason="max-total-rounds", rounds=12, blocked=1), [total], [], {TOTAL: 13}),
                 ("blocked rounds after a red check", dict(reason="max-rounds", phase="verify", last="verify", blocked=3), [blocked], [],
                  {BLOCKED: 4}),
-                ("blocked rounds and a claim", dict(reason="max-rounds", blocked=3, said=asked(OUT, status="blocked")),
-                 [blocked, claimed(OUT, "allow")], [OUT], {BLOCKED: 4}),
-                ("a claim", dict(reason="question", said=asked(OUT)), [claimed(OUT, "allow")], [OUT], {}),
+                ("a judge, all used up", dict(reason="max-rounds", phase="judge", last="judge", blocked=3, rounds=12, usd=20.4,
+                                              blockers=["F1"]), [blocked, total], [], {BLOCKED: 4, TOTAL: 13}),
+                ("a claim, all used up", dict(reason="question", said=asked(OUT), blocked=3, rounds=12, usd=20.4),
+                 [claimed(OUT, "allow"), blocked, total], [OUT], {BLOCKED: 4, TOTAL: 13}),
                 ("money", dict(reason="loop-usd", usd=20.4), [], [], {}),
-                ("rounds and money", dict(reason="max-total-rounds", rounds=12, usd=20.4), [total], [], {TOTAL: 13})):
+                ("rounds and money", dict(reason="max-total-rounds", rounds=12, blocked=1, usd=20.4), [total], [], {TOTAL: 13})):
             with self.subTest(name):
                 self.park(**how)
                 stop = self.stop()
@@ -155,12 +165,12 @@ class SnapshotLimits(harness.Flow):
                 self.next_round()
 
         self.sql("INSERT INTO issue_runs(job, n, repo, number, text, hash) VALUES('j', 1, 'r', 7, 't', 'h')")
-        self.park("max-challenges", phase="challenge", last="challenge", before=("challenge", "challenge"))
-        self.sql("UPDATE loops SET open_blockers='[{\"id\": \"F1\"}]'")
+        self.park("max-challenges", phase="challenge", last="challenge", before=("challenge", "challenge"), blockers=["F1"])
         self.assertIn({"limit": "challenges", "unit": "rounds", "used": 3, "allowed": 3}, self.loop()["limits"])
         stop = self.stop()
         self.wants(stop, "limit", want("challenges", "rounds", 4))
         self.obey(stop)
+        self.assertEqual(self.loop_row()[0], "brief", stop["command"])
 
     def test_a_stop_without_a_command(self):
         self.begin()
