@@ -110,6 +110,7 @@ for unit in "$units"/ork-*loop-runner.service; do
   left "the runner service; stop it first" "$unit" "systemctl --user disable --now ${unit##*/}; rm"
 done
 for unit in "$units"/ork-*notify@.service; do left "its notification" "$unit" "rm"; done
+for copy in "$units"/ork-*{loop-runner,notify@}.service.old; do left "the old text of a unit" "$copy" "rm"; done
 left "the agent token and other logins" "$HOME/.config/orkestra" "rm -r"
 left "the database: all jobs, loops and decisions" "$HOME/.local/state/orkestra" "rm -r"
 left "worktrees, briefs and memory" "$HOME/.local/share/orkestra" "rm -rf"
@@ -117,5 +118,16 @@ left "sessions of the agents" "$HOME/.local/share/orkestra-sessions" "rm -r"
 left "hidden tests" "$HOME/.local/share/orkestra-hidden" "rm -r"
 left "caches" "$HOME/.cache/orkestra" "rm -rf"
 left "this checkout" "$SRC" "rm -rf"
+left "the versions that ork install made" "$versions" "rm -rf"
+wrapper=$HOME/.local/bin/ork
+if [ -f "$wrapper" ] && [ ! -L "$wrapper" ] && [ -r "$wrapper" ]; then
+  text=
+  IFS= read -r -d '' text < "$wrapper" || true
+  current=${HOME%/}/.local/share/orkestra-cli/current
+  (LC_ALL=C; [[ $current =~ ^[a-zA-Z0-9_@%+=:,./-]+$ ]]) || current="'$current'"
+  printf -v made '#!/bin/sh\nexec python3 "$(readlink -f %s)/cli/ork.py" "$@"\n' "$current"
+  [ "$text" != "$made" ] || left "the wrapper that ork install wrote" "$wrapper" "rm"
+fi
+left "theme and unsent answers of the desktop window" "$HOME/.local/state/orkestra-desktop" "rm -r"
 echo "Not looked for: other links that --dir made, folders that ORK_* variables name, ork/ branches in your repositories (there also run git worktree prune),"
 echo "the alias ork in ~/.bashrc, and lingering (loginctl disable-linger)."

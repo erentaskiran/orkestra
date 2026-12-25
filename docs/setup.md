@@ -48,7 +48,7 @@ Flags of the installer:
 - `./install.sh` links into `~/.claude/skills`.
 - `./install.sh --all` also links into `~/.agents/skills` and `~/.codex/skills`, when they exist.
 - `./install.sh --dir <path>` links into `<path>` and not into `~/.claude/skills`. You can repeat it.
-- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service, the token, the database and all work, and prints each of them with the command that removes it. Stop the service first when its unit starts ork through `~/.claude/skills`: that link is then gone.
+- `./install.sh --uninstall` removes the links that the script made. Pass the same flags as at the install. It leaves the service and the old copies of its units, the token, the database, all work, the versions and the wrapper that `ork install` made and the state of the desktop window, and prints each of them that is there with the command that removes it. Stop the service first when its unit starts ork through `~/.claude/skills`: that link is then gone.
 
 ## The ork of a package
 
