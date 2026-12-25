@@ -31,6 +31,11 @@ pub fn clock(at: Time) -> String {
     local(at, &ZONE).strftime("%H:%M").to_string()
 }
 
+/// "25 Dec 2026"
+pub fn date(at: Time) -> String {
+    local(at, &ZONE).strftime("%-d %b %Y").to_string()
+}
+
 /// A mark of the axis: the hour, or the day where a day begins.
 pub fn tick(at: Time) -> String {
     let t = local(at, &ZONE);
@@ -81,6 +86,14 @@ pub fn ticking(length: Time) -> String {
 
 pub fn money(dollars: f64) -> String {
     format!("${dollars:.2}")
+}
+
+/// "$5" or "$0.50": a limit that somebody set.
+pub fn limit(dollars: f64) -> String {
+    match dollars.fract() == 0. {
+        true => format!("${dollars:.0}"),
+        false => money(dollars),
+    }
 }
 
 /// Work that has cost nothing yet shows no price.

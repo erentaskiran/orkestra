@@ -5,6 +5,7 @@ use crate::desk::Desk;
 use crate::detail::quiet_button;
 use crate::format;
 use crate::model::{Group, Kind, State, Work};
+use crate::ork::Trouble;
 use crate::theme::{BASE, READ, TITLE, figure, mono, strong, text};
 
 /// More than anyone reads here. The list and the score have them all.
@@ -201,6 +202,7 @@ impl Desk {
         let Some(trouble) = &self.feed.trouble else {
             return page.items_center().text_color(p.ink2).child("Reading ork…");
         };
+        let can_set_up = *trouble == Trouble::NoWorkYet && self.setup.guide.machine.is_some();
         let detail = trouble.detail().map(|d| {
             let block = div().mt_4().pl_3().border_l_1().border_color(p.ink3);
             block.text_color(p.ink2).child(d.to_string())
@@ -219,7 +221,7 @@ impl Desk {
                         .line_height(px(24.))
                         .pt_1()
                         .text_color(p.ink2)
-                        .child(trouble.what_to_do()),
+                        .child(self.what_to_do(trouble)),
                 )
                 .children(detail)
                 .child(
@@ -228,6 +230,12 @@ impl Desk {
                         .flex()
                         .items_center()
                         .gap_3()
+                        .children(can_set_up.then(|| {
+                            crate::setup_page::main_button("set-up", "Set up ork", true, &p)
+                                .on_click(cx.listener(|desk, _, window, cx| {
+                                    desk.show_setup(None, window, cx)
+                                }))
+                        }))
                         .child(quiet_button("look", "Look again", &p).ml(px(-8.)).on_click(
                             cx.listener(|desk, _, window, cx| desk.look_again(window, cx)),
                         ))

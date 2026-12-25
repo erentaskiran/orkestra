@@ -12,6 +12,7 @@ use crate::keep::{Keeper, Kept};
 use crate::model::{Group, State, Time, Work};
 use crate::ork::{self, Call, Trouble};
 use crate::score::View;
+use crate::setup::Setup;
 use crate::theme::{self, BASE, Palette, TEXT};
 use crate::wire;
 
@@ -49,6 +50,7 @@ pub struct Desk {
     pub copied: Option<(String, Instant)>,
     pub list_scroll: ScrollHandle,
     pub detail_scroll: ScrollHandle,
+    pub setup: Setup,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,17 +60,22 @@ impl Desk {
         let command = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command"));
         let answer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
         let keeper = Keeper::open(|k| std::env::var_os(k));
-        let Kept { dark, drafts } = keeper.kept().clone();
+        let Kept {
+            dark,
+            drafts,
+            setup,
+        } = keeper.kept().clone();
+        let setup = Setup::new(setup, window, cx);
         theme::dress_inputs(dark, cx);
         let desk = cx.weak_entity();
         let closing = desk.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            closing.update(cx, |desk, _| desk.keep_now()).ok();
+            closing.update(cx, |desk, _| desk.last_things()).ok();
             true
         });
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.on_app_quit(|desk: &mut Self, _| {
-                desk.keep_now();
+                desk.last_things();
                 std::future::ready(())
             }),
             cx.subscribe_in(&filter, window, Self::on_filter),
@@ -82,6 +89,13 @@ impl Desk {
                 .ok();
             }),
         ];
+        subscriptions.extend(setup.subscribe(window, cx));
+        subscriptions.push(cx.observe_window_activation(window, |desk, window, cx| {
+            if window.is_window_active() {
+                desk.setup.guide.came_back(Instant::now());
+                desk.pump_setup(desk.visible, window, cx);
+            }
+        }));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
 
@@ -94,6 +108,7 @@ impl Desk {
                 beat = beat.wrapping_add(1);
                 let tick = desk.update_in(cx, |desk, window, cx| {
                     desk.pump(window, cx);
+                    desk.pump_setup(desk.visible, window, cx);
                     if beat.is_multiple_of(4) {
                         desk.keep(cx);
                         if desk.visible {
@@ -134,9 +149,11 @@ impl Desk {
             copied: None,
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
+            setup,
             _subscriptions: subscriptions,
         };
         desk.pump(window, cx);
+        desk.pump_setup(true, window, cx);
         desk
     }
 
@@ -183,6 +200,7 @@ impl Desk {
             self.opened = true;
             self.select_first(window, cx);
         }
+        self.settle_setup(window, cx);
         self.pump(window, cx);
         cx.notify();
     }
@@ -218,6 +236,7 @@ impl Desk {
         Kept {
             dark: self.dark,
             drafts: self.acts.drafts().clone(),
+            setup: self.setup.guide.memory.clone(),
         }
     }
 
@@ -228,6 +247,11 @@ impl Desk {
                 .spawn(async move { save.run() })
                 .detach();
         }
+    }
+
+    fn last_things(&mut self) {
+        self.keep_now();
+        self.setup.end_with_window();
     }
 
     /// The same before the window goes, and waits for it.
@@ -243,8 +267,7 @@ impl Desk {
             if let Some(save) = save {
                 save.run();
             }
-            let program = ork::find(|k| std::env::var_os(k))?;
-            ork::run(&program, &call, None)
+            ork::run(&ork::here()?, &call, None)
         });
         cx.spawn_in(window, async move |desk, cx| {
             let done = done.await;
@@ -404,8 +427,19 @@ fn fits(work: &Work, needle: &str) -> bool {
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.pal();
-        let has_work = !self.feed.works.is_empty();
-        let body = if self.feed.day.is_none() {
+        let in_setup = self.setup.guide.open;
+        let has_work = !self.feed.works.is_empty() && !in_setup;
+        // Without work it may be that ork is not set up. The first look tells, in a moment.
+        let unknown = self.setup.guide.is_deciding() && !self.has_work();
+        let notice = self.notice(cx);
+        let body = if in_setup {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.setup_page(window, cx))
+        } else if self.feed.day.is_none() || unknown {
             div().flex_1().min_h_0().flex().child(self.nothing(cx))
         } else {
             div()
@@ -443,6 +477,7 @@ impl Render for Desk {
             .font_features(theme::tabular())
             .text_size(px(BASE))
             .line_height(px(18.))
+            .children(notice)
             .child(body)
             .children(has_work.then(|| self.score(window, cx)))
             .child(self.status())

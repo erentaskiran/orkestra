@@ -1,9 +1,12 @@
 //! The only place that knows how ork writes its answers and how it wants to be called.
 
+pub mod setup;
+
 use serde::{Deserialize, Deserializer};
 
 use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Unit, Work};
 use crate::ork::{Call, Trouble};
+use crate::secret::Secret;
 
 /// The format this window reads. ork raises its number when a key goes away or changes its meaning.
 const FORMAT: u64 = 1;
@@ -23,7 +26,7 @@ pub fn detail_call(id: u32) -> Call {
     }
 }
 
-fn loop_call(verb: &str, id: u32, since: Option<i64>, stdin: Option<String>) -> Call {
+fn loop_call(verb: &str, id: u32, since: Option<i64>, stdin: Option<Secret>) -> Call {
     let mut args = vec!["loop".to_string(), verb.into(), format!("L{id}")];
     if let Some(since) = since {
         args.extend(["--since".into(), since.to_string()]);
@@ -32,7 +35,7 @@ fn loop_call(verb: &str, id: u32, since: Option<i64>, stdin: Option<String>) -> 
 }
 
 pub fn answer_call(id: u32, since: i64, text: String) -> Call {
-    loop_call("answer", id, Some(since), Some(text))
+    loop_call("answer", id, Some(since), Some(Secret::new(text)))
 }
 
 pub fn resume_call(id: u32, since: i64) -> Call {

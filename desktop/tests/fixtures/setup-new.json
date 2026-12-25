@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "version": "0.9.0",
+  "path": "/home/ada/.local/share/orkestra-cli/0.9.0/cli/ork.py",
+  "needs": [
+    {
+      "id": "git",
+      "ok": true,
+      "text": "git 2.43.0",
+      "fix": null
+    },
+    {
+      "id": "bwrap",
+      "ok": true,
+      "text": "/usr/bin/bwrap",
+      "fix": null
+    },
+    {
+      "id": "userns",
+      "ok": false,
+      "text": "AppArmor keeps bubblewrap from making user namespaces",
+      "fix": "sudo apt install apparmor-profiles\nsudo install -m644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/\nsudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+    },
+    {
+      "id": "socat",
+      "ok": false,
+      "text": "socat is not installed in /home/ada/.local/bin:/usr/local/bin:/usr/bin:/bin",
+      "fix": "sudo apt install git bubblewrap socat gh curl"
+    },
+    {
+      "id": "timeout",
+      "ok": true,
+      "text": "/usr/bin/timeout",
+      "fix": null
+    },
+    {
+      "id": "systemd",
+      "ok": true,
+      "text": "systemd --user answers",
+      "fix": null
+    },
+    {
+      "id": "claude",
+      "ok": false,
+      "text": "Claude Code is not installed in /home/ada/.local/bin:/usr/local/bin:/usr/bin:/bin",
+      "fix": "curl -fsSL https://claude.ai/install.sh | bash"
+    },
+    {
+      "id": "identity",
+      "ok": false,
+      "text": "git does not know your user.name and user.email",
+      "fix": "git config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\""
+    }
+  ],
+  "token": {
+    "set": false,
+    "since": null,
+    "refused": false,
+    "text": null
+  },
+  "github": {
+    "gh": false,
+    "login": false,
+    "text": "gh is not installed",
+    "fix": "sudo apt install git bubblewrap socat gh curl"
+  },
+  "runner": {
+    "on": false,
+    "check": false,
+    "failed": [],
+    "other": null,
+    "check_rounds": 10,
+    "check_round_usd": 0.5
+  },
+  "budget": {
+    "round_usd": 5,
+    "loop_usd": 20,
+    "daily_usd": null
+  },
+  "queued": 0,
+  "repos": []
+}

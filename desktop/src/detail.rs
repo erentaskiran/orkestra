@@ -1,5 +1,7 @@
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, FontWeight, Hsla, Role, SharedString, Stateful, Window, div, px};
+use gpui_kit::{
+    Context, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, Window, div, px,
+};
 use std::time::{Duration, Instant};
 
 use crate::desk::Desk;
@@ -397,7 +399,11 @@ fn fact(mark: Option<Hsla>, name: String, time: String, cost: String, p: &Palett
 }
 
 /// A button that does not call for attention.
-pub fn quiet_button(id: &'static str, name: impl Into<SharedString>, p: &Palette) -> Stateful<Div> {
+pub fn quiet_button(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    p: &Palette,
+) -> Stateful<Div> {
     let hover = p.selected;
     let name = name.into();
     div()

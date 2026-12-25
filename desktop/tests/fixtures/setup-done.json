@@ -1,0 +1,91 @@
+{
+  "format": 1,
+  "version": "0.9.0",
+  "path": "/home/ada/.local/share/orkestra-cli/0.9.0/cli/ork.py",
+  "needs": [
+    {
+      "id": "git",
+      "ok": true,
+      "text": "git 2.43.0",
+      "fix": null
+    },
+    {
+      "id": "bwrap",
+      "ok": true,
+      "text": "/usr/bin/bwrap",
+      "fix": null
+    },
+    {
+      "id": "userns",
+      "ok": true,
+      "text": "bubblewrap starts",
+      "fix": null
+    },
+    {
+      "id": "socat",
+      "ok": true,
+      "text": "/usr/bin/socat",
+      "fix": null
+    },
+    {
+      "id": "timeout",
+      "ok": true,
+      "text": "/usr/bin/timeout",
+      "fix": null
+    },
+    {
+      "id": "systemd",
+      "ok": true,
+      "text": "systemd --user answers",
+      "fix": null
+    },
+    {
+      "id": "claude",
+      "ok": true,
+      "text": "/home/ada/.local/bin/claude",
+      "fix": null
+    },
+    {
+      "id": "identity",
+      "ok": true,
+      "text": "git knows your name and mail",
+      "fix": null
+    }
+  ],
+  "token": {
+    "set": true,
+    "since": 1798191104,
+    "refused": false,
+    "text": null
+  },
+  "github": {
+    "gh": true,
+    "login": true,
+    "text": null,
+    "fix": null
+  },
+  "runner": {
+    "on": true,
+    "check": true,
+    "failed": [],
+    "other": null,
+    "check_rounds": 10,
+    "check_round_usd": 0.5
+  },
+  "budget": {
+    "round_usd": 5,
+    "loop_usd": 20,
+    "daily_usd": null
+  },
+  "queued": 1,
+  "repos": [
+    {
+      "job": "myapp",
+      "repo": "/home/ada/myapp",
+      "landing": "pr",
+      "suite": "npm test",
+      "setup": "npm ci",
+      "ready": true
+    }
+  ]
+}
