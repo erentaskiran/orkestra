@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 
-from . import byhand, places, queue, start as start_mod, store, systemd
+from . import byhand, places, queue, recheck, start as start_mod, store, systemd
 from .admission import step_peak
 from ..round import collect as collect_mod
 from ..state import core, integrity, schema
@@ -243,10 +243,7 @@ def start_unit(c, prof, meas, starts, lid):
 
     def record(D, unit):
         trial.write_json(os.path.join(D, trial.ITEM), {"loop": lid, "tries": before, "results": results(lid)})
-        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, runner_build)"
-                  " VALUES(NULL,?,'step',?,?,?,?,?)",
-                  (seq, places.LOOSE, unit, D, store.loop_ts(store.loop_clock()), core.runner_build()))
-        c.commit()
+        recheck.loose_row(c, seq, places.LOOSE, unit, D)
     steps.unit_launch(dict(cfg, **{"loop.step_timeout_min": str(UNIT_LIMIT_MIN)}), None, seq, places.LOOSE, record,
                       owner=places.LOOSE)
 

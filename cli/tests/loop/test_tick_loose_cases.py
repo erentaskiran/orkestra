@@ -19,6 +19,8 @@ from orkloop import cli
 from orkloop.loop import byhand, places
 from orkloop.step import loose
 
+COLD_STARTS = 1, "--run has to wait for its place as a process while the test ticks beside it"
+
 LEFTOVERS = """import json, sys
 sys.path.insert(0, sys.argv[1])
 import ork
@@ -213,7 +215,8 @@ class Trials(harness.MergeClock, harness.SyncBase):
         self.assertTrue(json.loads(out)["done"], out)
         self.assertEqual(self.loose(), json.loads(out))
         self.assertEqual(self.trial_dirs(), [])
-        self.assertEqual(harness.run("git", "-C", self.repo, "worktree", "list").count("/trial/"), 0)
+        self.assertNotIn(os.path.join(self.env["ORK_STATE"], "trial"),
+                         harness.run("git", "-C", self.repo, "worktree", "list"))
         scopes = set()
         for call in self.calls("systemd_run"):
             bound = call["properties"].get("BindsTo")
