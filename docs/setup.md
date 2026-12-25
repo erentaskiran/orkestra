@@ -106,6 +106,8 @@ If a probe fails, the runner starts nothing until a new `--check` passes.
 
 When the `claude` binary changes later, the runner checks again by itself and holds new work until that check passes. Until then it tries again about once an hour. You get one notification when the hold starts and one that names the probes that failed.
 
+When the provider stops every round that failed, the check did not finish, and its text says why: a limit, an outage, or a refused token. A limit or an outage ends without you. A refused token does not: give a new one with `ork token`. You get a notification for it.
+
 ## Run it as a service
 
 `ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash.

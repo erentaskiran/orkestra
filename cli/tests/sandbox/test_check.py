@@ -777,11 +777,12 @@ class Issue119Recheck(harness.CheckRounds):
         for role in config.LOOP_ROLES:
             self.scenario(f"probe-{role}", [limit] * 2)
         self.check(1)
-        self.assertEqual(self.recorded(), [self.UNFINISHED])
+        limited = "the check did not finish: a limit of the provider stopped it"
+        self.assertEqual(self.recorded(), [limited])
         self.scenario("probe-green", [dict(limit, write={"CLAUDE.local.md": "x"})] * 2)
         self.check(1)
         self.assertIn("round green", self.recorded())
-        self.assertNotIn(self.UNFINISHED, self.recorded())
+        self.assertNotIn(limited, self.recorded())
 
 
 if __name__ == "__main__":

@@ -150,7 +150,8 @@ def gate_notice(c, mark):
         return
     core.event(c, None, "runner", "runner-gate-closed", mark)
     failed = (check.load() or {}).get("failed") or []
-    why = "" if failed in ([], [check.UNFINISHED]) else f"; it failed: {', '.join(failed)}"
+    said = "" if check.no_verdict(failed) else "it failed: "
+    why = "" if failed in ([], [check.UNFINISHED]) else f"; {said}{', '.join(failed)}"
     post.outbox_add(c, "notify", None, {"reason": f"runner-gate-closed: {GATE_PAUSED}{why}"})
 
 

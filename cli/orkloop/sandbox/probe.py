@@ -234,7 +234,7 @@ class Probe:
         self.hook = os.path.join(self.root, "hook-canary")
         self.made, self.secrets, self.labels = [], {}, {}
         self.weaker = False
-        self.limited = set()
+        self.limited = {}
 
     def line(self, status, name, detail=""):
         self.lines.append((status, name, detail))
@@ -633,8 +633,9 @@ class Probe:
             disk.append("the .claude/settings.local.json hook ran outside the sandbox")
             os.remove(self.hook)
         bad += disk
-        if not bad and collect.classify_round(out, err, 1)[0] == "provider-limit":
-            self.limited.add(f"round {role}")
+        outcome, _, detail = collect.classify_round(out, err, 1)
+        if not bad and outcome == "provider-limit":
+            self.limited[f"round {role}"] = detail
         r, untried, unconfirmed = collect.loop_json(out), [], []
         if r is None:
             tail = "" if self.leaks(err) else err_tail(err)
@@ -695,5 +696,5 @@ class Probe:
         self.line("FAIL" if bad else "ok", f"step {kind}", "; ".join(bad))
         rounds = {n for s, n, _ in self.lines if s == "FAIL" and n.startswith("round ")}
         only_dns = kind == "setup" and "DONE" in lines and not dns and len(bad) == 1
-        if only_dns and rounds and rounds <= self.limited:
-            self.limited.add(f"step {kind}")
+        if only_dns and rounds and rounds <= self.limited.keys():
+            self.limited[f"step {kind}"] = ""

@@ -27,14 +27,33 @@ import time
 
 from . import probe
 from ..loop import store
-from ..round import dirs
+from ..round import collect, dirs
 from ..state import core, schema
 from ..state.config import LOOP_KEYS, LOOP_ROLES
 from ..state.core import Failed, Refused
 
 
 UNFINISHED = "re-check after an agent CLI change did not finish"
+STOPPED = "the check did not finish: "
+REFUSED = STOPPED + "the provider refused the agent token; give a new one with `ork token`"
 RETRY_S = 3600
+
+
+def stopped(details):
+    """The text of a check whose failed probes the provider all stopped; details are those of its rounds."""
+    details = [d for d in details if d]
+    if any(d.startswith(collect.TOKEN_REFUSED) for d in details):
+        return REFUSED
+    if collect.TOKEN_UNREAD in details:
+        return f"{STOPPED}{collect.TOKEN_UNREAD}; give a token with `ork token`"
+    limits = [collect.limit_named(d) for d in details]
+    causes = ["a limit"] * any(limits) + ["an outage"] * (not all(limits))
+    return f"{STOPPED}{' and '.join(causes)} of the provider stopped it"
+
+
+def no_verdict(failed):
+    """Whether these recorded names are the text of a check that did not finish."""
+    return bool(failed) and (failed == [UNFINISHED] or failed[0].startswith(STOPPED))
 
 
 def state_file():
@@ -104,8 +123,8 @@ def run_check(c):
     if cfg["loop.mutation.cmd"] in ("", "unset"):
         pr.line("warn", "mutation", "loop.mutation.cmd is unset: no mutation testing")
     failed = [n for s, n, _ in pr.lines if s == "FAIL"]
-    if failed and set(failed) <= pr.limited:
-        failed = [UNFINISHED]
+    if failed and set(failed) <= pr.limited.keys():
+        failed = [stopped(pr.limited[n] for n in failed)]
     return not failed, failed, cli_identity(cfg), pr.weaker
 
 
@@ -119,15 +138,20 @@ def write_state(ok, failed, cli, weaker):
     """STATE/runner-check.json; enableWeakerNestedSandbox is what settings.loop_settings sets (design §7.6). Each ts is
     one notification (gate_notice): the closed gate gets a new one with its first failed verdict only, so the hourly
     tries send none. That one ends in ", failed", because a check without an agent token fails in the minute in which the
-    gate closed. The first verdict of rounds that did not run before (Probe.not_run) is new to the user too (#563). No
-    verdict leaves that of the last failed check of the same agent CLI."""
+    gate closed. The first verdict of rounds that did not run before (Probe.not_run) is new to the user too (#563), and
+    so is a refused token, which only the user can mend: its ts ends in ", token refused" (#730). No verdict leaves that
+    of the last failed check of the same agent CLI; the text of a check that did not finish gives way to a newer one,
+    but not to UNFINISHED, which gate() records before the new check has ended."""
     old = load() or {}
     closed = old.get("ok") is False
-    if closed and failed == [UNFINISHED] and old.get("cli") == cli:
-        failed = old.get("failed") or failed
-    ran = closed and unrun(old.get("failed") or []) and not unrun(failed)
-    first = not ok and (ran or old.get("failed") == [UNFINISHED] != failed)
-    ts = f"{core.now()}, {'rounds ' * bool(ran)}failed" if first else old.get("ts") if closed and not ok else None
+    was = old.get("failed") or []
+    if closed and old.get("cli") == cli and (failed == [UNFINISHED] or no_verdict(failed) and not no_verdict(was)):
+        failed = was or failed
+    ran = closed and unrun(was) and not unrun(failed)
+    refused = failed == [REFUSED] != was
+    first = not ok and (ran or no_verdict(was) and not no_verdict(failed))
+    mark = "token refused" if refused else f"{'rounds ' * bool(ran)}failed"
+    ts = f"{core.now()}, {mark}" if first or refused else old.get("ts") if closed and not ok else None
     tmp = state_file() + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"ok": ok, "failed": failed, "ts": ts or core.now(), "cli": cli,
