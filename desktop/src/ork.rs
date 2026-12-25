@@ -1,6 +1,7 @@
 //! Finds the `ork` program and runs it. Nothing else in this window starts a program, and nothing
 //! at all opens a file of ork.
 
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -83,7 +84,7 @@ impl Trouble {
                 READ_LIMIT.as_secs()
             ),
             Trouble::Ended => "The machine may be out of memory. The window tries again by itself.".into(),
-            Trouble::OldOrk => "Update ork. This window needs the command ork snapshot.".into(),
+            Trouble::OldOrk => "Update ork. This window needs ork snapshot with the spans of each loop, and ork loop answer.".into(),
             Trouble::NewFormat => "Update this window. It does not know the format that ork writes now.".into(),
             Trouble::Broken(_) => {
                 "Run ork snapshot in a terminal and see what it prints. A wrapper around ork must print nothing of its own.".into()
@@ -142,7 +143,7 @@ fn usual_places(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Runs one ork command to its end. Blocks, so call it away from the window. With a `limit` the
-/// program is killed after it; an action has none, because half an action is worse than a slow one.
+/// program is killed after it, with all that it started, because ork may run behind a wrapper; an action has none, because half an action is worse than a slow one.
 pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Output, Trouble> {
     let mut command = match program.extension() {
         Some(e) if e == "py" => {
@@ -175,12 +176,15 @@ pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Outpu
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if limit.is_some_and(|l| started.elapsed() >= l) => {
+                if let Some(group) = Pid::from_raw(child.id() as i32) {
+                    kill_process_group(group, Signal::KILL).ok();
+                }
                 child.kill().ok();
                 child.wait().ok();
                 return Err(Trouble::Slow);
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
-            Err(e) => return Err(Trouble::CannotStart(e.to_string())),
+            Err(_) => return Err(Trouble::Ended),
         }
     };
     let text = |from: mpsc::Receiver<Vec<u8>>| {
@@ -229,9 +233,10 @@ mod tests {
     use super::*;
     use crate::wire;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
-    /// A folder with a program in it, gone at the end of the test.
+    /// A folder with a program in it, gone at the end of the test. The program is a link to one file
+    /// of the repository that runs the script beside the link: a program that was just written cannot
+    /// be started while another test's new process still holds it open.
     struct Fake(PathBuf);
 
     impl Fake {
@@ -240,8 +245,9 @@ mod tests {
                 std::env::temp_dir().join(format!("ork-desktop-{}-{name}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let fake = Fake(dir);
-            fs::write(fake.program(), format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(fake.0.join("script"), format!("{script}\n")).unwrap();
+            let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-ork.sh");
+            std::os::unix::fs::symlink(program, fake.program()).unwrap();
             fake
         }
 
@@ -317,6 +323,28 @@ mod tests {
     }
 
     #[test]
+    fn what_a_wrapper_started_is_ended_too() {
+        let fake = Fake::new(
+            "wrapper",
+            "sleep 60 & echo $! > \"$(dirname \"$0\")/pid\"; wait",
+        );
+        let got = read_with(
+            &fake.program(),
+            &wire::day_call(1),
+            Duration::from_millis(400),
+        );
+        assert_eq!(got, Err(Trouble::Slow));
+        let pid = fs::read_to_string(fake.0.join("pid")).unwrap();
+        let stat = PathBuf::from(format!("/proc/{}/stat", pid.trim()));
+        let lives = || fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z "));
+        let started = Instant::now();
+        while lives() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!lives(), "the real program still runs");
+    }
+
+    #[test]
     fn the_answer_goes_in_by_stdin_and_never_as_an_argument() {
         let fake = Fake::new("stdin", "echo \"$@\"; cat");
         let text = "--by L1\n\"q\" '$(id)' ü";
@@ -362,7 +390,7 @@ mod tests {
     #[test]
     fn a_program_that_cannot_run_is_no_panic() {
         let fake = Fake::new("mode", "");
-        fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(fake.read(), Err(Trouble::CannotStart(_))));
+        let got = read_with(&fake.0.join("script"), &wire::day_call(1), READ_LIMIT);
+        assert!(matches!(got, Err(Trouble::CannotStart(_))));
     }
 }

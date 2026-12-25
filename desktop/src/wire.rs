@@ -545,10 +545,8 @@ pub mod tests {
     #[test]
     fn the_end_of_a_limit_is_told_in_local_time() {
         let told = until_words("until 2026-12-23T21:30:00Z".into());
-        assert!(
-            told.len() == "until 00:30".len() && told.ends_with(":30"),
-            "{told}"
-        );
+        let clock = crate::format::clock(1798061400.);
+        assert_eq!(told, format!("until {clock}"));
         assert_eq!(until_words("until later".into()), "until later");
     }
 
