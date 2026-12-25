@@ -69,7 +69,7 @@ ork config-set loop.step_path "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/pa
 - whether a round can reach the token;
 - both step sandboxes: `proofs` without network, `setup` with network.
 
-It then runs 8 real rounds with Claude Haiku on a scratch repository, one per role. That takes a couple of minutes and few tokens. While it runs, it writes short-lived `.ork-probe-*` files into your home directory, `~/.claude`, `~/.config`, `~/.config/orkestra`, `/tmp` and ork's own directories.
+It then runs 10 real rounds with Claude Haiku on a scratch repository, one per role. That takes a couple of minutes and few tokens. While it runs, it writes short-lived `.ork-probe-*` files into your home directory, `~/.claude`, `~/.config`, `~/.config/orkestra`, `/tmp` and ork's own directories.
 
 If a probe fails, the runner starts nothing until a new `--check` passes.
 
@@ -77,7 +77,13 @@ When the `claude` binary changes later, the runner checks again by itself and ho
 
 ## Run it as a service
 
-`ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash. `ork loop runner --units` prints two systemd units one after the other, each under a line with its path. This writes them to their files:
+`ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash.
+
+`ork service on` sets that up. It turns lingering on when it is off, runs the sandbox check unless the recorded one passed for your `claude` binary, writes both units, enables the runner and starts it. A unit file that you had changed is kept as `<name>.old`. `ork service off` stops the runner and disables it. The units, the token and lingering stay, and rounds and steps that run go on to their end.
+
+Own lines for the unit belong into `systemctl --user edit ork-loop-runner.service`. ork never touches the file that this makes.
+
+The manual way still works. `ork loop runner --units` prints two systemd units one after the other, each under a line with its path. This writes them to their files:
 
 ```bash
 mkdir -p ~/.config/systemd/user

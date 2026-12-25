@@ -9,15 +9,17 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot` |
+| For programs | `snapshot`, `setup` |
 | Your own suites | `heavy` |
+| Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |
 | Tasks | `task-add`, `task-set`, `ready`, `uses`, `preflight`, `brief-check` |
 | Specs and promises | `spec new`, `spec add`, `spec drop`, `spec accept`, `spec keep`, `spec approve`, `spec show`, `spec gaps`, `spec recheck` |
 | Attempts and gates | `attempt-new`, `attempt-set`, `attempt-show`, `dispatch`, `verify`, `review` |
-| Landing and cleanup | `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
+| Landing and cleanup | `gh-login`, `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
 | Runs, profile, state | `run-start`, `run-note`, `run-show`, `run-end`, `config-set`, `config-show`, `status`, `log`, `handoff`, `watchdog` |
+| Runner service | `service` |
 
 ## For programs
 
@@ -29,6 +31,27 @@
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
+
+### Setup
+
+`ork setup` prints what this machine still lacks before the first loop. It repairs, downloads and starts nothing that is missing; it only names the command for a person.
+
+- Success is exit `0` and exactly one line of JSON on stdout.
+- An `ork.db` that cannot be read is exit `1`, with nothing on stdout and one sentence on stderr.
+- It writes nothing. Without an `ork.db` the answer is complete: the settings have their defaults, `queued` is `0` and `repos` is `[]`, and neither `ork.db` nor its folder is made.
+- `format` in the answer is `1`, with the same rule as for `snapshot`. `version` is the version of this ork and `path` the real path of its `ork.py`.
+
+| part | what it means |
+|---|---|
+| `needs` | Rows `{id, ok, text, fix}`, always in this order: `git` (2.31 or newer), `bwrap` (on `PATH`), `userns` (a real start of `bwrap`), `socat` (on `loop.step_path`), `timeout` (`loop.timeout_bin`), `systemd` (`systemctl --user` answers), `claude` (on `loop.step_path`), `identity` (git has `user.name` and `user.email`). `text` says what was found or what is wrong. `fix` is `null` when `ok`, else the commands, one per line, or `null` when there is none. A missing package has the same line for `git`, `bwrap`, `socat` and `gh`, so show it once. |
+| `token` | `{set, since, refused, text}`: whether `loop.auth_token_file` gives a token, the time of that file in epoch seconds, and why a named file gives none. `refused` is true when the last ended round was refused this token; a new token file ends it at once. |
+| `github` | `{gh, login, text, fix}`: whether `gh` is there and `gh auth status` succeeds. `text` is what `gh` said when it is not logged in. `gh` is optional, so it is not in `needs`. |
+| `runner` | `{on, check, failed, other, check_rounds, check_round_usd}`: whether a runner is on; whether the recorded check passed and is for the agent CLI of now; the failed probes of that check; the `ork.py` that the installed runner unit starts when it is not of this checkout; how many rounds `ork loop runner --check` starts and the USD limit of each. |
+| `budget` | `{round_usd, loop_usd, daily_usd}`, `null` for no limit. |
+| `queued` | The loops that a runner would work on: not done, cancelled, parked or paused. |
+| `repos` | Rows `{job, repo, landing, suite, setup, ready}` for the jobs in draft, next or open that have a repository, the oldest first. `ready` is true when the job is not a draft and its newest preflight passed. |
+
+A call takes well under a second plus the question of `gh` to GitHub, but up to 2 minutes when programs hang, so a window must not wait for it.
 
 ### Actions
 
@@ -52,6 +75,28 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 - The program shows stdout and stderr as they are.
 - It does not end a command that takes long: `issue` and `claim approve` talk to GitHub and can be half done.
 - Approving a task claim needs `--brief` and `--accept`.
+
+### The token
+
+`ork token` takes the agent token of `claude setup-token` on stdin, tries it with one short answer of Claude and only then stores it:
+
+```sh
+ork token < token.txt
+some-program-that-prints-it | ork token
+```
+
+In a terminal, `ork token` alone asks for the token without showing it; paste it on one line. It takes no argument, because the shell's history keeps what is typed on the command line.
+
+The token goes into the file that `loop.auth_token_file` names, when a round can use that file, and else into `~/.config/orkestra/claude.token`, which the setting then names.
+
+| Code | Meaning for `token` |
+|---|---|
+| `0` | The token is kept. |
+| `1` | It was not tried or not written, for example without network or `claude`. When the output says that the token is in the file, run the command again. |
+| `2` | An argument was given. Make a new token, because the shell's history has this one. |
+| `3` | Refused: Claude refuses the token, or the input is no agent token (nothing, an API key, too long or not visible ASCII). |
+
+The token is not stored anywhere else: not in `ork.db`, not in an event and not in another file, and no output shows it.
 
 ### Spans
 
@@ -90,6 +135,20 @@ The spans cannot tell:
 - Why a loop stood in the queue.
 - That a park which ork ended by itself was not waiting for a person. It is `person` all the same.
 - On Gitea, that a wait is for a person's review. It is `other`, and `why` names the reviewer.
+
+## GitHub login
+
+`ork gh-login` logs `gh` in to github.com without a terminal. It runs `gh auth login` for the web flow, with git over https and the `workflow` scope. As soon as `gh` has named the one-time code and the address, it prints one line of JSON on stdout:
+
+```json
+{"code":"ABCD-1234","url":"https://github.com/login/device"}
+```
+
+Open the address and enter the code there. The command waits for this, then runs `gh auth setup-git --hostname github.com`, so that git uses the login.
+
+- Exit `0` means that both worked. Exit `1` says on stderr what went wrong. When the login worked and `setup-git` did not, it says that `gh` is logged in and which command is left.
+- `setup-git` replaces a credential helper for github.com and gist.github.com in `~/.gitconfig` and leaves the others.
+- Remotes that use ssh do not change.
 
 ## Exit codes
 

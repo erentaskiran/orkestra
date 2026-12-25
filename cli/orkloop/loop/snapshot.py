@@ -81,13 +81,17 @@ def connect():
     return c
 
 
+def refuse_emptied(path):
+    if integrity.is_empty(path) and integrity.has_daily_copy():
+        raise core.Failed(f"{path} is empty although a daily copy exists; run no ork command and see section 9 of the "
+                          "protocol (skills/orkestra/references/protocol.md)")
+
+
 def answer(path, lid, days):
     if not os.path.lexists(path):
         raise core.Failed(f"there is no {path}; set ORK_STATE to the state folder of your loops, or make a job first "
                           "with `ork plan-new`")
-    if integrity.is_empty(path) and integrity.has_daily_copy():
-        raise core.Failed(f"{path} is empty although a daily copy exists; run no ork command and see section 9 of the "
-                          "protocol (skills/orkestra/references/protocol.md)")
+    refuse_emptied(path)
     c = connect()
     try:
         c.execute("BEGIN")

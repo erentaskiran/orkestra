@@ -41,6 +41,7 @@ brief/lint: ork brief-check and its rules for ACCEPT, SUITE and denied commands
 brief/render: the result of a brief round: its rules beyond the schema and the brief text ork writes from it
 claims/claimflow: claims of rounds: record, verify, post as issue, queue as task (ork claim)
 claims/claims: the claim states, admission, redaction, duplicate matching; no I/O
+forge/gh_login: ork gh-login: logs gh in to github.com without a terminal and sets git up for it
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
 forge/issue_claim: the claim of an issue at origin, the ref refs/ork/issues/<n>: take, read, free
@@ -62,6 +63,7 @@ loop/issue: the stored text of the GitHub issue a task was made from, and the co
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure
 loop/places: the places for heavy steps: who holds one, who waits
@@ -71,6 +73,7 @@ loop/queue: the loop queue: create, entry gate, enqueue, pause
 loop/recheck: which built promise the runner checks next: starts and collects its unit
 loop/resume: which parks resume by themselves, and how often
 loop/service: the runner service and its systemd user units (ork loop runner)
+loop/service_switch: turns the runner service on, after a passed sandbox check, and off (ork service)
 loop/snapshot: what a program shows of the loops, as one line of JSON, read only (ork snapshot)
 loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
 loop/postfolders: removes the folder of an ended post step some days after its end
@@ -90,6 +93,7 @@ plan/spec: promises: ork spec, covers of a task, what is built and what is owed
 plan/status: ork status and ork log
 plan/tasks: ork task-add, task-set, ready, uses
 plan/watch: ork watchdog and ork handoff
+round/agent_token: ork token: the agent token from stdin, its trial with Claude and its file
 round/collect: what a finished round gave: classify, usage, contract, next unit
 round/dirs: where a round's files are: unit names, hidden tests, cache, temp, masked paths
 round/dossier: the rendered dossier and the memory files

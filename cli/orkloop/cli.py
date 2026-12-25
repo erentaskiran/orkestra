@@ -46,15 +46,18 @@ from .attempt.verify import args_verify
 from .brief.dispatch import args_dispatch
 from .brief.lint import args_brief_check
 from .claims.claimflow import args_claim_approve, args_claim_list, args_claim_refuse
+from .forge.gh_login import args_gh_login
 from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
 from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
 from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
+from .loop.needs import args_setup
 from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_memory_list, args_memory_reject
 from .loop.queue import args_loop_enqueue, args_loop_pause
 from .loop.service import args_loop_runner
+from .loop.service_switch import args_service
 from .loop.snapshot import args_snapshot
 from .loop.tick import args_loop_start
 from .plan.close import args_close, args_discard, args_followups
@@ -65,6 +68,7 @@ from .plan.show import args_plan_show
 from .plan.status import args_log, args_status
 from .plan.tasks import args_ready, args_task_add, args_task_set, args_uses
 from .plan.watch import args_handoff, args_watchdog
+from .round.agent_token import args_token
 from .state.config import args_loop_config
 from .state.core import Failed, Refused, Usage
 from .state.profile import args_config_set, args_config_show
@@ -188,7 +192,9 @@ def main(argv=None):
     args_loop_event(ls)
     args_loops(s)
     args_snapshot(s)
+    args_setup(s)
     args_heavy(s)
+    args_service(s)
     x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")
     cs = x.add_subparsers(dest="claim_cmd", required=True)
     args_claim_list(cs)
@@ -212,6 +218,7 @@ def main(argv=None):
     args_verify(s)
     args_review(s)
     args_land(s)
+    args_gh_login(s)
     args_pr(s)
     args_reconcile(s)
     args_clean(s)
@@ -221,6 +228,7 @@ def main(argv=None):
     args_watchdog(s)
     args_handoff(s)
     args_close(s)
+    args_token(s)
     args_config_set(s)
     args_config_show(s)
     args_status(s)
