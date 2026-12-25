@@ -63,6 +63,10 @@ impl Desk {
                     .mb_3()
                     .on_click(cx.listener(|desk, _, window, cx| desk.switch_days(window, cx))),
             )
+            .children(self.past_trouble().map(|words| {
+                let words = div().pb_3().text_color(p.ink).child(words);
+                words.max_w(px(640.))
+            }))
             .children(rows)
             .children((rest > 0).then(|| {
                 div()
@@ -70,6 +74,17 @@ impl Desk {
                     .text_color(p.ink2)
                     .child(format!("{rest} more are in the list."))
             }))
+    }
+
+    /// Why there are not as many days as the user wants to see.
+    pub fn past_trouble(&self) -> Option<String> {
+        let trouble = self.feed.past_trouble.as_ref()?;
+        let what = match self.feed.has_past {
+            true => "The last 7 days could not be read again, so they may be old",
+            false => "The last 7 days could not be read, so this is only today",
+        };
+        let why = trouble.detail().unwrap_or(trouble.title());
+        Some(format!("{what}: {why}"))
     }
 
     fn story(&self) -> String {

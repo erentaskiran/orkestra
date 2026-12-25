@@ -126,8 +126,7 @@ impl Desk {
             Group::Running => "Running",
             Group::Queued => "Queued",
             Group::Paused => "Paused by you",
-            Group::Finished if self.days > 1 => "Finished, last 7 days",
-            Group::Finished => "Finished today",
+            Group::Finished => self.feed.finished_name(self.days),
         };
         div()
             .h(px(HEADING_H))

@@ -24,17 +24,15 @@ impl Desk {
             return bar.child(div().flex_1()).child(commands);
         };
         let running = self.count(Group::Running);
-        let runner = match (day.health.runner, day.parallel) {
-            (false, _) => "Runner is off, nothing goes on".to_string(),
-            (true, _) if running == 0 => "Runner is on, nothing to do".into(),
-            (true, Some(all)) => format!("Runner is on, {running} of {all} places taken"),
-            (true, None) => format!("Runner is on, {running} at work"),
-        };
+        let runner = runner_words(day, running, self.count(Group::Queued));
         let spent = format::money(day.today_usd);
         let spent = match day.daily_usd {
             Some(limit) => format!("{spent} of {} spent today", format::money(limit)),
             None => format!("{spent} spent today"),
         };
+        let mut notes = vec![spent];
+        notes.extend(self.past_trouble());
+        notes.extend(warnings(day));
         let runner_color = if day.health.runner { p.ink2 } else { p.you };
         bar.child(
             text(12.)
@@ -50,7 +48,7 @@ impl Desk {
                 .min_w_0()
                 .truncate()
                 .pl_8()
-                .child([vec![spent], warnings(day)].concat().join(".  ")),
+                .child(notes.join(".  ")),
         )
         .child(commands)
         .child(
@@ -59,6 +57,16 @@ impl Desk {
                 .text_color(p.ink3)
                 .child(format!("ork {}", day.version)),
         )
+    }
+}
+
+fn runner_words(day: &Day, running: usize, queued: usize) -> String {
+    match (day.health.runner, day.parallel) {
+        (false, _) => "Runner is off, nothing goes on".into(),
+        (true, _) if running + queued == 0 => "Runner is on, nothing to do".into(),
+        (true, _) if running == 0 => format!("Runner is on, {queued} queued, none started"),
+        (true, Some(all)) => format!("Runner is on, {running} of {all} places taken"),
+        (true, None) => format!("Runner is on, {running} at work"),
     }
 }
 
@@ -77,4 +85,22 @@ fn warnings(day: &Day) -> Vec<String> {
         all.push("Notifications do not go out".into());
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{self, tests::DAY};
+
+    #[test]
+    fn queued_work_is_not_nothing_to_do() {
+        let mut day = wire::day(DAY).unwrap();
+        assert_eq!(runner_words(&day, 0, 0), "Runner is on, nothing to do");
+        let words = runner_words(&day, 0, 2);
+        assert_eq!(words, "Runner is on, 2 queued, none started");
+        let words = runner_words(&day, 1, 2);
+        assert_eq!(words, "Runner is on, 1 of 3 places taken");
+        day.health.runner = false;
+        assert_eq!(runner_words(&day, 0, 2), "Runner is off, nothing goes on");
+    }
 }

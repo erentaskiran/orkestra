@@ -9,6 +9,8 @@ const SEEN: Duration = Duration::from_secs(2);
 const HIDDEN: Duration = Duration::from_secs(30);
 /// Ended work of past days does not change, and reading it costs ork more.
 const PAST: Duration = Duration::from_secs(60);
+/// After a failed read of them.
+const PAST_AGAIN: Duration = Duration::from_secs(15);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +53,9 @@ pub struct Feed {
     past: Vec<Work>,
     past_days: u32,
     past_asked: Option<Instant>,
+    /// Whether `works` holds the past days.
+    pub has_past: bool,
+    pub past_trouble: Option<Trouble>,
     detail_mark: Option<(u32, Mark)>,
     detail_asked: Option<Instant>,
 }
@@ -104,7 +109,12 @@ impl Feed {
             }
         }
         let other = want.days != self.past_days;
-        let past = want.days > 1 && (other || due(self.past_asked, PAST, now));
+        let every = if self.past_trouble.is_some() {
+            PAST_AGAIN
+        } else {
+            PAST
+        };
+        let past = want.days > 1 && (other || due(self.past_asked, every, now));
         past.then_some(Read::Days(want.days))
     }
 
@@ -119,6 +129,10 @@ impl Feed {
     pub fn hurry(&mut self) {
         self.at_once = true;
         self.failures = 0;
+        self.detail_mark = None;
+        if self.past_trouble.is_some() {
+            self.past_asked = None;
+        }
     }
 
     pub fn got(&mut self, answer: Result<Answer, Trouble>, at: Instant) {
@@ -137,7 +151,15 @@ impl Feed {
                 self.trouble = Some(trouble);
                 self.failures += 1;
             }
-            (Read::Days(_), Ok(Answer::Day(day))) => self.past = day.works,
+            (Read::Days(days), answer) if days == self.past_days => match answer {
+                Ok(Answer::Day(day)) => {
+                    self.past = day.works;
+                    self.has_past = true;
+                    self.past_trouble = None;
+                }
+                Err(trouble) => self.past_trouble = Some(trouble),
+                _ => {}
+            },
             (Read::Work(id), answer) => {
                 self.detail_mark = self.work(id).map(|w| (id, mark(w)));
                 match answer {
@@ -168,7 +190,19 @@ impl Feed {
         self.past.clear();
         self.past_days = 1;
         self.past_asked = None;
+        self.has_past = false;
+        self.past_trouble = None;
         self.join();
+    }
+
+    /// What the finished work in `works` is: never more days than ork gave.
+    pub fn finished_name(&self, days: u32) -> &'static str {
+        match (days > 1, self.has_past, &self.past_trouble) {
+            (true, true, _) => "Finished, last 7 days",
+            (true, false, Some(_)) => "Finished today, rest missing",
+            (true, false, None) => "Finished today, reading more…",
+            _ => "Finished today",
+        }
     }
 
     pub fn is_reading_past(&self) -> bool {
@@ -328,5 +362,38 @@ mod tests {
         assert_eq!(feed.next(week, after(t, 1_000)), None);
         feed.forget_past();
         assert_eq!(feed.works.len(), 10);
+    }
+
+    #[test]
+    fn a_failed_read_of_the_past_is_said_and_tried_again() {
+        let (mut feed, t) = (Feed::default(), Instant::now());
+        let week = Want { days: 7, ..SHOWN };
+        feed.next(week, t);
+        feed.got(day(), t);
+        assert_eq!(feed.next(week, t), Some(Read::Days(7)));
+        assert_eq!(feed.finished_name(7), "Finished today, reading more…");
+        feed.got(Err(Trouble::Slow), t);
+        assert_eq!(feed.past_trouble, Some(Trouble::Slow));
+        assert_eq!(feed.finished_name(7), "Finished today, rest missing");
+        assert_eq!(feed.trouble, None);
+        assert_eq!(feed.next(week, after(t, 1_000)), None);
+        feed.today_asked = Some(after(t, 15_000));
+        assert_eq!(feed.next(week, after(t, 15_000)), Some(Read::Days(7)));
+        feed.got(day(), t);
+        assert_eq!(feed.past_trouble, None);
+        assert_eq!(feed.finished_name(7), "Finished, last 7 days");
+        assert_eq!(feed.finished_name(1), "Finished today");
+    }
+
+    #[test]
+    fn past_days_that_come_after_the_user_left_them_are_dropped() {
+        let (mut feed, t) = (Feed::default(), Instant::now());
+        let week = Want { days: 7, ..SHOWN };
+        feed.next(week, t);
+        feed.got(day(), t);
+        feed.next(week, t);
+        feed.forget_past();
+        feed.got(day(), t);
+        assert!(!feed.has_past);
     }
 }
