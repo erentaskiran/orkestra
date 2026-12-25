@@ -76,6 +76,17 @@ pub fn small_words(s: impl Into<SharedString>, p: &Palette) -> Div {
         .child(s.into())
 }
 
+/// What a field holds while a command runs with it. A disabled field would still take Tab, before “Cancel”.
+pub fn still(value: impl Into<SharedString>, p: &Palette) -> Div {
+    text(READ)
+        .h(px(32.))
+        .px_3()
+        .flex()
+        .items_center()
+        .text_color(p.ink3)
+        .child(div().min_w_0().truncate().child(value.into()))
+}
+
 impl Desk {
     pub fn setup_page(
         &mut self,
@@ -186,10 +197,23 @@ impl Desk {
             .as_ref()
             .is_some_and(|m| m.first_open(guide.known(self.has_work())).is_none());
         let title = if done { "ork is set up" } else { "Set up ork" };
-        let story = match done {
-            true => "Nothing is left to do here.",
-            false => {
-                "ork takes a task for one of your repositories, lets Claude write the change and check it, and asks you when it needs a decision. Seven steps lead to the first task. Two of them use your Claude subscription: step 3 for one short answer, and step 6, which says how much before it starts."
+        let known = guide.known(self.has_work());
+        let standing = |s: Standing| {
+            let is = |step: &&Step| guide.standing(**step, known.has_work) == s;
+            Step::ALL.iter().filter(is).count()
+        };
+        let story: SharedString = match (done, guide.wide(known.has_work)) {
+            (true, _) if standing(Standing::Note) > 0 => {
+                "Work goes on. The rows with an empty square have something that you should know.".into()
+            }
+            (true, _) => "Nothing is left to do here.".into(),
+            // Who came this far has read it, and the step needs the room.
+            (_, Some(Step::Git | Step::Repo | Step::Runner | Step::Work)) => {
+                let left = standing(Standing::Open);
+                format!("{} of {} steps are done.", Step::ALL.len() - left, Step::ALL.len()).into()
+            }
+            _ => {
+                "ork takes a task for one of your repositories, lets Claude write the change and check it, and asks you when it needs a decision. Seven steps lead to the first task. Two of them use your Claude subscription: step 3 for one short answer, and step 6, which says how much before it starts.".into()
             }
         };
         let close = side_button("close-setup", "Close", &p)
@@ -425,13 +449,15 @@ impl Desk {
                     .border_1()
                     .border_color(if typing { p.ink2 } else { p.line })
                     .px_1()
-                    .child(
-                        Input::new(field)
-                            .aria_label(name)
-                            .appearance(false)
-                            .disabled(off)
-                            .text_size(px(READ)),
-                    ),
+                    .map(|d| match off {
+                        true => d.child(still(field.read(cx).value(), &p)),
+                        false => d.child(
+                            Input::new(field)
+                                .aria_label(name)
+                                .appearance(false)
+                                .text_size(px(READ)),
+                        ),
+                    }),
             )
     }
 
@@ -500,7 +526,7 @@ fn notice_words(outcome: &Outcome, task: Task) -> String {
     match (outcome.good, task) {
         (true, Task::Update) => format!("{} {last}.", outcome.text),
         _ => {
-            let said = outcome.ork.lines().collect::<Vec<_>>().join(". ");
+            let said = outcome.ork.lines().collect::<Vec<_>>().join("; ");
             let text = outcome.text.trim_end_matches(['.', ':']);
             format!("{text}: {said}.")
         }
@@ -579,7 +605,7 @@ mod tests {
             "the runner is off\nrounds go on",
         );
         let told = notice_words(&off, Task::TurnOff);
-        assert_eq!(told, "ork has done this: the runner is off. rounds go on.");
+        assert_eq!(told, "ork has done this: the runner is off; rounds go on.");
     }
 
     #[test]

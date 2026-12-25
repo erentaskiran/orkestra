@@ -11,7 +11,7 @@ use crate::format;
 use crate::guide::Task;
 use crate::machine::{Budget, Machine, Need, Runner, Standing, Step};
 use crate::ork::in_terminal;
-use crate::setup_page::{main_button, side_button, small_words, words};
+use crate::setup_page::{main_button, side_button, small_words, still, words};
 use crate::theme::{BASE, READ, mono, text};
 use crate::wire::setup as wire;
 
@@ -196,14 +196,17 @@ impl Desk {
             .border_1()
             .border_color(if typing { p.ink2 } else { p.line })
             .px_1()
-            .child(
-                Input::new(field)
-                    .aria_label("Claude token")
-                    .content_type(InputContentType::Password)
-                    .appearance(false)
-                    .disabled(doing.is_some())
-                    .text_size(px(READ)),
-            );
+            .map(|d| match doing {
+                // As many dots for every token.
+                Some(_) => d.child(still("•".repeat(24), &p)),
+                None => d.child(
+                    Input::new(field)
+                        .aria_label("Claude token")
+                        .content_type(InputContentType::Password)
+                        .appearance(false)
+                        .text_size(px(READ)),
+                ),
+            });
         let row = div().pt_3().flex().items_center().gap_2();
         let row = match doing {
             Some(doing) => row
@@ -353,6 +356,7 @@ impl Desk {
         page.child(words(
             "ork accepts a change only when your tests pass. So it needs a repository with tests that pass today, and the command that runs them.",
         ))
+                .children(self.outcome_words(Task::Repo))
         .child(folder)
         .children(no_chooser)
         .child(self.line_field("Command that runs the tests", &setup.suite, off, window, cx))
@@ -374,8 +378,7 @@ impl Desk {
             words("The button runs both commands on your machine without a sandbox, as you would in a terminal. Use a repository whose code you trust.")
                 .pt_4(),
         )
-        .child(row)
-        .children(self.outcome_words(Task::Repo))
+                .child(row)
     }
 
     /// Whether the repository step is only open for one more.
@@ -612,7 +615,8 @@ fn runner_words(machine: &Machine) -> Vec<String> {
         n => format!("{n} tasks wait now and start at once."),
     };
     let then = format!(
-        "Then the runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}"
+        "{} runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}",
+        if check { "The" } else { "Then the" }
     );
     vec![test, then, limits(&machine.budget)]
 }

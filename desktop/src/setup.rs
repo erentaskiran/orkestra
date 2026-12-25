@@ -85,6 +85,11 @@ fn look() -> (Option<PathBuf>, Result<Machine, Trouble>) {
     (Some(program), machine)
 }
 
+/// Its place in the list, under the head.
+fn row_of(step: Step) -> usize {
+    1 + Step::ALL.iter().position(|&s| s == step).unwrap_or(0)
+}
+
 impl Desk {
     /// Whether ork has work, or had some in the last days.
     pub fn has_work(&self) -> bool {
@@ -140,8 +145,7 @@ impl Desk {
             None => {}
         }
         if let Some(step) = wide {
-            let row = Step::ALL.iter().position(|&s| s == step).unwrap_or(0);
-            self.setup.scroll.scroll_to_item(row + 1);
+            self.setup.scroll.scroll_to_item(row_of(step));
         }
         cx.notify();
     }
@@ -275,6 +279,10 @@ impl Desk {
             Some(Step::Repo) => Some(self.setup.suite.clone()),
             _ => None,
         };
+        // What came of it stands in the step, which can be longer than a small window.
+        if let Some(step) = self.setup.wide {
+            self.setup.scroll.scroll_to_top_of_item(row_of(step));
+        }
         if let Some(field) = field {
             field.update(cx, |f, cx| f.focus(window, cx));
         }
