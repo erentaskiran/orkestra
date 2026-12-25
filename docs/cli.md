@@ -11,6 +11,7 @@
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot`, `setup` |
 | Your own suites | `heavy` |
+| Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |
 | Tasks | `task-add`, `task-set`, `ready`, `uses`, `preflight`, `brief-check` |
@@ -73,6 +74,28 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 - The program shows stdout and stderr as they are.
 - It does not end a command that takes long: `issue` and `claim approve` talk to GitHub and can be half done.
 - Approving a task claim needs `--brief` and `--accept`.
+
+### The token
+
+`ork token` takes the agent token of `claude setup-token` on stdin, tries it with one short answer of Claude and only then stores it:
+
+```sh
+ork token < token.txt
+some-program-that-prints-it | ork token
+```
+
+In a terminal, `ork token` alone asks for the token without showing it; paste it on one line. It takes no argument, because the shell's history keeps what is typed on the command line.
+
+The token goes into the file that `loop.auth_token_file` names, when a round can use that file, and else into `~/.config/orkestra/claude.token`, which the setting then names.
+
+| Code | Meaning for `token` |
+|---|---|
+| `0` | The token is kept. |
+| `1` | It was not tried or not written, for example without network or `claude`. When the output says that the token is in the file, run the command again. |
+| `2` | An argument was given. Make a new token, because the shell's history has this one. |
+| `3` | Refused: Claude refuses the token, or the input is no agent token (nothing, an API key, too long or not visible ASCII). |
+
+The token is not stored anywhere else: not in `ork.db`, not in an event and not in another file, and no output shows it.
 
 ### Spans
 

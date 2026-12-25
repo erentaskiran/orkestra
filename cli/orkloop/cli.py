@@ -66,6 +66,7 @@ from .plan.show import args_plan_show
 from .plan.status import args_log, args_status
 from .plan.tasks import args_ready, args_task_add, args_task_set, args_uses
 from .plan.watch import args_handoff, args_watchdog
+from .round.agent_token import args_token
 from .state.config import args_loop_config
 from .state.core import Failed, Refused, Usage
 from .state.profile import args_config_set, args_config_show
@@ -223,6 +224,7 @@ def main(argv=None):
     args_watchdog(s)
     args_handoff(s)
     args_close(s)
+    args_token(s)
     args_config_set(s)
     args_config_show(s)
     args_status(s)
