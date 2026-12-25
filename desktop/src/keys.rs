@@ -1,4 +1,5 @@
-use gpui_kit::{Context, KeyDownEvent, Point, Window};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{Context, Entity, KeyDownEvent, Keystroke, Point, Window};
 use std::time::Instant;
 
 use crate::act::Act;
@@ -13,6 +14,9 @@ impl Desk {
         }
         if keys.key == "escape" {
             return self.escape(window, cx);
+        }
+        if self.setup.guide.open {
+            return self.key_in_setup(keys, window, cx);
         }
         if !self.focus.is_focused(window) {
             return;
@@ -36,12 +40,39 @@ impl Desk {
         cx.stop_propagation();
     }
 
+    /// The setup is written on and walked through with Tab, so it has few keys of its own.
+    fn key_in_setup(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let setup = &self.setup;
+        let fields = [&setup.folder, &setup.suite, &setup.prepare, &self.command];
+        let fields = fields.into_iter().chain(&setup.token);
+        let writes = |f: &Entity<InputState>| {
+            let state = f.read(cx);
+            state.presentation().focus_handle().is_focused(window)
+        };
+        if fields.into_iter().any(writes) {
+            return;
+        }
+        match keys.key_char.as_deref().unwrap_or(&keys.key) {
+            "r" => {
+                self.setup.guide.hurry();
+                self.look_again(window, cx);
+            }
+            "t" => self.switch_theme(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// Closes the topmost thing: commands, a question, a text field, the filter, then the selection.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typing = !self.focus.is_focused(window);
         let filtered = !self.filter.read(cx).value().is_empty();
         if self.palette_open {
             self.palette_open = false;
+        } else if self.setup.guide.open {
+            if !typing {
+                self.close_setup(window, cx);
+            }
         } else if self.selected.is_some_and(|id| self.acts.asks_to_cancel(id)) {
             self.acts.do_not_cancel();
         } else if filtered {

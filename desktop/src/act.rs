@@ -9,8 +9,8 @@ use crate::model::{Group, State, Work};
 use crate::ork::{Call, Output, Trouble};
 use crate::wire::{self, End};
 
-/// A second click this soon after "Cancel" is the end of a double click, not a yes.
-const NO_YES_BEFORE: Duration = Duration::from_millis(600);
+/// A second click this soon after a question is the end of a double click, not a yes.
+pub const NO_YES_BEFORE: Duration = Duration::from_millis(600);
 
 /// How long a good outcome is shown. A bad one stays until the next action.
 const GOOD_FOR: Duration = Duration::from_secs(12);
@@ -273,7 +273,7 @@ impl Acts {
             }
             Err(trouble) => {
                 let end = match trouble {
-                    Trouble::Ended | Trouble::Slow => End::Unsure,
+                    Trouble::Ended | Trouble::Slow(_) => End::Unsure,
                     _ => End::NotStarted,
                 };
                 let words = format!("{}. {}", trouble.title(), trouble.what_to_do());

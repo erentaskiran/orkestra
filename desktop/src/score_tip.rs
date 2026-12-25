@@ -30,7 +30,7 @@ impl Desk {
         let x = f32::from(at.x) - LIST_W;
         let (time, end) = (g.time(x), work.end(self.now()));
         let under = |s: &&Span| s.start <= time && time < s.until(end);
-        let span = work.spans.iter().find(under).filter(|_| x >= 0.);
+        let span = work.told_spans(self.now()).find(under).filter(|_| x >= 0.);
         Some((at, work, span))
     }
 

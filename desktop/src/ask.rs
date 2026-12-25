@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::act::{Act, Acts, Draft};
 use crate::desk::Desk;
-use crate::detail::{MAIN_W, quiet_button};
+use crate::detail::{MAIN_W, question, quiet_button, single};
 use crate::format;
 use crate::model::{Group, Work};
 use crate::theme::{BASE, READ, mono, strong, text};
@@ -174,7 +174,7 @@ impl Desk {
             .children((work.group() == Group::You).then(|| self.field(work, window, cx)));
         let row = div().h(px(44.)).px_8().flex().items_center().gap_2();
         if self.acts.asks_to_cancel(work.id) {
-            return Some(bar.child(self.cancel_question(row, cx)));
+            return Some(bar.child(self.cancel_question(cx)));
         }
         let button = |id, name: &'static str, act| {
             let offered = Acts::is_offered(work, act);
@@ -182,7 +182,9 @@ impl Desk {
             offered.then(|| {
                 quiet_button(id, name, &p)
                     .when(!ready, |d| d.text_color(p.ink3))
-                    .on_click(cx.listener(move |desk, _, window, cx| desk.act(act, window, cx)))
+                    .on_click(single(
+                        cx.listener(move |desk, _, window, cx| desk.act(act, window, cx)),
+                    ))
             })
         };
         let again = button("again", "Go on without a word", Act::Again);
@@ -214,6 +216,7 @@ impl Desk {
         };
         div()
             .id("send")
+            .debug_selector(|| "send".into())
             .role(Role::Button)
             .aria_label(name)
             .h(px(28.))
@@ -229,25 +232,26 @@ impl Desk {
             })
             .child(strong(BASE).child(name))
             .child(text(BASE).child("Ctrl ↩"))
-            .on_click(cx.listener(|desk, _, window, cx| desk.act(Act::Answer, window, cx)))
+            .on_click(single(cx.listener(|desk, _, window, cx| {
+                desk.act(Act::Answer, window, cx)
+            })))
     }
 
-    fn cancel_question(&self, row: Div, cx: &mut Context<Self>) -> Div {
+    fn cancel_question(&self, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let no = cx.listener(|desk, _, _, cx| {
             desk.acts.do_not_cancel();
             cx.notify();
         });
-        row.child(strong(BASE).pr_2().child(
+        let yes = cx.listener(|desk, _, window, cx| desk.yes_cancel(window, cx));
+        div().px_8().py_2().child(question(
             "Cancel this work for good? A step that runs is stopped. Its branch and folder stay.",
-        ))
-        .child(
             quiet_button("yes-cancel", "Yes, cancel it", &p)
                 .border_1()
                 .border_color(p.ink3)
-                .on_click(cx.listener(|desk, _, window, cx| desk.yes_cancel(window, cx))),
-        )
-        .child(quiet_button("no-cancel", "No", &p).on_click(no))
+                .on_click(single(yes)),
+            quiet_button("no-cancel", "No", &p).on_click(no),
+        ))
     }
 
     /// The action that runs, or what came of the last one.

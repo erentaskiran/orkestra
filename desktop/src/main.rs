@@ -4,9 +4,12 @@ mod desk;
 mod detail;
 mod feed;
 mod format;
+mod guide;
 mod keep;
 mod keys;
 mod list;
+mod machine;
+mod making;
 mod model;
 mod ork;
 mod overview;
@@ -14,9 +17,17 @@ mod palette;
 mod score;
 mod score_paint;
 mod score_tip;
+mod secret;
+mod setup;
+mod setup_page;
+mod setup_steps;
 mod status;
 mod theme;
+#[cfg(test)]
+mod walk;
 mod wire;
+#[cfg(test)]
+mod yes;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{

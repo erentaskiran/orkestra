@@ -160,7 +160,17 @@ pub struct Work {
     pub spans: Vec<Span>,
 }
 
+/// Times of ork have whole minutes, so a shorter time between two steps is only their rounding.
+const TOO_SHORT: Time = 60.;
+
 impl Work {
+    /// The spans that mean something to a reader: no moment between two steps.
+    pub fn told_spans(&self, now: Time) -> impl DoubleEndedIterator<Item = &Span> {
+        let end = self.end(now);
+        let told = move |s: &&Span| s.kind != Kind::Other || s.length(end) >= TOO_SHORT;
+        self.spans.iter().filter(told)
+    }
+
     pub fn group(&self) -> Group {
         match self.state {
             State::Parked => Group::You,
@@ -264,5 +274,25 @@ impl Detail {
         };
         let last = self.units.iter().rev().find(inside)?;
         last.error.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{self, tests::DAY};
+
+    #[test]
+    fn a_moment_between_two_steps_is_not_told() {
+        let day = wire::day(DAY).unwrap();
+        let mut work = day.works.into_iter().find(|w| w.id == 388).unwrap();
+        let last = work.spans.last_mut().unwrap();
+        last.end = Some(last.start + 600.);
+        let (from, mut short) = (last.start + 600., last.clone());
+        (short.kind, short.start, short.end) = (Kind::Other, from, None);
+        work.spans.push(short);
+        let all = work.spans.len();
+        assert_eq!(work.told_spans(from + 30.).count(), all - 1);
+        assert_eq!(work.told_spans(from + 90.).count(), all);
     }
 }

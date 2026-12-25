@@ -297,8 +297,8 @@ mod tests {
         let told = feed.day.as_ref().unwrap().now;
         assert_eq!(feed.now(after(t, 9_000)), told + 9.);
         feed.next(SHOWN, after(t, 2_000));
-        feed.got(Err(Trouble::Slow), t);
-        assert_eq!(feed.trouble, Some(Trouble::Slow));
+        feed.got(Err(Trouble::Slow(crate::ork::READ_LIMIT)), t);
+        assert_eq!(feed.trouble, Some(Trouble::Slow(crate::ork::READ_LIMIT)));
         assert_eq!(feed.works.len(), 10);
         assert_eq!(feed.now(after(t, 99_000)), told);
         assert_eq!(feed.age(after(t, 99_000)), Duration::from_secs(99));
@@ -344,10 +344,13 @@ mod tests {
         feed.next(want, t);
         feed.got(day(), t);
         feed.next(want, after(t, 10));
-        feed.got(Err(Trouble::Slow), t);
+        feed.got(Err(Trouble::Slow(crate::ork::READ_LIMIT)), t);
         assert_eq!(feed.next(want, after(t, 20)), None);
         assert_eq!(feed.trouble, None);
-        assert_eq!(feed.detail_trouble, Some(Trouble::Slow));
+        assert_eq!(
+            feed.detail_trouble,
+            Some(Trouble::Slow(crate::ork::READ_LIMIT))
+        );
     }
 
     #[test]
@@ -376,8 +379,11 @@ mod tests {
         feed.got(day(), t);
         assert_eq!(feed.next(week, t), Some(Read::Days(7)));
         assert_eq!(feed.finished_name(7), "Finished today, reading more…");
-        feed.got(Err(Trouble::Slow), t);
-        assert_eq!(feed.past_trouble, Some(Trouble::Slow));
+        feed.got(Err(Trouble::Slow(crate::ork::READ_LIMIT)), t);
+        assert_eq!(
+            feed.past_trouble,
+            Some(Trouble::Slow(crate::ork::READ_LIMIT))
+        );
         assert_eq!(feed.finished_name(7), "Finished today, rest missing");
         assert_eq!(feed.trouble, None);
         assert_eq!(feed.next(week, after(t, 1_000)), None);
@@ -396,7 +402,7 @@ mod tests {
         feed.next(week, t);
         feed.got(day(), t);
         assert_eq!(feed.next(week, t), Some(Read::Days(7)));
-        feed.got(Err(Trouble::Slow), after(t, 15_000));
+        feed.got(Err(Trouble::Slow(crate::ork::READ_LIMIT)), after(t, 15_000));
         feed.today_asked = Some(after(t, 29_000));
         assert_eq!(feed.next(week, after(t, 29_000)), None);
         feed.today_asked = Some(after(t, 30_000));

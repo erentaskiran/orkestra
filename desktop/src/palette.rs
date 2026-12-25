@@ -4,6 +4,7 @@ use gpui_kit::{Context, Div, Entity, Window, div, px};
 
 use crate::act::{Act, Acts};
 use crate::desk::Desk;
+use crate::machine::Step;
 use crate::model::Group;
 use crate::theme::{BAR_H, BASE, READ, mono, text};
 
@@ -16,9 +17,13 @@ enum Command {
     UsualView,
     LookAgain,
     Theme,
+    Setup,
+    NewToken,
+    RunnerOn,
+    RunnerOff,
 }
 
-const COMMANDS: [(&str, &str, Command); 10] = [
+const COMMANDS: [(&str, &str, Command); 14] = [
     ("Go to what waits for you", "", Command::NextStop),
     ("Show the day as a whole", "esc", Command::Today),
     ("Go on without a word", "", Command::Do(Act::Again)),
@@ -33,6 +38,10 @@ const COMMANDS: [(&str, &str, Command); 10] = [
     ("Show the usual part of the score", "0", Command::UsualView),
     ("Read ork again now", "r", Command::LookAgain),
     ("Switch between dark and light", "t", Command::Theme),
+    ("Show the setup of ork", "", Command::Setup),
+    ("Give ork another Claude token…", "", Command::NewToken),
+    ("Turn the runner on…", "", Command::RunnerOn),
+    ("Turn the runner off", "", Command::RunnerOff),
 ];
 
 impl Desk {
@@ -58,10 +67,19 @@ impl Desk {
                 .split_whitespace()
                 .all(|w| name.to_lowercase().contains(w))
         };
+        let guide = &self.setup.guide;
+        let in_setup = guide.open;
+        let known = guide.machine.is_some() && guide.doing.is_none();
+        let on = guide.machine.as_ref().is_some_and(|m| m.runner.on);
         let usable = |command: Command| match command {
-            Command::Do(act) => self.work().is_some_and(|w| Acts::is_offered(w, act)),
-            Command::NextStop => self.count(Group::You) > 0,
-            _ => true,
+            Command::Do(act) if !in_setup => self.work().is_some_and(|w| Acts::is_offered(w, act)),
+            Command::NextStop => !in_setup && self.count(Group::You) > 0,
+            Command::Theme | Command::LookAgain => true,
+            Command::Setup => !in_setup && !guide.installs(),
+            Command::NewToken => known,
+            Command::RunnerOn => known && !on,
+            Command::RunnerOff => known && on,
+            _ => !in_setup,
         };
         COMMANDS
             .into_iter()
@@ -102,8 +120,15 @@ impl Desk {
             Command::Do(act) => self.act(act, window, cx),
             Command::Days => self.switch_days(window, cx),
             Command::UsualView => self.usual_view(cx),
-            Command::LookAgain => self.look_again(window, cx),
+            Command::LookAgain => {
+                self.setup.guide.hurry();
+                self.look_again(window, cx);
+            }
             Command::Theme => self.switch_theme(cx),
+            Command::Setup => self.show_setup(None, window, cx),
+            Command::NewToken => self.show_setup(Some(Step::Token), window, cx),
+            Command::RunnerOn => self.show_setup(Some(Step::Runner), window, cx),
+            Command::RunnerOff => self.turn_runner(false, window, cx),
         }
     }
 

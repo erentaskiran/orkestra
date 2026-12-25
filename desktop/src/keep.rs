@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::act::Draft;
+use crate::guide::Memory;
 
 type Drafts = BTreeMap<u32, Draft>;
 
@@ -20,6 +21,7 @@ type Drafts = BTreeMap<u32, Draft>;
 pub struct Kept {
     pub dark: bool,
     pub drafts: Drafts,
+    pub setup: Memory,
 }
 
 /// Loops of two states of ork have the same numbers, so each state has drafts of its own. They are
@@ -28,6 +30,9 @@ pub struct Kept {
 struct File {
     dark: bool,
     drafts: BTreeMap<String, Value>,
+    /// How far the setup of each state is.
+    #[serde(default)]
+    setup: BTreeMap<String, Value>,
 }
 
 pub struct Keeper {
@@ -78,9 +83,13 @@ impl Keeper {
         let path = place(&env);
         let state = env("ORK_STATE").unwrap_or_default();
         let state = state.to_string_lossy().into_owned();
-        let file = path.as_deref().and_then(read);
+        let mut file = path.as_deref().and_then(read);
+        let setup = file.as_mut().and_then(|f| f.setup.remove(&state));
         let last = Kept {
             dark: file.as_ref().is_none_or(|f| f.dark),
+            setup: setup
+                .and_then(|s| serde_json::from_value(s).ok())
+                .unwrap_or_default(),
             drafts: file
                 .and_then(|mut f| f.drafts.remove(&state))
                 .map(drafts_of)
@@ -153,13 +162,19 @@ impl Save {
             .recursive(true)
             .mode(0o700)
             .create(folder)?;
-        let mut drafts = read(&self.path).map(|f| f.drafts).unwrap_or_default();
+        let there = read(&self.path).map(|f| (f.drafts, f.setup));
+        let (mut drafts, mut setup) = there.unwrap_or_default();
         match self.kept.drafts.is_empty() {
             true => drafts.remove(&self.state),
             false => drafts.insert(self.state.clone(), serde_json::to_value(&self.kept.drafts)?),
         };
+        setup.insert(self.state.clone(), serde_json::to_value(&self.kept.setup)?);
         let dark = self.kept.dark;
-        let text = serde_json::to_vec(&File { dark, drafts })?;
+        let text = serde_json::to_vec(&File {
+            dark,
+            drafts,
+            setup,
+        })?;
         let new = self
             .path
             .with_extension(format!("{}.new", std::process::id()));
@@ -221,8 +236,35 @@ mod tests {
             since: Some(5),
             ..Draft::default()
         };
-        let drafts = [(377, draft)].into();
-        Kept { dark, drafts }
+        Kept {
+            dark,
+            drafts: [(377, draft)].into(),
+            setup: Memory::default(),
+        }
+    }
+
+    #[test]
+    fn each_state_has_its_own_setup_and_a_file_of_an_older_window_is_read() {
+        let folder = Folder::new("setup");
+        let mut one = folder.open("/a");
+        let mut new = kept(true, "x");
+        new.setup.open = true;
+        new.setup.job = Some("app".into());
+        one.changed(new.clone()).unwrap().run();
+        assert_eq!(folder.open("/a").kept(), &new);
+        assert_eq!(folder.open("/b").kept().setup, Memory::default());
+        fs::write(folder.file(), r#"{"dark":false,"drafts":{}}"#).unwrap();
+        let old = folder.open("/a");
+        assert_eq!(
+            (old.kept().dark, &old.kept().setup),
+            (false, &Memory::default())
+        );
+        fs::write(
+            folder.file(),
+            r#"{"dark":false,"drafts":{},"setup":{"/a":7}}"#,
+        )
+        .unwrap();
+        assert_eq!(folder.open("/a").kept().setup, Memory::default());
     }
 
     #[test]

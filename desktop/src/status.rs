@@ -39,7 +39,9 @@ impl Desk {
         }
         notes.extend(warnings(day));
         let version = versions(day.version.as_deref());
-        let runner_color = if day.health.runner { p.ink2 } else { p.you };
+        // In the setup the open step is the one thing that needs somebody.
+        let quiet = day.health.runner || self.setup.guide.open;
+        let runner_color = if quiet { p.ink2 } else { p.you };
         bar.child(
             text(12.)
                 .w(px(LIST_W))

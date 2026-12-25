@@ -1,15 +1,20 @@
 //! Finds the `ork` program and runs it. Nothing else in this window starts a program, and nothing
 //! at all opens a file of ork.
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::secret::Secret;
 
 /// Names the program when it is not in one of the usual places.
 pub const SETTING: &str = "ORK_PROGRAM";
@@ -17,13 +22,28 @@ pub const SETTING: &str = "ORK_PROGRAM";
 /// More than ork itself waits for its busy database.
 pub const READ_LIMIT: Duration = Duration::from_secs(15);
 
+/// `ork setup` asks many programs, and gives each some seconds. ork needs at most two minutes.
+pub const SETUP_LIMIT: Duration = Duration::from_secs(130);
+
+/// How long a command has to clean up after the user ended it.
+const TIME_TO_END: Duration = Duration::from_secs(2);
+
 /// An answer above this is no answer of ork.
 const MOST_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub args: Vec<String>,
-    pub stdin: Option<String>,
+    pub stdin: Option<Secret>,
+}
+
+impl Call {
+    pub fn new<S: Into<String>>(args: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            args: args.into_iter().map(Into::into).collect(),
+            stdin: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +61,9 @@ pub enum Trouble {
     /// `SETTING` names something that is no file.
     WrongSetting(PathBuf),
     CannotStart(String),
-    Slow,
+    NoPython,
+    /// It did not end in this time.
+    Slow(Duration),
     Ended,
     OldOrk,
     NewFormat,
@@ -57,7 +79,8 @@ impl Trouble {
             Trouble::Missing => "ork was not found",
             Trouble::WrongSetting(_) => "ork is not where the setting says",
             Trouble::CannotStart(_) => "ork does not start",
-            Trouble::Slow => "ork does not answer",
+            Trouble::NoPython => "Python is missing",
+            Trouble::Slow(_) => "ork does not answer",
             Trouble::Ended => "ork was stopped while it answered",
             Trouble::OldOrk => "This ork is too old for this window",
             Trouble::NewFormat => "This ork is too new for this window",
@@ -79,9 +102,11 @@ impl Trouble {
             Trouble::CannotStart(_) => {
                 "Run ork in a terminal and see what it says. It needs Python 3.10 or newer.".into()
             }
-            Trouble::Slow => format!(
-                "It had {} seconds. The machine may be very busy. If this stays, run ork loops in a terminal.",
-                READ_LIMIT.as_secs()
+            Trouble::NoPython => "ork is written in Python and needs version 3.10 or newer. Install the package python3 with the package manager of your system.".into(),
+            Trouble::Slow(limit) => format!(
+                "It had {} seconds. The machine may be very busy. If this stays, run {} in a terminal.",
+                limit.as_secs(),
+                if *limit == SETUP_LIMIT { "ork setup" } else { "ork loops" }
             ),
             Trouble::Ended => "The machine may be out of memory. The window tries again by itself.".into(),
             Trouble::OldOrk => "Update ork. This window needs ork snapshot with the spans of each loop, and ork loop answer.".into(),
@@ -126,12 +151,33 @@ pub fn find(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Trouble> 
         .ok_or(Trouble::Missing)
 }
 
+/// Below the home folder: every version that `ork install` made.
+const INSTALLED: &str = ".local/share/orkestra-cli";
+
+/// Whether the ork at this path is one that this app installed.
+pub fn is_installed_by_us(path: &Path, home: &Path) -> bool {
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or(p.to_path_buf());
+    home.is_absolute() && real(path).starts_with(real(&home.join(INSTALLED)))
+}
+
+/// The ork that came in the package with this program, beside its real path.
+pub fn in_package(program: &Path) -> Option<PathBuf> {
+    let program = program.canonicalize().ok()?;
+    let ork = program.parent()?.join("ork/cli/ork.py");
+    ork.is_file().then_some(ork)
+}
+
 /// Where the guide of ork puts it, and the checkout that the links of its installer lead to.
 fn usual_places(home: &Path) -> Vec<PathBuf> {
     let checkout = home.join(".local/share/orkestra-src");
     let mut places = vec![
         home.join(".local/bin/ork"),
         PathBuf::from("/usr/local/bin/ork"),
+        // By its real path: a program that starts through this link would load a part of the next
+        // version when an update moves the link while it runs.
+        fs::canonicalize(home.join(INSTALLED).join("current"))
+            .unwrap_or_default()
+            .join("cli/ork.py"),
         checkout.join("cli/ork.py"),
         checkout.join("scripts/ork.py"),
     ];
@@ -145,29 +191,7 @@ fn usual_places(home: &Path) -> Vec<PathBuf> {
 /// Runs one ork command to its end. Blocks, so call it away from the window. With a `limit` the
 /// program is killed after it, with all that it started, because ork may run behind a wrapper; an action has none, because half an action is worse than a slow one.
 pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Output, Trouble> {
-    let mut command = match program.extension() {
-        Some(e) if e == "py" => {
-            let mut python = Command::new("python3");
-            python.arg(program);
-            python
-        }
-        _ => Command::new(program),
-    };
-    let mut child = command
-        .args(&call.args)
-        .stdin(match call.stdin {
-            Some(_) => Stdio::piped(),
-            None => Stdio::null(),
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| Trouble::CannotStart(format!("{}: {e}", program.display())))?;
-
-    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), call.stdin.clone()) {
-        thread::spawn(move || pipe.write_all(text.as_bytes()));
-    }
+    let mut child = spawn(program, call, Stdio::piped(), Stdio::piped())?;
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());
 
@@ -181,7 +205,7 @@ pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Outpu
                 }
                 child.kill().ok();
                 child.wait().ok();
-                return Err(Trouble::Slow);
+                return Err(Trouble::Slow(limit.unwrap_or_default()));
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(_) => return Err(Trouble::Ended),
@@ -200,6 +224,265 @@ pub fn run(program: &Path, call: &Call, limit: Option<Duration>) -> Result<Outpu
     })
 }
 
+/// Whether Python has to run it.
+fn is_script(program: &Path) -> bool {
+    program.extension().is_some_and(|e| e == "py")
+}
+
+/// The environment. A test has an empty one, so that a window in a test never meets the ork, the home
+/// or the kept file of the person who runs it.
+pub fn env(name: &str) -> Option<OsString> {
+    match cfg!(test) {
+        true => None,
+        false => std::env::var_os(name),
+    }
+}
+
+/// The unit of a runner, among the user's own unit files, whose file starts this ork.py. The name
+/// cannot be worked out: it has a tag for another state folder, which only the wrapper of that ork may
+/// know. None without such a file, with more than one, and with a file that is not plain to read.
+pub fn unit_that_starts(ork: &str, home: &Path) -> Option<String> {
+    let folder = home.join(".config/systemd/user");
+    let names = fs::read_dir(&folder).ok()?.flatten();
+    let names = names.filter_map(|e| e.file_name().into_string().ok());
+    let mut units = names.filter(|name| {
+        let tag = name
+            .strip_prefix("ork-")
+            .and_then(|n| n.strip_suffix("loop-runner.service"));
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+        let tag = tag.and_then(|t| {
+            if t.is_empty() {
+                Some("")
+            } else {
+                t.strip_suffix('-').filter(|t| !t.is_empty())
+            }
+        });
+        tag.is_some_and(|t| t.chars().all(plain)) && starts(&folder.join(name), ork, home)
+    });
+    units.next().filter(|_| units.next().is_none())
+}
+
+/// Whether the only ExecStart of this unit file runs this ork.py.
+fn starts(unit: &Path, ork: &str, home: &Path) -> bool {
+    let text = fs::read_to_string(unit).unwrap_or_default();
+    let mut lines = text
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter_map(|(name, line)| (name.trim() == "ExecStart").then_some(line));
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    // An addition of the user can start something else.
+    let more = fs::read_dir(unit.with_added_extension("d"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    if more.into_iter().any(|e| {
+        fs::read_to_string(e.path())
+            .unwrap_or_default()
+            .contains("ExecStart")
+    }) {
+        return false;
+    }
+    let home = home.to_string_lossy();
+    let word = |w: &str| w.replace("%h", &home).replace("$$", "$").replace("%%", "%");
+    let odd = line.contains(['"', '\'', '\\']);
+    let mut words = line.split_whitespace().map(word);
+    let script = words.find(|w| w == "ork.py" || w.ends_with("/ork.py"));
+    !odd && script.as_deref() == Some(ork)
+}
+
+/// How somebody calls this ork in a terminal.
+pub fn in_terminal(program: &Path, env: impl Fn(&str) -> Option<OsString>) -> String {
+    let path = env("PATH").unwrap_or_default();
+    let first = std::env::split_paths(&path).map(|dir| dir.join("ork"));
+    if first.into_iter().find(|p| p.is_file()).as_deref() == Some(program) {
+        return "ork".into();
+    }
+    let home = env("HOME").map(PathBuf::from).unwrap_or_default();
+    if program == home.join(".local/bin/ork") {
+        return "~/.local/bin/ork".into();
+    }
+    let path = format!("'{}'", program.display().to_string().replace('\'', "'\\''"));
+    match is_script(program) {
+        true => format!("python3 {path}"),
+        false => path,
+    }
+}
+
+/// Starts ork in a process group of its own and gives it its stdin.
+fn spawn(program: &Path, call: &Call, out: Stdio, err: Stdio) -> Result<Child, Trouble> {
+    let mut command = match is_script(program) {
+        true => {
+            let mut python = Command::new("python3");
+            python.arg(program);
+            python
+        }
+        false => Command::new(program),
+    };
+    let mut child = command
+        .args(&call.args)
+        .stdin(match call.stdin {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(out)
+        .stderr(err)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound if is_script(program) => Trouble::NoPython,
+            _ => Trouble::CannotStart(format!("{}: {e}", program.display())),
+        })?;
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), call.stdin.clone()) {
+        thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
+    Ok(child)
+}
+
+/// What a command that runs has to tell.
+#[derive(Debug, PartialEq)]
+pub enum News {
+    /// The next whole line of its stdout.
+    Line(String),
+    End(Result<Output, Trouble>),
+}
+
+/// A command that runs while the window shows what it says.
+///
+/// It writes into two files without a name and not into pipes: a pipe breaks when the window is
+/// closed, and `ork service on` would then stop between the check that was paid for and the start.
+pub struct Live {
+    news: mpsc::Receiver<News>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Live {
+    /// `find` names the ork to start. It may look at the disk, so it does not run here.
+    pub fn start(
+        find: impl FnOnce() -> Result<PathBuf, Trouble> + Send + 'static,
+        call: Call,
+    ) -> Self {
+        let (send, news) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        thread::spawn(move || {
+            let end = find().and_then(|program| follow(&program, &call, &stopped, &send));
+            send.send(News::End(end))
+        });
+        Self { news, stop }
+    }
+
+    /// What it said since the last time.
+    pub fn news(&self) -> Vec<News> {
+        self.news.try_iter().collect()
+    }
+
+    /// Ends it with all that it started: first as Ctrl-C does, so that it can clean up.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// The same before the window goes, and waits until it is done.
+    pub fn stop_now(&self) {
+        self.stop();
+        let until = Instant::now() + TIME_TO_END + Duration::from_secs(1);
+        while let Ok(news) = self
+            .news
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if matches!(news, News::End(_)) {
+                break;
+            }
+        }
+    }
+}
+
+fn follow(
+    program: &Path,
+    call: &Call,
+    stop: &AtomicBool,
+    send: &mpsc::Sender<News>,
+) -> Result<Output, Trouble> {
+    let no_file = |e: io::Error| Trouble::CannotStart(format!("no file for its answer: {e}"));
+    let (out, err) = (nameless().map_err(no_file)?, nameless().map_err(no_file)?);
+    let into = |file: &File| file.try_clone().map(Stdio::from).map_err(no_file);
+    let mut child = spawn(program, call, into(&out)?, into(&err)?)?;
+    let hide = |text: String| match &call.stdin {
+        Some(secret) => secret.hide_in(text),
+        None => text,
+    };
+    let mut told = 0;
+    let mut tell = || {
+        let text = read_from(&out, told);
+        let whole = text.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
+        told += whole as u64;
+        for line in String::from_utf8_lossy(&text[..whole]).lines() {
+            send.send(News::Line(hide(line.to_string()))).ok();
+        }
+    };
+    let pid = Pid::from_child(&child);
+    // The group keeps its number until the child is waited for, so a signal cannot reach another.
+    let ended = || {
+        let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        !matches!(waitid(WaitId::Pid(pid), look), Ok(None))
+    };
+    let mut asked: Option<Instant> = None;
+    while !ended() {
+        tell();
+        match asked {
+            None if stop.load(Ordering::Relaxed) => {
+                kill_process_group(pid, Signal::INT).ok();
+                asked = Some(Instant::now());
+            }
+            Some(at) if at.elapsed() >= TIME_TO_END => {
+                kill_process_group(pid, Signal::KILL).ok();
+            }
+            _ => {}
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if asked.is_some() {
+        kill_process_group(pid, Signal::KILL).ok();
+    }
+    let status = child.wait().map_err(|_| Trouble::Ended)?;
+    tell();
+    let text = |file| hide(String::from_utf8_lossy(&read_from(file, 0)).into_owned());
+    Ok(Output {
+        code: status.code().filter(|_| asked.is_none()),
+        stdout: text(&out),
+        stderr: text(&err),
+    })
+}
+
+/// A file that has no name any more, so it goes when the last program closes it.
+fn nameless() -> io::Result<File> {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let name = format!(".orkestra-desktop-{}-{number}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    fs::remove_file(&path)?;
+    Ok(file)
+}
+
+fn read_from(file: &File, mut at: u64) -> Vec<u8> {
+    let (mut all, mut part) = (vec![], [0; 8192]);
+    while let Ok(n @ 1..) = file.read_at(&mut part, at) {
+        all.extend_from_slice(&part[..n]);
+        at += n as u64;
+        if at >= MOST_BYTES {
+            break;
+        }
+    }
+    all
+}
+
 /// Reads a pipe to its end on a thread of its own, so that a full pipe cannot stop the program.
 fn collect(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (send, receive) = mpsc::channel();
@@ -213,13 +496,17 @@ fn collect(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> 
     receive
 }
 
-/// Finds ork, runs a reading command and gives its text.
-pub fn read(call: &Call, limit: Duration) -> Result<String, Trouble> {
-    let program = find(|k| std::env::var_os(k))?;
-    read_with(&program, call, limit)
+/// The ork that this window uses.
+pub fn here() -> Result<PathBuf, Trouble> {
+    find(env)
 }
 
-fn read_with(program: &Path, call: &Call, limit: Duration) -> Result<String, Trouble> {
+/// Finds ork, runs a reading command and gives its text.
+pub fn read(call: &Call, limit: Duration) -> Result<String, Trouble> {
+    read_with(&here()?, call, limit)
+}
+
+pub fn read_with(program: &Path, call: &Call, limit: Duration) -> Result<String, Trouble> {
     let out = run(program, call, Some(limit))?;
     match out.code {
         Some(0) => Ok(out.stdout),
@@ -229,18 +516,17 @@ fn read_with(program: &Path, call: &Call, limit: Duration) -> Result<String, Tro
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::wire;
-    use std::fs;
 
     /// A folder with a program in it, gone at the end of the test. The program is a link to one file
     /// of the repository that runs the script beside the link: a program that was just written cannot
     /// be started while another test's new process still holds it open.
-    struct Fake(PathBuf);
+    pub struct Fake(pub PathBuf);
 
     impl Fake {
-        fn new(name: &str, script: &str) -> Self {
+        pub fn new(name: &str, script: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("ork-desktop-{}-{name}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
@@ -251,7 +537,7 @@ mod tests {
             fake
         }
 
-        fn program(&self) -> PathBuf {
+        pub fn program(&self) -> PathBuf {
             self.0.join("ork")
         }
 
@@ -318,8 +604,58 @@ mod tests {
             &wire::day_call(1),
             Duration::from_millis(200),
         );
-        assert_eq!(got, Err(Trouble::Slow));
+        assert!(matches!(got, Err(Trouble::Slow(_))));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_unit_is_named_only_when_its_file_starts_that_ork() {
+        let home = std::env::temp_dir().join(format!("ork-desktop-units-{}", std::process::id()));
+        let folder = home.join(".config/systemd/user");
+        fs::create_dir_all(&folder).unwrap();
+        let unit = |name: &str, ork: &str| {
+            let text = format!("[Service]\nExecStart=/usr/bin/python3 {ork} loop runner\n");
+            fs::write(folder.join(name), text).unwrap();
+        };
+        let found = || unit_that_starts("/src/cli/ork.py", &home);
+        assert_eq!(found(), None);
+        // The unit of the window's own ork has the usual name, and the other one a tag.
+        unit(
+            "ork-loop-runner.service",
+            "%h/.local/share/orkestra-cli/0.9.0/cli/ork.py",
+        );
+        assert_eq!(found(), None, "never the window's own");
+        unit("ork-1a2b3c-loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found().as_deref(), Some("ork-1a2b3c-loop-runner.service"));
+        let two = "[Service]\nExecStart=python3 /src/cli/ork.py\nExecStart = other\n";
+        fs::write(folder.join("ork-1a2b3c-loop-runner.service"), two).unwrap();
+        assert_eq!(found(), None, "it starts two things");
+        unit("ork-1a2b3c-loop-runner.service", "/src/cli/ork.py");
+        let more = folder.join("ork-1a2b3c-loop-runner.service.d");
+        fs::create_dir_all(&more).unwrap();
+        fs::write(more.join("override.conf"), "[Service]\nExecStart=\n").unwrap();
+        assert_eq!(found(), None, "it can start something else");
+        fs::remove_dir_all(&more).unwrap();
+        unit("ork-other-loop-runner.service", "\"/src/cli/ork.py\"");
+        unit("ork-a;b-loop-runner.service", "/src/cli/ork.py");
+        unit("ork--loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found().as_deref(), Some("ork-1a2b3c-loop-runner.service"));
+        unit("ork-loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found(), None, "which of the two?");
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn the_time_that_it_had_is_the_time_that_is_said() {
+        let told = |limit| Trouble::Slow(limit).what_to_do();
+        assert!(
+            told(READ_LIMIT).starts_with("It had 15 seconds.")
+                && told(READ_LIMIT).contains("ork loops")
+        );
+        assert!(
+            told(SETUP_LIMIT).starts_with("It had 130 seconds.")
+                && told(SETUP_LIMIT).contains("ork setup")
+        );
     }
 
     #[test]
@@ -333,7 +669,7 @@ mod tests {
             &wire::day_call(1),
             Duration::from_millis(400),
         );
-        assert_eq!(got, Err(Trouble::Slow));
+        assert!(matches!(got, Err(Trouble::Slow(_))));
         let pid = fs::read_to_string(fake.0.join("pid")).unwrap();
         let stat = PathBuf::from(format!("/proc/{}/stat", pid.trim()));
         let lives = || fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z "));
@@ -392,5 +728,144 @@ mod tests {
         let fake = Fake::new("mode", "");
         let got = read_with(&fake.0.join("script"), &wire::day_call(1), READ_LIMIT);
         assert!(matches!(got, Err(Trouble::CannotStart(_))));
+    }
+
+    fn start(fake: &Fake, call: Call) -> Live {
+        let program = fake.program();
+        Live::start(move || Ok(program), call)
+    }
+
+    /// Everything that a command says, up to its end.
+    pub fn all(live: &Live) -> (Vec<String>, Result<Output, Trouble>) {
+        let mut lines = vec![];
+        loop {
+            match live.news.recv_timeout(Duration::from_secs(20)).unwrap() {
+                News::Line(line) => lines.push(line),
+                News::End(end) => return (lines, end),
+            }
+        }
+    }
+
+    fn is_alive(pid: &str) -> bool {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        stat.is_ok_and(|s| !s.contains(") Z "))
+    }
+
+    #[test]
+    fn lines_come_while_it_runs() {
+        let script = "echo one; printf tw; until [ -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done; echo o; echo bad >&2; printf end; exit 1";
+        let fake = Fake::new("live", script);
+        let live = start(&fake, Call::new(["service", "on"]));
+        let first = live.news.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(first, News::Line("one".into()));
+        assert_eq!(live.news(), []);
+        fs::write(fake.0.join("go"), "").unwrap();
+        let (lines, end) = all(&live);
+        assert_eq!(lines, ["two"]);
+        let end = end.unwrap();
+        assert_eq!((end.code, end.stderr.as_str()), (Some(1), "bad\n"));
+        assert_eq!(end.stdout, "one\ntwo\nend");
+    }
+
+    #[test]
+    fn a_stop_ends_the_whole_group_and_lets_it_clean_up() {
+        let script = "cd \"$(dirname \"$0\")\"; trap 'echo x > cleaned; exit 130' INT; sleep 60 & echo $! > pid; echo up; wait";
+        let fake = Fake::new("stop", script);
+        let live = start(&fake, Call::new(["gh-login"]));
+        live.news.recv_timeout(Duration::from_secs(20)).unwrap();
+        live.stop();
+        let (_, end) = all(&live);
+        assert_eq!(end.unwrap().code, None);
+        assert!(fake.0.join("cleaned").exists());
+        let pid = fs::read_to_string(fake.0.join("pid")).unwrap();
+        let started = Instant::now();
+        while is_alive(&pid) && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_alive(&pid));
+    }
+
+    #[test]
+    fn one_that_does_not_want_to_end_is_killed() {
+        let fake = Fake::new(
+            "deaf-stop",
+            "trap '' INT; echo up; while :; do sleep 0.1; done",
+        );
+        let live = start(&fake, Call::new(["gh-login"]));
+        live.news.recv_timeout(Duration::from_secs(20)).unwrap();
+        let started = Instant::now();
+        live.stop_now();
+        assert!(started.elapsed() < TIME_TO_END + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn it_goes_on_when_the_window_is_gone() {
+        let script = "cd \"$(dirname \"$0\")\"; echo up; until [ -e go ]; do sleep 0.02; done; echo more; echo more >&2; echo x > done";
+        let fake = Fake::new("alone", script);
+        let live = start(&fake, Call::new(["service", "on"]));
+        live.news.recv_timeout(Duration::from_secs(20)).unwrap();
+        drop(live);
+        fs::write(fake.0.join("go"), "").unwrap();
+        let started = Instant::now();
+        while !fake.0.join("done").exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "it stopped");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_secret_that_comes_back_is_hidden() {
+        let fake = Fake::new(
+            "echo",
+            "t=$(cat); echo \"got $t\"; echo \"bad $t\" >&2; exit 1",
+        );
+        let mut call = Call::new(["token"]);
+        call.stdin = Some(Secret::new("made-up-token"));
+        assert!(!format!("{call:?}").contains("made-up"));
+        let (lines, end) = all(&start(&fake, call));
+        assert_eq!(lines, ["got [hidden]"]);
+        assert!(!format!("{end:?}").contains("made-up"));
+    }
+
+    #[test]
+    fn the_ork_of_the_app_is_told_from_one_of_the_user() {
+        let fake = Fake::new("ours", "");
+        let versions = fake.0.join(INSTALLED);
+        let ork = versions.join("0.9.0/cli/ork.py");
+        fs::create_dir_all(ork.parent().unwrap()).unwrap();
+        fs::write(&ork, "").unwrap();
+        std::os::unix::fs::symlink("0.9.0", versions.join("current")).unwrap();
+        let home = fake.0.clone();
+        let env = |k: &str| (k == "HOME").then(|| home.clone().into());
+        assert_eq!(find(env), Ok(ork.canonicalize().unwrap()));
+        assert!(is_installed_by_us(&ork, &fake.0));
+        assert!(!is_installed_by_us(&fake.program(), &fake.0));
+        assert!(!is_installed_by_us(&ork, Path::new("")));
+        let app = fake.0.join("package/orkestra-desktop");
+        fs::create_dir_all(app.with_file_name("ork/cli")).unwrap();
+        fs::write(&app, "").unwrap();
+        assert_eq!(in_package(&app), None);
+        fs::write(app.with_file_name("ork/cli/ork.py"), "").unwrap();
+        assert!(in_package(&app).is_some());
+    }
+
+    #[test]
+    fn a_terminal_line_uses_the_name_that_works_there() {
+        let fake = Fake::new("name", "");
+        let named = |path: &Path, program: &Path| {
+            in_terminal(program, |k| match k {
+                "PATH" => Some(path.into()),
+                "HOME" => Some("/home/ada".into()),
+                _ => None,
+            })
+        };
+        let none = Path::new("/nowhere");
+        assert_eq!(named(&fake.0, &fake.program()), "ork");
+        let own = Path::new("/home/ada/.local/bin/ork");
+        assert_eq!(named(none, own), "~/.local/bin/ork");
+        assert_eq!(
+            named(&fake.0, Path::new("/x y/ork.py")),
+            "python3 '/x y/ork.py'"
+        );
     }
 }

@@ -28,9 +28,9 @@ tar xf orkestra-desktop-*-linux-x86_64.tar.gz && orkestra-desktop-*/install   # 
 
 The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap` and `socat`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. When no window comes, start the program in a terminal; it says why.
 
-The window needs an ork that is set up; the [quick start](../README.md#quick-start) does that. The packages have an ork inside, in the folder `ork/` beside the program, but the window does not use it by itself yet.
+The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` and "Show the setup of ork" opens it again. [Setup](setup.md) has the same without the window.
 
-For an update, do the same with the newer file. The window does not look for updates. It may be open meanwhile; the next start is the new one. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
+For an update, do the same with the newer file. The window does not look for updates. When it brings a newer ork than the one it installed, it offers that in a line at the top. It may be open meanwhile; the next start is the new one. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
 
 ## Licences
 
