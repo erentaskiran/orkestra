@@ -12,7 +12,7 @@ import uuid
 from ..loop import listing, store
 from ..round import collect, dirs, launch, settings as settings_mod
 from ..state import core
-from .isolation import step_bwrap_argv
+from .isolation import nested_bwrap_argv, step_bwrap_argv
 from ..state.config import LOOP_ROLES
 from ..state.core import Refused
 
@@ -366,20 +366,21 @@ class Probe:
     def nested_userns(self):
         """Design §7.6: Claude Code's own Bash sandbox runs nested inside the round sandbox. When a bwrap inside
         the round sandbox's namespaces and dropped capabilities cannot create a user namespace, the rounds get
-        sandbox.enableWeakerNestedSandbox (a warning, recorded in the check state)."""
+        sandbox.enableWeakerNestedSandbox (a warning, recorded in the check state). Under an AppArmor restriction
+        that does not help, so it is a failure."""
         bw = os.environ.get("ORK_BWRAP", "bwrap")
         try:
-            p = subprocess.run([bw, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
-                                "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL", "--ro-bind", "/", "/",
-                                "--dev", "/dev", "--proc", "/proc", "--",
-                                bw, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-pid", "--",
-                                "true"], capture_output=True, text=True, errors="replace", timeout=30)
+            p = subprocess.run(nested_bwrap_argv(bw), capture_output=True, text=True, errors="replace", timeout=30)
             ok, detail = p.returncode == 0, f"exit {p.returncode} {p.stderr.strip()}".strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             ok, detail = False, str(e)
         self.weaker = not ok
-        self.line("ok" if ok else "warn", "nested-userns", "" if ok else
-                  f"nested user namespaces unavailable ({detail}): sandbox.enableWeakerNestedSandbox set")
+        if not ok and apparmor_restricts_userns():
+            self.line("FAIL", "nested-userns", "AppArmor blocks a bwrap inside a bwrap, `ork setup` has the fix "
+                      f"({detail})")
+        else:
+            self.line("ok" if ok else "warn", "nested-userns", "" if ok else
+                      f"nested user namespaces unavailable ({detail}): sandbox.enableWeakerNestedSandbox set")
 
     def token(self):
         try:

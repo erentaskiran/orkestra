@@ -8,7 +8,7 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 
 **Sandbox.**
 
-- `bwrap` (bubblewrap), with user namespaces enabled. Ubuntu 23.10 and newer restrict them for programs without an AppArmor profile that allows them; `ork loop runner --check` says so when that is the cause.
+- `bwrap` (bubblewrap), with user namespaces enabled. A round needs a `bwrap` inside a `bwrap`. Ubuntu needs [an AppArmor profile](#ubuntu-the-apparmor-profile-for-bwrap) for that.
 - `socat` on `loop.step_path`. The Bash sandbox of `claude` does not start without it.
 - GNU `timeout` at `/usr/bin/timeout`.
 
@@ -23,6 +23,25 @@ The [quick start](../README.md#quick-start) gets a first task running. This page
 - At least one commit.
 - A test suite that passes and runs at least one test.
 - A `.gitignore` for the files that the suite leaves behind, such as `__pycache__/`.
+
+### Ubuntu: the AppArmor profile for bwrap
+
+Ubuntu 23.10 and newer restrict user namespaces with AppArmor. A round runs in a sandbox, and the Bash sandbox of `claude` starts a second `bwrap` inside it. Without a profile that allows this, no round can start. The profile `bwrap-userns-restrict`, which Ubuntu ships, is not enough: it blocks the inner `bwrap`.
+
+When this is the case, `ork setup` shows a text in the `fix` of its row `userns`. Paste it as a whole into a shell. It writes the profile `/etc/apparmor.d/bwrap`, turns `bwrap-userns-restrict` off when that file is there, and loads the new profile. `ork loop runner --check` fails until then. ork never runs `sudo` itself.
+
+**What it loosens:** `bwrap`, and with it every program that starts it, can make user namespaces, which Ubuntu restricts.
+
+To take it back, paste this. It removes the profile and turns `bwrap-userns-restrict` on again when that file is there:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/bwrap
+sudo rm /etc/apparmor.d/bwrap
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+  sudo rm -f /etc/apparmor.d/disable/bwrap-userns-restrict
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+fi
+```
 
 ## Install, update, uninstall
 
