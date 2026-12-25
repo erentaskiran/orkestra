@@ -4,6 +4,7 @@ Run: python3 -I cli/tests/loop/test_snapshot_limits_cases.py -v"""
 import json
 import os
 import shlex
+import shutil
 import sys
 import unittest
 
@@ -127,17 +128,19 @@ class SnapshotLimitCases(harness.Flow):
         own, other = "1024\noom 1\noom_kill 1\n", "1024\noom 0\noom_kill 1\n"
         none = "1024\noom 0\noom_kill 0\n"
         row = [{"limit": "loop.unit_memory_max", "unit": "bytes", "wants": None, "claimed": False, "answer": "unknown"}]
-        for name, kind, record, sub, about, wants in (
-                ("own limit of a round", "round", own, "", "limit", row),
-                ("own limit of a step", "step", own, "", "limit", row),
-                ("own limit of a command", "step", own, "c2", "limit", row),
-                ("not at its own limit", "round", other, "", "unknown", []),
-                ("whole unit ended", "round", "oom-kill\n", "", "unknown", []),
-                ("no kill", "round", none, "", "other", [])):
+        for name, kind, records, about, wants in (
+                ("own limit of a round", "round", {"memory": own}, "limit", row),
+                ("own limit of a step", "step", {"memory": own}, "limit", row),
+                ("own limit of a command", "step", {"memory": none, "c2/memory": own, "c2/rc": "137\n"}, "limit", row),
+                ("not at its own limit", "round", {"memory": other}, "unknown", []),
+                ("whole unit ended", "round", {"memory": "oom-kill\n"}, "unknown", []),
+                ("no kill", "round", {"memory": none}, "other", [])):
             with self.subTest(name):
                 self.sql("DELETE FROM loop_units WHERE seq>1")
+                shutil.rmtree(self.udir(1, 2), ignore_errors=True)
                 d = self.unit(kind, "green" if kind == "round" else "verify", outcome="failed")
-                fakelib.write_text(os.path.join(d, sub, "memory"), record)
+                for path, text in records.items():
+                    fakelib.write_text(os.path.join(d, path), text)
                 self.park("failed-twice", "green" if kind == "round" else "verify")
                 loop = self.loop()
                 stop = loop["stop"]
