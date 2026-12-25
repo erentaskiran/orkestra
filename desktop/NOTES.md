@@ -38,6 +38,8 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 - **No clear end.** When ork dies or fails during an answer, it may have the text all the same. The window says so. It takes the text as received once the notes of the loop hold it once more than before.
 - **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
 
+`no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
+
 Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot. All four are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
 
 ## Visual language

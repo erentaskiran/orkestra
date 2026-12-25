@@ -1,0 +1,16 @@
+[package]
+name = "wayland-protocols-plasma"
+# Above all of the real 0.3, so that cargo does not prefer a newer one of those.
+version = "0.3.999"
+edition = "2024"
+publish = false
+description = "Stands in for the crate of this name, without the protocols of KDE"
+
+[features]
+client = []
+
+[dependencies]
+bitflags = "2"
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"

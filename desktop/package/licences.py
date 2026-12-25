@@ -32,11 +32,6 @@ KNOWN = {
 NAMES = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|patents|ftl\.txt)", re.I)
 NOT_NAMES = re.compile(r"gpl|\.(rs|svg|py)$", re.I)
 NOT_FOLDERS = re.compile(r"tests?$|.*-tests$|examples$|benches$|fuzz$|target$")
-NOTES = {
-    "wayland-protocols-plasma": "The crate makes its code from the protocol files of KDE. The program uses blur.xml: copyright 2015 Martin "
-                                "Gräßlin, 2015 Marco Martin, LGPL-2.1-or-later. It is open whether the code made from it falls under the LGPL too. The crate has the file "
-                                "unchanged, at the source above.",
-}
 
 
 def holds(expression, true):
@@ -95,21 +90,23 @@ def run(*command):
 
 
 def linked():
-    """The crates in the program: not those that only build it, test it or belong to another system."""
+    """(crates of others, names of our own) in the program: not what only builds it, tests it or belongs to another system."""
     tree = run("cargo", "tree", "--locked", "--target", TARGET, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
     names = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
     data = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET))
     crates = [dict(p, folder=os.path.dirname(p["manifest_path"])) for p in data["packages"]
-              if (p["name"], "v" + p["version"]) in names and p["id"] not in data["workspace_members"]]
-    if len(crates) != len(names) - 1:
-        raise SystemExit(f"licences.py: cargo tree names {len(names) - 1} crates and cargo metadata {len(crates)} of them")
+              if (p["name"], "v" + p["version"]) in names]
+    if len(crates) != len(names):
+        raise SystemExit(f"licences.py: cargo tree names {len(names)} crates and cargo metadata {len(crates)} of them")
+    own = [c for c in crates if c["source"] is None and (c["folder"] + "/").startswith(data["workspace_root"] + "/")]
+    crates = [c for c in crates if c not in own]
     for crate in crates:
         if crate["source"] != CRATES_IO:
             raise SystemExit(f"licences.py: {crate['name']} {crate['version']} is not from crates.io: say here where its source is")
-    return sorted(crates, key=lambda c: (c["name"].lower(), c["version"]))
+    return sorted(crates, key=lambda c: (c["name"].lower(), c["version"])), sorted(f"{c['name']} {c['version']} ({c['description']})" for c in own)
 
 
-def document(crates, apache):
+def document(crates, own, apache):
     numbers, texts, rows = {}, [], []
     for crate in crates:
         mine = []
@@ -122,11 +119,10 @@ def document(crates, apache):
                     f"    source: https://static.crates.io/crates/{crate['name']}/{crate['name']}-{crate['version']}.crate")
         if crate["authors"]:
             rows[-1] += f"\n    authors: {', '.join(crate['authors'])}"
-        if crate["name"] in NOTES:
-            rows[-1] += f"\n    note: {NOTES[crate['name']]}"
     line = "=" * 78
     head = (f"The program orkestra-desktop contains these {len(rows)} Rust crates, unchanged. Where a licence offers a choice with OR,\n"
             "it is used under the licences whose texts are named. The texts follow after the list, each once.\n"
+            "Of orkestra itself, under LICENSE:\n  " + "\n  ".join(own) + "\n"
             "The library of Rust itself is in rust-library.html, the fonts in OFL-*.txt.")
     return "\n\n".join([head, *rows, *(f"{line}\nText {n}\n{line}\n\n{t}" for n, t in enumerate(texts, 1))]) + "\n"
 
@@ -135,7 +131,7 @@ def main(argv):
     if len(argv) != 1:
         raise SystemExit(__doc__)
     rust = os.path.join(run("rustc", "--print", "sysroot").strip(), "share", "doc", "rust")
-    text = document(linked(), read(os.path.join(rust, "licenses", "Apache-2.0.txt")))
+    text = document(*linked(), read(os.path.join(rust, "licenses", "Apache-2.0.txt")))
     library = read(os.path.join(rust, "COPYRIGHT-library.html"))
     os.makedirs(argv[0], exist_ok=True)
     for name, content in (("third-party.txt", text), ("rust-library.html", library)):

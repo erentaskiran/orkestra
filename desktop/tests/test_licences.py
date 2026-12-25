@@ -59,7 +59,8 @@ class Licences(unittest.TestCase):
 
     def test_equal_texts_stand_once(self):
         crates = [self.crate("a", "MIT", LICENSE=MIT), self.crate("b", "MIT", LICENSE=MIT.replace("\n", "\n  "))]
-        text = licences.document(crates, APACHE)
+        text = licences.document(crates, ["ours 1"], APACHE)
+        self.assertIn("under LICENSE:\n  ours 1\n", text)
         self.assertEqual((text.count("texts: 1\n"), text.count("Permission is hereby")), (2, 1))
 
     def test_kept_texts_belong_to_crates_that_are_used(self):
