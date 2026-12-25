@@ -124,7 +124,8 @@ def step_due(c, loop):
     """(kind, retry unit or None) of the step loop L<id> needs next, or None: a retry of a lost, timed-out or
     failed step, only in the phase that step was started in (step_retry); the next step the last round waits for
     (launch.round_step) while nothing but passed steps came after it (a step that parked the loop is not re-run by
-    a resume); setup before the red round (redphase.setup_due); start while the loop is in phase start; verify while it
+    a resume); setup before the red round (redphase.setup_due) and, with TDD off, before a green, review or acceptance
+    round (redphase.rounds_setup_due), whose steps do not count as passed steps for the rounds before them; start while the loop is in phase start; verify while it
     is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return trial_mod.land_due(c, loop)
     if loop["phase"] == "sync" and loop["attempt"]: return sync.sync_due(c, loop)
@@ -133,12 +134,15 @@ def step_due(c, loop):
         return last["role"], last
     rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
                     (loop["id"],)).fetchone()
-    held = rnd and (last["id"] == rnd["id"]
-                    or (collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}).get("event") == "pass")
+    marks = ",".join("?" * len(redphase.ROUND_SETUP_PHASES))
+    before = c.execute(f"SELECT * FROM loop_units WHERE loop=? AND NOT (kind='step' AND role='setup' AND phase IN ({marks}))"
+                       " ORDER BY seq DESC LIMIT 1", (loop["id"], *redphase.ROUND_SETUP_PHASES)).fetchone()
+    held = rnd and (before["id"] == rnd["id"]
+                    or (collect.loop_json(store.loop_read(before["dir"], "out.json") or "") or {}).get("event") == "pass")
     kind = held and launch.round_step(c, loop, rnd)
     if kind:
         return kind, None
-    if redphase.setup_due(c, loop):
+    if redphase.setup_due(c, loop) or redphase.rounds_setup_due(c, loop):
         return "setup", None
     if loop["phase"] == "start":
         return "start", None

@@ -75,9 +75,10 @@ class ProofsSetup(harness.Proofs, harness.Flow):
     def test_a_failed_setup_dismisses_nothing_and_acceptance_is_told(self):
         counter = shlex.quote(os.path.join(self.d, "setups"))
         self.counter = os.path.join(self.d, "setups")
-        setup = f"echo x >> {counter}; test $(( $(wc -l < {counter}) % 2 )) = 1 && {MAKE}"
+        setup = f"echo x >> {counter}; test $(( $(wc -l < {counter}) % 3 )) != 2 && {MAKE}"
         self.begin(setup)
         self.count_from_here()
+        harness.fakelib.write_text(self.counter, "x\n")
         self.scenario("green", [harness.green(1), harness.green(2)])
         self.scenario("review", [harness.review("block", harness.finding("F1", cmd=TOOL, expect="tool-ran"),
                                                 harness.finding("F2", cmd="cat src/x.py", expect="never printed")),

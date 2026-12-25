@@ -185,7 +185,7 @@ class Issue366Verify(harness.Proofs, harness.Flow):
     def test_a_setup_failure_at_the_head_starts_no_green_round(self):
         self.counted_setup()
         self.begin(harness.ONE)
-        self.count_from_here()
+        harness.fakelib.write_text(self.counter, "x\n")
         self.drive()
         self.assert_parked("the proof of S-1 could not run at the head: SETUP failed in the trial worktree (exit 1)")
         self.assertEqual(self.proof_runs(), [])

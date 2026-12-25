@@ -522,7 +522,7 @@ class Issue255BaselineSetup(harness.Flow):
         self.assertTrue(os.path.isdir(os.path.join(self.udir(1, 1), "c2")))
         self.scenario("green", [harness.green(1), {"hang": True}])
         self.scenario("review", [{"hang": True}])
-        self.drive(7)
+        self.drive(8)
         [(detail,)] = self.sql("SELECT detail FROM events WHERE kind='unit-end' AND detail LIKE '%verify-%'")
         self.assertIn("verify-fail", detail)
         self.assertNotIn("verify-pass", detail)

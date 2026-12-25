@@ -80,6 +80,8 @@ Findings of which none blocks go on with the loop as open findings, and so do th
 
 **`red`** (round, only with TDD). Writes failing tests before any code exists, some visible and some hidden, and property tests where they fit. It also adds the packages from the contract.
 
+**`setup`** (step, without TDD, when the job has a setup command). Runs the command in the loop's worktree, the one in which `green`, `review` and `acceptance` work, so that these rounds find what it makes, such as `.venv`. It runs before the first of these rounds, and again before the next of them after a commit, such as one that changed a dependency file, or after a `brief` round. With uncommitted work or a merge in progress in the worktree it does not run, and the round finds what was there before. A failure there does not stop the loop. What the command writes beside ignored files is not kept: ork resets tracked files and removes new ones that git does not ignore. The checks do not use this environment, they run the setup command in their own fresh worktrees.
+
 **`green`** (round). Writes the change. It never sees hidden tests and cannot edit protected files. With TDD it cannot edit test files either. Without TDD it writes the tests itself: in the test files that the brief names, or in any when the task has no brief. The test that the `brief` round committed is fixed: `verify` refuses a head where it was changed, renamed or deleted. The `review` is then told to look for tests that were weakened.
 
 **`verify`** (step). Checks, in the worktree and in fresh copies:
