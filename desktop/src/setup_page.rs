@@ -131,24 +131,24 @@ impl Desk {
                 .child(div().w(px(24.)).flex().child(mark));
             rows.push(self.setup_row(name, cell, wide == Some(step)));
         }
-        let rest = div()
-            .flex_1()
-            .min_h(px(24.))
+        let side = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
             .w(px(LIST_W))
-            .flex_none()
             .bg(p.side)
             .border_r_1()
             .border_color(p.line);
-        div()
+        let rows = div()
             .id("setup")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .flex()
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.setup.scroll)
-            .children(rows)
-            .child(rest)
+            .children(rows);
+        div().relative().flex_1().min_h_0().child(side).child(rows)
     }
 
     fn setup_row(&self, name: Div, cell: Div, wide: bool) -> Div {
@@ -189,10 +189,11 @@ impl Desk {
         let story = match done {
             true => "Nothing is left to do here.",
             false => {
-                "ork takes a task for one of your repositories, lets Claude write the change and check it, and asks you when it needs a decision. Seven steps lead to the first one. Nothing starts to cost before step 6, and that step says how much; step 3 asks Claude for one short answer."
+                "ork takes a task for one of your repositories, lets Claude write the change and check it, and asks you when it needs a decision. Seven steps lead to the first task. Two of them use your Claude subscription: step 3 for one short answer, and step 6, which says how much before it starts."
             }
         };
         let close = side_button("close-setup", "Close", &p)
+            .tab_index(9)
             .mr(px(-8.))
             .child(mono(SMALL).pl_2().text_color(p.ink3).child("esc"))
             .on_click(cx.listener(|desk, _, window, cx| desk.close_setup(window, cx)));
@@ -322,20 +323,20 @@ impl Desk {
                 side_button("yes-install", "Yes, install a second ork", &p).border_color(p.ink3);
             let yes =
                 yes.on_click(cx.listener(|desk, _, window, cx| desk.install_anyway(window, cx)));
-            let no = side_button("no-install", "No", &p).on_click(cx.listener(|desk, _, _, cx| {
-                desk.setup.guide.ask_to_install(false);
-                cx.notify();
-            }));
+            let no =
+                side_button("no-install", "No", &p).on_click(cx.listener(|desk, _, window, cx| {
+                    desk.ask_to_install(false, window, cx);
+                }));
             let question = strong(BASE).flex_1().min_w_0().max_w(px(420.)).child(
                 "Two orks would work on the same loops and can get in each other's way. The other one and its runner stay as they are.",
             );
             return Some(page.child(row.child(question).child(yes).child(no)));
         }
-        let anyway =
-            side_button("anyway", "Install anyway…", &p).on_click(cx.listener(|desk, _, _, cx| {
-                desk.setup.guide.ask_to_install(true);
-                cx.notify();
-            }));
+        let anyway = side_button("anyway", "Install anyway…", &p).on_click(cx.listener(
+            |desk, _, window, cx| {
+                desk.ask_to_install(true, window, cx);
+            },
+        ));
         Some(page.child(row.child(again).child(anyway)))
     }
 
@@ -464,14 +465,14 @@ impl Desk {
                 return Some(line.text_color(p.ink2).child(say(doing.into())));
             }
             if let Some(outcome) = guide.outcome(task) {
-                let ork = outcome.ork.lines().collect::<Vec<_>>().join(" ");
+                let words = notice_words(outcome, task);
                 let close = side_button("close-notice", "Close", &p);
-                return Some(line.child(say(format!("{} {ork}", outcome.text))).child(
-                    close.on_click(cx.listener(move |desk, _, _, cx| {
+                return Some(line.child(say(words)).child(close.on_click(cx.listener(
+                    move |desk, _, _, cx| {
                         desk.setup.guide.forget(task);
                         cx.notify();
-                    })),
-                ));
+                    },
+                ))));
             }
         }
         let machine = guide.machine.as_ref()?;
@@ -490,6 +491,19 @@ impl Desk {
         let update =
             update.on_click(cx.listener(|desk, _, window, cx| desk.update_ork(window, cx)));
         Some(line.child(say(words)).child(update))
+    }
+}
+
+/// What came of an action on ork itself, in one line. Of an update that worked only the end counts.
+fn notice_words(outcome: &Outcome, task: Task) -> String {
+    let last = outcome.ork.lines().last().unwrap_or_default();
+    match (outcome.good, task) {
+        (true, Task::Update) => format!("{} {last}.", outcome.text),
+        _ => {
+            let said = outcome.ork.lines().collect::<Vec<_>>().join(". ");
+            let text = outcome.text.trim_end_matches(['.', ':']);
+            format!("{text}: {said}.")
+        }
     }
 }
 
@@ -534,6 +548,38 @@ mod tests {
         let (line, known) = wrapper("another ork made /home/ada/x/ork.db. Put a wrapper");
         assert!(!known && line.contains("/path/to/ork.py"));
         assert!(!wrapper("ork: /tmp/$(id)/ork.py").1);
+    }
+
+    #[test]
+    fn a_notice_is_one_sentence_with_the_words_of_ork() {
+        let outcome = |good, text, ork: &str| Outcome {
+            good,
+            text,
+            ork: ork.into(),
+            refused: false,
+        };
+        let done = outcome(true, "ork is updated.", "wrote /x\nork 0.9.1 is in use");
+        assert_eq!(
+            notice_words(&done, Task::Update),
+            "ork is updated. ork 0.9.1 is in use."
+        );
+        let bad = outcome(
+            false,
+            "The update did not work.",
+            "it did not start; ork 0.9.0 runs again",
+        );
+        let told = notice_words(&bad, Task::Update);
+        assert_eq!(
+            told,
+            "The update did not work: it did not start; ork 0.9.0 runs again."
+        );
+        let off = outcome(
+            true,
+            "ork has done this:",
+            "the runner is off\nrounds go on",
+        );
+        let told = notice_words(&off, Task::TurnOff);
+        assert_eq!(told, "ork has done this: the runner is off. rounds go on.");
     }
 
     #[test]

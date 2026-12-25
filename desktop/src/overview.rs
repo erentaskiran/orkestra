@@ -199,6 +199,20 @@ impl Desk {
     pub fn nothing(&self, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let page = div().flex_1().flex().flex_col().justify_center().px_8();
+        if self.setup.guide.is_deciding() {
+            let long = self
+                .setup
+                .guide
+                .reading
+                .map_or(0, |at| at.elapsed().as_secs());
+            let words = match long {
+                0..5 => "Looking at this machine…".to_string(),
+                s => format!(
+                    "Looking at this machine for {s} s now. A program answers slowly; ork waits up to 2 minutes."
+                ),
+            };
+            return page.items_center().text_color(p.ink2).child(words);
+        }
         let Some(trouble) = &self.feed.trouble else {
             return page.items_center().text_color(p.ink2).child("Reading ork…");
         };

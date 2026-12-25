@@ -39,9 +39,13 @@ impl Desk {
         let idle = self.setup.guide.doing.is_none();
         let button = button.filter(|_| idle).map(|name| {
             side_button(format!("open-{}", step.name()), name, &p)
+                // After everything in the open step.
+                .tab_index(1)
                 .mr(px(-8.))
                 .on_click(cx.listener(move |desk, _, window, cx| {
-                    desk.setup.guide.forget(Task::Repo);
+                    for task in [Task::Token, Task::Login, Task::Repo] {
+                        desk.setup.guide.forget(task);
+                    }
                     desk.show_setup(Some(step), window, cx)
                 }))
         });
@@ -105,12 +109,20 @@ impl Desk {
     fn system(&self, page: Div, machine: &Machine, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let missing = machine.missing();
-        let lines = missing.iter().map(|n| div().child(need_words(n)));
+        let lines = missing.iter().map(|need| {
+            let (name, detail) = need_words(need);
+            let detail = div().min_w_0().text_color(p.ink3).child(detail.to_string());
+            div()
+                .flex()
+                .gap_3()
+                .child(div().flex_none().child(name.to_string()))
+                .child(detail)
+        });
         let page = page
             .child(words(
                 "ork lets Claude work in a sandbox, so that it cannot touch the rest of your files. Linux has the tools for this, but something is missing here:",
             ))
-            .child(small_words("", &p).pt_2().children(lines));
+            .child(div().pt_2().max_w(px(MAIN_W)).line_height(px(20.)).children(lines));
         let page = match fixes(&missing) {
             fixes if fixes.is_empty() => page,
             fixes => {
@@ -398,7 +410,7 @@ impl Desk {
                 .child(words("The runner that is installed here belongs to another ork:"))
                 .child(self.ork_words(other))
                 .child(
-                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork, or remove it there with ork service off.")
+                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork. Or, if you do not need that one any more, run ork service off there and delete ~/.config/systemd/user/ork-loop-runner.service.")
                         .pt_4(),
                 )
                 .child(self.look_row(cx));
@@ -456,7 +468,7 @@ impl Desk {
             ),
         };
         let limit = match machine.budget.task {
-            Some(usd) => format!(" It stops at {} for this work.", format::limit(usd)),
+            Some(usd) => format!(" It stops when this has cost {}.", format::limit(usd)),
             None => String::new(),
         };
         page.child(words(first))
@@ -500,15 +512,16 @@ impl Desk {
     }
 }
 
-fn need_words(need: &Need) -> String {
-    match need.id.as_str() {
-        "userns" => format!("Programs may not make a sandbox here. {}", need.text),
-        "systemd" => format!(
-            "systemd keeps ork at work while you are logged out. {}",
-            need.text
-        ),
-        _ => need.text.clone(),
-    }
+/// What is missing, for a person, and what ork says about it.
+fn need_words(need: &Need) -> (&str, &str) {
+    let name = match need.id.as_str() {
+        "userns" => "The right to make a sandbox",
+        "bwrap" => "bubblewrap",
+        "systemd" => "systemd for your user",
+        "git" | "socat" | "timeout" => &need.id,
+        _ => return (&need.text, ""),
+    };
+    (name, &need.text)
 }
 
 /// The commands for all that is missing, each once.
@@ -589,14 +602,14 @@ fn runner_words(machine: &Machine) -> Vec<String> {
     let test = match check {
         true => "The sandbox has passed its test already.".into(),
         false => format!(
-            "First ork tests the sandbox with {check_rounds} short sessions of Claude Haiku. That takes a few minutes and costs at most {}, usually much less. If the test fails, the runner stays off.",
+            "First ork tests the sandbox with {check_rounds} short sessions of Claude Haiku. That takes a few minutes and costs at most {}. If the test fails, the runner stays off.",
             format::limit(check_rounds as f64 * check_round_usd)
         ),
     };
     let waits = match machine.queued {
         0 => "Nothing waits now, so nothing more is spent until you give it work.".into(),
-        1 => "1 work waits now and starts at once.".into(),
-        n => format!("{n} works wait now and start at once."),
+        1 => "1 task waits now and starts at once.".into(),
+        n => format!("{n} tasks wait now and start at once."),
     };
     let then = format!(
         "Then the runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}"
@@ -612,7 +625,7 @@ fn limits(budget: &Budget) -> String {
     format!(
         "ork stops at these limits: {}, {}, {}. It counts at the prices of Anthropic's API; the work itself runs on your subscription.",
         part(budget.session, "one session"),
-        part(budget.task, "one work"),
+        part(budget.task, "one task"),
         part(budget.day, "a day")
     )
 }
@@ -629,10 +642,10 @@ mod tests {
         let told = text(&machine);
         for part in [
             "10 short sessions",
-            "at most $5,",
+            "at most $5.",
             "Nothing waits",
             "$5 for one session",
-            "$20 for one work",
+            "$20 for one task",
             "no limit for a day",
         ] {
             assert!(told.contains(part), "{part}: {told}");
@@ -642,7 +655,7 @@ mod tests {
         machine.queued = 2;
         let told = text(&machine);
         assert!(told.contains("at most $1.50") && told.contains("$12.50 for a day"));
-        assert!(told.contains("2 works wait now and start at once"));
+        assert!(told.contains("2 tasks wait now and start at once"));
         let told = text(&done());
         assert!(told.contains("passed its test already") && !told.contains("Haiku"));
     }

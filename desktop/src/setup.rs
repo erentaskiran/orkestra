@@ -218,6 +218,8 @@ impl Desk {
             Some(Task::Install | Task::Update)
         );
         let package = guide.package.clone().filter(|_| from_package);
+        // The button that was pressed is gone now, and a key would find nobody.
+        self.focus.focus(window, cx);
         self.setup.live = Some(Live::start(
             move || package.map_or_else(ork::here, Ok),
             call,
@@ -268,6 +270,20 @@ impl Desk {
         self.feed.hurry();
         self.pump(window, cx);
         self.settle_setup(window, cx);
+        let field = match self.setup.wide {
+            Some(Step::Token) => self.setup.token.clone(),
+            Some(Step::Repo) => Some(self.setup.suite.clone()),
+            _ => None,
+        };
+        if let Some(field) = field {
+            field.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn ask_to_install(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup.guide.ask_to_install(asks);
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
