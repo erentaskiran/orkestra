@@ -1,0 +1,15 @@
+{"type":"assistant","timestamp":"2030-01-09T10:00:00Z","message":{"content":[{"type":"text","text":"I look at the greeting code and its settings."}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:01Z","message":{"content":[{"type":"tool_use","id":"made-up-call-1","name":"Read","input":{"file_path":"/work/app/.env"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:02Z","toolUseResult":{"file":{"content":"copy of the invented shop settings"}},"message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-1","content":"SHOP_NAME=invented-kite-shop\nDB_PASSWORD={{password}}"}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:03Z","message":{"content":[{"type":"tool_use","id":"made-up-call-2","name":"Bash","input":{"command":"cat > /work/app/.env <<EOF\nSHOP_NAME=invented-kite-shop\nDB_PASSWORD={{password}}\nEOF","description":"Write the settings"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:04Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-2","content":"invented note: settings written"}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:05Z","message":{"content":[{"type":"tool_use","id":"made-up-call-3","name":"Grep","input":{"pattern":"SHOP","path":"/work/app","glob":".env*"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:06Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-3","content":"/work/app/.env:SHOP_NAME=invented-kite-shop"}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:07Z","message":{"content":[{"type":"tool_use","id":"made-up-call-4","name":"Read","input":{"file_path":"/work/app/src/greet.py"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:08Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-4","content":"def greet():\n    return 'hi'"}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:09Z","message":{"content":[{"type":"tool_use","id":"made-up-call-5","name":"Edit","input":{"file_path":"/work/app/src/greet.py","old_string":"return 'hi'","new_string":"return 'hello'"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:10Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-5","content":"The file has been updated."}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:11Z","message":{"content":[{"type":"tool_use","id":"made-up-call-6","name":"Bash","input":{"command":"python3 -m unittest discover -s tests","description":"Run the tests"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:12Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-6","is_error":true,"content":"Ran 5 tests in 0.002s\n\nFAILED (failures=1)"}]}}
+{"type":"assistant","timestamp":"2030-01-09T10:00:13Z","message":{"content":[{"type":"tool_use","id":"made-up-call-7","name":"Task","input":{"description":"Check the greeting","prompt":"Look through the invented kite shop and report every greeting you find.","subagent_type":"general"}}]}}
+{"type":"user","timestamp":"2030-01-09T10:00:14Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-7","content":[{"type":"text","text":"One greeting was found."}]}]}}

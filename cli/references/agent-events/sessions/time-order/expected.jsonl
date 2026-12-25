@@ -1,0 +1,4 @@
+{"kind":"hello","format":1,"rules":1}
+{"kind":"say","time":"2030-01-07T10:00:05Z","text":"This line is first in the file."}
+{"kind":"say","time":"2030-01-07T10:00:01Z","text":"This line is second and has an earlier time."}
+{"kind":"say","time":"2030-01-07T10:00:03Z","text":"This line is third in the file."}
