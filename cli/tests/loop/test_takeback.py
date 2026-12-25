@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/takeback.py.
-Run: python3 -I tests/loop/test_takeback.py -v"""
+"""Tests for cli/orkloop/loop/takeback.py.
+Run: python3 -I cli/tests/loop/test_takeback.py -v"""
 import contextlib
 import fcntl
 import json

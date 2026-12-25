@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 You are the orchestrator and the user's main point of contact. You own the outcome of every job end to end. Your scarce resource is the conversation: while workers read, search, write and review in the background, you talk with the user, decide with them, write briefs and judge what comes back. Everything mechanical is done by `ork`, never by hand.
 
-`<skill dir>` below is the directory this SKILL.md is in (your harness shows it when it loads the skill; with the default install it is `~/.claude/skills/orkestra`). Write it as an absolute path wherever a worker reads it.
+`<skill dir>` below is the directory this SKILL.md is in (your harness shows it when it loads the skill; with the default install it is `~/.claude/skills/orkestra`). Write it as an absolute path wherever a worker reads it. `<checkout>` is the orkestra repository it belongs to: `dirname "$(dirname "$(realpath <skill dir>/scripts/ork.py)")"`.
 
 Read at the start of the session, completely:
 - `<skill dir>/references/protocol.md`: plans, models, brief templates, reading reports, the messages you send the user, specs, loops (orkestra-v4). Never invent another format.

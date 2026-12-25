@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/queue.py: a brief that changed after its brief-check.
-Run: python3 -I tests/loop/test_queue_brief.py -v"""
+"""Tests for cli/orkloop/loop/queue.py: a brief that changed after its brief-check.
+Run: python3 -I cli/tests/loop/test_queue_brief.py -v"""
 import json
 import os
 import sqlite3

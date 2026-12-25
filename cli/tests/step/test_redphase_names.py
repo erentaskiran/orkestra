@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the file names that scripts/orkloop/step/redphase.py reads from git.
-Run: python3 -I tests/step/test_redphase_names.py -v"""
+"""Tests for the file names that cli/orkloop/step/redphase.py reads from git.
+Run: python3 -I cli/tests/step/test_redphase_names.py -v"""
 import os
 import sys
 import unittest

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/round/dossier.py.
-Run: python3 -I tests/round/test_dossier.py -v"""
+"""Tests for cli/orkloop/round/dossier.py.
+Run: python3 -I cli/tests/round/test_dossier.py -v"""
 import hashlib
 import os
 import shutil

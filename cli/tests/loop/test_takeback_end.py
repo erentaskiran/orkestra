@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the end of the tries of scripts/orkloop/loop/takeback.py.
-Run: python3 -I tests/loop/test_takeback_end.py -v"""
+"""Tests for the end of the tries of cli/orkloop/loop/takeback.py.
+Run: python3 -I cli/tests/loop/test_takeback_end.py -v"""
 import contextlib
 import json
 import os

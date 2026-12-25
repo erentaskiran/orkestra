@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/steps.py.
-Run: python3 -I tests/step/test_steps.py -v"""
+"""Tests for cli/orkloop/step/steps.py.
+Run: python3 -I cli/tests/step/test_steps.py -v"""
 import glob
 import inspect
 import json
@@ -54,7 +54,7 @@ class Issue74LostStepCommandScopes(harness.Steps):
 class Issue76SharedStepHelpers(harness.Steps):
     def test_duplicates_are_gone(self):
         found = {}
-        for p in glob.glob(os.path.join(harness.SCRIPTS, "orkloop", "**", "*.py"), recursive=True):
+        for p in glob.glob(os.path.join(harness.CLI, "orkloop", "**", "*.py"), recursive=True):
             with open(p) as f:
                 text = f.read()
             if p.endswith(os.path.join("loop", "post.py")):
@@ -168,7 +168,7 @@ class Issue72ParentCheckout(harness.Steps):
     def test_loop_cwd_still_falls_back_to_the_repo(self):
         self.env.pop("ORK_TEST_PARENT_CWD")
         self.start(1)
-        p = orkfork.run([harness.SCRIPTS, "1"], self.env, code=LOOP_CWD)
+        p = orkfork.run([harness.CLI, "1"], self.env, code=LOOP_CWD)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout.strip(), self.repo)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/land.py: a local merge and the checkout of the user.
-Run: python3 -I tests/step/test_land_checkout.py -v"""
+"""Tests for cli/orkloop/step/land.py: a local merge and the checkout of the user.
+Run: python3 -I cli/tests/step/test_land_checkout.py -v"""
 import contextlib
 import io
 import os

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for ork issue: who edited the issue, and one repository under two names.
-Run: python3 -I tests/loop/test_issue_own.py -v"""
+Run: python3 -I cli/tests/loop/test_issue_own.py -v"""
 import contextlib
 import io
 import os

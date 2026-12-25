@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/round/settings.py.
-Run: python3 -I tests/round/test_settings.py -v"""
+"""Tests for cli/orkloop/round/settings.py.
+Run: python3 -I cli/tests/round/test_settings.py -v"""
 import json
 import os
 import subprocess
@@ -228,6 +228,7 @@ class Issue190DenyRule(harness.DenyRules):
             self.assertIn(rule, deny)
         for cmd in ("python3 scripts/ork.py loops", "python3 -I scripts/ork.py loop show L1",
                     "./scripts/ork.py loops", "/abs/path/scripts/ork.py loops", "python3 ork.py loops",
+                    "python3 cli/ork.py loops", "python3 -I ./cli/ork.py loops",
                     "ork loops"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.denied(cmd))
@@ -244,14 +245,14 @@ class Issue190ReadSource(unittest.TestCase):
 
     def test_reading_the_source_is_not_denied(self):
         for cmd in ("sed -n 1,75p scripts/ork.py", 'grep -n "def cmd_land" -A20 scripts/ork.py',
-                    "git diff HEAD~1 HEAD -- scripts/ork.py scripts/orkloop/spec.py", "git show HEAD:scripts/ork.py",
-                    "wc -l scripts/ork.py tests/test_ork.py", "python3 scripts/check_comments.py scripts/ork.py",
+                    "git diff HEAD~1 HEAD -- scripts/ork.py cli/orkloop/spec.py", "git show HEAD:scripts/ork.py",
+                    "wc -l scripts/ork.py tests/test_ork.py", "python3 tools/check_comments.py scripts/ork.py",
                     "python3 -I tests/test_ork.py NoComments", "grep -n def ork tests/test_ork.py"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.denied(cmd))
 
     def test_starting_ork_is_denied(self):
-        paths = ("ork.py", "./ork.py", "scripts/ork.py", "./scripts/ork.py", "/abs/path/scripts/ork.py")
+        paths = ("ork.py", "./ork.py", "cli/ork.py", "./cli/ork.py", "scripts/ork.py", "./scripts/ork.py", "/abs/path/scripts/ork.py")
         starts = [f"{run}{path} claim list" for run in ("", "python3 ", "python3 -I ") for path in paths]
         for cmd in ("ork loops", *starts):
             with self.subTest(cmd=cmd):

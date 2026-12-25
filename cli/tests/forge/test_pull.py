@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/forge/pull.py.
-Run: python3 -I tests/forge/test_pull.py -v"""
+"""Tests for cli/orkloop/forge/pull.py.
+Run: python3 -I cli/tests/forge/test_pull.py -v"""
 import contextlib
 import json
 import os

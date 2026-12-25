@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/post.py: the folder of an ended post step is removed some time after its end (#664).
-Run: python3 -I tests/loop/test_post_folders.py -v"""
+"""Tests for cli/orkloop/loop/post.py: the folder of an ended post step is removed some time after its end (#664).
+Run: python3 -I cli/tests/loop/test_post_folders.py -v"""
 import json
 import os
 import subprocess

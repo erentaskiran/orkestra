@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/proofrun.py.
-Run: python3 -I tests/step/test_proofrun.py -v"""
+"""Tests for cli/orkloop/step/proofrun.py.
+Run: python3 -I cli/tests/step/test_proofrun.py -v"""
 import contextlib
 import json
 import os

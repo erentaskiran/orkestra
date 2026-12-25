@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/round/launch.py: nothing that an earlier unit left in its folder, whatever its name, reaches a new unit,
+"""Tests for cli/orkloop/round/launch.py: nothing that an earlier unit left in its folder, whatever its name, reaches a new unit,
 also when ork is killed while it starts one (#675).
-Run: python3 -I tests/round/test_launch_leftover_files.py -v"""
+Run: python3 -I cli/tests/round/test_launch_leftover_files.py -v"""
 import json
 import os
 import sys

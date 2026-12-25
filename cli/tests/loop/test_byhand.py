@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/byhand.py.
-Run: python3 -I tests/loop/test_byhand.py -v"""
+"""Tests for cli/orkloop/loop/byhand.py.
+Run: python3 -I cli/tests/loop/test_byhand.py -v"""
 import contextlib
 import fcntl
 import io

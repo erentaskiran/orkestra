@@ -11,7 +11,7 @@ from ..state.config import LOOP_ROLES
 from ..state.core import Refused, Usage
 
 
-LOOP_REFS = os.path.join(core.SKILL_DIR, "references")
+LOOP_REFS = os.path.join(core.CHECKOUT, "cli", "references")
 LOOP_ROLE_STEMS = tuple(r.replace("_", "-") for r in LOOP_ROLES)
 SCHEMA_KEYWORDS = {"type", "properties", "required", "additionalProperties", "items", "enum", "oneOf",
                    "minItems", "minLength", "pattern"}
@@ -76,7 +76,7 @@ def load_schema(role):
 
 
 def role_text(role):
-    """`## common` plus `## <role>` of references/loop-roles.md, headings included."""
+    """`## common` plus `## <role>` of cli/references/loop-roles.md, headings included."""
     stem = loop_role(role)
     with open(os.path.join(LOOP_REFS, "loop-roles.md")) as f:
         chunks = re.split(r"^## ", f.read(), flags=re.M)[1:]

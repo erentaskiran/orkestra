@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/plan/spec.py: which of the promises that replace each other is in force.
-Run: python3 -I tests/plan/test_spec_chain.py -v"""
+"""Tests for cli/orkloop/plan/spec.py: which of the promises that replace each other is in force.
+Run: python3 -I cli/tests/plan/test_spec_chain.py -v"""
 import os
 import sys
 import unittest

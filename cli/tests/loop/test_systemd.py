@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/systemd.py.
-Run: python3 -I tests/loop/test_systemd.py -v"""
+"""Tests for cli/orkloop/loop/systemd.py.
+Run: python3 -I cli/tests/loop/test_systemd.py -v"""
 import json
 import os
 import sqlite3

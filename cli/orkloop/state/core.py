@@ -1,7 +1,7 @@
 """Errors, the ORK_* environment, clock, commands, git, locks, rows and events: what every other module uses.
 
 - The exception classes live here, so that all modules raise and catch one class each.
-- SKILL_DIR is the orkestra checkout, from this file's own path.
+- CHECKOUT is the orkestra checkout, from this file's own path, and SKILL_DIR the folder of the interactive skill in it.
 - STATE, WT_ROOT, BRIEFS, GH, GITEA_ENV and ORK_SCRIPT are set by load_env(), which ork.py calls each time it is
   executed. Other modules read them, locked and event as core.<name> at call time, never with `from .core import`,
   so a reload or a test that replaces them is seen everywhere."""
@@ -241,7 +241,8 @@ def check_passed(c, job, n, kind, key=None):
     return bool(r and r["ok"])
 
 
-SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+SKILL_DIR = os.path.join(CHECKOUT, "skills", "orkestra")
 DAMAGED_EXIT = 65
 _RUNNER_BUILD = None
 MERGED_ATTEMPT = ("(a.role='implement' AND a.head IS NOT NULL AND (a.state='merged' OR (a.state='cleaned' AND EXISTS"
@@ -280,9 +281,9 @@ def task_merged(c, job, n) -> bool:
 
 
 def _build_git(*args) -> str | None:
-    """Stdout of a read-only git call on SKILL_DIR, or None on any failure (OSError, timeout, non-zero exit)."""
+    """Stdout of a read-only git call on CHECKOUT, or None on any failure (OSError, timeout, non-zero exit)."""
     try:
-        r = subprocess.run(["git", "--no-optional-locks", *git_safe_args(), "-C", SKILL_DIR, *args],
+        r = subprocess.run(["git", "--no-optional-locks", *git_safe_args(), "-C", CHECKOUT, *args],
                            capture_output=True, text=True, errors="replace", timeout=10,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -292,7 +293,7 @@ def _build_git(*args) -> str | None:
 
 def _compute_runner_build() -> str:
     top = _build_git("rev-parse", "--show-toplevel")
-    if top is None or os.path.realpath(top.strip()) != os.path.realpath(SKILL_DIR):
+    if top is None or os.path.realpath(top.strip()) != os.path.realpath(CHECKOUT):
         return "unknown"
     sha = (_build_git("rev-parse", "HEAD") or "").strip()
     if len(sha) != 40 or any(ch not in "0123456789abcdef" for ch in sha):
@@ -305,7 +306,7 @@ def _compute_runner_build() -> str:
 
 def runner_build() -> str:
     """The build of the checkout ork runs from: <HEAD sha>, <sha>+dirty when tracked files differ, or unknown when
-    SKILL_DIR is not the top of its own git work tree. Computed on first use, then cached for the process."""
+    CHECKOUT is not the top of its own git work tree. Computed on first use, then cached for the process."""
     global _RUNNER_BUILD
     if _RUNNER_BUILD is None:
         try:
@@ -357,4 +358,4 @@ def load_env(script):
     ORK_SCRIPT = os.path.abspath(script)
 
 
-load_env(os.path.join(SKILL_DIR, "scripts", "ork.py"))
+load_env(os.path.join(CHECKOUT, "cli", "ork.py"))

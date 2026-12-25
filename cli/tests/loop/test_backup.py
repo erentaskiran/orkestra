@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/backup.py.
-Run: python3 -I tests/loop/test_backup.py -v"""
+"""Tests for cli/orkloop/loop/backup.py.
+Run: python3 -I cli/tests/loop/test_backup.py -v"""
 import calendar
 import contextlib
 import io

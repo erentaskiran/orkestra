@@ -41,7 +41,7 @@ def cmd_config_show(a):
     c = schema.db()
     rows = {r["key"]: r["value"] for r in c.execute("SELECT * FROM config")}
     if not rows:
-        print("no profile yet: run the orkestra-setup skill, or use the defaults in references/protocol.md and references/harnesses.md")
+        print("no profile yet: run the orkestra-setup skill, or use the defaults in protocol.md and harnesses.md of skills/orkestra/references")
         return
     for k, why in CONFIG_KEYS.items():
         print(f"{k} = {rows.get(k, '(default)')}    # {why}")

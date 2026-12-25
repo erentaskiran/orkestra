@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/trial.py.
-Run: python3 -I tests/step/test_trial.py -v"""
+"""Tests for cli/orkloop/step/trial.py.
+Run: python3 -I cli/tests/step/test_trial.py -v"""
 import contextlib
 import inspect
 import itertools

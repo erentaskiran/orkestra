@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/service.py: the start of the runner removes trial leftovers with locked folders, and its event
-names only what is gone (#676). Run: python3 -I tests/loop/test_service_leftovers.py -v"""
+"""Tests for cli/orkloop/loop/service.py: the start of the runner removes trial leftovers with locked folders, and its event
+names only what is gone (#676). Run: python3 -I cli/tests/loop/test_service_leftovers.py -v"""
 import contextlib
 import os
 import re

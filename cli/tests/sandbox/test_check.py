@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/sandbox/check.py.
-Run: python3 -I tests/sandbox/test_check.py -v"""
+"""Tests for cli/orkloop/sandbox/check.py.
+Run: python3 -I cli/tests/sandbox/test_check.py -v"""
 import fcntl
 import io
 import json

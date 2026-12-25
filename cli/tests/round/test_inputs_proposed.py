@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for what a loop has proposed already in the prompts of its rounds (scripts/orkloop/round/inputs.py).
-Run: python3 -I tests/round/test_inputs_proposed.py -v"""
+"""Tests for what a loop has proposed already in the prompts of its rounds (cli/orkloop/round/inputs.py).
+Run: python3 -I cli/tests/round/test_inputs_proposed.py -v"""
 import json
 import os
 import sys

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the cost of the tests: a class stays within its number in tests/cost.json (check_cost in tests/harness.py).
-Run: python3 -I tests/repo/test_cost.py -v"""
+"""Tests for the cost of the tests: a class stays within its number in cli/tests/cost.json (check_cost in cli/tests/harness.py).
+Run: python3 -I cli/tests/repo/test_cost.py -v"""
 import os
 import re
 import subprocess
@@ -57,8 +57,8 @@ class Issue344Cost(unittest.TestCase):
             path, cls = name.rsplit(".", 1)
             with self.subTest(name=name):
                 source = harness.read_file(os.path.join(harness.HERE, path + ".py"))
-                self.assertTrue(re.search(rf"(?m)^class {re.escape(cls)}\b", source), f"{name} is gone: take it out of tests/cost.json")
-                self.assertGreater(number, harness.COST["limit"], f"{name} needs no entry: take it out of tests/cost.json")
+                self.assertTrue(re.search(rf"(?m)^class {re.escape(cls)}\b", source), f"{name} is gone: take it out of cli/tests/cost.json")
+                self.assertGreater(number, harness.COST["limit"], f"{name} needs no entry: take it out of cli/tests/cost.json")
 
 
 if __name__ == "__main__":

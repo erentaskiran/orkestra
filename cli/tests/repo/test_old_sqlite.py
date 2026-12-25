@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for repo/old_sqlite: no SQL of ork uses a word that SQLite older than 3.35 does not know.
-Run: python3 -I tests/repo/test_old_sqlite.py -v"""
+Run: python3 -I cli/tests/repo/test_old_sqlite.py -v"""
 import ast
 import os
 import re
@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-SOURCES = os.path.join(os.path.dirname(harness.HERE), "scripts", "orkloop")
+SOURCES = os.path.join(os.path.dirname(harness.HERE), "orkloop")
 STATEMENT = re.compile(
     r"(?:\A|;)[\s(]*(?:SELECT\b"
     r"|WITH\s+(?:RECURSIVE\s+)?\w+\s*(?:\([^)]*\)\s*)?AS\b"

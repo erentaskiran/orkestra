@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for in_fresh_worktree in scripts/orkloop/attempt/prepare.py: a process that ork may not signal, because it belongs to
+"""Tests for in_fresh_worktree in cli/orkloop/attempt/prepare.py: a process that ork may not signal, because it belongs to
 another user, lives, so the locked entry of its run stays (#690). The refusal is made by hand, because a sandbox with its own
-process namespace gives none. Run: python3 -I tests/attempt/test_prepare_killed_refused.py -v"""
+process namespace gives none. Run: python3 -I cli/tests/attempt/test_prepare_killed_refused.py -v"""
 import contextlib
 import os
 import shutil

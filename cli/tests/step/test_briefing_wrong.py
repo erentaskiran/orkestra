@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the step wrong in scripts/orkloop/step/briefing.py: ork runs ACCEPT on each wrong solution of a challenge, and one
-that passes goes back to the brief round. Run: python3 -I tests/step/test_briefing_wrong.py -v"""
+"""Tests for the step wrong in cli/orkloop/step/briefing.py: ork runs ACCEPT on each wrong solution of a challenge, and one
+that passes goes back to the brief round. Run: python3 -I cli/tests/step/test_briefing_wrong.py -v"""
 import json
 import os
 import subprocess

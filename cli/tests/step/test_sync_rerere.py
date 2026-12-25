@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/sync.py: a conflict for which git has a remembered resolution (#660).
-Run: python3 -I tests/step/test_sync_rerere.py -v"""
+"""Tests for cli/orkloop/step/sync.py: a conflict for which git has a remembered resolution (#660).
+Run: python3 -I cli/tests/step/test_sync_rerere.py -v"""
 import glob
 import json
 import os

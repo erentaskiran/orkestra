@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the start of the runner (#676) when nothing is removed, when the state of STATE/trial or of a leftover cannot be
-determined, and after a sweep that ended half way. Run: python3 -I tests/loop/test_service_leftovers_states.py -v"""
+determined, and after a sweep that ended half way. Run: python3 -I cli/tests/loop/test_service_leftovers_states.py -v"""
 import contextlib
 import os
 import re

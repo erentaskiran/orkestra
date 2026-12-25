@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/post.py.
-Run: python3 -I tests/loop/test_post.py -v"""
+"""Tests for cli/orkloop/loop/post.py.
+Run: python3 -I cli/tests/loop/test_post.py -v"""
 import glob
 import hashlib
 import json

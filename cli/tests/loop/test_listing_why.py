@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/listing.py: a parked or waiting loop says why.
-Run: python3 -I tests/loop/test_listing_why.py -v"""
+"""Tests for cli/orkloop/loop/listing.py: a parked or waiting loop says why.
+Run: python3 -I cli/tests/loop/test_listing_why.py -v"""
 import contextlib
 import io
 import json

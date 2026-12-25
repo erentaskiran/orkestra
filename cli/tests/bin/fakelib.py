@@ -1,4 +1,4 @@
-"""Shared helpers for the ork loop test doubles in tests/bin.
+"""Shared helpers for the ork loop test doubles in cli/tests/bin.
 
 Units run under `env -i`, so every double finds its configuration and its log through
 $HOME/.fake/ (clock, claude.json, units.json, slices.json, linger, log/<name>.jsonl)."""

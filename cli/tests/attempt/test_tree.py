@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/tree.py.
-Run: python3 -I tests/attempt/test_tree.py -v"""
+"""Tests for cli/orkloop/attempt/tree.py.
+Run: python3 -I cli/tests/attempt/test_tree.py -v"""
 import os
 import sys
 import tempfile

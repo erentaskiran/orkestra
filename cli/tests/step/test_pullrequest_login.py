@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/pullrequest.py: the login of gh or git ended while a loop lands.
-Run: python3 -I tests/step/test_pullrequest_login.py -v"""
+"""Tests for cli/orkloop/step/pullrequest.py: the login of gh or git ended while a loop lands.
+Run: python3 -I cli/tests/step/test_pullrequest_login.py -v"""
 import json
 import os
 import shlex

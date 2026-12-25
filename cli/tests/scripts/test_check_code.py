@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/check_code.py.
-Run: python3 -I tests/scripts/test_check_code.py -v"""
+"""Tests for tools/check_code.py.
+Run: python3 -I cli/tests/scripts/test_check_code.py -v"""
 import contextlib
 import io
 import os
@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-sys.path.insert(0, os.path.join(harness.ROOT, "scripts"))
+sys.path.insert(0, os.path.join(harness.ROOT, "tools"))
 import check_code
 
 
@@ -29,7 +29,7 @@ class EveryCheck(unittest.TestCase):
         self.assertEqual((set(check_code.BAD), set(check_code.GOOD)), (names, names), "each check has one text in BAD and one in GOOD")
         for name in names:
             with self.subTest(name=name):
-                bad, good = (check_code.look("scripts/x.py", text[name], {}) for text in (check_code.BAD, check_code.GOOD))
+                bad, good = (check_code.look("cli/orkloop/x.py", text[name], {}) for text in (check_code.BAD, check_code.GOOD))
                 self.assertTrue([line for line in bad if f" {name} (#" in line], f"{name} does not catch its BAD example")
                 self.assertEqual([line for line in good if f" {name} (#" in line], [])
 
@@ -53,14 +53,14 @@ class EveryCheck(unittest.TestCase):
 
     def test_decode_knows_each_way_to_ask_for_text(self):
         for way in ("text=True", "encoding='utf-8'", "universal_newlines=True"):
-            self.assertEqual(len(check_code.look("scripts/x.py", f"subprocess.run(cmd, {way})\n", {})), 1, way)
+            self.assertEqual(len(check_code.look("cli/orkloop/x.py", f"subprocess.run(cmd, {way})\n", {})), 1, way)
 
     def test_only_an_exception_excuses_a_finding(self):
         text = "def f():\n" + "".join(f"    {line}\n" for line in check_code.BAD["decode"].splitlines())
-        self.assertRegex(check_code.look("scripts/x.py", text, {})[0], r"^FAILED scripts/x\.py:2 f: decode \(#380\): ")
-        self.assertEqual(check_code.look("scripts/x.py", text, {("decode", "scripts/x.py", "f"): "it reads its own output"}), [])
-        self.assertEqual(len(check_code.look("scripts/x.py", text, {("decode", "scripts/x.py", "g"): "another function"})), 1)
-        self.assertEqual(check_code.look("tests/x.py", text, {}), [])
+        self.assertRegex(check_code.look("cli/orkloop/x.py", text, {})[0], r"^FAILED cli/orkloop/x\.py:2 f: decode \(#380\): ")
+        self.assertEqual(check_code.look("cli/orkloop/x.py", text, {("decode", "cli/orkloop/x.py", "f"): "it reads its own output"}), [])
+        self.assertEqual(len(check_code.look("cli/orkloop/x.py", text, {("decode", "cli/orkloop/x.py", "g"): "another function"})), 1)
+        self.assertEqual(check_code.look("cli/tests/x.py", text, {}), [])
 
 
 if __name__ == "__main__":

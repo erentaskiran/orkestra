@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/land.py.
-Run: python3 -I tests/step/test_land.py -v"""
+"""Tests for cli/orkloop/step/land.py.
+Run: python3 -I cli/tests/step/test_land.py -v"""
 import contextlib
 import fcntl
 import glob
@@ -615,7 +615,7 @@ class RewrittenGiteaBase(harness.GiteaLand):
 
 class Issue76LandingHelpers(harness.Land):
     def source(self, name):
-        with open(os.path.join(harness.SCRIPTS, "orkloop", name), encoding="utf-8") as f:
+        with open(os.path.join(harness.CLI, "orkloop", name), encoding="utf-8") as f:
             return f.read()
 
     def details(self):
@@ -658,7 +658,7 @@ class Issue76LandingHelpers(harness.Land):
     def test_no_orkloop_module_imports_ork(self):
         import re
         pattern = re.compile(r"^\s*(import ork\b|from ork import)")
-        for path in glob.glob(os.path.join(harness.SCRIPTS, "orkloop", "**", "*.py"), recursive=True):
+        for path in glob.glob(os.path.join(harness.CLI, "orkloop", "**", "*.py"), recursive=True):
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):
                     self.assertIsNone(pattern.match(line), f"{path}:{n}")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/postfolders.py: a tick with nothing to remove stays cheap when ork.db has many old
-post rows (#664). Run: python3 -I tests/loop/test_post_folders_idle.py -v"""
+"""Tests for cli/orkloop/loop/postfolders.py: a tick with nothing to remove stays cheap when ork.db has many old
+post rows (#664). Run: python3 -I cli/tests/loop/test_post_folders_idle.py -v"""
 import contextlib
 import json
 import os

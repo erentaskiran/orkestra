@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/landing.py: the git hooks of the user and a local merge.
-Run: python3 -I tests/attempt/test_landing_hooks.py -v"""
+"""Tests for cli/orkloop/attempt/landing.py: the git hooks of the user and a local merge.
+Run: python3 -I cli/tests/attempt/test_landing_hooks.py -v"""
 import contextlib
 import io
 import json

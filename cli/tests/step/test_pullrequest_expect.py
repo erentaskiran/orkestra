@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/pullrequest.py: the names of loop.ci.expect at the moment of the merge.
-Run: python3 -I tests/step/test_pullrequest_expect.py -v"""
+"""Tests for cli/orkloop/step/pullrequest.py: the names of loop.ci.expect at the moment of the merge.
+Run: python3 -I cli/tests/step/test_pullrequest_expect.py -v"""
 import os
 import sqlite3
 import sys

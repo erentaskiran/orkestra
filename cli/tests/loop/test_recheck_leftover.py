@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/recheck.py: a new recheck unit beside a folder that an earlier one left (#675).
-Run: python3 -I tests/loop/test_recheck_leftover.py -v"""
+"""Tests for cli/orkloop/loop/recheck.py: a new recheck unit beside a folder that an earlier one left (#675).
+Run: python3 -I cli/tests/loop/test_recheck_leftover.py -v"""
 import os
 import sys
 import unittest

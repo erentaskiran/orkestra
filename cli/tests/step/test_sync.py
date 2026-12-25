@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/sync.py.
-Run: python3 -I tests/step/test_sync.py -v"""
+"""Tests for cli/orkloop/step/sync.py.
+Run: python3 -I cli/tests/step/test_sync.py -v"""
 import json
 import os
 import subprocess

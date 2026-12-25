@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/brief/dispatch.py.
-Run: python3 -I tests/brief/test_dispatch.py -v"""
+"""Tests for cli/orkloop/brief/dispatch.py.
+Run: python3 -I cli/tests/brief/test_dispatch.py -v"""
 import json
 import os
 import sys

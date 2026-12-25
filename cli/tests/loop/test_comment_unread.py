@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for a comment that GitHub took although gh failed: a private text while GitHub cannot be read, and the comment
 about the merge.
-Run: python3 -I tests/loop/test_comment_unread.py -v"""
+Run: python3 -I cli/tests/loop/test_comment_unread.py -v"""
 import json
 import os
 import sys

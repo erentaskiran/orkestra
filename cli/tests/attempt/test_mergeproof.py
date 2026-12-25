@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/mergeproof.py.
-Run: python3 -I tests/attempt/test_mergeproof.py -v"""
+"""Tests for cli/orkloop/attempt/mergeproof.py.
+Run: python3 -I cli/tests/attempt/test_mergeproof.py -v"""
 import contextlib
 import inspect
 import io

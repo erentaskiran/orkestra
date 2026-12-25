@@ -1,8 +1,8 @@
-"""The code of ork. Standard library only. scripts/ork.py starts cli; no module here imports ork.
+"""The code of ork. Standard library only. cli/ork.py starts cli; no module here imports ork.
 
 New code goes into the module whose line below names its job. No line fits: a new module in the folder that owns the
 job, with its line here. No module has a protected name such as setup, which no loop could change (loop.protected_globs).
-tests/repo/test_map.py keeps the map, the names, the sizes and the imports.
+cli/tests/repo/test_map.py keeps the map, the names, the sizes and the imports.
 
 The folders. guards, state and forge import only each other; the rest may use everything but cli:
 

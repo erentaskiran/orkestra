@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for what ork says of a comment that GitHub took although gh failed, when the next try meets another login of gh, a
 new note, an issue that it cannot read or the issue of a stranger.
-Run: python3 -I tests/loop/test_comment_login.py -v"""
+Run: python3 -I cli/tests/loop/test_comment_login.py -v"""
 import hashlib
 import json
 import os

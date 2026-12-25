@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/control.py, a block that a judge overruled.
-Run: python3 -I tests/loop/test_control_overruled.py -v"""
+"""Tests for cli/orkloop/loop/control.py, a block that a judge overruled.
+Run: python3 -I cli/tests/loop/test_control_overruled.py -v"""
 import contextlib
 import os
 import sqlite3

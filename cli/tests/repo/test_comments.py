@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for repo/comments.
-Run: python3 -I tests/repo/test_comments.py -v"""
+Run: python3 -I cli/tests/repo/test_comments.py -v"""
 import os
 import shutil
 import subprocess
@@ -13,7 +13,7 @@ import harness
 
 
 class NoComments(unittest.TestCase):
-    CHECK = os.path.join(os.path.dirname(harness.HERE), "scripts", "check_comments.py")
+    CHECK = os.path.join(harness.ROOT, "tools", "check_comments.py")
 
     def lint(self, name, text):
         d = tempfile.mkdtemp(prefix="ork-comments-")
@@ -24,7 +24,7 @@ class NoComments(unittest.TestCase):
         return subprocess.run([sys.executable, self.CHECK, path], capture_output=True, text=True)
 
     def test_repo_has_no_comment_lines(self):
-        r = subprocess.run([sys.executable, self.CHECK], cwd=os.path.dirname(harness.HERE), capture_output=True, text=True)
+        r = subprocess.run([sys.executable, self.CHECK], cwd=harness.ROOT, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_flags_line_and_trailing_comments(self):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/settle.py and the merge it leads to: GitHub, Gitea and the remote are asked without the
+"""Tests for cli/orkloop/attempt/settle.py and the merge it leads to: GitHub, Gitea and the remote are asked without the
 state lock, and what decided is compared again under it.
-Run: python3 -I tests/attempt/test_settle_lock.py -v"""
+Run: python3 -I cli/tests/attempt/test_settle_lock.py -v"""
 import contextlib
 import fcntl
 import io

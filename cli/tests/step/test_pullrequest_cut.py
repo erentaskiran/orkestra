@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/pullrequest.py: which errors of a cut or silent connection wait.
-Run: python3 -I tests/step/test_pullrequest_cut.py -v"""
+"""Tests for cli/orkloop/step/pullrequest.py: which errors of a cut or silent connection wait.
+Run: python3 -I cli/tests/step/test_pullrequest_cut.py -v"""
 import os
 import socket
 import sys

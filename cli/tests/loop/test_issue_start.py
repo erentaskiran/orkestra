@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/issue.py: the command that takes a GitHub issue into the loop queue.
-Run: python3 -I tests/loop/test_issue_start.py -v"""
+"""Tests for cli/orkloop/loop/issue.py: the command that takes a GitHub issue into the loop queue.
+Run: python3 -I cli/tests/loop/test_issue_start.py -v"""
 import contextlib
 import fcntl
 import io

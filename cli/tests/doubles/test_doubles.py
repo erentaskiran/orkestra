@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for doubles/doubles.
-Run: python3 -I tests/doubles/test_doubles.py -v"""
+Run: python3 -I cli/tests/doubles/test_doubles.py -v"""
 import contextlib
 import io
 import json

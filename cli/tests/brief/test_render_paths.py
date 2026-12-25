@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for how scripts/orkloop/brief/render.py spells the paths of a brief.
-Run: python3 -I tests/brief/test_render_paths.py -v"""
+"""Tests for how cli/orkloop/brief/render.py spells the paths of a brief.
+Run: python3 -I cli/tests/brief/test_render_paths.py -v"""
 import os
 import sys
 import unittest

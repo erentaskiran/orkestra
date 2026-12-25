@@ -3,17 +3,22 @@ top=$(git rev-parse --show-toplevel) && cd "$top" || exit 2
 if [ $# -eq 0 ]; then
   new=$(git write-tree) || exit 2
   bad=0
-  for check in scripts/check_*.py; do python3 "$check" --staged || bad=1; done
-  python3 scripts/ratchet.py HEAD "$new"
+  for check in tools/check_*.py; do python3 "$check" --staged || bad=1; done
+  python3 tools/ratchet.py HEAD "$new"
 else
   own=$(mktemp -d) || exit 2
   trap 'rm -rf "$own"' EXIT
   git ls-files -z --cached --others --exclude-standard > "$own/listed" || exit 2
   xargs -0 sh -c 'for f; do if [ -f "$f" ]; then printf "%s\0" "$f"; fi; done' sh < "$own/listed" > "$own/files" || exit 2
-  git archive -o "$own/base.tar" "$1" scripts && tar xf "$own/base.tar" -C "$own" || exit 2
+  git cat-file -e "$1^{tree}" || exit 2
+  if git cat-file -e "$1:tools" 2>/dev/null; then
+    git archive -o "$own/base.tar" "$1" tools && tar xf "$own/base.tar" -C "$own" || exit 2
+  else
+    cp -R tools "$own" || exit 2
+  fi
   bad=0
-  for check in "$own"/scripts/check_*.py; do xargs -0 python3 -I "$check" < "$own/files" || bad=1; done
-  python3 -I "$own/scripts/ratchet.py" "$1"
+  for check in "$own"/tools/check_*.py; do xargs -0 python3 -I "$check" < "$own/files" || bad=1; done
+  python3 -I "$own/tools/ratchet.py" "$1"
 fi
 lint=$?
 [ $lint -eq 0 ] && exit $bad

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the project's memory in round prompts (scripts/orkloop/round/inputs.py, memory).
-Run: python3 -I tests/round/test_inputs_memory.py -v"""
+"""Tests for the project's memory in round prompts (cli/orkloop/round/inputs.py, memory).
+Run: python3 -I cli/tests/round/test_inputs_memory.py -v"""
 import os
 import sqlite3
 import sys

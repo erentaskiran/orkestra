@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the shape of the tree: the map, the sizes, the import direction, the places of the tests.
-Run: python3 -I tests/repo/test_map.py -v"""
+Run: python3 -I cli/tests/repo/test_map.py -v"""
 import ast, glob, os, re, sys, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -8,26 +8,26 @@ import harness
 from orkloop.guards import guards
 from orkloop.state import config
 
-CODE = os.path.join(harness.ROOT, "scripts", "orkloop")
+CODE = os.path.join(harness.ROOT, "cli", "orkloop")
 FOLDERS = ("guards", "state", "forge", "attempt", "round", "loop", "sandbox", "plan", "brief", "step", "claims", "cli")
 VAGUE = re.compile(r"(\d+|utils?|helpers?|common|misc|shared|base|part_?\d+|.*_\d+)$")
 BASE = ("guards", "state", "forge")
 ENTRY, MODULE, TESTS = 30, 500, 800
 OVER = {
-    "scripts/orkloop/claims/claimflow.py": 900,
-    "scripts/orkloop/guards/guards.py": 700,
-    "scripts/orkloop/loop/post.py": 600,
-    "scripts/orkloop/plan/spec.py": 700,
-    "scripts/orkloop/round/prompt.py": 600,
-    "scripts/orkloop/sandbox/probe.py": 700,
-    "tests/attempt/test_mergeproof.py": 1100,
-    "tests/claims/test_claimflow.py": 1300,
-    "tests/doubles/test_orkfork.py": 1300,
-    "tests/loop/test_queue.py": 900,
-    "tests/plan/test_spec.py": 1100,
-    "tests/state/test_integrity.py": 1000,
-    "tests/step/test_pullrequest.py": 1300,
-    "tests/step/test_redphase.py": 900,
+    "cli/orkloop/claims/claimflow.py": 900,
+    "cli/orkloop/guards/guards.py": 700,
+    "cli/orkloop/loop/post.py": 600,
+    "cli/orkloop/plan/spec.py": 700,
+    "cli/orkloop/round/prompt.py": 600,
+    "cli/orkloop/sandbox/probe.py": 700,
+    "cli/tests/attempt/test_mergeproof.py": 1100,
+    "cli/tests/claims/test_claimflow.py": 1300,
+    "cli/tests/doubles/test_orkfork.py": 1300,
+    "cli/tests/loop/test_queue.py": 900,
+    "cli/tests/plan/test_spec.py": 1100,
+    "cli/tests/state/test_integrity.py": 1000,
+    "cli/tests/step/test_pullrequest.py": 1300,
+    "cli/tests/step/test_redphase.py": 900,
 }
 UPWARD = {
     "forge/gitea_pr -> attempt/landing",
@@ -41,7 +41,7 @@ UPWARD = {
     "state/core -> sandbox/isolation",
     "state/integrity -> sandbox/probe",
 }
-MAP = "scripts/orkloop/__init__.py"
+MAP = "cli/orkloop/__init__.py"
 CANARY = re.compile(r"test_[0-9a-f]{12}\.py")
 BLOCKED = "If the file you need is not in EDIT or CREATE, return `blocked` and name it."
 
@@ -61,7 +61,7 @@ def test_files():
 
 
 def has_module(d, name):
-    """tests/<d>/<name> is test_<module>.py or test_<module>_<topic>.py of a module that exists."""
+    """cli/tests/<d>/<name> is test_<module>.py or test_<module>_<topic>.py of a module that exists."""
     words = name[len("test_"):-len(".py")].split("_")
     return any(os.path.exists(path(f"{d}/{'_'.join(words[:k])}")) for k in range(1, len(words) + 1))
 
@@ -95,9 +95,9 @@ def map_problems(folders, rows, found):
     out += [f"{MAP} has a line for {m}, which does not exist: remove the line." for m in rows if m not in found]
     out += [f"{m}: the name does not say what the module owns. Name it after its job." for m in found if VAGUE.match(m.split("/")[-1])]
     out += [f"{p}: loop.protected_globs has this name, so no loop could change the module. Name it after its job."
-            for p in guards.changed_protected([f"scripts/orkloop/{m}.py" for m in found], config.PROTECTED_GLOBS.split(", "))]
+            for p in guards.changed_protected([f"cli/orkloop/{m}.py" for m in found], config.PROTECTED_GLOBS.split(", "))]
     new = sorted({m.split("/")[0] for m in found} - set(FOLDERS))
-    out += [f"scripts/orkloop/{d}/ is a new folder. That is the owner's decision, not part of a task: put the module into the "
+    out += [f"cli/orkloop/{d}/ is a new folder. That is the owner's decision, not part of a task: put the module into the "
             f"folder whose line in {MAP} fits best." for d in new]
     if [*folders, "cli"] != list(FOLDERS):
         out.append(f"the folder lines of {MAP} and FOLDERS in this test differ in names or order.")
@@ -109,7 +109,7 @@ def size_problems(sizes, over):
     out = []
     for f, (n, limit) in sorted(sizes.items()):
         cap = over.get(f, limit)
-        if n > cap and f.startswith("tests/"):
+        if n > cap and f.startswith("cli/tests/"):
             out.append(f"{f} has {n} lines, the limit is {cap}. Move the test classes of one behaviour to the test file of the module "
                        f"that owns it (see {MAP}), or to test_<module>_<topic>.py beside this file.")
         elif n > cap:
@@ -118,8 +118,8 @@ def size_problems(sizes, over):
                        "in the same folder, named after the job, with its line in the map. Not part1 and part2.")
         if f in over and over[f] - n >= 200:
             want = -(-n // 100) * 100
-            out.append(f"{f} got smaller: " + (f"set its number in OVER of tests/repo/test_map.py to {want}." if want > limit
-                                               else "remove it from OVER of tests/repo/test_map.py."))
+            out.append(f"{f} got smaller: " + (f"set its number in OVER of cli/tests/repo/test_map.py to {want}." if want > limit
+                                               else "remove it from OVER of cli/tests/repo/test_map.py."))
     out += [f"OVER names {f}, which does not exist: remove it." for f in sorted(set(over) - set(sizes))]
     return out
 
@@ -144,7 +144,7 @@ def upward():
 
 
 def sizes():
-    out = {f"scripts/orkloop/{m}.py": (lines(path(m)), MODULE) for m in modules()}
+    out = {f"cli/orkloop/{m}.py": (lines(path(m)), MODULE) for m in modules()}
     for p in test_files():
         out[os.path.relpath(p, harness.ROOT)] = (lines(p), TESTS)
     return out
@@ -174,13 +174,13 @@ class Issue169Size(Shape):
         self.none(size_problems(sizes(), OVER))
 
     def test_entry_stays_thin(self):
-        entry = os.path.join(harness.ROOT, "scripts", "ork.py")
+        entry = os.path.join(harness.ROOT, "cli", "ork.py")
         kinds = [n for n in parse(entry).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
         self.assertTrue(lines(entry) <= ENTRY and not kinds, f"the entry script has at most {ENTRY} lines and no function: a command "
                         f"goes beside its cmd_ function in the module that owns it, see {MAP}. {BLOCKED}")
 
     def test_problems_are_named(self):
-        cases = (({"a": (501, 500)}, {}, "Take out one responsibility"), ({"tests/a": (801, 800)}, {}, "Move the test classes"),
+        cases = (({"a": (501, 500)}, {}, "Take out one responsibility"), ({"cli/tests/a": (801, 800)}, {}, "Move the test classes"),
                  ({"a": (601, 500)}, {"a": 600}, "limit is 600"), ({"a": (590, 500)}, {"a": 800}, "to 600"),
                  ({"a": (400, 500)}, {"a": 600}, "remove it from OVER of"), ({}, {"a": 600}, "does not exist"))
         for found, over, word in cases:
@@ -194,7 +194,7 @@ class Issue169Direction(Shape):
         now = upward()
         self.none([f"{x}: {', '.join(BASE)} import only each other. Pass the value in as an argument, or move the function that needs "
                    "it up into the folder that owns its job. Do not add it to UPWARD." for x in sorted(now - UPWARD)]
-                  + [f"{x} is gone: remove it from UPWARD of tests/repo/test_map.py." for x in sorted(UPWARD - now)])
+                  + [f"{x} is gone: remove it from UPWARD of cli/tests/repo/test_map.py." for x in sorted(UPWARD - now)])
 
 
 class Issue169Places(Shape):
@@ -203,21 +203,21 @@ class Issue169Places(Shape):
             nodes = list(ast.walk(parse(p)))
             names = [a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
             names += [n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)]
-            self.none([f"{os.path.relpath(p, harness.ROOT)} imports {x}: what two test files need goes to tests/harness.py, as a class "
+            self.none([f"{os.path.relpath(p, harness.ROOT)} imports {x}: what two test files need goes to cli/tests/harness.py, as a class "
                        "without tests." for x in names if x.startswith("test_")])
 
     def test_harness_has_no_tests(self):
         found = [n.name for n in ast.walk(parse(harness.__file__)) if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
-        self.none([f"tests/harness.py has the test {x}: put it into tests/<folder>/test_<module>.py" for x in found])
+        self.none([f"cli/tests/harness.py has the test {x}: put it into cli/tests/<folder>/test_<module>.py" for x in found])
 
     def test_every_test_file_has_its_module(self):
         for p in test_files():
             d, name = os.path.relpath(p, harness.HERE).split(os.sep)
             if d in FOLDERS:
-                self.none([] if has_module(d, name) else [f"tests/{d}/{name} has no module scripts/orkloop/{d}/{name[5:]}: a test goes to "
+                self.none([] if has_module(d, name) else [f"cli/tests/{d}/{name} has no module cli/orkloop/{d}/{name[5:]}: a test goes to "
                           "test_<module>.py or test_<module>_<topic>.py, named after the module it tests."])
                 if has_module(d, name):
-                    self.none([f"tests/{d}/{name}: the topic {x!r} does not say what the tests are about. Name it after the behaviour."
+                    self.none([f"cli/tests/{d}/{name}: the topic {x!r} does not say what the tests are about. Name it after the behaviour."
                                for x in [topic(d, name)] if VAGUE.match(x)])
 
     def test_topic_files_belong_to_a_module(self):

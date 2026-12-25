@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/mutation.py.
-Run: python3 -I tests/step/test_mutation.py -v"""
+"""Tests for cli/orkloop/step/mutation.py.
+Run: python3 -I cli/tests/step/test_mutation.py -v"""
 import json
 import os
 import sqlite3

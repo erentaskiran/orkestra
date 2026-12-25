@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/start.py.
-Run: python3 -I tests/step/test_start.py -v"""
+"""Tests for cli/orkloop/step/start.py.
+Run: python3 -I cli/tests/step/test_start.py -v"""
 import json
 import os
 import shutil
@@ -211,7 +211,7 @@ class Issue295TrialWorktreeLock(harness.Steps):
         self.sha = harness.run("git", "-C", self.repo, "rev-parse", "HEAD")
 
     def trial(self, lid, *extra, env=None, timeout=120):
-        return subprocess.run([sys.executable, "-I", "-c", TRIAL295, harness.SCRIPTS, self.repo, str(lid), self.sha, *extra],
+        return subprocess.run([sys.executable, "-I", "-c", TRIAL295, harness.CLI, self.repo, str(lid), self.sha, *extra],
                               env=env or self.shim_env, capture_output=True, text=True, timeout=timeout)
 
     def lines(self):
@@ -259,7 +259,7 @@ class Issue295TrialWorktreeLock(harness.Steps):
 
     def test_lock_not_held_inside_the_block(self):
         inside, go = os.path.join(self.d, "inside"), os.path.join(self.d, "go")
-        first = subprocess.Popen([sys.executable, "-I", "-c", TRIAL295, harness.SCRIPTS, self.repo, "1", self.sha, inside, go],
+        first = subprocess.Popen([sys.executable, "-I", "-c", TRIAL295, harness.CLI, self.repo, "1", self.sha, inside, go],
                                  env=self.shim_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         def reap():

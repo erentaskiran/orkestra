@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the log of red checks in scripts/orkloop/step/pullrequest.py.
-Run: python3 -I tests/step/test_pullrequest_cilog.py -v"""
+"""Tests for the log of red checks in cli/orkloop/step/pullrequest.py.
+Run: python3 -I cli/tests/step/test_pullrequest_cilog.py -v"""
 import json
 import os
 import shlex

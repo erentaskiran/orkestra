@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/tick.py: four reliability promises through the commands and ticks a user runs.
-Run: python3 -I tests/loop/test_tick_reliability.py -v"""
+"""Tests for cli/orkloop/loop/tick.py: four reliability promises through the commands and ticks a user runs.
+Run: python3 -I cli/tests/loop/test_tick_reliability.py -v"""
 import fcntl
 import json
 import os

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/plan/recheck.py.
-Run: python3 -I tests/plan/test_recheck.py -v"""
+"""Tests for cli/orkloop/plan/recheck.py.
+Run: python3 -I cli/tests/plan/test_recheck.py -v"""
 import argparse
 import contextlib
 import io

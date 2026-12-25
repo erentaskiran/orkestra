@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/sandbox/check_probe.py.
-Run: python3 -I tests/sandbox/test_check_probe.py -v"""
+"""Tests for cli/orkloop/sandbox/check_probe.py.
+Run: python3 -I cli/tests/sandbox/test_check_probe.py -v"""
 import errno
 import json
 import os
@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 
-PROG = os.path.join(os.path.dirname(harness.HERE), "scripts", "orkloop", "sandbox", "check_probe.py")
+PROG = os.path.join(os.path.dirname(harness.HERE), "orkloop", "sandbox", "check_probe.py")
 CANARY = "cp-canary-5d81e0a7"
 MARKER = "cp-marker-93b4c2f6"
 

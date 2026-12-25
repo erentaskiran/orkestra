@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/quick.py.
-Run: python3 -I tests/step/test_quick.py -v"""
+"""Tests for cli/orkloop/step/quick.py.
+Run: python3 -I cli/tests/step/test_quick.py -v"""
 import os
 import shlex
 import sys

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/post.py: post steps that systemd never started.
-Run: python3 -I tests/loop/test_post_unstarted.py -v"""
+"""Tests for cli/orkloop/loop/post.py: post steps that systemd never started.
+Run: python3 -I cli/tests/loop/test_post_unstarted.py -v"""
 import json
 import os
 import sys

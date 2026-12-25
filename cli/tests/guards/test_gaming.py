@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/guards/gaming.py.
-Run: python3 -I tests/guards/test_gaming.py -v"""
+"""Tests for cli/orkloop/guards/gaming.py.
+Run: python3 -I cli/tests/guards/test_gaming.py -v"""
 import json
 import os
 import sys

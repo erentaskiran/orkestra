@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/commit.py.
-Run: python3 -I tests/step/test_commit.py -v"""
+"""Tests for cli/orkloop/step/commit.py.
+Run: python3 -I cli/tests/step/test_commit.py -v"""
 import json
 import os
 import shutil

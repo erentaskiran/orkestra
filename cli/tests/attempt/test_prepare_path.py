@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/prepare.py: programs that a loop does not find on its PATH.
-Run: python3 -I tests/attempt/test_prepare_path.py -v"""
+"""Tests for cli/orkloop/attempt/prepare.py: programs that a loop does not find on its PATH.
+Run: python3 -I cli/tests/attempt/test_prepare_path.py -v"""
 import contextlib
 import itertools
 import os

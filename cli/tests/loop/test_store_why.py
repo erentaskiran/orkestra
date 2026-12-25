@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/store.py: the notification of a park says why.
-Run: python3 -I tests/loop/test_store_why.py -v"""
+"""Tests for cli/orkloop/loop/store.py: the notification of a park says why.
+Run: python3 -I cli/tests/loop/test_store_why.py -v"""
 import ast
 import glob
 import json
@@ -37,7 +37,7 @@ class ParkSaysWhy(harness.Land):
         return c, lambda: c.execute("SELECT * FROM loops").fetchone()
 
     def test_every_call_that_can_park_gives_the_reason(self):
-        for path in glob.glob(os.path.join(core.SKILL_DIR, "scripts", "orkloop", "**", "*.py"), recursive=True):
+        for path in glob.glob(os.path.join(core.CHECKOUT, "cli", "orkloop", "**", "*.py"), recursive=True):
             for call in ast.walk(ast.parse(harness.read_file(path))):
                 name = isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(call.func, "id", ""))
                 if name == "loop_apply" and os.path.basename(path) not in UNPARK:

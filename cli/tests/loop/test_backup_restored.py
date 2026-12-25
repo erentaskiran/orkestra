@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/backup.py: a daily copy that was put back as ork.db.
-Run: python3 -I tests/loop/test_backup_restored.py -v"""
+"""Tests for cli/orkloop/loop/backup.py: a daily copy that was put back as ork.db.
+Run: python3 -I cli/tests/loop/test_backup_restored.py -v"""
 import argparse
 import contextlib
 import glob

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the SETUP and the rule "did the command run" of the proofs step in scripts/orkloop/step/proofrun.py (#626).
-Run: python3 -I tests/step/test_proofrun_setup.py -v"""
+"""Tests for the SETUP and the rule "did the command run" of the proofs step in cli/orkloop/step/proofrun.py (#626).
+Run: python3 -I cli/tests/step/test_proofrun_setup.py -v"""
 import json
 import os
 import shlex

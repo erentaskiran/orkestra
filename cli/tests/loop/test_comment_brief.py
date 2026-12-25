@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the comments that ork writes for a brief round with a question or a no.
-Run: python3 -I tests/loop/test_comment_brief.py -v"""
+Run: python3 -I cli/tests/loop/test_comment_brief.py -v"""
 import contextlib
 import getpass
 import json

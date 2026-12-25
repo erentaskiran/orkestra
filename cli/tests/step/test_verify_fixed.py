@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for briefing.changed_fixed in the verify step and the green prompt: the test of the brief round is fixed.
-Run: python3 -I tests/step/test_verify_fixed.py -v"""
+Run: python3 -I cli/tests/step/test_verify_fixed.py -v"""
 import os
 import re
 import sqlite3

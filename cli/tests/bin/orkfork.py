@@ -30,7 +30,7 @@ from _frozen_importlib_external import SourceFileLoader, spec_from_file_location
 HERE = os.path.dirname(os.path.realpath(__file__))
 GH = os.path.join(os.path.dirname(HERE), "fake_gh.py")
 LIBRARY = sys.path[1:]
-ORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "ork.py")
+ORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "ork.py")
 PRELOAD = ("argparse", "ast", "base64", "calendar", "contextlib", "datetime", "errno", "fcntl", "fnmatch", "glob",
            "hashlib", "hmac", "http.client", "io", "posixpath", "pwd", "random", "re", "secrets", "shlex", "socket",
            "sqlite3", "ssl", "stat", "string", "unicodedata", "urllib.error", "urllib.parse", "urllib.request", "uuid",

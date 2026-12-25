@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/issue.py and the text it gives the REQUEST of a round.
-Run: python3 -I tests/loop/test_issue.py -v"""
+"""Tests for cli/orkloop/loop/issue.py and the text it gives the REQUEST of a round.
+Run: python3 -I cli/tests/loop/test_issue.py -v"""
 import os
 import sys
 import unittest

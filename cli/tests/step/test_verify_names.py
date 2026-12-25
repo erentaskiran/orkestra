@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the names of the changed files in the report of scripts/orkloop/step/verify.py.
-Run: python3 -I tests/step/test_verify_names.py -v"""
+"""Tests for the names of the changed files in the report of cli/orkloop/step/verify.py.
+Run: python3 -I cli/tests/step/test_verify_names.py -v"""
 import json
 import os
 import sys

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/state/core.py.
-Run: python3 -I tests/state/test_core.py -v"""
+"""Tests for cli/orkloop/state/core.py.
+Run: python3 -I cli/tests/state/test_core.py -v"""
 import ast
 import glob
 import json
@@ -35,11 +35,11 @@ class Issue234RunnerBuild(harness.Steps):
         self.checkout = os.path.join(self.outer, "checkout")
         os.makedirs(self.checkout)
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-        for name in ("scripts", "references"):
+        for name in ("cli", "scripts"):
             shutil.copytree(os.path.join(harness.ROOT, name), os.path.join(self.checkout, name), ignore=ignore)
         with open(os.path.join(self.checkout, "stamp.txt"), "w") as f:
             f.write("one\n")
-        self.copy_script = os.path.join(self.checkout, "scripts", "ork.py")
+        self.copy_script = os.path.join(self.checkout, "cli", "ork.py")
         self.copy_ork = True
 
     def ork(self, *a, code=0):
@@ -136,7 +136,7 @@ class Issue234RunnerBuild(harness.Steps):
 
     def test_every_insert_site_names_the_build(self):
         found = {}
-        for path in sorted(glob.glob(os.path.join(harness.ROOT, "scripts", "orkloop", "**", "*.py"), recursive=True)):
+        for path in sorted(glob.glob(os.path.join(harness.ROOT, "cli", "orkloop", "**", "*.py"), recursive=True)):
             with open(path) as f:
                 tree = ast.parse(f.read())
             hits = [n.value for n in ast.walk(tree)

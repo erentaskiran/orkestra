@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/trial.py: a trial merge is not signed, and only a conflict is a conflict.
-Run: python3 -I tests/attempt/test_trial_sign.py -v"""
+"""Tests for cli/orkloop/attempt/trial.py: a trial merge is not signed, and only a conflict is a conflict.
+Run: python3 -I cli/tests/attempt/test_trial_sign.py -v"""
 import os
 import subprocess
 import sys

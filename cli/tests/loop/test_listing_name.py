@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/listing.py: dossier names of titles that are too long for a file name.
-Run: python3 -I tests/loop/test_listing_name.py -v"""
+"""Tests for cli/orkloop/loop/listing.py: dossier names of titles that are too long for a file name.
+Run: python3 -I cli/tests/loop/test_listing_name.py -v"""
 import contextlib
 import os
 import re

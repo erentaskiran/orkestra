@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the oldest git that docs/setup.md and install.sh accept.
-Run: python3 -I tests/scripts/test_install_git.py -v"""
+Run: python3 -I cli/tests/scripts/test_install_git.py -v"""
 import os
 import re
 import subprocess

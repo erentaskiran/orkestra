@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/resume.py.
-Run: python3 -I tests/loop/test_resume.py -v"""
+"""Tests for cli/orkloop/loop/resume.py.
+Run: python3 -I cli/tests/loop/test_resume.py -v"""
 import json
 import os
 import shlex

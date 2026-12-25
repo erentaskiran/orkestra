@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/claims/claimflow.py.
-Run: python3 -I tests/claims/test_claimflow.py -v"""
+"""Tests for cli/orkloop/claims/claimflow.py.
+Run: python3 -I cli/tests/claims/test_claimflow.py -v"""
 import json
 import os
 import sys
@@ -907,7 +907,7 @@ class Issue248StagedSelf(harness.Claims):
             self.ork("task-add", "j", str(i), "--title", title, "--accept", "true")
             self.start(i)
 
-    def own(self, title, evidence="scripts/orkloop/claims.py:97 refuses it", body="b"):
+    def own(self, title, evidence="cli/orkloop/claims.py:97 refuses it", body="b"):
         return harness.claim(kind="issue", target="orkestra", title=title, body=body, evidence=evidence)
 
     def recurring(self):
@@ -941,10 +941,10 @@ class Issue248StagedSelf(harness.Claims):
 
     def test_anchors_skip_times_and_ports(self):
         code = ("print(json.dumps([sorted(claimflow.anchors(e)) for e in ("
-                "'see scripts/orkloop/claims.py:97', 'seen at 10:00 on localhost:8080', 'at 14:03 only',"
+                "'see cli/orkloop/claims.py:97', 'seen at 10:00 on localhost:8080', 'at 14:03 only',"
                 " 'a.py:1 and b.py:2')]))\n")
         self.assertEqual(json.loads(self.py(code)),
-                         [[["scripts/orkloop/claims.py", 97]], [], [], [["a.py", 1], ["b.py", 2]]])
+                         [[["cli/orkloop/claims.py", 97]], [], [], [["a.py", 1], ["b.py", 2]]])
 
     def test_staged_claim_is_stored_and_never_sent(self):
         self.start()
@@ -991,14 +991,14 @@ class Issue248StagedSelf(harness.Claims):
     def test_three_loops_notify_once(self):
         self.loops(4)
         self.record(1, self.own(self.A1, body="see /home/someone/notes.txt now"))
-        self.record(2, self.own(self.A2, evidence="scripts/orkloop/units.py:10\nZed Corp invoice 2 late"))
+        self.record(2, self.own(self.A2, evidence="cli/orkloop/units.py:10\nZed Corp invoice 2 late"))
         self.assertEqual(self.recurring(), [])
-        self.record(3, self.own(self.A3, evidence="scripts/orkloop/flow.py:20"))
+        self.record(3, self.own(self.A3, evidence="cli/orkloop/flow.py:20"))
         self.assertEqual(self.refs(), ["self:c1"] * 3)
         [p] = self.recurring()
         self.assertEqual((p["cluster"], p["claims"], p["loops"], p["loop"]), ("self:c1", [1, 2, 3], [1, 2, 3], 3))
         self.assertEqual(p["title"], self.A1)
-        for part in ("scripts/orkloop/claims.py:97", "scripts/orkloop/units.py:10", "scripts/orkloop/flow.py:20",
+        for part in ("cli/orkloop/claims.py:97", "cli/orkloop/units.py:10", "cli/orkloop/flow.py:20",
                      "L1", "L2", "L3"):
             self.assertIn(part, p["body"])
         self.assertNotIn("/home/someone", p["body"])
@@ -1035,7 +1035,7 @@ class Issue248StagedSelf(harness.Claims):
     def test_an_anchor_alone_matches(self):
         self.loops(3)
         for i, title in enumerate(self.UNRELATED, 1):
-            self.record(i, self.own(title, evidence="see scripts/orkloop/claims.py:97"))
+            self.record(i, self.own(title, evidence="see cli/orkloop/claims.py:97"))
         self.assertEqual(self.refs(), ["self:c1"] * 3)
         self.assertEqual(len(self.recurring()), 1)
 
@@ -1074,10 +1074,10 @@ class Issue248StagedSelf(harness.Claims):
 
 
 def run_py(code, env):
-    return orkfork.run([os.path.join(os.path.dirname(harness.HERE), "scripts")], env, code=code)
+    return orkfork.run([os.path.dirname(harness.HERE)], env, code=code)
 
 
-ROOT = os.path.dirname(harness.HERE)
+CLI = os.path.dirname(harness.HERE)
 RECENT = """import sys, json
 sys.path.insert(0, sys.argv[1])
 import ork
@@ -1093,7 +1093,7 @@ UNRELATED = {"title": "unrelated words", "body": "", "labels": [], "state": "OPE
 
 
 def show_schema():
-    with open(os.path.join(ROOT, "references", "loop-schemas", "cli-loop-show.json")) as f:
+    with open(os.path.join(CLI, "references", "loop-schemas", "cli-loop-show.json")) as f:
         return json.load(f)
 
 
@@ -1109,7 +1109,7 @@ class Issue99ClaimVerifyRounds(harness.Claims):
                         " WHERE role='claim_verify' ORDER BY id")
 
     def recent(self):
-        p = orkfork.run([os.path.join(ROOT, "scripts")], self.env, code=RECENT)
+        p = orkfork.run([CLI], self.env, code=RECENT)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 

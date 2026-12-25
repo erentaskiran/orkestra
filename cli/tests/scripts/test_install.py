@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for install.sh.
-Run: python3 -I tests/scripts/test_install.py -v"""
+Run: python3 -I cli/tests/scripts/test_install.py -v"""
 import os
 import shutil
 import subprocess
@@ -74,6 +74,18 @@ class FirstUser(unittest.TestCase):
         self.assertIn("ork loop", out[-2])
         self.assertIn(f"{harness.ROOT}/README.md", out[-2])
         self.assertIn("/orkestra-setup", out[-1])
+
+    def test_links_from_before_the_move_are_renewed_and_removed(self):
+        skills = os.path.join(self.home, ".claude", "skills")
+        old = {"orkestra": harness.ROOT, "orkestra-setup": os.path.join(harness.ROOT, "orkestra-setup")}
+        for args, want in (((), {name: os.path.join(harness.ROOT, "skills", name) for name in old}), (("--uninstall",), {})):
+            os.makedirs(skills, exist_ok=True)
+            for name, place in old.items():
+                if os.path.lexists(os.path.join(skills, name)):
+                    os.remove(os.path.join(skills, name))
+                os.symlink(place, os.path.join(skills, name))
+            self.install(*args)
+            self.assertEqual({name: os.readlink(os.path.join(skills, name)) for name in os.listdir(skills)}, want)
 
     def test_uninstall_names_what_stays_and_removes_only_the_links(self):
         self.install()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for in_fresh_worktree in scripts/orkloop/attempt/prepare.py: the locked entry that a run killed during `git worktree add`
+"""Tests for in_fresh_worktree in cli/orkloop/attempt/prepare.py: the locked entry that a run killed during `git worktree add`
 leaves in the user's repository is gone after the next start of the runner and the next run (#690). The tests write what git leaves
-by hand and kill nothing. Run: python3 -I tests/attempt/test_prepare_killed.py -v"""
+by hand and kill nothing. Run: python3 -I cli/tests/attempt/test_prepare_killed.py -v"""
 import contextlib
 import fcntl
 import os

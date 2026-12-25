@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tests of a brief round that stand in the place of something the base has.
-Run: python3 -I tests/step/test_briefing_paths.py -v"""
+Run: python3 -I cli/tests/step/test_briefing_paths.py -v"""
 import os
 import shutil
 import sys

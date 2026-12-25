@@ -17,7 +17,8 @@ Three layers, each with one owner:
 Workers never read or write plans. Orkestra distils what a task needs from the
 plan into its brief, and records what a report proves back into the plan.
 
-`ORK` means `python3 <skill dir>/scripts/ork.py`.
+`ORK` means `python3 <skill dir>/scripts/ork.py`; `SKILL.md` says what `<skill dir>` and
+`<checkout>` are.
 
 ## 1. Plans
 
@@ -476,7 +477,7 @@ normal. Offer a spec, do not start one unasked.
 ## 9. Loops
 
 `ORK loop enqueue <job> <n>` hands a task to the loop runner, which implements, reviews
-and lands it. It needs the runner service (`<skill dir>/docs/setup.md`). Do not dispatch
+and lands it. It needs the runner service (`<checkout>/docs/setup.md`). Do not dispatch
 that task yourself. Before the job's first attempt it needs a passed
 `ORK preflight <job>`, or the loop parks as `start-refused`.
 

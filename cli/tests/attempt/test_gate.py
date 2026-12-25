@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/gate.py: every way to a merge x every fact that is out of date at the last moment.
-Run: python3 -I tests/attempt/test_gate.py -v"""
+"""Tests for cli/orkloop/attempt/gate.py: every way to a merge x every fact that is out of date at the last moment.
+Run: python3 -I cli/tests/attempt/test_gate.py -v"""
 import ast
 import contextlib
 import copy
@@ -490,7 +490,7 @@ def merges(node):
 
 class EveryMerge(unittest.TestCase):
     def test_each_merge_call_asks_the_gate_and_has_its_way_here(self):
-        root, found = os.path.join(harness.SCRIPTS, "orkloop"), {}
+        root, found = os.path.join(harness.CLI, "orkloop"), {}
         for path in glob.glob(os.path.join(root, "**", "*.py"), recursive=True):
             with open(path, encoding="utf-8") as f:
                 tree = ast.parse(f.read())

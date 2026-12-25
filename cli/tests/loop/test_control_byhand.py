@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/control.py, a block by hand.
-Run: python3 -I tests/loop/test_control_byhand.py -v"""
+"""Tests for cli/orkloop/loop/control.py, a block by hand.
+Run: python3 -I cli/tests/loop/test_control_byhand.py -v"""
 import contextlib
 import itertools
 import os

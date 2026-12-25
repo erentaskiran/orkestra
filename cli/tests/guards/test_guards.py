@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/guards/guards.py.
-Run: python3 -I tests/guards/test_guards.py -v"""
+"""Tests for cli/orkloop/guards/guards.py.
+Run: python3 -I cli/tests/guards/test_guards.py -v"""
 import json
 import os
 import sys
@@ -328,7 +328,7 @@ class Issue237Tripwires(unittest.TestCase):
         self.assertEqual(self.hits("def load_data():\n    pass\n"), [])
         self.assertEqual(self.hits("def pytest_():\n    pass\n"), [])
         src = "import unittest\nclass R(unittest.TestResult):\n    pass\n"
-        self.assertEqual(self.hits(src, path="scripts/junit_unittest.py"), [])
+        self.assertEqual(self.hits(src, path="tools/junit_unittest.py"), [])
         self.assertEqual(self.hits(src), [("TW3", 2)])
 
     TW4_SRC = (

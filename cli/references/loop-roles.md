@@ -2,7 +2,7 @@
 
 ork builds every loop round's prompt from `## common` plus the one section below named after the round's role,
 then adds the input sections for that role. Each section is self-contained. Result schemas:
-`references/loop-schemas/<role>.json`.
+`cli/references/loop-schemas/<role>.json`.
 
 ## common
 

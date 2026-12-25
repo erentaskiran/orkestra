@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/start.py and trial.py: a trial folder with locked folders in it does not outlive the next step (#666).
-Run: python3 -I tests/step/test_start_locked.py -v"""
+"""Tests for cli/orkloop/step/start.py and trial.py: a trial folder with locked folders in it does not outlive the next step (#666).
+Run: python3 -I cli/tests/step/test_start_locked.py -v"""
 import contextlib
 import os
 import stat

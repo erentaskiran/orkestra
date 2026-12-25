@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/notify.py: notifications while notify.cmd fails.
-Run: python3 -I tests/loop/test_notify.py -v"""
+"""Tests for cli/orkloop/loop/notify.py: notifications while notify.cmd fails.
+Run: python3 -I cli/tests/loop/test_notify.py -v"""
 import contextlib
 import json
 import os

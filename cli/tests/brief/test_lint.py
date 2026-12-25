@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/brief/lint.py.
-Run: python3 -I tests/brief/test_lint.py -v"""
+"""Tests for cli/orkloop/brief/lint.py.
+Run: python3 -I cli/tests/brief/test_lint.py -v"""
 import contextlib
 import io
 import os

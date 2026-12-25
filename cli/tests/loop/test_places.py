@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/places.py.
-Run: python3 -I tests/loop/test_places.py -v"""
+"""Tests for cli/orkloop/loop/places.py.
+Run: python3 -I cli/tests/loop/test_places.py -v"""
 import glob
 import json
 import os
@@ -17,7 +17,7 @@ import orkfork
 from orkloop.loop import heavy, places
 
 
-SCRIPTS = os.path.join(os.path.dirname(harness.HERE), "scripts")
+CLI = os.path.dirname(harness.HERE)
 HEAVY = ("trial", "verify", "redcheck", "setup", "start")
 TIMEOUT = """#!/usr/bin/env python3
 import os, sys, time
@@ -171,7 +171,7 @@ class Places(harness.Admit):
 
     def ask(self):
         """(holders of a place, what keeps a loop waiting), after places.prune."""
-        p = orkfork.run([SCRIPTS], self.env, code=ASK)
+        p = orkfork.run([CLI], self.env, code=ASK)
         return json.loads(p.stdout) if p.returncode == 0 else p.stderr.strip().splitlines()[-1]
 
     def entry(self, name="pytest", state="running", pid=None, t=harness.T0, order=1, **over):
@@ -336,7 +336,7 @@ class Issue341Places(Places):
         shutil.copytree(state, saved, symlinks=True)
         ran = []
         for k in range(1, 60):
-            p = orkfork.run([SCRIPTS, str(k), code], self.env, code=MEANWHILE)
+            p = orkfork.run([CLI, str(k), code], self.env, code=MEANWHILE)
             self.assertEqual(p.returncode, 0, p.stderr)
             before = int(p.stdout.splitlines()[-1])
             if before < 0:
@@ -383,7 +383,7 @@ class Issue341Places(Places):
         started, queued = self.due(2, "verify"), self.enqueue(3)
         for code in (A_LOCKED_READ, A_FAILED_PASS, DRAIN_ENDS):
             with self.subTest(code=code):
-                p = orkfork.run([SCRIPTS, code], self.env, code=MISSED)
+                p = orkfork.run([CLI, code], self.env, code=MISSED)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(self.open(), [(1, "verify")])
                 self.assertEqual((self.state_of(started), self.state_of(queued)), ("running", "queued"))

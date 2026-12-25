@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/forge/issues.py.
-Run: python3 -I tests/forge/test_issues.py -v"""
+"""Tests for cli/orkloop/forge/issues.py.
+Run: python3 -I cli/tests/forge/test_issues.py -v"""
 import json
 import os
 import shutil
@@ -185,7 +185,7 @@ class ReadIssue(unittest.TestCase):
                 "from orkloop.state import core; core.GH = sys.argv[2]; got = issues.read(sys.argv[3], 'o/r', 7); "
                 "print(issues.digest(got['title'], got['body']))")
         env = dict(os.environ, LC_ALL="C", PYTHONCOERCECLOCALE="0")
-        out = subprocess.run([sys.executable, "-X", "utf8=0", "-B", "-c", code, os.path.join(harness.ROOT, "scripts"),
+        out = subprocess.run([sys.executable, "-X", "utf8=0", "-B", "-c", code, os.path.dirname(harness.HERE),
                               core.GH, self.repo], env=env, check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(out, issues.digest(NOT_ASCII, NOT_ASCII))
 

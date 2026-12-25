@@ -7,19 +7,19 @@ CHANGELOG.md alone. `pr` is the check for both, and the CI workflow
 `version.yml` runs it on every pull request to main; it never commits to the PR
 branch. `release.yml` runs `notes` when a new version reaches main.
 
-  python3 scripts/version.py level --base 0.1.0 [--label minor]
+  python3 tools/version.py level --base 0.1.0 [--label minor]
       the bump level: a major/minor/patch label wins; otherwise minor when the
       unreleased changes have an Added, Changed or Removed section, else patch
-  python3 scripts/version.py apply --base 0.1.0 [--label minor] [--date YYYY-MM-DD]
+  python3 tools/version.py apply --base 0.1.0 [--label minor] [--date YYYY-MM-DD]
       write VERSION and move the Unreleased entries into a "## [x.y.z] - date"
       section (or rename the section this PR already added); idempotent
-  python3 scripts/version.py check --base 0.1.0
+  python3 tools/version.py check --base 0.1.0
       exit 1 unless VERSION is above base and CHANGELOG.md has a non-empty section for it
-  python3 scripts/version.py pr --base 0.1.0
+  python3 tools/version.py pr --base 0.1.0
       the check for any pull request, writes nothing: VERSION equal to base passes
       (no bump, no CHANGELOG.md change); above base passes only with a non-empty
       CHANGELOG.md section for it; below base exits 1
-  python3 scripts/version.py notes 0.2.0
+  python3 tools/version.py notes 0.2.0
       print that version's CHANGELOG.md section (the release notes)
 
 Run from the repository root. Python 3.10+, stdlib only.
@@ -126,7 +126,7 @@ def check(base, path="CHANGELOG.md", vpath="VERSION"):
     problems = []
     if parse(v) <= parse(base):
         problems.append(f"VERSION {v} is not above the base branch's {base}: every PR bumps it "
-                        f"(python3 scripts/version.py apply --base {base})")
+                        f"(python3 tools/version.py apply --base {base})")
     elif not body(text, v):
         problems.append(f"CHANGELOG.md has no non-empty '## [{v}] - YYYY-MM-DD' section")
     if problems:

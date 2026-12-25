@@ -1,10 +1,10 @@
 """Pure `ast` scan for test files outside a brief's scope that pin what a task changes (#240).
 
-pinned_tests(root, edit_paths, changes) walks every Python file under the checkout's test directory and returns
+pinned_tests(root, edit_paths, changes, folders) walks every Python file under the checkout's test directories and returns
 sorted (test_path, line, why) tuples, at most one per (test_path, why), keeping the smallest line. It only reports;
 it never refuses, prints or raises on a finding.
 
-Names: each literal EDIT `.py` file outside the test directory defines its module-level def, async def, class and
+Names: each literal EDIT `.py` file outside the test directories defines its module-level def, async def, class and
 assignment-target names (minus `__` names); a test file hits one when it imports it (`from M import n`, M a dotted
 suffix of the file path) or reaches it as an attribute of a name bound by `import M [as A]` or `from P import m`.
 why: `name <defname> from <edit path>`.
@@ -121,14 +121,14 @@ def _dotted(node):
     return None
 
 
-def _edit_modules(root, edit_paths):
+def _edit_modules(root, edit_paths, folders):
     defs = {}
     modules = {}
     for p in edit_paths:
         if not p.endswith(".py") or any(c in p for c in _GLOB_CHARS):
             continue
         parts = p.split("/")
-        if p.startswith("/") or ".." in parts or parts[0] == "tests" or p in defs:
+        if p.startswith("/") or ".." in parts or any(p.startswith(f + "/") for f in folders) or p in defs:
             continue
         full = os.path.join(root, *parts)
         try:
@@ -251,15 +251,20 @@ def brief_changes(text):
     return out
 
 
-def pinned_tests(root, edit_paths, changes):
+def test_folders(globs):
+    """The test directories of a project: tests, and the <dir> of each `<dir>/**` in the text of loop.test_globs."""
+    return sorted({"tests", *re.findall(r"(?:^|,)\s*/?([^*?\[\],]+)/\*\*\s*(?=,|$)", globs)})
+
+
+def pinned_tests(root, edit_paths, changes, folders=("tests",)):
     """Return sorted (test_path, line, why) for test files outside `edit_paths` that pin the edit's names or the CHANGES tokens."""
     edit_paths = [p for p in edit_paths if isinstance(p, str)]
-    defs, modules = _edit_modules(root, edit_paths)
+    defs, modules = _edit_modules(root, edit_paths, folders)
     ints, strs = _tokens(changes)
     if not defs and not ints and not strs:
         return []
     best = {}
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, "tests")):
+    for dirpath, dirnames, filenames in (x for f in folders for x in os.walk(os.path.join(root, *f.split("/")))):
         dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
         for fn in sorted(filenames):
             if not fn.endswith(".py"):

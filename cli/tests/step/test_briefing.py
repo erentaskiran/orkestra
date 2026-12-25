@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/briefing.py: the brief round of a loop from an issue, its commit and its clean-up.
-Run: python3 -I tests/step/test_briefing.py -v"""
+"""Tests for cli/orkloop/step/briefing.py: the brief round of a loop from an issue, its commit and its clean-up.
+Run: python3 -I cli/tests/step/test_briefing.py -v"""
 import contextlib
 import json
 import os

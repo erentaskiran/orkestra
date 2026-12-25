@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/sandbox/probe.py.
-Run: python3 -I tests/sandbox/test_probe.py -v"""
+"""Tests for cli/orkloop/sandbox/probe.py.
+Run: python3 -I cli/tests/sandbox/test_probe.py -v"""
 import contextlib
 import fnmatch
 import io

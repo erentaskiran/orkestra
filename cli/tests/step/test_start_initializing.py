@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/start.py and trial.py: the lock that git keeps on a worktree while `git worktree add` runs, left by a
+"""Tests for cli/orkloop/step/start.py and trial.py: the lock that git keeps on a worktree while `git worktree add` runs, left by a
 killed step, does not stop the next trial (#677). The tests write what git leaves by hand and kill nothing.
-Run: python3 -I tests/step/test_start_initializing.py -v"""
+Run: python3 -I cli/tests/step/test_start_initializing.py -v"""
 import contextlib
 import fcntl
 import os

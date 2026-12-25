@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/land.py: the GitHub issue behind the task when the loop merges.
-Run: python3 -I tests/step/test_land_issue.py -v"""
+"""Tests for cli/orkloop/step/land.py: the GitHub issue behind the task when the loop merges.
+Run: python3 -I cli/tests/step/test_land_issue.py -v"""
 import argparse
 import contextlib
 import io

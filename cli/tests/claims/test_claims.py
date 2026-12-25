@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/claims/claims.py.
-Run: python3 -I tests/claims/test_claims.py -v"""
+"""Tests for cli/orkloop/claims/claims.py.
+Run: python3 -I cli/tests/claims/test_claims.py -v"""
 import os
 import sys
 import unittest

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/alive.py.
-Run: python3 -I tests/loop/test_alive.py -v"""
+"""Tests for cli/orkloop/loop/alive.py.
+Run: python3 -I cli/tests/loop/test_alive.py -v"""
 import json
 import os
 import subprocess
@@ -151,7 +151,7 @@ class Issue244MergeAlive(harness.SyncBase):
         return f"{harness.iso(start)} {harness.iso(end)}"
 
     def child(self, code, *args):
-        p = subprocess.run([sys.executable, "-I", "-c", code, harness.SCRIPTS, *args], env=self.env, cwd=self.d,
+        p = subprocess.run([sys.executable, "-I", "-c", code, harness.CLI, *args], env=self.env, cwd=self.d,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks of our own for the code in scripts/, for defects we had and no ruff rule sees. Each one is a function in CHECKS.
+"""Checks of our own for the Python code, for defects we had and no ruff rule sees. Each one is a function in CHECKS.
 
   check_code.py            every tracked file
   check_code.py --staged   the staged version of every added, copied, modified or renamed file
@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 ALLOWED = {}
+CODE = ("cli/ork.py", "cli/orkloop/", "tools/", "scripts/")
 STARTS = ("run", "Popen", "check_output")
 
 
@@ -44,8 +45,8 @@ def place(tree, line):
 
 
 def look(path, text, allowed=ALLOWED):
-    """One text for each finding in a file of scripts/."""
-    if not (path.startswith("scripts/") and path.endswith(".py")):
+    """One text for each finding in a file of CODE."""
+    if not (path.startswith(CODE) and path.endswith(".py")):
         return []
     try:
         tree = ast.parse(text)
@@ -64,7 +65,7 @@ def texts(argv):
         for path in filter(None, git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split("\0")):
             yield path, git("show", f":{path}")
         return
-    for path in argv or filter(None, git("ls-files", "-z", "scripts").split("\0")):
+    for path in argv or filter(None, git("ls-files", "-z", *CODE).split("\0")):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 yield path, f.read()

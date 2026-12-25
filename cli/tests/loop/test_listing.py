@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/listing.py.
-Run: python3 -I tests/loop/test_listing.py -v"""
+"""Tests for cli/orkloop/loop/listing.py.
+Run: python3 -I cli/tests/loop/test_listing.py -v"""
 import calendar
 import glob
 import os
@@ -309,7 +309,7 @@ class Issue337ShowFails(harness.Steps):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import ork; from orkloop.loop import systemd; print(systemd.loop_scope('nope'))")
 
         def scope():
-            p = self.sh(sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(harness.HERE), "scripts"))
+            p = self.sh(sys.executable, "-I", "-c", code, os.path.dirname(harness.HERE))
             self.assertEqual(p.returncode, 0, p.stderr)
             return p.stdout.strip()
         self.assertEqual(scope(), "(False, False)")

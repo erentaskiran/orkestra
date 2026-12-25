@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for doubles/live.
-Run: python3 -I tests/doubles/test_live.py -v"""
+Run: python3 -I cli/tests/doubles/test_live.py -v"""
 import contextlib
 import json
 import os
@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import harness
 
 
-ROOT = os.path.dirname(harness.HERE)
+ROOT = harness.ROOT
 RUN_SH = os.path.join(harness.HERE, "live", "run.sh")
 SUMMARY = re.compile(r"^LIVE: (\d+) pass, (\d+) fail, \$([0-9]+(?:\.[0-9]+)?)$")
 LINE = re.compile(r"^(S[1234]) (PASS|FAIL: \S.*)$")

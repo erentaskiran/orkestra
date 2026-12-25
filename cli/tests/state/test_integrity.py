@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/state/integrity.py.
-Run: python3 -I tests/state/test_integrity.py -v"""
+"""Tests for cli/orkloop/state/integrity.py.
+Run: python3 -I cli/tests/state/test_integrity.py -v"""
 import argparse
 import contextlib
 import errno

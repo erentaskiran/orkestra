@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/start.py: the GitHub issue behind the task before the first round.
-Run: python3 -I tests/step/test_start_issue.py -v"""
+"""Tests for cli/orkloop/step/start.py: the GitHub issue behind the task before the first round.
+Run: python3 -I cli/tests/step/test_start_issue.py -v"""
 import contextlib
 import fcntl
 import json

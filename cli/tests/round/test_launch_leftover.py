@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/round/launch.py: a new round or step of a loop beside the folders of later units, after an older ork.db
+"""Tests for cli/orkloop/round/launch.py: a new round or step of a loop beside the folders of later units, after an older ork.db
 was put back (#675).
-Run: python3 -I tests/round/test_launch_leftover.py -v"""
+Run: python3 -I cli/tests/round/test_launch_leftover.py -v"""
 import json
 import os
 import shutil

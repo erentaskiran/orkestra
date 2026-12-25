@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Lint ratchet: runs ruff on scripts/ at a base commit and now, and names what got worse.
-Usage: python3 scripts/ratchet.py BASE [TREE]   (at the top of the repository; without TREE the files as they are here)
+"""Lint ratchet: runs ruff on the Python code at a base commit and now, and names what got worse.
+Usage: python3 tools/ratchet.py BASE [TREE]   (at the top of the repository; without TREE the files as they are here)
 A finding belongs to the innermost function around it. A function that moved to another file keeps what it had there.
 The size of a function (SIZE lines) is only reported: no study and no replay shows that a limit on it prevents defects.
 ruff.toml comes from the base commit; take this file from it too, then a change cannot weaken its own check.
@@ -15,7 +15,7 @@ import sys
 import tempfile
 from collections import Counter
 
-CODE = "scripts"
+CODE = ("cli/ork.py", "cli/orkloop", "tools", "scripts")
 VERSION = "0.17.8"
 INSTALL = (f"ruff {VERSION} is not on PATH. Install it: uv tool install ruff=={VERSION} (or pipx install ruff=={VERSION}).\n"
            "The sandbox of ork loop follows no link into another folder, so its machine also needs a copy: "
@@ -57,8 +57,11 @@ def ruff(root, config):
     """ruff's findings for the code under root as (path from root, code, message, line). A syntax error has no code of its own,
     and neither has a crash of ruff. E902 is a file that ruff did not read: bytes that are not UTF-8 are a syntax error too."""
     top = os.path.realpath(root)
+    there = [path for path in CODE if os.path.exists(os.path.join(top, path))]
+    if not there:
+        return []
     out = run([program(), "check", "--config", config, "--no-cache", "--no-respect-gitignore", "--ignore-noqa", "--exit-zero",
-               "--extend-select", "E902", "--output-format", "json", CODE], cwd=top)
+               "--extend-select", "E902", "--output-format", "json", *there], cwd=top)
     found = []
     for x in json.loads(out):
         path, code, message = os.path.relpath(os.path.realpath(os.path.join(top, x["filename"])), top), x["code"], x["message"]
@@ -166,8 +169,10 @@ def report(found):
 
 
 def extract(tree, folder):
+    """The code of tree in folder. A base from before cli/ and tools/ has all of it in scripts/."""
     os.mkdir(folder)
-    run(["tar", "x", "-C", folder], input=run(["git", "archive", tree, CODE, "ruff.toml"]))
+    there = run(["git", "ls-tree", "--name-only", tree, "--", *CODE]).decode().splitlines()
+    run(["tar", "x", "-C", folder], input=run(["git", "archive", tree, *there, "ruff.toml"]))
     return folder
 
 

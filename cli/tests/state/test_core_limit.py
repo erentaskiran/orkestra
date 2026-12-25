@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the time limits of scripts/orkloop/state/core.py and of the calls that use them.
-Run: python3 -I tests/state/test_core_limit.py -v"""
+"""Tests for the time limits of cli/orkloop/state/core.py and of the calls that use them.
+Run: python3 -I cli/tests/state/test_core_limit.py -v"""
 import ast
 import contextlib
 import glob
@@ -27,7 +27,7 @@ from orkloop.plan import jobs, watch
 from orkloop.state import core, schema
 from orkloop.step import pullrequest, trial
 
-SOURCES = os.path.join(harness.SCRIPTS, "orkloop")
+SOURCES = os.path.join(harness.CLI, "orkloop")
 VERBS = {"fetch", "push", "ls-remote"}
 
 
@@ -198,7 +198,7 @@ class TimeLimit(unittest.TestCase):
         ask = "read x < /dev/tty; echo got $x"
         program = textwrap.dedent(f"""
             import sys
-            sys.path.insert(0, {harness.SCRIPTS!r})
+            sys.path.insert(0, {harness.CLI!r})
             from orkloop.state import core
             print("RESULT", core.sh(["sh", "-c", "printf 'pass: ' > /dev/tty; sh -c '{ask}'"], check=False, limit=10))
         """)

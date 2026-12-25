@@ -12,16 +12,16 @@ profile at the start of every session (`ORK config-show`). The skill files stay
 as installed, so `git pull` keeps updating them.
 
 `ORK` means `python3 <orkestra skill dir>/scripts/ork.py`. This skill lives inside the
-orkestra checkout, so the orkestra skill directory is the parent of this skill's
-real path: `dirname "$(realpath <this skill's directory>)"`. With the default
-install it is reachable as `~/.claude/skills/orkestra`.
+orkestra checkout, beside the orkestra skill: the orkestra skill directory is
+`"$(dirname "$(realpath <this skill's directory>)")/orkestra"`, with the default
+install also `~/.claude/skills/orkestra`. `<checkout>` is two levels above it.
 
 Ask everything in one message, numbered, with lettered options and your pick
 (the user answers like `1a 2c 3b`). Do not ask what you can find out yourself.
 
 ## 1. Check the install
 
-Run `<orkestra skill dir>/install.sh --check` and `ORK config-show`. If a
+Run `<checkout>/install.sh --check` and `ORK config-show`. If a
 required item is missing, tell the user how to install it on their OS and stop.
 If a profile exists, show it and ask whether to update specific keys or start over.
 

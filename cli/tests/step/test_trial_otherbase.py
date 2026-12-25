@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/trial.py: the checks of a branch with a pull request into another base (#506).
-Run: python3 -I tests/step/test_trial_otherbase.py -v"""
+"""Tests for cli/orkloop/step/trial.py: the checks of a branch with a pull request into another base (#506).
+Run: python3 -I cli/tests/step/test_trial_otherbase.py -v"""
 import json
 import os
 import sys

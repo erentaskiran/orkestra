@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/brief/impact.py.
-Run: python3 -I tests/brief/test_impact.py -v"""
+"""Tests for cli/orkloop/brief/impact.py.
+Run: python3 -I cli/tests/brief/test_impact.py -v"""
 import contextlib
 import io
 import os
@@ -12,9 +12,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 from orkloop.brief import impact
+from orkloop.state import config
 
 
-REPO = os.path.dirname(harness.HERE)
+REPO = harness.ROOT
 FILES = {
     "src/timer.py": "import os\nDEFAULT_WAIT = 30 * 60\ndef wait_for(seconds):\n    return seconds\nclass Clock:\n    pass\n",
     "src/other.py": "LIMIT = 30 * 60 + 60\n",
@@ -133,8 +134,14 @@ class Issue240PinnedTests(unittest.TestCase):
             self.hits(["src/timer.py"], ["1800"])
         self.assertEqual(out.getvalue(), "")
 
+    def test_the_test_directories_come_from_the_settings(self):
+        default = config.LOOP_KEYS["loop.test_globs"][0]
+        for globs, want in ((default, ["tests"]), ("test_*.py, app/tests/**, **/tests/**, x/*/**", ["app/tests", "tests"]), ("", ["tests"])):
+            with self.subTest(globs=globs):
+                self.assertEqual(impact.test_folders(globs), want)
+
     def test_real_repo(self):
-        h = impact.pinned_tests(REPO, ["scripts/orkloop/loop/store.py", "tests/harness.py"], ["parked", "3600", "loop.tdd"])
+        h = impact.pinned_tests(REPO, ["cli/orkloop/loop/store.py", "cli/tests/harness.py"], ["parked", "3600", "loop.tdd"], impact.test_folders("test_*.py, cli/tests/**"))
         self.assertTrue(h)
         self.assertTrue(all(isinstance(x, tuple) and len(x) == 3 for x in h))
 

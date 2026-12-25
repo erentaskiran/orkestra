@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/version.py.
-Run: python3 -I tests/scripts/test_version.py -v"""
+"""Tests for tools/version.py.
+Run: python3 -I cli/tests/scripts/test_version.py -v"""
 import fnmatch
 import json
 import os
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 
-SCRIPT = os.path.join(os.path.dirname(harness.HERE), "scripts", "version.py")
+SCRIPT = os.path.join(harness.ROOT, "tools", "version.py")
 CHANGELOG = """# Changelog
 
 Intro.
@@ -164,9 +164,9 @@ class Issue232PrCheck(Version):
 class WorkflowFiles(unittest.TestCase):
     """The test and release workflows: triggers, time limits, permissions, check names, runner calls, log upload, and
     what stops a release."""
-    ROOT = os.path.dirname(harness.HERE)
-    FILES = "tests/*/test_*.py"
-    RUNNER = "python3 -I scripts/junit_unittest.py --by class "
+    ROOT = harness.ROOT
+    FILES = "cli/tests/*/test_*.py"
+    RUNNER = "python3 -I tools/junit_unittest.py --by class "
 
     def text(self, *path):
         with open(os.path.join(self.ROOT, *path), encoding="utf-8") as f:
@@ -194,20 +194,20 @@ class WorkflowFiles(unittest.TestCase):
         head, jobs = self.jobs("test.yml")
         self.assertIn("\npermissions:\n  contents: read\n", head)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", head)
-        self.assertEqual(sorted(jobs), ["spawn", "test"])
+        self.assertEqual(sorted(jobs), ["cli", "cli-spawn"])
         self.assertEqual(self.trigger(head), "  push:\n    branches: [main]\n  pull_request:")
         self.assertEqual(self.conditions("test.yml"), ["failure() || cancelled()"] * 2)
-        self.assert_limits(jobs["test"], 15)
-        self.assert_limits(jobs["spawn"], 25)
-        self.assertIn("    name: test (${{ matrix.python }}) ${{ matrix.shard }}/6\n", jobs["test"])
-        self.assertIn("        shard: [1, 2, 3, 4, 5, 6]\n", jobs["test"])
+        self.assert_limits(jobs["cli"], 15)
+        self.assert_limits(jobs["cli-spawn"], 25)
+        self.assertIn("    name: cli (${{ matrix.python }}) ${{ matrix.shard }}/6\n", jobs["cli"])
+        self.assertIn("        shard: [1, 2, 3, 4, 5, 6]\n", jobs["cli"])
         self.assertIn("""fromJSON(github.event_name == 'pull_request' && '["3.10", "3.14"]' || """
-                      """'["3.10", "3.11", "3.12", "3.13", "3.14"]')""", jobs["test"])
+                      """'["3.10", "3.11", "3.12", "3.13", "3.14"]')""", jobs["cli"])
         self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.shard }}}}/6 --jobs 4 --timeout 480 .test-logs/junit.xml "
-                      f"{self.FILES}\n", jobs["test"])
+                      f"{self.FILES}\n", jobs["cli"])
         self.assertIn(f"{self.RUNNER}--shard ${{{{ matrix.run.shard }}}} --jobs 4 --timeout 900 .test-logs/junit.xml "
-                      "${{ matrix.run.files }}\n", jobs["spawn"])
-        self.assertIn('ORK_TEST_SPAWN: "1"', jobs["spawn"])
+                      "${{ matrix.run.files }}\n", jobs["cli-spawn"])
+        self.assertIn('ORK_TEST_SPAWN: "1"', jobs["cli-spawn"])
         for text in jobs.values():
             self.assertNotIn("permissions", text)
             self.assertNotIn("continue-on-error", text)
@@ -218,25 +218,25 @@ class WorkflowFiles(unittest.TestCase):
             for name in fnmatch.filter(names, "test_*.py"):
                 path = os.path.relpath(os.path.join(where, name), self.ROOT)
                 with self.subTest(file=path):
-                    self.assertTrue(fnmatch.fnmatch(path, self.FILES) and path.count("/") == 2)
+                    self.assertTrue(fnmatch.fnmatch(path, self.FILES) and path.count("/") == 3)
 
     def test_cold_runs(self):
         _, jobs = self.jobs("test.yml")
-        pull, main = (json.loads(x) for x in re.findall(r"'(\[\{.*?\}\])'", jobs["spawn"]))
-        self.assertEqual(pull, [{"id": "pr", "name": "test-spawn", "shard": "1/1", "files": "tests/attempt/test_create.py tests/attempt/test_landing.py tests/attempt/test_preflight.py tests/attempt/test_prepare.py tests/attempt/test_review.py tests/attempt/test_settle.py tests/brief/test_dispatch.py tests/brief/test_lint.py tests/forge/test_gitea.py tests/forge/test_pull.py tests/plan/test_close.py tests/plan/test_jobs.py tests/plan/test_notes.py tests/plan/test_watch.py tests/repo/test_comments.py tests/state/test_briefs.py tests/state/test_profile.py"}])
-        self.assertEqual(main, [{"id": str(k), "name": f"test-spawn {k}/3", "shard": f"{k}/3", "files": self.FILES}
+        pull, main = (json.loads(x) for x in re.findall(r"'(\[\{.*?\}\])'", jobs["cli-spawn"]))
+        self.assertEqual(pull, [{"id": "pr", "name": "cli-spawn", "shard": "1/1", "files": "cli/tests/attempt/test_create.py cli/tests/attempt/test_landing.py cli/tests/attempt/test_preflight.py cli/tests/attempt/test_prepare.py cli/tests/attempt/test_review.py cli/tests/attempt/test_settle.py cli/tests/brief/test_dispatch.py cli/tests/brief/test_lint.py cli/tests/forge/test_gitea.py cli/tests/forge/test_pull.py cli/tests/plan/test_close.py cli/tests/plan/test_jobs.py cli/tests/plan/test_notes.py cli/tests/plan/test_watch.py cli/tests/repo/test_comments.py cli/tests/state/test_briefs.py cli/tests/state/test_profile.py"}])
+        self.assertEqual(main, [{"id": str(k), "name": f"cli-spawn {k}/3", "shard": f"{k}/3", "files": self.FILES}
                                 for k in (1, 2, 3)])
 
     def test_release_workflow(self):
         head, jobs = self.jobs("release.yml")
         self.assertIn("\npermissions:\n  contents: read\n", head)
-        self.assertEqual(sorted(jobs), ["release", "tests", "version"])
+        self.assertEqual(sorted(jobs), ["cli", "release", "version"])
         self.assertEqual(self.trigger(head), "  push:\n    branches: [main]\n  workflow_dispatch:")
         self.assertEqual(self.conditions("release.yml"), ["needs.version.outputs.new == 'true'"] * 2)
-        self.assert_limits(jobs["tests"], 45)
-        self.assertIn(f"run: {self.RUNNER}--jobs 4 --timeout 600 - {self.FILES}\n", jobs["tests"])
-        self.assertIn("    needs: version\n    if: needs.version.outputs.new == 'true'\n", jobs["tests"])
-        self.assertIn("    needs: [version, tests]\n    if: needs.version.outputs.new == 'true'\n", jobs["release"])
+        self.assert_limits(jobs["cli"], 45)
+        self.assertIn(f"run: {self.RUNNER}--jobs 4 --timeout 600 - {self.FILES}\n", jobs["cli"])
+        self.assertIn("    needs: version\n    if: needs.version.outputs.new == 'true'\n", jobs["cli"])
+        self.assertIn("    needs: [version, cli]\n    if: needs.version.outputs.new == 'true'\n", jobs["release"])
         self.assertEqual([n for n, text in jobs.items() if "permissions" in text], ["release"])
         self.assertIn("\n    permissions:\n      contents: write\n    env:\n", jobs["release"])
         self.assertNotIn("junit_unittest", jobs["release"])
@@ -251,7 +251,7 @@ class WorkflowFiles(unittest.TestCase):
 
     def test_pre_commit_hook_runs_no_tests(self):
         hook = self.text(".githooks", "pre-commit")
-        self.assertIn("scripts/check_*.py", hook)
+        self.assertIn("tools/check_*.py", hook)
         self.assertNotIn("test", hook)
 
 

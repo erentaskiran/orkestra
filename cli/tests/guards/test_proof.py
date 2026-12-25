@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/guards/proof.py.
-Run: python3 -I tests/guards/test_proof.py -v"""
+"""Tests for cli/orkloop/guards/proof.py.
+Run: python3 -I cli/tests/guards/test_proof.py -v"""
 import os
 import re
 import sqlite3

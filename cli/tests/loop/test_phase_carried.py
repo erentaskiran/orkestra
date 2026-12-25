@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the findings of a challenge that do not block: they go on with the loop, up to the acceptance.
-Run: python3 -I tests/loop/test_phase_carried.py -v"""
+Run: python3 -I cli/tests/loop/test_phase_carried.py -v"""
 import json
 import os
 import sys

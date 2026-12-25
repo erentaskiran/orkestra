@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/plan/watch.py.
-Run: python3 -I tests/plan/test_watch.py -v"""
+"""Tests for cli/orkloop/plan/watch.py.
+Run: python3 -I cli/tests/plan/test_watch.py -v"""
 import os
 import subprocess
 import sys

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/sync.py: the copy kept before a merge in progress is aborted (#682).
-Run: python3 -I tests/step/test_sync_copy.py -v"""
+"""Tests for cli/orkloop/step/sync.py: the copy kept before a merge in progress is aborted (#682).
+Run: python3 -I cli/tests/step/test_sync_copy.py -v"""
 import os
 import subprocess
 import sys

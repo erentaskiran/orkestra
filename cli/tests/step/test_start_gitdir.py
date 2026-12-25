@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/start.py and trial.py: which locked entry of git counts as the trial's by what its file gitdir
+"""Tests for cli/orkloop/step/start.py and trial.py: which locked entry of git counts as the trial's by what its file gitdir
 holds, and a cleanup of such an entry that is itself killed half way (#677).
-Run: python3 -I tests/step/test_start_gitdir.py -v"""
+Run: python3 -I cli/tests/step/test_start_gitdir.py -v"""
 import contextlib
 import os
 import shutil

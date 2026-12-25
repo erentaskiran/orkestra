@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Cases of PROPOSED ALREADY beside tests/round/test_inputs_proposed.py.
-Run: python3 -I tests/round/test_inputs_proposed_cases.py -v"""
+"""Cases of PROPOSED ALREADY beside cli/tests/round/test_inputs_proposed.py.
+Run: python3 -I cli/tests/round/test_inputs_proposed_cases.py -v"""
 import os
 import sys
 import unittest

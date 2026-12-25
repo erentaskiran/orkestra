@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/round/launch.py.
-Run: python3 -I tests/round/test_launch.py -v"""
+"""Tests for cli/orkloop/round/launch.py.
+Run: python3 -I cli/tests/round/test_launch.py -v"""
 import fnmatch
 import hashlib
 import json

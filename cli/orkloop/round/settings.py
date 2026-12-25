@@ -12,7 +12,7 @@ from ..step import steps
 
 ORK_BASH_DENY = ("Bash(ork:*)",
                  *(f"Bash({run}{path}*)" for run in ("", "python3 ", "python3 -I ")
-                   for path in ("ork.py", "./ork.py", "scripts/ork.py", "./scripts/ork.py", "/*/ork.py")))
+                   for path in ("ork.py", "./ork.py", "cli/ork.py", "./cli/ork.py", "scripts/ork.py", "./scripts/ork.py", "/*/ork.py")))
 TMP_DIRS = ("/tmp", "/var/tmp", "/dev/shm")
 
 

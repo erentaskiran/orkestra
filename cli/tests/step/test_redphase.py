@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/redphase.py.
-Run: python3 -I tests/step/test_redphase.py -v"""
+"""Tests for cli/orkloop/step/redphase.py.
+Run: python3 -I cli/tests/step/test_redphase.py -v"""
 import json
 import os
 import re

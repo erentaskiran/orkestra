@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for a command with a time limit on a system without /proc, and for the limit of the watchdog.wake command.
-Run: python3 -I tests/state/test_core_noproc.py -v"""
+Run: python3 -I cli/tests/state/test_core_noproc.py -v"""
 import contextlib
 import io
 import os

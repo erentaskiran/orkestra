@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/junit_unittest.py.
-Run: python3 -I tests/scripts/test_junit_unittest.py -v"""
+"""Tests for tools/junit_unittest.py.
+Run: python3 -I cli/tests/scripts/test_junit_unittest.py -v"""
 import importlib.util
 import os
 import shutil
@@ -17,8 +17,8 @@ from orkloop.guards import guards, proof
 from orkloop.step import failure, verify
 
 
-REPO = os.path.dirname(harness.HERE)
-SCRIPT = os.path.join(REPO, "scripts", "junit_unittest.py")
+REPO = harness.ROOT
+SCRIPT = os.path.join(REPO, "tools", "junit_unittest.py")
 FX_BASIC = r'''import sys, unittest
 
 

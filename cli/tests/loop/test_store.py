@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/store.py.
-Run: python3 -I tests/loop/test_store.py -v"""
+"""Tests for cli/orkloop/loop/store.py.
+Run: python3 -I cli/tests/loop/test_store.py -v"""
 import itertools
 import json
 import os

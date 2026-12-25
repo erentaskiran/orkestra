@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/tick.py: what the runner does while the git server cannot be reached (RELIABILITY-3).
-Run: python3 -I tests/loop/test_tick_network.py -v"""
+"""Tests for cli/orkloop/loop/tick.py: what the runner does while the git server cannot be reached (RELIABILITY-3).
+Run: python3 -I cli/tests/loop/test_tick_network.py -v"""
 import contextlib
 import fcntl
 import json

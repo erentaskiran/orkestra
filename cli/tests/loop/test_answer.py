@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/answer.py: the owner answers the question of a brief round on the issue.
-Run: python3 -I tests/loop/test_answer.py -v"""
+"""Tests for cli/orkloop/loop/answer.py: the owner answers the question of a brief round on the issue.
+Run: python3 -I cli/tests/loop/test_answer.py -v"""
 import contextlib
 import getpass
 import json

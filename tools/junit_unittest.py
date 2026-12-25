@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run unittest test files, each in its own child process, and write one JUnit XML report.
 
-Usage: python3 -I scripts/junit_unittest.py [--by file|class] [--shard K/N] [--timeout SECONDS] [--jobs N]
+Usage: python3 -I tools/junit_unittest.py [--by file|class] [--shard K/N] [--timeout SECONDS] [--jobs N]
        <junit.xml|-> <test file> [<test file> ...]
 
 Every file runs in a `python3 -I -B` child (at most --jobs at once). The child loads the file as a module named

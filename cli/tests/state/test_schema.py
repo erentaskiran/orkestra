@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/state/schema.py.
-Run: python3 -I tests/state/test_schema.py -v"""
+"""Tests for cli/orkloop/state/schema.py.
+Run: python3 -I cli/tests/state/test_schema.py -v"""
 import os
 import sqlite3
 import sys

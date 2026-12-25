@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for doubles/fake_claude.
-Run: python3 -I tests/doubles/test_fake_claude.py -v"""
+Run: python3 -I cli/tests/doubles/test_fake_claude.py -v"""
 import json
 import os
 import subprocess

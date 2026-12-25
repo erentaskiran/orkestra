@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/state/config.py.
-Run: python3 -I tests/state/test_config.py -v"""
+"""Tests for cli/orkloop/state/config.py.
+Run: python3 -I cli/tests/state/test_config.py -v"""
 import os
 import re
 import sqlite3

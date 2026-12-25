@@ -29,4 +29,4 @@ jobs:
           git fetch -q "https://github.com/${{ github.repository }}" "${{ github.event.pull_request.base.ref }}"
           echo "version=$(git show FETCH_HEAD:VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
       - name: Check
-        run: python3 -I scripts/version.py pr --base "${{ steps.base.outputs.version }}"
+        run: python3 -I tools/version.py pr --base "${{ steps.base.outputs.version }}"

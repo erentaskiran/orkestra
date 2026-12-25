@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the look of the collect step whether the commands of a contract can start, in
-scripts/orkloop/step/proofrun.py (#623).
-Run: python3 -I tests/step/test_proofrun_start.py -v"""
+cli/orkloop/step/proofrun.py (#623).
+Run: python3 -I cli/tests/step/test_proofrun_start.py -v"""
 import os
 import sys
 import unittest

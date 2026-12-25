@@ -4,7 +4,7 @@ helpers that more than one test file uses. It has no tests. A test file imports 
 How to write a cheap test: a rule is a function, so import it and call it. A command: derive from Sim, LoopJob, Rounds or
 an area's class (not from a class with tests, they would run again) and use self.ork, which forks. A whole loop only when
 the outcome needs several steps, with several cases in one loop, and self.set_clock in place of a sleep. A new Python
-process only for what a fork cannot show. check_cost holds each class to its number in tests/cost.json."""
+process only for what a fork cannot show. check_cost holds each class to its number in cli/tests/cost.json."""
 import calendar
 import contextlib
 import errno
@@ -30,7 +30,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [os.path.join(HERE, "bin"), os.path.join(os.path.dirname(HERE), "scripts")]
+sys.path[:0] = [os.path.join(HERE, "bin"), os.path.dirname(HERE)]
 import fakelib
 import orkfork
 from orkloop.guards import proof as proof_mod
@@ -40,7 +40,7 @@ from orkloop.state import config, core
 
 
 BIN = os.path.join(HERE, "bin")
-ORK = os.path.join(os.path.dirname(HERE), "scripts", "ork.py")
+ORK = os.path.join(os.path.dirname(HERE), "ork.py")
 NO_FOLDER = os.path.join(os.devnull, "give-this-test-its-own-state")
 os.environ.update(ORK_STATE=os.path.join(NO_FOLDER, "state"), ORK_WORKTREES=os.path.join(NO_FOLDER, "worktrees"),
                   ORK_BRIEFS=os.path.join(NO_FOLDER, "briefs"))
@@ -67,7 +67,7 @@ test: {tests}.
 Make it cheaper: import the function and call it; check several cases in one loop; put set-up calls together in \
 self.orks; use orkfork.run(args, env, code=TEXT) in place of a new Python process.
 Still too many: put the new tests into a class of their own, which may spend {limit}. Raise the number in \
-tests/cost.json only when your brief names that file in EDIT or CREATE: the count of the last message like this plus a \
+cli/tests/cost.json only when your brief names that file in EDIT or CREATE: the count of the last message like this plus a \
 tenth, rounded up to the next 10."""
 spent, running = {}, []
 
@@ -991,7 +991,7 @@ class Steps(Rounds):
 
     def collect(self, lid=1):
         """The runner's collect pass for one loop alone, without the tick's start pass."""
-        p = orkfork.run([SCRIPTS, str(lid)], self.env, code=COLLECT)
+        p = orkfork.run([CLI, str(lid)], self.env, code=COLLECT)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def step(self, lid, seq):
@@ -1605,11 +1605,11 @@ class Proofs:
             os.remove(self.counter)
 
 
-ROOT = os.path.dirname(HERE)
+ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 def schema(name):
-    with open(os.path.join(ROOT, "references", "loop-schemas", name)) as f:
+    with open(os.path.join(CLI, "references", "loop-schemas", name)) as f:
         return json.load(f)
 
 
@@ -1812,7 +1812,7 @@ class DenyRules(CheckRounds):
 
 
 FIELDS = ("text", "why", "state", "state_why", "ask", "ask_why", "replaces")
-SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+CLI = os.path.dirname(HERE)
 JUNIT = ("printf '<testsuite><testcase classname=\"t\" name=\"a\"/><testcase classname=\"t\" name=\"b\">"
          "<failure/></testcase><testcase classname=\"t\" name=\"c\"><error/></testcase></testsuite>' > {junit}")
 STEPS_GREEN = {"status": "done", "summary": "s", "disputes": []}

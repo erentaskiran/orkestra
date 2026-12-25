@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/state/profile.py.
-Run: python3 -I tests/state/test_profile.py -v"""
+"""Tests for cli/orkloop/state/profile.py.
+Run: python3 -I cli/tests/state/test_profile.py -v"""
 import os
 import sys
 import unittest

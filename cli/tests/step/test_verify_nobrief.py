@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/verify.py: the test files of a task without a brief.
-Run: python3 -I tests/step/test_verify_nobrief.py -v"""
+"""Tests for cli/orkloop/step/verify.py: the test files of a task without a brief.
+Run: python3 -I cli/tests/step/test_verify_nobrief.py -v"""
 import os
 import sys
 import unittest

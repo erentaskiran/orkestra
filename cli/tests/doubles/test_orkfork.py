@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for doubles/orkfork.
-Run: python3 -I tests/doubles/test_orkfork.py -v"""
+Run: python3 -I cli/tests/doubles/test_orkfork.py -v"""
 import ast
 import glob
 import json
@@ -260,7 +260,7 @@ class Issue332ForkServer(Forked):
                               orkfork.run(["shape"], env).stdout == p.stdout, os.getpgid(server) == os.getpgrp()]))
             """)
         self.assertEqual(sorted(set(row[0]) - cold - {"__main__", "atexit"}), [],
-                         "ork no longer loads these: remove them from PRELOAD in tests/bin/orkfork.py")
+                         "ork no longer loads these: remove them from PRELOAD in cli/tests/bin/orkfork.py")
         self.assertEqual([m for m in row[0] if m.startswith("orkloop")], [])
         self.assertEqual(row[1:], [[1, 1], True, True])
 
@@ -426,6 +426,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
         "live/scenarios.py": 2,
         "loop/test_service.py": 2,
         "plan/test_watch.py": 3,
+        "repo/test_old_places.py": 1,
         "round/test_dirs.py": 2,
         "round/test_launch.py": 2,
         "state/test_core.py": 2,
@@ -433,13 +434,13 @@ class Issue332ColdStartGuards(unittest.TestCase):
     }
 
     def cold_setup_starts(self, cls):
-        """The commands with scripts/ork.py that one setUp, tearDown and clean-up of cls start, the server left out."""
+        """The commands with cli/ork.py that one setUp, tearDown and clean-up of cls start, the server left out."""
         starts, on = [], [True]
 
         def hook(event, args):
             if on[0] and event == "subprocess.Popen":
                 words = [str(x) for x in args[1]] if isinstance(args[1], (list, tuple)) else [str(args[1])]
-                if "--serve" not in words and any(w.endswith("scripts/ork.py") for w in words):
+                if "--serve" not in words and any(w.endswith("cli/ork.py") for w in words):
                     starts.append(words)
         sys.addaudithook(hook)
         with mock.patch.dict(os.environ):
@@ -543,7 +544,7 @@ print(json.dumps(check.cli_identity(check.profile_cfg(schema.db()))))
     def test_the_end_of_a_call_leaves_out_what_the_server_holds(self):
         p = orkfork.run([], self.env, code="import gc; print(gc.get_freeze_count(), len(gc.get_objects()))")
         frozen, own = map(int, p.stdout.split())
-        self.assertGreater(frozen, 10 * own, "a call pays for what the server holds: warm() in tests/bin/orkfork.py "
+        self.assertGreater(frozen, 10 * own, "a call pays for what the server holds: warm() in cli/tests/bin/orkfork.py "
                                              "must end with gc.freeze()")
 
     def test_patterns_of_ork_are_compiled_once(self):
@@ -680,7 +681,7 @@ print(json.dumps(check.cli_identity(check.profile_cfg(schema.db()))))
         self.assertTrue(got["only-at-home"].startswith(os.path.realpath(tools)), got)
 
 
-FORKS = "see ForkPopen and its _execute_child in tests/bin/orkfork.py"
+FORKS = "see ForkPopen and its _execute_child in cli/tests/bin/orkfork.py"
 SPY = """import json, os, subprocess, sys
 class Reached(Exception):
     pass
@@ -900,7 +901,7 @@ def launch(*argv):
                         code=('import sys; sys.path.insert(0, sys.argv[1]); import ork\n'
 'from orkloop.round import launch; print(launch.LOOP_WRAPPER)'))
         self.assertEqual(p.stdout, orkfork.WRAPPER + "\n",
-                         "copy the new text of LOOP_WRAPPER to WRAPPER in tests/bin/orkfork.py and do in wrapper() what "
+                         "copy the new text of LOOP_WRAPPER to WRAPPER in cli/tests/bin/orkfork.py and do in wrapper() what "
                          "it says; until then every step of the suite is a cold start")
 
     def test_a_step_is_forks_of_the_server_in_sessions_of_their_own(self):

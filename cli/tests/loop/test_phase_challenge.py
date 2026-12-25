@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the phase challenge: a fresh read-only round between the brief of an issue and its contract.
-Run: python3 -I tests/loop/test_phase_challenge.py -v"""
+Run: python3 -I cli/tests/loop/test_phase_challenge.py -v"""
 import json
 import os
 import sys

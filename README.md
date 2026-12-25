@@ -33,7 +33,7 @@ Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, a
 ```bash
 git clone https://github.com/erentaskiran/orkestra ~/.local/share/orkestra-src
 cd ~/.local/share/orkestra-src && ./install.sh
-alias ork='python3 ~/.claude/skills/orkestra/scripts/ork.py'   # put this line into ~/.bashrc too
+alias ork='python3 ~/.local/share/orkestra-src/cli/ork.py'   # put this line into ~/.bashrc too
 ```
 
 Give it a token and test the sandbox (this runs 8 short sessions on Claude Haiku and takes a couple of minutes):

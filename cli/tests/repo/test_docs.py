@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for repo/docs.
-Run: python3 -I tests/repo/test_docs.py -v"""
+Run: python3 -I cli/tests/repo/test_docs.py -v"""
 import argparse
 import contextlib
 import glob
@@ -21,11 +21,12 @@ from orkloop.plan import jobs, spec
 from orkloop.state import config, core, profile
 
 
-ROOT = os.path.dirname(harness.HERE)
-SKILL = "SKILL.md"
-PROTOCOL = "references/protocol.md"
-MODES = "references/modes.md"
-DOCS = [SKILL, *sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "references", "*.md")))]
+ROOT = harness.ROOT
+SKILL = "skills/orkestra/SKILL.md"
+PROTOCOL = "skills/orkestra/references/protocol.md"
+MODES = "skills/orkestra/references/modes.md"
+DOCS = [SKILL, *sorted(os.path.relpath(p, ROOT) for folder in ("skills/orkestra", "cli")
+                       for p in glob.glob(os.path.join(ROOT, folder, "references", "*.md")))]
 FENCE = re.compile(r"^[ \t]*```")
 SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
 QUOTED = re.compile(r"""(?<!\w)('[^']*'|"[^"]*")""")
@@ -248,7 +249,7 @@ class DocsCoverSpecsAndLoops(unittest.TestCase):
                 self.assertEqual([name for name, text in docs.items() if rule in text], [PROTOCOL])
 
     def test_models_are_current(self):
-        for name in [*DOCS, "orkestra-setup/SKILL.md"]:
+        for name in [*DOCS, "skills/orkestra-setup/SKILL.md"]:
             text = read(name)
             for old in ("Opus 5.5", "Sonnet 5.5", "opus-5-5", "sonnet-5-5"):
                 with self.subTest(name=name, old=old):
@@ -418,7 +419,7 @@ class Pages(unittest.TestCase):
                 self.assertIn(f"]({name[5:]})", index)
 
     def test_the_protocol_leads_to_the_runner_service(self):
-        self.assertIn("(`<skill dir>/docs/setup.md`)", section(read(PROTOCOL), "9. Loops"))
+        self.assertIn("(`<checkout>/docs/setup.md`)", section(read(PROTOCOL), "9. Loops"))
         self.assertIn("ork-loop-runner.service", section(read("docs/setup.md"), "Run it as a service"))
 
 

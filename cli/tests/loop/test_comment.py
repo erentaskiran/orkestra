@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/comment.py.
-Run: python3 -I tests/loop/test_comment.py -v"""
+"""Tests for cli/orkloop/loop/comment.py.
+Run: python3 -I cli/tests/loop/test_comment.py -v"""
 import contextlib
 import getpass
 import io

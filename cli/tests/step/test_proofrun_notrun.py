@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the lines of Python and of a shell that say that the command of a finding did not run, in _not_run and
-_rerun_findings of scripts/orkloop/step/proofrun.py (#637).
-Run: python3 -I tests/step/test_proofrun_notrun.py -v"""
+_rerun_findings of cli/orkloop/step/proofrun.py (#637).
+Run: python3 -I cli/tests/step/test_proofrun_notrun.py -v"""
 import json
 import os
 import sys

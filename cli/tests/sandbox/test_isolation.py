@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/sandbox/isolation.py.
-Run: python3 -I tests/sandbox/test_isolation.py -v"""
+"""Tests for cli/orkloop/sandbox/isolation.py.
+Run: python3 -I cli/tests/sandbox/test_isolation.py -v"""
 import glob
 import inspect
 import json
@@ -661,7 +661,7 @@ class Issue81RoundArgv(harness.CheckRounds, harness.Claims):
 
     def test_flag_list_spelled_once(self):
         sources = {}
-        for p in sorted(glob.glob(os.path.join(harness.HERE, os.pardir, "scripts", "orkloop", "**", "*.py"), recursive=True)):
+        for p in sorted(glob.glob(os.path.join(harness.HERE, os.pardir, "orkloop", "**", "*.py"), recursive=True)):
             with open(p) as f:
                 sources["/".join(p.split(os.sep)[-2:])] = f.read()
         body = inspect.getsource(launch.round_argv)
@@ -703,7 +703,7 @@ class Issue76RedCacheDir(unittest.TestCase):
 
     def test_expression_spelled_once(self):
         text = ""
-        for p in glob.glob(os.path.join(harness.HERE, os.pardir, "scripts", "orkloop", "**", "*.py"), recursive=True):
+        for p in glob.glob(os.path.join(harness.HERE, os.pardir, "orkloop", "**", "*.py"), recursive=True):
             with open(p) as f:
                 text += f.read()
         self.assertEqual(text.count('".tmp") if role == "red"'), 1)

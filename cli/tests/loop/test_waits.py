@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/waits.py.
-Run: python3 -I tests/loop/test_waits.py -v"""
+"""Tests for cli/orkloop/loop/waits.py.
+Run: python3 -I cli/tests/loop/test_waits.py -v"""
 import json
 import os
 import sys

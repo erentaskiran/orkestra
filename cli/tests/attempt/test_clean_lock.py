@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of attempt/clean.py and the commands that clean: ork clean, cleanup, discard, close, plan-set and the cleaning
 of ork reconcile ask gh and the remote, and close runs its proof, without the state lock.
-Run: python3 -I tests/attempt/test_clean_lock.py -v"""
+Run: python3 -I cli/tests/attempt/test_clean_lock.py -v"""
 import contextlib
 import io
 import itertools

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the step briefcheck in scripts/orkloop/step/briefing.py: a brief is checked before work starts, and its test is seen
-failing twice on the base. Run: python3 -I tests/step/test_briefing_check.py -v"""
+"""Tests for the step briefcheck in cli/orkloop/step/briefing.py: a brief is checked before work starts, and its test is seen
+failing twice on the base. Run: python3 -I cli/tests/step/test_briefing_check.py -v"""
 import json
 import os
 import shutil

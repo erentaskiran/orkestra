@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for which files of a loop's attempt `ork verify` by hand accepts outside EDIT and CREATE: the fixed test on a
 synced base or with another mode, a done loop, and a finding of the step wrong.
-Run: python3 -I tests/attempt/test_verify_carried.py -v"""
+Run: python3 -I cli/tests/attempt/test_verify_carried.py -v"""
 import json
 import os
 import sys

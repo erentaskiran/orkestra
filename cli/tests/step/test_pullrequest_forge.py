@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/step/pullrequest.py and attempt/landing.py: the forge did the work or is well again, but its
+"""Tests for cli/orkloop/step/pullrequest.py and attempt/landing.py: the forge did the work or is well again, but its
 answer was lost or was an HTML page.
-Run: python3 -I tests/step/test_pullrequest_forge.py -v"""
+Run: python3 -I cli/tests/step/test_pullrequest_forge.py -v"""
 import json
 import os
 import shlex

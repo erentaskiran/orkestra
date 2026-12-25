@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/post.py: a new post step beside the folders of later steps, after an older ork.db was put back (#675).
-Run: python3 -I tests/loop/test_post_leftover.py -v"""
+"""Tests for cli/orkloop/loop/post.py: a new post step beside the folders of later steps, after an older ork.db was put back (#675).
+Run: python3 -I cli/tests/loop/test_post_leftover.py -v"""
 import json
 import os
 import shutil

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/tick.py: while there is no agent token no loop parks, and loops go on once it is back.
-Run: python3 -I tests/loop/test_tick_token.py -v"""
+"""Tests for cli/orkloop/loop/tick.py: while there is no agent token no loop parks, and loops go on once it is back.
+Run: python3 -I cli/tests/loop/test_tick_token.py -v"""
 import contextlib
 import json
 import os
@@ -253,7 +253,7 @@ class CommitWaits(TokenGone):
     def test_a_pipe_does_not_block_the_reader(self):
         os.remove(self.token)
         os.mkfifo(self.token)
-        p = subprocess.run([sys.executable, "-I", "-c", READ_TOKEN, harness.SCRIPTS, self.token], env=self.env,
+        p = subprocess.run([sys.executable, "-I", "-c", READ_TOKEN, harness.CLI, self.token], env=self.env,
                            capture_output=True, text=True, timeout=30)
         self.assertEqual((p.returncode, p.stdout), (0, "refused\n"), p.stderr)
 

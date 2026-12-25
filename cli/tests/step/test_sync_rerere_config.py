@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The sync step leaves the git config of the user as it is, with rerere on (#660).
-Run: python3 -I tests/step/test_sync_rerere_config.py -v"""
+Run: python3 -I cli/tests/step/test_sync_rerere_config.py -v"""
 import os
 import subprocess
 import sys

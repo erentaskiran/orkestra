@@ -2,7 +2,7 @@
 
 Contributions are welcome. orkestra stays small and predictable by keeping hard rules in code and avoiding unnecessary dependencies.
 
-The [repository layout](docs/repository.md) shows where the code is.
+Each product has a folder of its own with its code and its tests: `cli/` is the `ork` command and the loop, in Python. The skills for chat agents are in `skills/`, and `tools/` is for people who work on this repository. The [repository layout](docs/repository.md) shows where the code is.
 
 ## Development setup and checks
 
@@ -10,33 +10,46 @@ Clone the repository and verify the baseline checks before making changes:
 
 ```bash
 ./install.sh --check
-bash -n install.sh scripts/snap.sh scripts/overlap.sh
-python3 -I scripts/junit_unittest.py --by class - tests/*/test_*.py
+bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scripts/overlap.sh
+python3 -I tools/junit_unittest.py --by class - cli/tests/*/test_*.py
 ```
 
-The last line runs the whole suite, one process per test class, and takes a few minutes; `--jobs N` limits how many run at once. While you work, run only the tests you need: `python3 -I tests/step/test_land.py Land -v`. The tests fork `ork.py` from a prepared process; `ORK_TEST_SPAWN=1` starts it as a new process each time.
+The last line runs the whole suite, one process per test class, and takes a few minutes; `--jobs N` limits how many run at once. While you work, run only the tests you need: `python3 -I cli/tests/step/test_land.py Land -v`. The tests fork `ork.py` from a prepared process; `ORK_TEST_SPAWN=1` starts it as a new process each time.
 
-Code carries no comment lines and no trailing comments (a shebang is not a comment); `scripts/check_comments.py` checks this and `tests/repo/test_comments.py` runs it over the repo. Turn on the pre-commit hook with `git config core.hooksPath .githooks`.
+Code carries no comment lines and no trailing comments (a shebang is not a comment); `tools/check_comments.py` checks this and `cli/tests/repo/test_comments.py` runs it over the repo. Turn on the pre-commit hook with `git config core.hooksPath .githooks`.
 
-`.githooks/pre-commit` is the one place that says which quick checks run: every `scripts/check_*.py` on the staged files, then `scripts/ratchet.py`, which runs ruff with `ruff.toml` and fails for each new finding since the last commit. The size of a function (complexity, branches, statements) is only reported (`SIZE` lines) and stops nothing. It needs the ruff version that `scripts/ratchet.py` names and prints how to install it. `ork loop` runs the same file in its sandbox with a base commit as its argument (`loop.quick_check`). A new check script prints its findings, exits 1 for them, and takes `--staged` or a list of files.
+`.githooks/pre-commit` is the one place that says which quick checks run: every `tools/check_*.py` on the staged files, then `tools/ratchet.py`, which runs ruff with `ruff.toml` and fails for each new finding since the last commit. The size of a function (complexity, branches, statements) is only reported (`SIZE` lines) and stops nothing. It needs the ruff version that `tools/ratchet.py` names and prints how to install it. `ork loop` runs the same file in its sandbox with a base commit as its argument (`loop.quick_check`). A new check script prints its findings, exits 1 for them, and takes `--staged` or a list of files.
 
-CI runs `bash -n install.sh scripts/snap.sh scripts/overlap.sh` and the suite on Ubuntu, split into three jobs per Python version. A pull request is tested on Python 3.10 and 3.14, and the files that `test-spawn` in `.github/workflows/test.yml` lists (they run most `ork.py` commands) once more with `ORK_TEST_SPAWN=1` (check `test-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
+CI runs `bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scripts/overlap.sh` and the suite on Ubuntu, split into six jobs per Python version (`cli (3.14) 1/6`). A pull request is tested on Python 3.10 and 3.14, and the files that `cli-spawn` in `.github/workflows/test.yml` lists (they run most `ork.py` commands) once more with `ORK_TEST_SPAWN=1` (check `cli-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
 
-## Design constraints
+The names of a CI job start with the folder it tests, such as `cli`. A new product gets jobs, checks and rules of its own beside these.
 
-- `scripts/ork.py` and the `scripts/orkloop/` package use only the Python standard library (no external dependencies). `scripts/ork.py` is only the entry; the code is in the folders of `scripts/orkloop/`, and its `__init__.py` has one line per module. No module imports `ork`. A test file imports `harness` and no other test file; `tests/<folder>/test_<module>.py` tests `scripts/orkloop/<folder>/<module>.py`. `tests/repo/` holds the rules about the tree and the docs.
-- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards, loop phase and sandbox rules) goes in `scripts/orkloop/` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
+An `ork loop` job that works on this repository needs settings with these paths:
+
+```bash
+ork plan-set <job> --suite "python3 -I tools/junit_unittest.py --by class --jobs 8 - cli/tests/*/test_*.py"
+ork plan-set <job> --loop "loop.quick_check=.githooks/pre-commit {base}"
+ork plan-set <job> --loop "loop.test_globs=test_*.py, *_test.py, cli/tests/**, **/*.test.*, **/*.spec.*"
+```
+
+With `loop.ci.expect`, name the checks as a pull request shows them.
+
+## Design constraints of `cli/`
+
+- `cli/ork.py` and the `cli/orkloop/` package use only the Python standard library (no external dependencies). `cli/ork.py` is only the entry; the code is in the folders of `cli/orkloop/`, and its `__init__.py` has one line per module. No module imports `ork`. A test file imports `harness` and no other test file; `cli/tests/<folder>/test_<module>.py` tests `cli/orkloop/<folder>/<module>.py`. `cli/tests/repo/` holds the rules about the tree and the docs.
+- Any invariant that must not be broken (merge preconditions, review round limits, scope checks, cleanup guards, loop phase and sandbox rules) goes in `cli/orkloop/` with a test proving the refusal (exit `3`) or failure (exit `1`). Prose in `SKILL.md` alone is not enough because agents forget prose.
 
 ## Where changes belong
 
 | Change | Location | Notes |
 |---|---|---|
-| Enforced state, git, PR, or cleanup rules | `scripts/orkloop/`, `tests/<folder>/test_<module>.py` | Add a test covering both pass and refusal or failure paths |
-| `ork loop` runner, phase machine, sandboxing, TDD, claims, and dossiers | `scripts/orkloop/`, `tests/<folder>/test_<module>.py` | Keep a command's `args_` function beside its `cmd_` function, and keep `references/loop-roles.md` and `references/loop-schemas/` aligned |
-| Orchestrator workflow, modes, or templates | `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `ork.py` |
-| Worker rules or report schema | `worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `scripts/orkloop/` |
-| Agent harness support | `harnesses.md` | State explicitly whether the harness was tested end to end |
-| Installer or shell helpers | `install.sh`, `snap.sh`, `overlap.sh` | Check syntax with `bash -n` |
+| Enforced state, git, PR, or cleanup rules | `cli/orkloop/`, `cli/tests/<folder>/test_<module>.py` | Add a test covering both pass and refusal or failure paths |
+| `ork loop` runner, phase machine, sandboxing, TDD, claims, and dossiers | `cli/orkloop/`, `cli/tests/<folder>/test_<module>.py` | Keep a command's `args_` function beside its `cmd_` function, and keep `cli/references/loop-roles.md` and `cli/references/loop-schemas/` aligned |
+| Orchestrator workflow, modes, or templates | `skills/orkestra/`: `SKILL.md`, `modes.md`, `protocol.md` | Keep command names and flags aligned with `cli/ork.py` |
+| Worker rules or report schema | `skills/orkestra/references/worker-rules.md` | Report format changes require a protocol version bump: update `orkestra-v4` together in `protocol.md`, `worker-rules.md`, `SKILL.md` and `PROTOCOL` in `cli/orkloop/` |
+| Agent harness support | `skills/orkestra/references/harnesses.md` | State explicitly whether the harness was tested end to end |
+| Checks, test runner, release script | `tools/`, `cli/tests/scripts/` | `.githooks/pre-commit` says which quick checks run |
+| Installer or shell helpers | `install.sh`, `skills/orkestra/scripts/` | Check syntax with `bash -n` |
 
 ## Pull requests
 
@@ -51,8 +64,8 @@ Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG
 
 1. The maintainer opens a release pull request to `main` that bumps `VERSION` (major, minor, or patch relative to `main`'s `VERSION`) and adds a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` written from the pull requests merged since the last release (they say `Fixes #n`).
 2. Before that pull request is merged, the newest commit of `main` has a green `tests` run: `gh run list --workflow test.yml --event push --commit "$(git ls-remote origin refs/heads/main | cut -f1)"`. A failed run gets an issue and a fix first; a cancelled one is run again.
-3. The `version` workflow (`.github/workflows/version.yml`) runs `python3 scripts/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
-4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 scripts/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
+3. The `version` workflow (`.github/workflows/version.yml`) runs `python3 tools/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
+4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 tools/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
 
 ## Roadmap
 
@@ -63,5 +76,5 @@ Planned work on `ork loop` and the next versions has the issue labels [`v5`](htt
 Open an issue with:
 
 - The command that failed, its full output, and its exit code.
-- Output from `python3 ~/.claude/skills/orkestra/scripts/ork.py status` and `python3 ~/.claude/skills/orkestra/scripts/ork.py log -n 50` (they contain no secrets, but review them for local paths you would rather redact).
+- Output from `python3 ~/.local/share/orkestra-src/cli/ork.py status` and `python3 ~/.local/share/orkestra-src/cli/ork.py log -n 50` (they contain no secrets, but review them for local paths you would rather redact).
 - Your OS, Python version, git version, agent harness, and model.

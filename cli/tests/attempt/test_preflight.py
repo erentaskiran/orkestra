@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/preflight.py.
-Run: python3 -I tests/attempt/test_preflight.py -v"""
+"""Tests for cli/orkloop/attempt/preflight.py.
+Run: python3 -I cli/tests/attempt/test_preflight.py -v"""
 import os
 import sys
 import unittest

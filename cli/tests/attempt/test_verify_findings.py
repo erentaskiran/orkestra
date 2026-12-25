@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the scope check of `ork verify` by hand on the attempt of a loop with open challenge findings.
-Run: python3 -I tests/attempt/test_verify_findings.py -v"""
+Run: python3 -I cli/tests/attempt/test_verify_findings.py -v"""
 import json
 import os
 import sys

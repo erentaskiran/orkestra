@@ -99,7 +99,7 @@ def compared(c, job, at, expect, loop=None):
 
 def last_look(c, job, at, tried, expect=tuple):
     """Why attempt at may not be merged at this moment, None when it may. Every way to a merge calls this directly before
-    the call that merges, and tests/attempt/test_gate.py tries each way with each fact out of date. A reason that can
+    the call that merges, and cli/tests/attempt/test_gate.py tries each way with each fact out of date. A reason that can
     pass by itself is returned; Failed and Refused are raised. job and at are the rows the caller decided on;
     tried(base) says why the trial that passed does not hold for that base, None when it does; expect() gives the names
     of the expected checks. The rows of ork.db are read last: that takes no time, so no change is missed there."""

@@ -8,7 +8,7 @@ from ..attempt import tree as tree_mod
 from ..state import core, schema
 from ..attempt.prepare import in_fresh_worktree, path_problems, run_setup
 from ..attempt.tree import base_ref
-from .impact import brief_changes, pinned_tests
+from .impact import brief_changes, pinned_tests, test_folders
 from ..guards.guards import match_globs
 from ..state.briefs import brief_hash, brief_key, brief_paths, file_problems, in_scope, limit_problems
 from ..state.config import loop_config
@@ -307,7 +307,7 @@ def cmd_brief_check(a):
     if base and (run_accept or scan):
         def go(wt):
             if scan:
-                for p, n, why in pinned_tests(wt, scope, changes):
+                for p, n, why in pinned_tests(wt, scope, changes, test_folders(cfg["loop.test_globs"][0])):
                     warnings.append(f"pinned: {p}:{n} ({why})")
             if not run_accept:
                 return []

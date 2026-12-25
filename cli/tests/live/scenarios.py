@@ -2,8 +2,8 @@
 """Live release scenarios of the ork loop (S1 happy path, S2 failure and recovery, S3 runner service and claims, S4 the quick
 start of README.md).
 
-tests/live/run.sh [--dry] [S1|S2|S3|S4|all]: live runs the scenarios against the real claude CLI in an isolated ork
-state; --dry runs the same code against the SIM fakes in tests/bin (no network, no token, no real systemd).
+cli/tests/live/run.sh [--dry] [S1|S2|S3|S4|all]: live runs the scenarios against the real claude CLI in an isolated ork
+state; --dry runs the same code against the SIM fakes in cli/tests/bin (no network, no token, no real systemd).
 Every scenario prints `<S> PASS` or `<S> FAIL: <reason>`; the last line is `LIVE: <n> pass, <m> fail, $<cost>`."""
 import json, os, random, re, secrets, shlex, shutil, signal, sqlite3, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
@@ -11,16 +11,16 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = os.path.dirname(HERE)
-ROOT = os.path.dirname(TESTS)
-SCRIPTS = os.path.join(ROOT, "scripts")
-ORK = os.path.join(SCRIPTS, "ork.py")
+CLI = os.path.dirname(TESTS)
+ROOT = os.path.dirname(CLI)
+ORK = os.path.join(CLI, "ork.py")
 BIN = os.path.join(TESTS, "bin")
 sys.path.insert(0, TESTS)
 import harness
 from harness import orkfork
 
 SCENARIOS = ("S1", "S2", "S3", "S4")
-USAGE = "usage: tests/live/run.sh [--dry] [S1|S2|S3|S4|all]"
+USAGE = "usage: cli/tests/live/run.sh [--dry] [S1|S2|S3|S4|all]"
 CLEANUP_FILE = "cleanup.json"
 SEALED_SH = """#!/bin/sh
 case "$2" in
@@ -255,7 +255,7 @@ def result_of(structured, usd=0.25):
 
 
 def probe_info():
-    p = subprocess.run([sys.executable, "-I", "-c", PROBE_INFO, SCRIPTS], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, "-I", "-c", PROBE_INFO, CLI], capture_output=True, text=True)
     if p.returncode:
         raise Fail(f"cannot read the probe list: {one_line(p.stderr)}")
     probes, roles = json.loads(p.stdout)
@@ -751,7 +751,7 @@ def quick_start(readme):
     lacks = [x for x in ("install.sh", "alias ork=", "setup-token", "loop runner --check", "ork loop start") if x not in whole]
     if lacks or not re.search(r"(?m)^ork loop runner(\s*#.*)?$", whole):
         raise Fail(f"the Quick start section of README.md has no {', '.join(lacks) or 'line `ork loop runner`'} in its bash blocks: "
-                   "S4 runs these blocks, so repair the README, or quick_start in tests/live/scenarios.py")
+                   "S4 runs these blocks, so repair the README, or quick_start in cli/tests/live/scenarios.py")
     return blocks[0], "".join(blocks[1:])
 
 

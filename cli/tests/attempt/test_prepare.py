@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/attempt/prepare.py.
-Run: python3 -I tests/attempt/test_prepare.py -v"""
+"""Tests for cli/orkloop/attempt/prepare.py.
+Run: python3 -I cli/tests/attempt/test_prepare.py -v"""
 import os
 import selectors
 import signal

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/loop/issue_watch.py: a job that takes new issues into the loop queue by itself.
-Run: python3 -I tests/loop/test_issue_watch.py -v"""
+"""Tests for cli/orkloop/loop/issue_watch.py: a job that takes new issues into the loop queue by itself.
+Run: python3 -I cli/tests/loop/test_issue_watch.py -v"""
 import contextlib
 import io
 import json

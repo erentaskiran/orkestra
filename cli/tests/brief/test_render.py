@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for scripts/orkloop/brief/render.py and the role `brief`.
-Run: python3 -I tests/brief/test_render.py -v"""
+"""Tests for cli/orkloop/brief/render.py and the role `brief`.
+Run: python3 -I cli/tests/brief/test_render.py -v"""
 import json
 import os
 import sqlite3
