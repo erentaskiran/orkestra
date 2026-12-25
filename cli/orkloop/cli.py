@@ -49,7 +49,7 @@ from .claims.claimflow import args_claim_approve, args_claim_list, args_claim_re
 from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
-from .loop.control import args_loop_cancel, args_loop_drain, args_loop_resume
+from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
 from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
 from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_memory_list, args_memory_reject
@@ -181,6 +181,7 @@ def main(argv=None):
     args_loop_enqueue(ls)
     args_loop_pause(ls)
     args_loop_resume(ls)
+    args_loop_answer(ls)
     args_loop_cancel(ls)
     args_loop_drain(ls)
     args_loop_say(ls)

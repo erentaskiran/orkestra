@@ -7,7 +7,7 @@
 | Area | Commands |
 |---|---|
 | Issues to loops, a trial for small bugs | `issue` |
-| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop cancel`, `loop drain`, `loop say` |
+| Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot` |
 | Your own suites | `heavy` |
@@ -29,6 +29,29 @@
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
+
+### Actions
+
+A program acts with these commands. Their exit codes are those of the table [Exit codes](#exit-codes).
+
+| a person wants | command | what is special |
+|---|---|---|
+| to answer a question | `ork loop answer L<id> --since <n>` | The text is on stdin. It becomes the user's note and the loop resumes, both or nothing. `<n>` is `since` of the loop in `ork snapshot`. Exit `3` when the loop has moved since, or when the resume would override a block. `--add-rounds <n>` is as for resume. |
+| to try again | `ork loop resume L<id> --since <n>` | Exit `3` when the loop has moved since, or when the resume would override a block. |
+| to leave a note | `ork loop say L<id> --by user -- <text>` | Keep this order. The loop stays as it is. |
+| to pause a loop | `ork loop pause L<id>` | The running unit finishes first. |
+| to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
+| to start no queued loop | `ork loop drain` | Running loops go on. |
+| to start queued loops again | `ork loop drain --off` | Lifts the drain. |
+| to turn an issue into a loop | `ork issue <n> --job=<job>` | Without `--job` it takes the job of the current folder, and a program has none. |
+| to approve a proposed claim | `ork claim approve <n>` | A task claim needs `--brief` and `--accept`. |
+| to refuse a proposed claim | `ork claim refuse <n>` | |
+| to accept a lesson | `ork memory accept <id>` | |
+| to reject a lesson | `ork memory reject <id>` | |
+
+- The program shows stdout and stderr as they are.
+- It does not end a command that takes long: `issue` and `claim approve` talk to GitHub and can be half done.
+- Approving a task claim needs `--brief` and `--accept`.
 
 ### Spans
 
