@@ -5,6 +5,7 @@ import os
 import sys
 
 from . import post, queue, store, systemd
+from .admission import loop_usd_limit
 from ..attempt import states
 from ..attempt.prepare import path_problems
 from ..state import core, schema
@@ -21,8 +22,9 @@ def args_loop_resume(ls):
     y.add_argument("--add-rounds", type=int, help="raise max_rounds and max_total_rounds by n (parked default:"
                    " enough for one more round)")
     y.add_argument("--set", action="append", metavar="K=V", help="raise a limit, loop.round_timeout_min,"
-                   " loop.step_timeout_min or loop.unit_memory_max, or correct loop.ci.expect or loop.ci.missing_min"
-                   " (repeatable); on a running or waiting loop it changes nothing else")
+                   " loop.step_timeout_min, loop.unit_memory_max or budget.loop_usd (which it only raises), or correct"
+                   " loop.ci.expect or loop.ci.missing_min (repeatable); on a running or waiting loop it changes"
+                   " nothing else")
     y.add_argument("--take-job-suite", action="store_true", help="give the loop the job's current SUITE and SETUP"
                    " in place of the ones it was created with; also on a queued, running or waiting loop, which"
                    " keeps its state")
@@ -53,8 +55,8 @@ def args_loop_drain(ls):
 
 LIVE_STATES = ("running", "waiting:admission", "waiting:budget", "waiting:provider", "waiting:merge")
 VERIFY_AHEAD = (*LOOP_PHASES[:LOOP_PHASES.index("verify") + 1], "judge")
-RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.unit_memory_max", "loop.ci.expect",
-                   "loop.ci.missing_min")
+RESUME_SET_KEYS = ("loop.round_timeout_min", "loop.step_timeout_min", "loop.unit_memory_max", "budget.loop_usd",
+                   "loop.ci.expect", "loop.ci.missing_min")
 TAKEN = "has the job's SUITE and SETUP"
 
 
@@ -73,8 +75,25 @@ def resume_sets(pairs):
     return sets
 
 
+def refuse_no_raise(loop, sets):
+    """Refused when sets has a budget.loop_usd that is not above both the limit of loop and what it has spent."""
+    value = sets.get("budget.loop_usd")
+    if value is None:
+        return
+    ref = f"L{loop['id']}"
+    limit = loop_usd_limit({key: v["value"] for key, v in json.loads(loop["config"]).items()})
+    if limit is None:
+        raise Refused(f"budget.loop_usd {value} is no raise: {ref} has no cap")
+    new = loop_usd_limit({"budget.loop_usd": value})
+    if new is None or new <= limit:
+        raise Refused(f"budget.loop_usd {value} is not above the present limit of {ref}, {limit:.15g}")
+    spent = round(loop["usd"] or 0, 6)
+    if new <= spent:
+        raise Refused(f"budget.loop_usd {value} is not above what {ref} has spent, {spent:.15g}")
+
+
 def apply_sets(config, sets):
-    """Write the checked time limits and loop.ci values into a loop's frozen config at level resume; returns
+    """Write the checked limits and loop.ci values into a loop's frozen config at level resume; returns
     'key old -> new'. The old value of a key the loop was created without is its default."""
     changed = []
     for key, value in sets.items():
@@ -238,6 +257,8 @@ def cmd_loop_resume(a):
         queued = a.take_job_suite and loop["state"] == "queued"
         if queued and (sets or a.phase or a.add_rounds is not None):
             raise Refused(f"{ref} is queued; --take-job-suite works on it only without another option")
+        if loop["state"] in (*LIVE_STATES, "paused", "parked"):
+            refuse_no_raise(loop, sets)
         if queued or (sets or a.take_job_suite) and loop["state"] in LIVE_STATES:
             if a.phase or a.add_rounds is not None:
                 raise Refused(f"{ref} is {loop['state']}; " + (
