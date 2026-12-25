@@ -323,7 +323,7 @@ impl Desk {
             desk.setup.guide.hurry();
             desk.look_again(window, cx);
         }));
-        if !outcome.refused {
+        if !outcome.is_other_ork() {
             let retry = main_button("install", "Try again", true, &p);
             return Some(page.child(div().pt_4().flex().child(
                 retry.on_click(cx.listener(|desk, _, window, cx| desk.install(window, cx))),
@@ -342,14 +342,13 @@ impl Desk {
             .child(words(how).pt_4())
             .child(self.command("wrapper", &command, cx));
         let row = div().pt_4().flex().items_center().gap_2();
-        if guide.asks_to_install() {
+        if guide.asks_beside(Task::Install) {
             let yes =
                 side_button("yes-install", "Yes, install a second ork", &p).border_color(p.ink3);
-            let yes =
-                yes.on_click(cx.listener(|desk, _, window, cx| desk.install_anyway(window, cx)));
+            let yes = yes.on_click(cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)));
             let no =
                 side_button("no-install", "No", &p).on_click(cx.listener(|desk, _, window, cx| {
-                    desk.ask_to_install(false, window, cx);
+                    desk.ask_beside(None, window, cx);
                 }));
             let question = strong(BASE).flex_1().min_w_0().max_w(px(420.)).child(
                 "Two orks would work on the same loops and can get in each other's way. The other one and its runner stay as they are.",
@@ -358,7 +357,7 @@ impl Desk {
         }
         let anyway = side_button("anyway", "Install anyway…", &p).on_click(cx.listener(
             |desk, _, window, cx| {
-                desk.ask_to_install(true, window, cx);
+                desk.ask_beside(Some(Task::Install), window, cx);
             },
         ));
         Some(page.child(row.child(again).child(anyway)))
@@ -491,14 +490,30 @@ impl Desk {
                 return Some(line.text_color(p.ink2).child(say(doing.into())));
             }
             if let Some(outcome) = guide.outcome(task) {
+                if guide.asks_beside(task) {
+                    let yes = side_button("yes-update", "Yes, update", &p).border_color(p.ink3);
+                    let yes =
+                        yes.on_click(cx.listener(|desk, _, window, cx| desk.go_beside(window, cx)));
+                    let no = side_button("no-update", "No", &p).on_click(
+                        cx.listener(|desk, _, window, cx| desk.ask_beside(None, window, cx)),
+                    );
+                    let question = format!(
+                        "Only the ork of this window changes to {VERSION}. The other ork and its runner stay as they are. Update?"
+                    );
+                    return Some(line.child(say(question)).child(yes).child(no));
+                }
+                let anyway = outcome.is_other_ork().then(|| {
+                    side_button("update-anyway", "Update anyway…", &p).on_click(cx.listener(
+                        move |desk, _, window, cx| desk.ask_beside(Some(task), window, cx),
+                    ))
+                });
                 let words = notice_words(outcome, task);
                 let close = side_button("close-notice", "Close", &p);
-                return Some(line.child(say(words)).child(close.on_click(cx.listener(
-                    move |desk, _, _, cx| {
-                        desk.setup.guide.forget(task);
-                        cx.notify();
-                    },
-                ))));
+                let close = close.on_click(cx.listener(move |desk, _, _, cx| {
+                    desk.setup.guide.close_notice(task);
+                    cx.notify();
+                }));
+                return Some(line.child(say(words)).children(anyway).child(close));
             }
         }
         let machine = guide.machine.as_ref()?;
@@ -522,20 +537,24 @@ impl Desk {
 
 /// What came of an action on ork itself, in one line. Of an update that worked only the end counts.
 fn notice_words(outcome: &Outcome, task: Task) -> String {
-    let last = outcome.ork.lines().last().unwrap_or_default();
+    // Some lines of ork end with a full stop and some do not.
+    let mut lines = outcome.ork.lines().map(|l| l.trim().trim_end_matches('.'));
+    let text = outcome.text.trim_end_matches(['.', ':']);
     match (outcome.good, task) {
-        (true, Task::Update) => format!("{} {last}.", outcome.text),
-        _ => {
-            let said = outcome.ork.lines().collect::<Vec<_>>().join("; ");
-            let text = outcome.text.trim_end_matches(['.', ':']);
-            format!("{text}: {said}.")
-        }
+        (true, Task::Update) => match lines.next_back() {
+            Some(last) => format!("{text}. {last}."),
+            None => format!("{text}."),
+        },
+        _ => match lines.collect::<Vec<_>>().join("; ") {
+            said if said.is_empty() => format!("{text}."),
+            said => format!("{text}: {said}."),
+        },
     }
 }
 
 fn update_words(new: &str, machine: &Machine) -> String {
     let old = machine.version.as_deref().unwrap_or_default();
-    let runner = match machine.runner.on {
+    let runner = match machine.runner.on && machine.runner.other.is_none() {
         true => " Steps that run go on to their end, and the runner starts again with the new one.",
         false => "",
     };
@@ -568,10 +587,11 @@ mod tests {
 
     #[test]
     fn the_wrapper_names_the_ork_that_was_found() {
-        let said = "the runner service starts another ork: /home/ada/src/cli/ork.py. Two orks";
+        let said = "/home/ada/.config/systemd/user/ork-loop-runner.service starts another ork, /home/ada/src/cli/ork.py. To go on";
         let (line, known) = wrapper(said);
         assert!(known && line.contains("exec python3 /home/ada/src/cli/ork.py \"$@\""));
-        let (line, known) = wrapper("another ork made /home/ada/x/ork.db. Put a wrapper");
+        let (line, known) =
+            wrapper("another ork made /home/ada/x/ork.db; two orks must not work on one database.");
         assert!(!known && line.contains("/path/to/ork.py"));
         assert!(!wrapper("ork: /tmp/$(id)/ork.py").1);
     }
@@ -584,20 +604,24 @@ mod tests {
             ork: ork.into(),
             refused: false,
         };
-        let done = outcome(true, "ork is updated.", "wrote /x\nork 0.9.1 is in use");
+        let done = outcome(
+            true,
+            "ork is updated.",
+            "wrote /x\nork 0.9.1 is installed; the runner runs it",
+        );
         assert_eq!(
             notice_words(&done, Task::Update),
-            "ork is updated. ork 0.9.1 is in use."
+            "ork is updated. ork 0.9.1 is installed; the runner runs it."
         );
         let bad = outcome(
             false,
             "The update did not work.",
-            "it did not start; ork 0.9.0 runs again",
+            "The old version runs again. The reason stands in `journalctl`.",
         );
         let told = notice_words(&bad, Task::Update);
         assert_eq!(
             told,
-            "The update did not work: it did not start; ork 0.9.0 runs again."
+            "The update did not work: The old version runs again. The reason stands in `journalctl`."
         );
         let off = outcome(
             true,
@@ -612,6 +636,11 @@ mod tests {
     fn an_update_says_what_happens_to_running_work() {
         let mut machine = done();
         assert!(update_words("9.0.0", &machine).contains("go on to their end"));
+        machine.runner.other = Some("/src/ork.py".into());
+        assert!(
+            !update_words("9.0.0", &machine).contains("starts again"),
+            "not that runner"
+        );
         machine.runner.on = false;
         assert!(update_words("9.0.0", &machine).ends_with("0.9.0 is in use."));
     }

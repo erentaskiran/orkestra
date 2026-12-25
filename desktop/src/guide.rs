@@ -89,6 +89,13 @@ pub struct Outcome {
     pub refused: bool,
 }
 
+impl Outcome {
+    /// Whether another ork is in the way, and only the user can say to go on beside it.
+    pub fn is_other_ork(&self) -> bool {
+        self.refused && wire::offers_anyway(&self.ork)
+    }
+}
+
 /// What the window does after a command has ended.
 pub enum After {
     Run(Call),
@@ -115,7 +122,10 @@ pub struct Guide {
     at_once: bool,
     /// The ork in the package of this window.
     pub package: Option<PathBuf>,
-    asked_to_install: bool,
+    /// The installation or update for which the user is asked whether to go on beside another ork.
+    asked_beside: Option<Task>,
+    /// The user left a refused update, while the runner belonged to this other ork.
+    left_update: Option<Option<String>>,
 }
 
 impl Guide {
@@ -243,7 +253,7 @@ impl Guide {
         self.by_itself = false;
         self.decided = true;
         self.chosen = None;
-        self.asked_to_install = false;
+        self.asked_beside = None;
     }
 
     /// The one step that is shown wide.
@@ -272,6 +282,9 @@ impl Guide {
     pub fn update(&self, home: &std::path::Path) -> Option<&'static str> {
         self.package.as_ref()?;
         let machine = self.machine.as_ref()?;
+        if self.left_update.as_ref() == Some(&machine.runner.other) {
+            return None;
+        }
         let ours = crate::ork::is_installed_by_us(machine.path.as_ref(), home);
         let newer = is_newer(crate::VERSION, machine.version.as_deref()?);
         (ours && newer).then_some(crate::VERSION)
@@ -287,6 +300,17 @@ impl Guide {
 
     pub fn forget(&mut self, task: Task) {
         self.outcomes.remove(&task);
+        self.asked_beside.take_if(|t| *t == task);
+    }
+
+    /// The user has read what came of a task. A refused update is not offered again before something
+    /// about the runner changes or the window starts anew: it would only be refused again.
+    pub fn close_notice(&mut self, task: Task) {
+        let refused = self.outcome(task).is_some_and(|o| o.refused);
+        if task == Task::Update && refused {
+            self.left_update = self.machine.as_ref().map(|m| m.runner.other.clone());
+        }
+        self.forget(task);
     }
 
     fn begin(&mut self, task: Task, call: Call, making: Option<Making>) -> Option<Call> {
@@ -294,6 +318,7 @@ impl Guide {
             return None;
         }
         self.outcomes.remove(&task);
+        self.asked_beside = None;
         self.doing = Some(Doing {
             task,
             since: Instant::now(),
@@ -309,20 +334,24 @@ impl Guide {
         self.begin(Task::Install, wire::install_call(false), None)
     }
 
-    pub fn ask_to_install(&mut self, asks: bool) {
-        self.asked_to_install = asks;
+    /// Asks whether to go on beside another ork, when ork has just refused the task because of one.
+    pub fn ask_beside(&mut self, task: Task) {
+        let refused = self.outcome(task).is_some_and(Outcome::is_other_ork);
+        self.asked_beside = refused.then_some(task);
     }
 
-    pub fn asks_to_install(&self) -> bool {
-        self.asked_to_install
+    pub fn asks_beside(&self, task: Task) -> bool {
+        self.asked_beside == Some(task)
     }
 
-    /// The yes to the question whether to install beside another ork.
-    pub fn install_anyway(&mut self) -> Option<Call> {
-        if !std::mem::take(&mut self.asked_to_install) {
-            return None;
-        }
-        self.begin(Task::Install, wire::install_call(true), None)
+    pub fn no_beside(&mut self) {
+        self.asked_beside = None;
+    }
+
+    /// The yes to that question. Nothing else ever says `--anyway`.
+    pub fn go_beside(&mut self) -> Option<Call> {
+        let task = self.asked_beside.take()?;
+        self.begin(task, wire::install_call(true), None)
     }
 
     pub fn start_update(&mut self) -> Option<Call> {
@@ -425,12 +454,17 @@ impl Guide {
         let text = match (task, code) {
             _ if doing.stopping => "Stopped.",
             (Task::Install, Some(0)) => "ork is installed.",
-            (Task::Install, Some(3)) => "There is another ork on this machine",
+            (Task::Install, Some(3)) if wire::offers_anyway(&ork) => {
+                "There is another ork on this machine"
+            }
             (Task::Install, _) => "ork could not be installed",
             (Task::Update, Some(0)) => "ork is updated.",
             (Task::Update, _) => "The update did not work.",
             (Task::Token, Some(0)) => "Claude takes this token.",
             (Task::Token, Some(3)) => "This token cannot be used.",
+            (Task::Token, _) if wire::says_token_is_written(&ork) => {
+                "The token works and is written down, but ork could not finish. Try it once more, and ork does the rest."
+            }
             (Task::Token, _) => {
                 "The token is not kept yet. It still stands in the field, so you can try again."
             }
@@ -597,12 +631,9 @@ mod tests {
         let outcome = guide.outcome(Task::Install).unwrap();
         assert!(outcome.refused && outcome.ork.starts_with("another ork"));
         assert!(!guide.got(Err(Trouble::Missing), t), "not by itself again");
-        assert!(guide.install_anyway().is_none(), "nobody was asked");
-        guide.ask_to_install(true);
-        assert_eq!(
-            guide.install_anyway().unwrap().args,
-            ["install", "--anyway"]
-        );
+        assert!(!guide.outcome(Task::Install).unwrap().is_other_ork());
+        guide.ask_beside(Task::Install);
+        assert!(guide.go_beside().is_none(), "--anyway would not help");
         assert!(!guide.got(Err(Trouble::WrongSetting("/x".into())), t));
     }
 

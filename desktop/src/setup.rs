@@ -289,8 +289,12 @@ impl Desk {
         cx.notify();
     }
 
-    pub fn ask_to_install(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.setup.guide.ask_to_install(asks);
+    /// Asks whether to go on beside another ork, or takes the question back.
+    pub fn ask_beside(&mut self, task: Option<Task>, window: &mut Window, cx: &mut Context<Self>) {
+        match task {
+            Some(task) => self.setup.guide.ask_beside(task),
+            None => self.setup.guide.no_beside(),
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -322,8 +326,8 @@ impl Desk {
         self.launch(call, window, cx);
     }
 
-    pub fn install_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let call = self.setup.guide.install_anyway();
+    pub fn go_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let call = self.setup.guide.go_beside();
         self.launch(call, window, cx);
     }
 

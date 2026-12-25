@@ -48,7 +48,7 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 
 Someone who has only this window gets from here to the first work. The screen opens by itself when ork is not there or was never brought to work, and closes by itself when ork has work. Everybody else finds it with ctrl-k. What is true is always what `ork setup` says; it is read at the start, when you come back to the window, after each action, and once a minute while the screen is open. It can take 2 minutes when programs hang, and nothing waits for it.
 
-- **ork.** When there is none and the package of this window has one, `ork install` runs from there, without a question. It refuses when another ork is on the machine; the window then says which, and how to use that one. Nothing of the user is replaced. When the package has a newer ork than the one that this window installed, a line offers the update; a user's own ork is never updated.
+- **ork.** When there is none and the package of this window has one, `ork install` runs from there, without a question. It refuses when another ork is on the machine; the window then says which, and how to use that one. Nothing of the user is replaced. When the package has a newer ork than the one that this window installed, a line offers the update; a user's own ork is never updated. `--anyway` is only ever said after the user was refused and then said yes to a question, for that one time: only when the refusal of ork names it, for the installation as for an update. An update that was refused and closed is not offered again until the runner has another owner or the window starts anew.
 - **Commands for the system** are shown with a button that copies them. The window runs none.
 - **Token.** It goes from a masked field to the stdin of `ork token` and nowhere else. The type `Secret` prints as `[hidden]`, and what ork says is searched for it before it is shown. While the field is there, the process is not dumpable: no other program of the user can read its memory, and a crash writes none to disk. Copies in freed memory can stay until the window closes, and the clipboard has the token too, which the row says.
 - **Closing the window.** `ork token`, `ork gh-login` and the making of a repository end with it, as a group, first as with ctrl-c. `ork install` and `ork service` go on: they write into a file without a name, not into a pipe that would break. After that the next start finds the true state.
@@ -69,7 +69,7 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 | The runner is off, and the setup was open when the window was closed | The setup opens again at the runner |
 | Claude Code was updated, the runner is on | Done. The step says that ork tests its sandbox again first |
 | Claude Code was updated, the runner is off | Open when the screen is opened, and the button says that the test comes first |
-| The runner belongs to another ork | The step names it and offers no button. When it is on, it counts as on |
+| The runner belongs to another ork | The step names it and offers no button. It has the line for a terminal that stops that runner and then removes its unit. When it is on, it counts as on |
 | An ork without `ork setup`, but with a snapshot | The normal window. The setup says whose ork it is and that it is too old |
 
 `no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
@@ -140,7 +140,7 @@ A new crate whose licence is not on the list in `licences.py`, or that comes wit
 
 ## Tests
 
-`cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. For the setup, `tests/fake-setup.sh` is an ork that remembers what it was told, and `src/walk.rs` goes with it from a bare machine to a runner that is on, and through the mixed states. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced, and two of `ork setup`: a new machine and one where all is done.
+`cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. For the setup, `tests/fake-setup.sh` is an ork that remembers what it was told, and `src/walk.rs` goes with it from a bare machine to a runner that is on, and through the mixed states. One test holds the words of this fake ork against the ones in `cli/`. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced, and two of `ork setup`: a new machine and one where all is done.
 
 The feature `drive` lets a script press keys in the real window:
 

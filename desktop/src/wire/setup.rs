@@ -204,6 +204,17 @@ pub fn preflight_call(job: &str) -> Call {
     Call::new(["preflight", job])
 }
 
+/// Whether an installation was refused because of another ork, so that `--anyway` would do it. The
+/// other refusals stay with `--anyway`.
+pub fn offers_anyway(said: &str) -> bool {
+    said.contains("--anyway")
+}
+
+/// Whether `ork token` failed only after it had put the token into its file.
+pub fn says_token_is_written(said: &str) -> bool {
+    said.starts_with("the token is in ")
+}
+
 /// Whether `plan-new` was refused because the name is taken.
 pub fn says_exists(stderr: &str, job: &str) -> bool {
     last_line(stderr) == format!("job {job} exists")
