@@ -152,6 +152,47 @@ def loop_cfg(c, loop):
     return cfg
 
 
+READY = "merge-ready"
+REMINDED = "merge-reminded"
+
+
+def person_merges(cfg):
+    """Whether a person merges the pull request (loop.merge_by). A loop of an older ork has no such key."""
+    return cfg.get("loop.merge_by") == "person"
+
+
+def person_attempt(c, aid):
+    """Whether the newest loop of attempt aid that is not done or cancelled leaves the merge to a person."""
+    loop = c.execute("SELECT * FROM loops WHERE attempt=? AND state NOT IN ('done','cancelled') ORDER BY id DESC"
+                     " LIMIT 1", (aid,)).fetchone()
+    if not loop:
+        return False
+    try:
+        return person_merges(loop_cfg(c, loop))
+    except CORRUPT_CONFIG:
+        return False
+
+
+def ready_mark(c, loop):
+    """`PR #<n> <head>` of the loop's attempt, which names what became ready, or None without a pull request."""
+    at = c.execute("SELECT pr, head FROM attempts WHERE id=?", (loop["attempt"],)).fetchone()
+    return f"PR #{at['pr']} {at['head']}" if at and at["pr"] else None
+
+
+def ready_since(c, loop):
+    """Epoch seconds at which the loop's pull request became ready for a person to merge, None while it is not."""
+    mark = ready_mark(c, loop)
+    row = mark and c.execute("SELECT detail FROM events WHERE ref=? AND kind=? AND detail LIKE ? ORDER BY rowid DESC"
+                             " LIMIT 1", (f"L{loop['id']}", READY, mark + " %")).fetchone()
+    return loop_epoch(row["detail"].split()[-1]) if row else None
+
+
+def reminded(c, loop):
+    """Whether the loop has sent the one reminder for its ready pull request."""
+    return c.execute("SELECT 1 FROM events WHERE ref=? AND kind=? AND detail=?",
+                     (f"L{loop['id']}", REMINDED, ready_mark(c, loop))).fetchone() is not None
+
+
 def loop_tdd(cfg, baseline=None):
     """loop.tdd as a bool. auto: on when the start step recorded a baseline, i.e. loop.suite_junit_cmd is set
     and gave a JUnit report on the base (T1); a caller that passes no baseline gets whether the suite is set."""

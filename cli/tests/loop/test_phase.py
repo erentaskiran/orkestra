@@ -25,7 +25,8 @@ DRAWN = {("start", "started"), ("start", "start-refused"), ("contract", "contrac
          ("land", "merged"), ("land", "merge-pending"), ("land", "trial-due"), ("land", "trial-pass"),
          ("land", "land-conflict"), ("land", "land-suite-red"), ("land", "land-ci-failed"), ("land", "merge-wait-max"), ("land", "land-refused"),
          ("land", "land-ci-missing"), ("land", "land-ci-red"), ("land", "land-ci-went-away"), ("verify", "verify-unchanged"),
-         ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled")}
+         ("sync", "synced"), ("sync", "sync-conflict"), ("distill", "distilled"), ("land", "pr-closed"),
+         ("land", "merge-not-counted")}
 ANYWHERE = {"max-total-rounds", "loop-usd", "invalid-twice", "lost-twice", "timeout-twice", "budget-hit-twice",
             "policy", "no-sandbox", "git-tamper", "secret-in-diff", "readonly-violation", "provider-wait-max",
             "failed-twice", "worktree-missing"}
@@ -186,6 +187,8 @@ class PhaseTable(unittest.TestCase):
             ("land", "land-ci-missing", {}, {}, "land", "parked", 0, 0, "ci-missing"),
             ("land", "merge-wait-max", {}, {}, "land", "parked", 0, 0, "merge-wait-max"),
             ("land", "land-refused", {}, {}, "land", "parked", 0, 0, "refused-5-times"),
+            ("land", "pr-closed", {}, {}, "land", "parked", 0, 0, "pr-closed"),
+            ("land", "merge-not-counted", {}, {}, "land", "parked", 0, 0, "merge-not-counted"),
             ("distill", "distilled", {}, {}, "done", "done", 0, 0, None),
             ("green", "green-done", {"state": "paused"}, {}, "verify", "paused", 0, 0, None),
         ] + [(p, e, {}, {}, p, "parked", 0, 0, e) for p in PHASES[:-2] for e in sorted(ANYWHERE)]

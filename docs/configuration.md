@@ -65,6 +65,14 @@ A setting can come from four levels. A later one wins:
 - The two wait limits are hours before a loop parks. Time while the runner is off does not count.
 - `loop.ci.expect` names checks that must appear on the pull request, joined with `;`. A loop that misses one for `loop.ci.missing_min` minutes parks as `ci-missing`.
 
+### Who merges
+
+| Key | Default | Levels |
+|---|---|---|
+| `loop.merge_by` | `ork` | P J T |
+
+`ork` merges the pull request of a loop itself. `person` makes the loop stop at the open, ready pull request and leave the merge to a person; [Landing](landing.md#a-person-merges-loopmerge_byperson) says what it does then. A later level wins, and a loop keeps the value it was created with.
+
 ### Where the suite runs before a merge
 
 `loop.trial_suite` (default `always`, levels P J) counts only for loops that merge to GitHub:
