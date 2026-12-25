@@ -1,4 +1,5 @@
 """Ork loop resume, answer, cancel and drain."""
+import contextlib
 import json
 import os
 import sys
@@ -226,8 +227,7 @@ def cmd_loop_resume(a):
     if a.add_rounds is not None and a.add_rounds < 1:
         raise Usage("--add-rounds must be 1 or more")
     sets = resume_sets(a.set)
-    with core.locked():
-        c = schema.db()
+    with core.locked(), contextlib.closing(schema.db()) as c:
         loop = queue.get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
         if a.since is not None:

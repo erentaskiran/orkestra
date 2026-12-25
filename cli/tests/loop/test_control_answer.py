@@ -6,6 +6,7 @@ import fcntl
 import io
 import json
 import os
+import sqlite3
 import sys
 import time
 import unittest
@@ -66,6 +67,9 @@ class InProcess:
         self.assertEqual(got[0], code, got)
         for needle in needles:
             self.assertIn(needle, got[2])
+        with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"), timeout=0)) as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.rollback()
 
 
 class AnswerNote(InProcess, harness.Rounds):
