@@ -157,10 +157,7 @@ class InstallNew(Install):
         self.assertIn("0.9.0", self.run_in(top, "setup"))
 
     def test_a_copy_that_fails_leaves_nothing(self):
-        locked = os.path.join(self.package("0.9.0"), "docs", "cli.md")
-        os.chmod(locked, 0)
-        if os.access(locked, os.R_OK):
-            self.skipTest("this user reads every file")
+        os.mkfifo(os.path.join(self.package("0.9.0"), "docs", "pipe"))
         out = self.install("0.9.0", code=1)
         self.assertEqual(len(out.strip().splitlines()), 1, out)
         self.assertEqual(os.listdir(self.r), [])
