@@ -376,8 +376,12 @@ def _stored(change, file, hidden):
 
 
 def _made(repo, change, file, hidden):
-    """(diff, missing) that git makes now."""
-    paths = [] if file is None else ["--", f":(literal){file}", f":(exclude,literal){file}/"]
+    """(diff, missing) that git makes now. The files below a folder with the name of file are left out by a pattern, because
+    file with a slash at its end also matches a submodule."""
+    paths = []
+    if file is not None:
+        below = re.sub(r"([\\*?\[])", r"\\\1", file) + "/**"
+        paths = ["--", f":(literal){file}", f":(exclude,glob){below}"]
     try:
         with mergerecord._unconfigured(repo, change["head"]) as env, tempfile.TemporaryFile() as out:
             cmd = mergerecord._diff_command(change["base"], change["head"], "-p", "--full-index")

@@ -114,6 +114,30 @@ class NewestVerify(unittest.TestCase):
             self.assertIsNone(result._passed_verify([passed, refused], "h"))
 
 
+class OneFile(unittest.TestCase):
+    def test_a_submodule_and_a_file_that_became_a_folder(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args, text=None):
+                return subprocess.run(["git", "-C", repo, *args], input=text, capture_output=True, text=True,
+                                      check=True).stdout.strip()
+
+            def tree(mode, kind, sha, name):
+                return git("mktree", "--missing", text=f"{mode} {kind} {sha}\t{name}\n")
+
+            git("init", "-q")
+            blob = git("hash-object", "-w", "--stdin", text="below\n")
+            for name in ("sub", "s*[b]?"):
+                old, new = (tree("160000", "commit", digit * 40, name) for digit in "12")
+                file = tree("100644", "blob", blob, name)
+                folder = tree("040000", "tree", tree("100644", "blob", blob, "f"), name)
+                for base, head, shown in ((old, new, "+Subproject commit 222"), (old, folder, "-Subproject commit 111"),
+                                          (file, folder, "deleted file mode"), (folder, new, "+Subproject commit 222")):
+                    with self.subTest(name=name, shown=shown, base=base):
+                        diff, missing = result._made(repo, {"base": base, "head": head}, name, [])
+                        self.assertIn(shown, diff)
+                        self.assertEqual((diff.count("diff --git"), missing), (1, 0))
+
+
 class NoCommit(Cases):
     def test_an_attempt_without_a_commit(self):
         base = self.started()[2]
