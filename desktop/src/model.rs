@@ -229,7 +229,7 @@ pub struct Health {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Day {
     pub now: Time,
-    pub version: String,
+    pub version: Option<String>,
     pub health: Health,
     pub parallel: Option<u32>,
     pub daily_usd: Option<f64>,

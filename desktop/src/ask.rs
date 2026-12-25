@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Role, Stateful, Window, div, px};
 use std::time::Instant;
 
-use crate::act::{Act, Acts};
+use crate::act::{Act, Acts, Draft};
 use crate::desk::Desk;
 use crate::detail::{MAIN_W, quiet_button};
 use crate::format;
@@ -81,7 +81,12 @@ impl Desk {
                     )),
                 )
         });
-        div().px_8().pt_2().children(earlier).child(
+        let sending = self.acts.is_running(work.id).is_some();
+        let doubt = self.acts.draft(work.id).filter(|_| !sending);
+        let doubt = doubt.and_then(doubt_words);
+        let doubt = doubt.map(|words| div().pb_1().text_color(p.ink2).child(words));
+        let notes = div().max_w(px(MAIN_W)).children(doubt).children(earlier);
+        div().px_8().pt_2().child(notes).child(
             div()
                 .id("answer")
                 .relative()
@@ -112,7 +117,7 @@ impl Desk {
         )
     }
 
-    /// A text that ork never got, after the work went on without it.
+    /// A text that ork did not get for certain, after the work went on without it.
     pub fn unsent(&self, work: &Work, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.pal();
         let id = work.id;
@@ -129,7 +134,10 @@ impl Desk {
                         .flex()
                         .items_center()
                         .text_color(p.ink2)
-                        .child(div().pr_2().child("ork did not get this text from you:"))
+                        .child(div().pr_2().child(match draft.unsure {
+                            Some(_) => "Not certain that ork has this text:",
+                            None => "ork did not get this text from you:",
+                        }))
                         .child(
                             quiet_button("copy-draft", "Copy", &p)
                                 .on_click(cx.listener(move |desk, _, _, cx| desk.copy(&text, cx))),
@@ -144,7 +152,10 @@ impl Desk {
                             )),
                         ),
                 )
-                .child(div().child(draft.text.clone())),
+                .child(div().child(draft.text.clone()))
+                .children(
+                    doubt_words(draft).map(|words| div().pt_2().text_color(p.ink2).child(words)),
+                ),
         )
     }
 
@@ -234,7 +245,7 @@ impl Desk {
             quiet_button("yes-cancel", "Yes, cancel it", &p)
                 .border_1()
                 .border_color(p.ink3)
-                .on_click(cx.listener(|desk, _, window, cx| desk.act(Act::Cancel, window, cx))),
+                .on_click(cx.listener(|desk, _, window, cx| desk.yes_cancel(window, cx))),
         )
         .child(quiet_button("no-cancel", "No", &p).on_click(no))
     }
@@ -279,5 +290,39 @@ impl Desk {
                         .child(ork)
                 })),
         )
+    }
+}
+
+/// What ork has of a draft, or may have.
+fn doubt_words(draft: &Draft) -> Option<String> {
+    if draft.unsure.is_some() {
+        return Some(
+            "The last try had no clear end, so ork may have this text. What it has stands under “What you told ork”."
+                .into(),
+        );
+    }
+    let got = format::cut(draft.got.as_ref()?, 160).0;
+    Some(format!("ork has only what you sent first: “{got}”"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_draft_says_what_ork_has_of_it() {
+        let mut acts = Acts::default();
+        let day = crate::wire::day(crate::wire::tests::DAY).unwrap();
+        let work = day.works.iter().find(|w| w.id == 377).unwrap();
+        acts.write(work, "first");
+        assert_eq!(doubt_words(acts.draft(377).unwrap()), None);
+        acts.choose(work, Act::Answer, Instant::now()).unwrap();
+        let words = doubt_words(acts.draft(377).unwrap()).unwrap();
+        assert!(words.contains("may have") && words.contains("What you told ork"));
+        let draft = Draft {
+            got: Some("first".into()),
+            ..Draft::default()
+        };
+        assert!(doubt_words(&draft).unwrap().ends_with("“first”"));
     }
 }

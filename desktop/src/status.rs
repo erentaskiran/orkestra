@@ -33,6 +33,8 @@ impl Desk {
         let mut notes = vec![spent];
         notes.extend(self.past_trouble());
         notes.extend(warnings(day));
+        let version = day.version.as_ref();
+        let version = version.map_or("ork".into(), |v| format!("ork {v}"));
         let runner_color = if day.health.runner { p.ink2 } else { p.you };
         bar.child(
             text(12.)
@@ -51,12 +53,7 @@ impl Desk {
                 .child(notes.join(".  ")),
         )
         .child(commands)
-        .child(
-            mono(12.)
-                .pl_6()
-                .text_color(p.ink3)
-                .child(format!("ork {}", day.version)),
-        )
+        .child(mono(12.).pl_6().text_color(p.ink3).child(version))
     }
 }
 

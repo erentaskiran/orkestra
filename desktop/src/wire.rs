@@ -1,6 +1,6 @@
 //! The only place that knows how ork writes its answers and how it wants to be called.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Unit, Work};
 use crate::ork::{Call, Trouble};
@@ -53,20 +53,30 @@ pub enum End {
     Done,
     /// A rule of ork said no, and nothing was changed.
     Refused,
-    Failed,
+    /// This ork does not know the command, so nothing was changed.
+    TooOld,
+    NotStarted,
+    /// It failed or was killed, perhaps after it had written.
+    Unsure,
 }
 
-pub fn end_of_action(code: i32) -> End {
+pub fn end_of_action(code: Option<i32>, stderr: &str) -> End {
     match code {
-        0 => End::Done,
-        3 => End::Refused,
-        _ => End::Failed,
+        Some(0) => End::Done,
+        Some(3) => End::Refused,
+        Some(2) if is_unknown_command(stderr) => End::TooOld,
+        Some(2) => End::Refused,
+        _ => End::Unsure,
     }
+}
+
+fn is_unknown_command(stderr: &str) -> bool {
+    stderr.contains("invalid choice") || stderr.contains("unrecognized arguments")
 }
 
 /// Why a read that ended with `code` gave nothing.
 pub fn trouble(code: i32, stderr: &str) -> Trouble {
-    if code == 2 && stderr.contains("invalid choice") {
+    if code == 2 && is_unknown_command(stderr) {
         return Trouble::OldOrk;
     }
     let said = last_line(stderr);
@@ -91,7 +101,7 @@ struct Head {
 #[derive(Deserialize)]
 struct WireDay {
     now: i64,
-    version: String,
+    version: Option<String>,
     health: WireHealth,
     limits: WireLimits,
     spend: Vec<WireSpend>,
@@ -121,9 +131,11 @@ struct WireSpend {
 
 #[derive(Deserialize)]
 struct WireLoop {
-    id: u32,
+    #[serde(default, deserialize_with = "small")]
+    id: Option<u32>,
     repo: String,
     title: String,
+    #[serde(default, deserialize_with = "small")]
     issue: Option<u32>,
     issue_url: Option<String>,
     state: String,
@@ -133,10 +145,12 @@ struct WireLoop {
     since: Option<i64>,
     usd: f64,
     wait: Option<String>,
+    #[serde(default, deserialize_with = "small")]
     pr: Option<u32>,
     pr_url: Option<String>,
     stop: Option<WireStop>,
-    spans: Vec<WireSpan>,
+    /// The first ork with a snapshot had none.
+    spans: Option<Vec<WireSpan>>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +170,7 @@ struct WireStop {
 #[derive(Deserialize)]
 struct WireSpan {
     kind: String,
+    #[serde(default, deserialize_with = "small")]
     round: Option<u32>,
     start: i64,
     end: Option<i64>,
@@ -185,6 +200,13 @@ struct WireNote {
     text: String,
 }
 
+/// A number that is no u32 counts as missing, so that it cannot spoil the whole answer.
+fn small<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    let number = Option::<serde_json::Number>::deserialize(from)?;
+    let number = number.and_then(|n| n.as_u64());
+    Ok(number.and_then(|n| n.try_into().ok()))
+}
+
 fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Trouble> {
     let broken = |e: serde_json::Error| Trouble::Broken(e.to_string());
     let head: Head = serde_json::from_str(text).map_err(broken)?;
@@ -197,6 +219,8 @@ fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Trouble> {
 
 pub fn day(text: &str) -> Result<Day, Trouble> {
     let d: WireDay = parse(text)?;
+    let loops = d.loops.into_iter().chain(d.recent);
+    let works: Result<Vec<_>, _> = loops.filter_map(work).collect();
     Ok(Day {
         now: d.now as f64,
         version: d.version,
@@ -210,7 +234,7 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
         daily_usd: d.limits.daily_usd,
         today_usd: d.today_usd,
         spend: d.spend.into_iter().map(|s| s.usd).collect(),
-        works: d.loops.into_iter().chain(d.recent).map(work).collect(),
+        works: works?,
     })
 }
 
@@ -230,9 +254,14 @@ pub fn detail(text: &str) -> Result<Detail, Trouble> {
     })
 }
 
-fn work(l: WireLoop) -> Work {
-    Work {
-        id: l.id,
+/// None for a work without a usable number: no command could name it.
+fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
+    let id = l.id?;
+    let Some(spans) = l.spans else {
+        return Some(Err(Trouble::OldOrk));
+    };
+    Some(Ok(Work {
+        id,
         repo: l.repo,
         title: title(&l.title),
         issue: l.issue,
@@ -251,8 +280,8 @@ fn work(l: WireLoop) -> Work {
         usd: l.usd,
         wait: l.wait.as_deref().map(wait_words),
         stop: l.stop.map(stop),
-        spans: l.spans.into_iter().map(span).collect(),
-    }
+        spans: spans.into_iter().map(span).collect(),
+    }))
 }
 
 /// A state of a later ork counts as running, or as done when the work has ended.
@@ -548,6 +577,31 @@ pub mod tests {
         let clock = crate::format::clock(1798061400.);
         assert_eq!(told, format!("until {clock}"));
         assert_eq!(until_words("until later".into()), "until later");
+    }
+
+    #[test]
+    fn an_ork_without_spans_or_answer_is_too_old() {
+        let first = DAY.replace("\"spans\":", "\"later\":");
+        assert_eq!(day(&first), Err(Trouble::OldOrk));
+        let usage = "ork loop: error: argument loop_cmd: invalid choice: 'answer'";
+        assert_eq!(end_of_action(Some(2), usage), End::TooOld);
+        let usage = "ork: error: unrecognized arguments: --since 5";
+        assert_eq!(end_of_action(Some(2), usage), End::TooOld);
+    }
+
+    #[test]
+    fn one_odd_value_spoils_only_itself() {
+        let text = DAY
+            .replacen("\"version\":\"0.8.1\"", "\"version\":null", 1)
+            .replacen("\"issue\":1277", "\"issue\":99999999999", 1)
+            .replacen("\"round\":1", "\"round\":-4", 1)
+            .replacen("\"id\":388", "\"id\":4294967296", 1);
+        assert_ne!(text, DAY);
+        let (odd, usual) = (day(&text).unwrap(), day(DAY).unwrap());
+        assert_eq!(odd.version, None);
+        assert_eq!(usual.works[0].issue, Some(1277));
+        assert_eq!(odd.works[0].issue, None);
+        assert_eq!(odd.works.len(), usual.works.len() - 1);
     }
 
     #[test]

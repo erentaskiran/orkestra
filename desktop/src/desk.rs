@@ -147,8 +147,20 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.feed.got(answer, Instant::now());
+        let now = Instant::now();
+        let mut fewer = false;
+        if let Ok(Answer::Detail(detail)) = &answer {
+            fewer = self.acts.notes(detail.id, &detail.told, now);
+        }
+        let shown = self.feed.shown;
+        self.feed.got(answer, now);
         self.acts.seen(self.feed.shown);
+        if let Some(day) = self.feed.day.as_ref().filter(|_| self.feed.shown != shown) {
+            fewer = self.acts.forget_ended(&day.works);
+        }
+        if fewer {
+            self.show_draft(window, cx);
+        }
         if !self.opened && self.feed.day.is_some() {
             self.opened = true;
             self.select_first(window, cx);
@@ -168,16 +180,18 @@ impl Desk {
         let Some(work) = self.work().cloned() else {
             return;
         };
-        if act == Act::Cancel && !self.acts.asks_to_cancel(work.id) {
-            self.acts.ask_to_cancel(&work, Instant::now());
-        } else {
-            let call = match act {
-                Act::Cancel => self.acts.yes_cancel(&work, Instant::now()),
-                _ => self.acts.begin(&work, act, Instant::now()),
-            };
-            if let Some(call) = call {
-                self.start(call, window, cx);
-            }
+        if let Some(call) = self.acts.choose(&work, act, Instant::now()) {
+            self.start(call, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The button that answers the question whether to cancel. Nothing else cancels.
+    pub fn yes_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let work = self.work().cloned();
+        let call = work.and_then(|w| self.acts.yes_cancel(&w, Instant::now()));
+        if let Some(call) = call {
+            self.start(call, window, cx);
         }
         cx.notify();
     }
