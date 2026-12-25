@@ -127,7 +127,7 @@ def _left_to_ci(c, ctx):
 def _gh_list(job, *args):
     """The JSON list of objects gh answers with, None when gh fails or its answer cannot be read."""
     code, out = pull.gh(*args, repo=job["repo"], check=False)
-    return None if code else pullrequest._read_checks(out)
+    return None if code else pull.read_checks(out)
 
 
 def _ci_can_prove(ctx, job, at, base):

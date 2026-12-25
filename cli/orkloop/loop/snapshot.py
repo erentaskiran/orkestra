@@ -175,7 +175,7 @@ def loops(c, ids, now, keep=None):
     for group in groups(ids):
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
-                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config"
+                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config, l.short"
                 " FROM loops l"
                 " LEFT JOIN tasks t ON t.job=l.job AND t.n=l.n"
                 " LEFT JOIN issue_runs i ON i.job=l.job AND i.n=l.n"
@@ -215,7 +215,7 @@ def loop_object(c, r, units, events, parked, link, now):
     pr = r["pr"]
     out = {"id": r["id"], "job": r["job"],
            "repo": os.path.basename(os.path.normpath(repo)) if repo else r["job"],
-           "title": title, "issue": issue,
+           "title": title, "short": r["short"], "issue": issue,
            "issue_url": f"{web[0]}/issues/{issue}" if web and issue is not None else None,
            "state": r["state"], "phase": r["phase"], "stage": STAGES.get(r["phase"]),
            "stages": stage_sums(units, now), "step": step, "created": store.epoch(r["created"]),

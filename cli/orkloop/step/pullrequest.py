@@ -2,11 +2,10 @@
 import argparse
 import contextlib
 import io
-import json
 import os
 import re
 
-from . import failure, proofrun, trial
+from . import failure, mergerecord, proofrun, trial
 from ..attempt import gate, landing, mergeproof, tree
 from ..claims import claims
 from ..forge import pull
@@ -110,9 +109,10 @@ def _refusal(c, u, text):
 
 
 def _merged(c, loop, at, how):
-    """The merged verdict, with the landed event and notification. A proof the merge still owes is only named, never
-    run (#385): the land step runs no checks. The caller holds no lock."""
+    """The merged verdict, with the record of the change (mergerecord) and the landed event and notification. A proof the
+    merge still owes is only named, never run (#385): the land step runs no checks. The caller holds no lock."""
     from ..loop import comment
+    mergerecord.keep(c, loop, at)
     how = "; ".join([how, *mergeproof.prove_merges(c, core.get_job(c, loop["job"]), loop["n"], run=False)])
     with core.locked():
         core.event(c, loop["job"], f"L{loop['id']}", "landed", f"attempt {at['id']}: {how}")
@@ -138,20 +138,6 @@ def _ready(c, loop, at):
                 "text": f"{ref} {loop['job']} T{loop['n']}: PR #{n} is ready; merge or close it, ork waits for you"})
         c.commit()
     return {"event": "merge-pending", "detail": f"PR #{n} is ready and waits for a person"}
-
-
-def _read_checks(out):
-    """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
-    text), else None."""
-    lines = [x for x in out.splitlines() if x.startswith("[")]
-    for text in (lines[0] if lines else out, out):
-        try:
-            data = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(data, list) and all(isinstance(x, dict) for x in data):
-            return data
-    return None
 
 
 def _ids(pattern, link):
@@ -276,7 +262,7 @@ def _ci_rerun(c, ctx, job, at, verdict):
     loop, n, head = ctx["loop"], at["pr"], at["head"]
     ref = f"L{loop['id']}"
     code, out = pull.gh("pr", "checks", str(n), "--json", "name,state,bucket,link", repo=job["repo"], check=False)
-    checks = _read_checks(out)
+    checks = pull.read_checks(out)
     if checks is None:
         return (_network_verdict(out) if code else None) or verdict
     failed = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
