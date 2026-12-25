@@ -23,6 +23,7 @@ Neither is in a package yet.
     python3 -I blood/tests/test_forms.py
     python3 -I blood/tests/test_passwords.py
     python3 -I blood/tests/test_generated.py
+    python3 -I blood/tests/test_cut.py
     python3 -I blood/tests/test_rules.py
     python3 -I blood/tests/test_page.py
     python3 -I blood/tests/test_build.py
@@ -55,7 +56,7 @@ These files give the answers, so that no one has to guess:
 | `rule_cases.json` | for each entry of `rules.json` a case that is wrong without it |
 | `secrets.json` | made-up secrets in parts, so that no token stands whole in a file |
 
-In `sessions/`, `{{name}}` stands for the secret of that name and `{{x*300}}` for 300 letters x. In `events.jsonl` the checksum of the rules is 0, because each new rule changes it. `test_forms.py` and `test_passwords.py` make more texts, the second with random passwords. `test_generated.py` does so in the forms of a reviewer. `SEED`, `SEEDS` and `COUNT` choose other and more passwords.
+In `sessions/`, `{{name}}` stands for the secret of that name and `{{x*300}}` for 300 letters x. In `events.jsonl` the checksum of the rules is 0, because each new rule changes it. `test_forms.py` and `test_passwords.py` make more texts, the second with random passwords. `test_generated.py` does so in the forms of a reviewer. `test_cut.py` ends the texts of all of them at each letter. `SEED`, `SEEDS` and `COUNT` choose other and more passwords.
 
 A new entry in `rules.json` needs a case in `rule_cases.json`: `test_rules.py` takes each entry away once and fails when nothing goes wrong. `test_page.py` reads the limits from `docs/events.md` and tries them on the reader.
 

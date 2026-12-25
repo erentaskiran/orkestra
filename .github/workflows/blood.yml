@@ -38,6 +38,7 @@ jobs:
           python3 -I blood/tests/test_forms.py -v
           python3 -I blood/tests/test_passwords.py -v
           python3 -I blood/tests/test_generated.py -v
+          python3 -I blood/tests/test_cut.py -v
           python3 -I blood/tests/test_rules.py -v
           python3 -I blood/tests/test_page.py -v
       - name: Test the build script

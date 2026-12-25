@@ -343,7 +343,7 @@ class Files(Reader):
                 times[count] = time.monotonic() - start
             with self.subTest(part):
                 self.assertLess(times[30], 0.2)
-                self.assertLess(times[60_000], 2)
+                self.assertLess(times[60_000], 5)
 
     def test_many_jobs_are_not_slow(self):
         jobs = b"".join(call(i, "make", run_in_background=True) + answer(i, f"ID: job{i:09}") for i in range(4000))

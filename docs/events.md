@@ -205,7 +205,7 @@ A call is closed
 
 - when any text of its input names such a place, also inside a longer word, behind a `$(`, or as a pattern that can match one. Only texts that the agent writes, such as `content` and `new_string`, and the `pattern` of Grep are not searched;
 - when it is a command that prints the environment, a login or a log of the system, also behind `sudo`, `ssh` or `sh -c`, or inside a pipe. `no_output_words` and `no_output_code` name them;
-- when it asks for the output of a background job whose call was closed or is unknown, also by a pattern such as `tasks/*.output`.
+- when it asks for the output of a background job whose call was closed, by its id or by a pattern such as `tasks/*.output`. `BashOutput` and `TaskOutput` are closed also when the call of the job is unknown; a command such as `cat` that names an unknown job is not.
 
 What stands in `$(..)`, `<(..)` or backquotes is a command of its own and is checked like one, at each depth and also in double quotes. A path with an unknown beginning, such as `"$(git rev-parse --show-toplevel)/.env"`, `$X/.env` or `*/.env`, is judged by its end. The work for one command grows with its length and has a ceiling: a command that is too deep or too much to follow is closed.
 
@@ -236,7 +236,7 @@ Code that only fetches a value stays, such as `token = read_token(x)`, and so do
 No rule finds everything. These can show:
 
 - a password without a name or a flag beside it;
-- a password that reads like a word, or a short one mostly of brackets and quotes, where its name is near but no rule knows the form: in a sentence, a cell of a table, a column of a CSV file, `printf 'password=%s' x`;
+- a short password in a place that has no rule of its own, also when its name stands near: in a sentence, a cell of a table, a column of a CSV file, `printf 'password=%s' x`. There only the look of a word counts. So a password that reads like a word shows at any length, one of digits only shows too, and now and then a short one of hex letters, of small letters and digits, or of brackets and quotes;
 - a password with quotes or backslashes in a command that stands in a string in a string;
 - a password that looks like a placeholder, such as `<name>`, `{name}` or `$NAME`, or like a path, such as `./name`;
 - 40 hex letters and 64 hex letters without a name: they look like a commit and a checksum;

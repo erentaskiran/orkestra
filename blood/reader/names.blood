@@ -723,6 +723,7 @@ priv fn value_behind(g: Gate, d: [u8], n: Name, at0: u64, s: Shell, shell: bool)
     if at == d.len() { return NOTHING }
     // `**Password:** x`
     if starts(d, at, b"** ") && !shell { at = skip_tabs(d, at + 2) }
+    if at == d.len() { return NOTHING }
     if !n.bare && starts(d, at, THRICE) && quote_run(d, at) == THRICE.len() { return value_between_runs(d, at, THRICE.len()) }
     if d[at] == '$' && byte_at(d, at + 1) == '\'' {
         let e = close_quote(d, at + 2, Quote { from: at + 1, to: at + 2, slashes: 0, mark: '\'' }, false)
