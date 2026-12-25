@@ -263,7 +263,7 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
     Some(Ok(Work {
         id,
         repo: l.repo,
-        title: title(&l.title),
+        title: title(&l.title, l.issue),
         issue: l.issue,
         issue_url: l.issue_url,
         pull: l.pr,
@@ -444,12 +444,15 @@ fn reason(code: &str) -> (String, String) {
     (brief.into(), words.into())
 }
 
-/// A title without line breaks and without the marks that GitHub shows as code.
-fn title(text: &str) -> String {
-    text.replace('`', "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// A title without line breaks, without the marks that GitHub shows as code, and without the number of
+/// its issue in front, which stands beside it anyway.
+fn title(text: &str, issue: Option<u32>) -> String {
+    let words = text.replace('`', "");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = issue.and_then(|n| words.strip_prefix(&format!("#{n}")));
+    let rest = rest.filter(|r| r.starts_with([':', ' ']));
+    let rest = rest.map(|r| r.trim_start_matches([':', ' ']));
+    rest.filter(|r| !r.is_empty()).unwrap_or(&words).to_string()
 }
 
 #[cfg(test)]
@@ -602,6 +605,19 @@ pub mod tests {
         assert_eq!(usual.works[0].issue, Some(1277));
         assert_eq!(odd.works[0].issue, None);
         assert_eq!(odd.works.len(), usual.works.len() - 1);
+    }
+
+    #[test]
+    fn a_title_does_not_repeat_the_number_of_its_issue() {
+        assert_eq!(
+            title("#604: A `setting`\n here", Some(604)),
+            "A setting here"
+        );
+        assert_eq!(title("#604 A setting", Some(604)), "A setting");
+        assert_eq!(title("#6041: Another", Some(604)), "#6041: Another");
+        assert_eq!(title("#604: Another", Some(12)), "#604: Another");
+        assert_eq!(title("#604: No issue", None), "#604: No issue");
+        assert_eq!(title("#604:", Some(604)), "#604:");
     }
 
     #[test]

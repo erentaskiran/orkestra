@@ -161,7 +161,7 @@ impl Desk {
         let detail = self.feed.detail.as_ref().filter(|d| d.id == work.id);
         let today = work.created >= format::midnight(now, 0);
         let when_w = if today { 56. } else { 120. };
-        let lines = work.spans.iter().rev().map(|span| {
+        let lines = work.told_spans(now).rev().map(|span| {
             let error = span
                 .failed
                 .then(|| detail.and_then(|d| d.error_in(span)))
