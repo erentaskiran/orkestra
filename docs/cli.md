@@ -9,6 +9,7 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
+| For programs | `snapshot` |
 | Your own suites | `heavy` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |
@@ -17,6 +18,17 @@
 | Attempts and gates | `attempt-new`, `attempt-set`, `attempt-show`, `dispatch`, `verify`, `review` |
 | Landing and cleanup | `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
 | Runs, profile, state | `run-start`, `run-note`, `run-show`, `run-end`, `config-set`, `config-show`, `status`, `log`, `handoff`, `watchdog` |
+
+## For programs
+
+`ork snapshot [L<id>] [--days N]` prints what a program shows of the loops, or one loop in detail. It reads `ork.db` and writes nothing to it.
+
+- Success is exit `0` and exactly one line of JSON on stdout.
+- Any other exit has nothing on stdout and one sentence on stderr: `2` for an unknown loop or a `--days` outside 1 to 3650, `1` for an `ork.db` that cannot be read.
+- A damaged `ork.db` is exit `1` here, not `65`.
+- `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
+- An older ork has no such command and answers exit `2` with "invalid choice".
+- `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 
 ## Exit codes
 

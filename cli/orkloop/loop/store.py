@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 
 from . import issue, post
 from ..claims import claims
@@ -38,6 +39,30 @@ def loop_ts(t):
 
 def loop_epoch(ts):
     return calendar.timegm(time.strptime(ts, LOOP_TS))
+
+
+STORED_TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?: ([0-9]{2}):([0-9]{2})|T([0-9]{2}):([0-9]{2}):([0-9]{2})Z)")
+
+
+def epoch(ts):
+    """Epoch seconds of a stored time, local `YYYY-MM-DD HH:MM` or UTC `YYYY-MM-DDTHH:MM:SSZ`; None when it cannot be
+    read."""
+    m = STORED_TIME.fullmatch(ts) if isinstance(ts, str) else None
+    if not m:
+        return None
+    y, mo, d, h, mi, uh, um, us = m.groups()
+    try:
+        if h is not None:
+            return int(datetime(int(y), int(mo), int(d), int(h), int(mi)).timestamp())
+        return int(datetime(int(y), int(mo), int(d), int(uh), int(um), int(us), tzinfo=timezone.utc).timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def since(updated, ends):
+    """The later of loops.updated and the newest of ends (the stored ends of the loop's units) in epoch seconds; None
+    when none can be read."""
+    return max((t for t in map(epoch, (updated, *ends)) if t is not None), default=None)
 
 
 def loop_sess():
