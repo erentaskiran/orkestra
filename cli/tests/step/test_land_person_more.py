@@ -153,6 +153,70 @@ class Looks(Case):
         self.assertLessEqual(max(gaps), 3750, gaps)
 
 
+class After(Case):
+    """What becomes of a task that comes after the one whose pull request a person merged."""
+
+    def queued(self, what):
+        self.ork("task-add", "j", "20", "--title", "next", "--accept", "true", "--after", "1")
+        self.ork("loop", "enqueue", "j", "20")
+        self.scenario("distill", [{"out": harness.result(harness.LAND_DISTILL)}])
+        self.scenario("contract", [{"hang": True}])
+        self.settle_in()
+        told = len(self.said())
+        self.act(what)
+        self.poll(HOUR, HOUR)
+        return told
+
+    def waiting_task(self):
+        return self.sql("SELECT state FROM loops WHERE id=2")[0][0]
+
+    def test_it_starts_after_an_update_and_merge_before_ready(self):
+        self.queued("update")
+        self.ended("update", 0)
+        self.assertEqual(self.waiting_task(), "running", self.said())
+
+    def test_it_stays_queued_after_a_merge_that_does_not_count(self):
+        told = self.queued("rebase")
+        self.ended("rebase", told + 1)
+        self.assertEqual(self.waiting_task(), "queued", self.said())
+
+
+class Updated(Case):
+    """A ready pull request whose branch a person updated."""
+
+    def test_it_stays_open_and_is_only_watched(self):
+        self.settle_in()
+        self.ready()
+        told, units = len(self.said()), len(self.units())
+        self.push_other("src/other.txt", "o\n")
+        self.update("merge", "-q", "--no-edit")
+        updated = self.origin_git("rev-parse", self.branch)
+        self.poll(HOUR, HOUR, HOUR)
+        self.assertEqual({r for r, _ in self.roles()[units:]}, {"land"})
+        self.assertEqual(self.origin_git("rev-parse", self.branch), updated)
+        self.assertEqual(self.pulls()["1"]["state"].lower(), "open")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertNotEqual(self.loop_row()[1], "parked", self.said())
+        self.assertEqual(len(self.said()), told + 1, self.said())
+        self.assertIn("still open", self.said()[-1])
+
+    def test_a_merge_waits_until_its_head_can_be_fetched(self):
+        self.settle_in()
+        self.ready()
+        told = len(self.said())
+        self.push_other("src/other.txt", "o\n")
+        self.update("merge", "-q", "--no-edit")
+        updated = self.origin_git("rev-parse", self.branch)
+        self.merge()
+        self.origin_git("branch", "-D", self.branch)
+        self.origin_git("update-ref", "-d", "refs/pull/1/head")
+        self.poll(HOUR)
+        self.waits(told)
+        self.origin_git("update-ref", "refs/pull/1/head", updated)
+        self.poll(HOUR)
+        self.ended("update", 0)
+
+
 def forge(case, base, person, **own):
     name = base.__name__ + case.__name__
     return type(name, (case, base), {**helpers(person), **own})
@@ -168,15 +232,15 @@ def github_fails(self):
     os.replace(gh + ".good", gh)
 
 
-for case in (Seen, Early, Due, Looks):
+for case in (Seen, Early, Due, Looks, After, Updated):
     for made in (forge(case, harness.Land, fixed.GitHub, bad_looks=github_fails),
                  forge(case, harness.GiteaLand, fixed.Gitea)):
         globals()[made.__name__] = made
 del made
 
 
-class Once(harness.Land):
-    """GitHub cases that need their own start."""
+class PersonLoop(harness.Land):
+    """A GitHub loop with loop.merge_by=person whose checks the test chooses before the first look."""
 
     def loop(self, checks=PASS, *sets, path="src/land.txt"):
         self.ork("config-set", "loop.tick_s", "86400")
@@ -198,6 +262,20 @@ class Once(harness.Land):
         self.assertNotIn('["pr", "merge"', harness.read_file(os.path.join(self.d, "gh-calls")))
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
         self.assertNotEqual(self.loop_row()[1], "parked", self.said())
+
+    def lose_the_key(self):
+        config = json.loads(self.sql("SELECT config FROM loops")[0][0])
+        del config["loop.merge_by"]
+        self.sql("UPDATE loops SET config=?", json.dumps(config))
+
+    def set_checks(self, checks, **knobs):
+        prs = self.prs()
+        prs["1"]["checks"] = checks
+        self.gh(prs=prs, **knobs)
+
+
+class Once(PersonLoop):
+    """GitHub cases that need their own start."""
 
     def test_checks_green_at_once(self):
         for method in ("merge", "squash"):
@@ -241,7 +319,7 @@ class Once(harness.Land):
         self.loop()
         self.drive()
         self.poll(60)
-        self.sql("UPDATE loops SET state='running', wait_since='2000-01-01T00:00:00Z'")
+        self.sql("UPDATE loops SET state='running', wait_since='1970-01-01T00:00:00Z'")
         self.poll(60)
         self.assertNotEqual(self.loop_row()[1], "parked", self.said())
 
@@ -261,13 +339,9 @@ class Once(harness.Land):
 
     def test_a_loop_of_an_older_ork_merges_by_itself(self):
         self.loop(WAIT)
-        config = json.loads(self.sql("SELECT config FROM loops")[0][0])
-        del config["loop.merge_by"]
-        self.sql("UPDATE loops SET config=?", json.dumps(config))
+        self.lose_the_key()
         self.drive()
-        prs = self.prs()
-        prs["1"]["checks"] = PASS
-        self.gh(prs=prs)
+        self.set_checks(PASS)
         self.poll(60, 60, 60)
         self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)], self.said())
         self.assertNotEqual(self.loop_row()[1], "parked")
@@ -275,6 +349,54 @@ class Once(harness.Land):
 
     def origin_git(self, *args):
         return harness.run("git", "--git-dir", self.origin, *args)
+
+
+class Older(PersonLoop):
+    def test_reconcile_merges_for_a_loop_of_an_older_ork(self):
+        self.loop(WAIT)
+        self.lose_the_key()
+        self.drive()
+        self.set_checks(PASS)
+        self.ork("reconcile", "j")
+        self.assertEqual(self.prs()["1"]["state"], "MERGED")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("merged",)], self.said())
+
+
+class Rerun(PersonLoop):
+    def test_the_review_of_a_passed_rerun_comes_before_ready(self):
+        self.scenario("review", [{"hang": True}])
+        self.loop(WAIT)
+        self.drive()
+        self.set_checks(harness.RED, after_rerun=harness.GREEN, logs={"1": "boom"})
+        for _ in range(6):
+            self.advance(60)
+            self.tick(post=False)
+            while open_ := self.sql("SELECT seq FROM loop_units WHERE loop=1 AND kind='step' AND outcome IS NULL"):
+                self.wait_rc(1, open_[0][0])
+                self.tick(post=False)
+            if self.loop_row()[0] != "land":
+                break
+        self.assertEqual(self.loop_row()[0], "review", self.said())
+        self.assertIn("land-ci-went-away", self.verdicts())
+        self.assertEqual(self.said(), [])
+
+
+class GiteaGreen(harness.GiteaLand):
+    def test_a_status_that_is_green_before_the_first_look(self):
+        self.ork("config-set", "loop.tick_s", "86400")
+        head = self.approved("src/land.txt", "l\n", "loop.merge_by=person")[2]
+        self.gitea.statuses[head] = [{"context": "CI", "status": "success"}]
+        self.drive()
+        for _ in range(3):
+            self.advance(60)
+            self.drive()
+        self.assertFalse(self.gitea.prs[1].get("merged"))
+        self.assertEqual(self.gitea.prs[1]["state"], "open")
+        self.assertEqual(self.sql("SELECT state FROM attempts"), [("pr_open",)])
+        self.assertNotEqual(self.loop_row()[1], "parked")
+        told = [json.loads(p)["text"] for (p,) in self.sql("SELECT payload FROM outbox WHERE kind='notify'")]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn("#1", told[0])
 
 
 class Local(harness.Land):
