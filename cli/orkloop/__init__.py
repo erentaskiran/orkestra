@@ -49,6 +49,7 @@ forge/issues: GitHub issues through gh: one issue, all open ones of the login, t
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
 guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
+guards/pieces: the hunks of a merged change as pieces of code: comment lines, line numbers, the undo (ork loose)
 guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
@@ -63,6 +64,7 @@ loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
+loop/loose: ork loose, and the start, giving way and collecting of the runner's trial
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
 loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
@@ -120,6 +122,7 @@ step/commit: the commit step, and the collect that step/proofrun builds on
 step/failure: the excerpt of a failed test run that a green round gets
 step/kinds: the table of step kinds and ork loop step
 step/land: the land step
+step/loose: the trial of ork loose: the merged change, its pieces and the test runs
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
 step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks

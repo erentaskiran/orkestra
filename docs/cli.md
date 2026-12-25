@@ -11,6 +11,7 @@
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot`, `setup` |
 | Your own suites | `heavy` |
+| What no test holds | `loose` |
 | Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |

@@ -24,7 +24,9 @@ PROTECTED = ("**/conftest.py, pytest.ini, tox.ini, noxfile.py, setup.cfg, setup.
              "pyrightconfig.json, ty.toml, .coveragerc, .pre-commit-config.yaml, lefthook.yml, .githooks/**, "
              "tsconfig*.json, .eslintrc*, eslint.config.*, biome.json, .golangci.*")
 TABLE = [
-    ("loop.parallel", "none", "P", True), ("loop.max_heavy", "1", "P", True), ("loop.tick_s", "10", "P", True),
+    ("loop.parallel", "none", "P", True), ("loop.max_heavy", "1", "P", True),
+    ("loop.loose_check", "off", "P", True), ("loop.loose_max_pieces", "50", "P", True),
+    ("loop.loose_max_min", "60", "P", True), ("loop.tick_s", "10", "P", True),
     ("loop.launch_grace_s", "15", "P", True), ("loop.auth_token_file", "unset", "P", True),
     ("loop.implementer.model", "sonnet", "PJTS", False), ("loop.implementer.effort", "high", "PJTS", False),
     ("loop.reviewer.model", "opus", "PJTS", False), ("loop.reviewer.effort", "high", "PJTS", False),
@@ -72,7 +74,8 @@ TABLE = [
 CHECKED = {"admission.cpu_weight": "30", "admission.cpus": "4", "loop.max_heavy": "2", "loop.ci.missing_min": "7",
            "loop.trial_suite": "moved", "loop.unit_memory_max": "8G", "loop.round_timeout_min": "30",
            "loop.step_timeout_min": "30", "loop.provider_wait_max_h": "3", "loop.merge_wait_max_h": "3",
-           "notify.wait_hours": "3", "admission.slice_max": "50%", "loop.merge_by": "person"}
+           "notify.wait_hours": "3", "admission.slice_max": "50%", "loop.merge_by": "person",
+           "loop.loose_check": "on"}
 CHECKED.update((k, "1") for k, d, _, _ in TABLE if k not in CHECKED and (
     re.fullmatch(r"[0-9.]+", d) or k in ("loop.parallel", "budget.daily_usd", "budget.daily_tokens")))
 SETTERS = {"J": lambda k, v: ("plan-set", "j", "--loop", f"{k}={v}"),
@@ -102,8 +105,7 @@ class ConfigLevels(harness.LoopJob):
                 top = [lv for lv in "PJTS"[:"PJTS".index(stage) + 1] if lv in levels][-1]
                 out[k] = {"value": CHECKED.get(k, f"{top}:{k}"), "level": top}
             return out
-        for k, _, _, _ in keys:
-            self.ork("config-set", k, CHECKED.get(k, f"P:{k}"))
+        self.orks(*[["config-set", k, CHECKED.get(k, f"P:{k}")] for k, _, _, _ in keys])
         self.assertEqual(self.cfg(), want("P"))
         def pairs(level):
             return [f"{k}={CHECKED.get(k, f'{level}:{k}')}" for k, _, lv, _ in keys if level in lv]
