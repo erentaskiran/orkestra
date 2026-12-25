@@ -124,7 +124,7 @@ if [ -f "$wrapper" ] && [ ! -L "$wrapper" ] && [ -r "$wrapper" ]; then
   text=
   IFS= read -r -d '' text < "$wrapper" || true
   current=${HOME%/}/.local/share/orkestra-cli/current
-  [[ $current =~ ^[a-zA-Z0-9_@%+=:,./-]+$ ]] || current="'$current'"
+  (LC_ALL=C; [[ $current =~ ^[a-zA-Z0-9_@%+=:,./-]+$ ]]) || current="'$current'"
   printf -v made '#!/bin/sh\nexec python3 "$(readlink -f %s)/cli/ork.py" "$@"\n' "$current"
   [ "$text" != "$made" ] || left "the wrapper that ork install wrote" "$wrapper" "rm"
 fi
