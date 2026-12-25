@@ -424,6 +424,7 @@ class Issue332ColdStartGuards(unittest.TestCase):
         "forge/test_gitea.py": 2,
         "harness.py": 1,
         "live/scenarios.py": 2,
+        "loop/test_control_allowfile.py": 1,
         "loop/test_service.py": 2,
         "loop/test_versions.py": 1,
         "loop/test_versions_skills.py": 1,
