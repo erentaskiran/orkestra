@@ -15,6 +15,10 @@ LIMIT = 5 * 1024 * 1024
 STARTED, ENDED = "2026-01-02T03:04:05Z", "2026-01-02T03:09:05Z"
 CHECK = {"name": "CI", "state": "SUCCESS", "bucket": "pass", "startedAt": STARTED, "completedAt": ENDED,
          "link": "https://github.com/o/r/actions/runs/7/job/8", "workflow": "tests", "event": "pull_request", "description": ""}
+NO_TIME = "0001-01-01T00:00:00Z"
+BARE = dict(CHECK, name="review", startedAt=NO_TIME, completedAt=NO_TIME, link="")
+ROWS = [{"name": "CI", "result": "SUCCESS", "started": STARTED, "ended": ENDED, "link": CHECK["link"]},
+        {"name": "review", "result": "SUCCESS", "started": None, "ended": None, "link": None}]
 GH = f"""#!{sys.executable}
 import json, os, subprocess, sys
 here, args = os.path.dirname(os.path.abspath(sys.argv[0])), sys.argv[1:]
@@ -78,7 +82,13 @@ class GitHub(Record, harness.SyncBase):
         with open(gh, "w") as f:
             f.write(GH)
         os.chmod(gh, 0o755)
-        self.gh(checks=[CHECK])
+        self.gh(checks=[CHECK, BARE])
+
+    def ended(self):
+        """(how often the runner told of a failure, the stored checks) of a loop that ran to its end."""
+        self.drive()
+        self.assert_done()
+        return self.notifies().count("record-failed"), self.read()[0]["checks"] if os.path.exists(self.path("json")) else None
 
     def test_the_whole_change_stays(self):
         base, ran, tool = harness.run("git", "-C", self.repo, "rev-parse", "HEAD"), *(
@@ -89,7 +99,8 @@ class GitHub(Record, harness.SyncBase):
             f.write(f"#!/bin/sh\necho \"$@\" >> '{ran}'\n")
         os.chmod(tool, 0o755)
         with open(os.path.join(self.home, ".gitconfig"), "a") as f:
-            f.write(f"[core]\npager = {tool}\n[diff]\nexternal = {tool}\n[diff \"own\"]\ntextconv = {tool}\n")
+            f.write(f"[core]\npager = {tool}\n[color]\nui = always\n[diff]\nnoprefix = true\nexternal = {tool}\n"
+                    f"[diff \"own\"]\ntextconv = {tool}\n")
         with open(os.path.join(self.repo, ".git", "info", "attributes"), "w") as f:
             f.write("* diff=own\n")
         for end in ("json", "diff"):
@@ -98,7 +109,7 @@ class GitHub(Record, harness.SyncBase):
             os.link(self.path(end), os.path.join(self.d, "old-" + end))
         self.drive()
         self.push_other("src/other.txt", "o\n")
-        self.gh(checks=[CHECK])
+        self.gh(checks=[CHECK, BARE])
         self.assertIn("MERGED", self.ork("reconcile", "j"))
         harness.run("git", "-C", self.repo, "fetch", "-q", "origin")
         self.advance(70)
@@ -110,8 +121,7 @@ class GitHub(Record, harness.SyncBase):
         self.assertEqual((record["base"], record["head"], record["diff_missing"]), (base, head, 0))
         self.assertEqual(files, {"a.txt": [0, 1], "b.txt": [1, 0], "src/ağaç 1.txt": [2, 0], "src/land.txt": [1, 0],
                                  "src/m.txt": [1, 1]})
-        self.assertEqual(record["checks"], [{"name": "CI", "result": "SUCCESS", "started": STARTED, "ended": ENDED,
-                                             "link": CHECK["link"]}])
+        self.assertEqual(record["checks"], ROWS)
         self.assertEqual(harness.read_file(ran), "", "a program of the git configuration ran")
         index = dict(self.env, GIT_INDEX_FILE=os.path.join(self.d, "index"), HOME=self.d)
         for args in (("read-tree", base), ("apply", "--cached", self.path("diff")), ("diff", "--cached", "--exit-code", head)):
@@ -133,15 +143,17 @@ class GitHub(Record, harness.SyncBase):
         self.assertEqual([self.notifies().count(x) for x in ("landed", "record-failed")], [1, 1], self.notifies())
         self.assertFalse(os.path.exists(self.path("json")), "merged.json without its diff")
 
+    def test_a_pull_request_without_checks(self):
+        self.gh(checks=[])
+        self.approved()
+        self.assertEqual(self.ended(), (0, []))
+
     def test_a_github_that_is_away_after_the_merge(self):
         self.approved()
         with open(os.path.join(self.d, "down"), "w"):
             pass
-        self.drive()
-        self.assert_done()
-        told = self.notifies().count("record-failed")
-        checks = self.read()[0]["checks"] if os.path.exists(self.path("json")) else None
-        self.assertEqual((told, bool(checks)), (0, True) if checks else (1, False))
+        told, checks = self.ended()
+        self.assertEqual((told, checks), (0, ROWS) if checks else (1, None))
 
 
 class Gitea(Record, harness.GiteaLand):
