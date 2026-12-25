@@ -17,7 +17,7 @@
 | Tasks | `task-add`, `task-set`, `ready`, `uses`, `preflight`, `brief-check` |
 | Specs and promises | `spec new`, `spec add`, `spec drop`, `spec accept`, `spec keep`, `spec approve`, `spec show`, `spec gaps`, `spec recheck` |
 | Attempts and gates | `attempt-new`, `attempt-set`, `attempt-show`, `dispatch`, `verify`, `review` |
-| Landing and cleanup | `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
+| Landing and cleanup | `gh-login`, `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
 | Runs, profile, state | `run-start`, `run-note`, `run-show`, `run-end`, `config-set`, `config-show`, `status`, `log`, `handoff`, `watchdog` |
 
 ## For programs
@@ -134,6 +134,20 @@ The spans cannot tell:
 - Why a loop stood in the queue.
 - That a park which ork ended by itself was not waiting for a person. It is `person` all the same.
 - On Gitea, that a wait is for a person's review. It is `other`, and `why` names the reviewer.
+
+## GitHub login
+
+`ork gh-login` logs `gh` in to github.com without a terminal. It runs `gh auth login` for the web flow, with git over https and the `workflow` scope. As soon as `gh` has named the one-time code and the address, it prints one line of JSON on stdout:
+
+```json
+{"code":"ABCD-1234","url":"https://github.com/login/device"}
+```
+
+Open the address and enter the code there. The command waits for this, then runs `gh auth setup-git --hostname github.com`, so that git uses the login.
+
+- Exit `0` means that both worked. Exit `1` says on stderr what went wrong. When the login worked and `setup-git` did not, it says that `gh` is logged in and which command is left.
+- `setup-git` replaces a credential helper for github.com and gist.github.com in `~/.gitconfig` and leaves the others.
+- Remotes that use ssh do not change.
 
 ## Exit codes
 

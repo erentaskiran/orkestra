@@ -41,6 +41,7 @@ brief/lint: ork brief-check and its rules for ACCEPT, SUITE and denied commands
 brief/render: the result of a brief round: its rules beyond the schema and the brief text ork writes from it
 claims/claimflow: claims of rounds: record, verify, post as issue, queue as task (ork claim)
 claims/claims: the claim states, admission, redaction, duplicate matching; no I/O
+forge/gh_login: ork gh-login: logs gh in to github.com without a terminal and sets git up for it
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
 forge/issue_claim: the claim of an issue at origin, the ref refs/ork/issues/<n>: take, read, free

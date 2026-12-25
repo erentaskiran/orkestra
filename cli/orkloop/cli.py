@@ -46,6 +46,7 @@ from .attempt.verify import args_verify
 from .brief.dispatch import args_dispatch
 from .brief.lint import args_brief_check
 from .claims.claimflow import args_claim_approve, args_claim_list, args_claim_refuse
+from .forge.gh_login import args_gh_login
 from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
@@ -215,6 +216,7 @@ def main(argv=None):
     args_verify(s)
     args_review(s)
     args_land(s)
+    args_gh_login(s)
     args_pr(s)
     args_reconcile(s)
     args_clean(s)
