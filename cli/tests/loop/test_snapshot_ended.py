@@ -105,7 +105,7 @@ class SnapshotEnded(Course, harness.Flow):
                 self.park(reason)
                 why = self.why()
                 self.assertNotIn(SAID, why)
-                self.assertNotRegex(why, rf"loop\.|budget\.|{reason if '-' in reason else 'park_reason'}")
+                self.assertNotRegex(why, rf"\b(loop|budget)\.\w|{reason if '-' in reason else 'park_reason'}")
                 self.assertNotIn(why, seen, f"{reason} has the sentence of {seen.get(why)}")
                 seen[why] = reason
         self.park("max-total-rounds", total=13)
@@ -158,7 +158,8 @@ class SnapshotEnded(Course, harness.Flow):
         fakelib.write_text(outside, "1\n2\n3\n4\n5\n")
         places = {"in the change": ("src/x.py", 3), "behind the end": ("src/x.py", 4), "line zero": ("src/x.py", 0),
                   "not in the change": ("src/m.txt", 1), "deleted": ("a.txt", 1), "a link": ("src/link.py", 3),
-                  "line null": ("src/x.py", None), "line as text": ("src/x.py", "3"), "file null": (None, 1), f"secret {HEX}": (hexed, 1)}
+                  "line null": ("src/x.py", None), "line as text": ("src/x.py", "3"), "file null": (None, 1),
+                  "two files": (["src/x.py", "src/m.txt"], 1), f"secret {HEX}": (hexed, 1)}
         said = [dict(harness.finding(f"F{i}"), text=text, file=file, line=line) for i, (text, (file, line)) in enumerate(places.items())]
         said += [dict(harness.finding("F20"), text="file alone", file="src/x.py"),
                  dict(harness.finding("F22", path="src/x.py", line=1, quote="not there"), text="dismissed", file="src/x.py", line=1),
@@ -193,13 +194,15 @@ class SnapshotEnded(Course, harness.Flow):
         self.reach("green", 4)
         found, third = self.rows(3)
         self.assertEqual((len(found), third), (len(first) + 1, []), "the output of the only command proof refutes the third review")
-        self.assertLessEqual({r["repaired"] for r in found}, {self.ended("green")[2][1], self.ended("review")[2][1]},
-                             "the round that repaired them, or the review that found nothing")
+        for kept, nth in ((False, 1), (True, 2)):
+            self.assertLessEqual({r["repaired"] for r in found if (r["text"] == "in the change") == kept},
+                                 {self.ended("green")[nth][1], self.ended("review")[nth][1]},
+                                 f"review {nth + 1} is the first that no longer holds them: the end of its work round, or its own")
 
         self.reach()
         self.assertEqual(self.loop_row()[1:3], ("parked", "max-total-rounds"))
         found, fourth = self.rows(4)
-        self.assertEqual((len(found), len(fourth), {r["repaired"] for r in found}), (20, 20, {None}), "the newest 20 of 34")
+        self.assertEqual((len(found), len(fourth), {r["repaired"] for r in found}), (20, 20, {None}), "the newest 20 of 35")
         self.ork("loop", "resume", "L1", "--phase", "review", "--add-rounds", "9")
         self.reach()
         self.assertEqual(self.loop_row()[:2], ("done", "done"))
@@ -244,11 +247,24 @@ class SnapshotTrial(Course, harness.SyncBase):
     rounds = harness.Flow.rounds
 
     def test_a_suite_that_fails_on_the_newest_base(self):
-        self.ork("plan-set", "j", "--suite", f"test ! -f src/land.txt || {{ echo 'FAILED {NAMES[0]} - boom'; exit 1; }}")
+        said = os.path.join(self.d, "said")
+        self.ork("plan-set", "j", "--suite", f"test ! -f src/land.txt || {{ cat {shlex.quote(said)}; exit 1; }}")
         self.record(self.approved("src/land.txt", "l\n", "loop.max_syncs=0")[2])
-        self.reach()
-        self.assertEqual(self.loop_row()[:3], ("land", "parked", "red-suite"))
-        self.failing([NAMES[0]])
+        a, b = "test_a (m.C.test_a)", "test_b (m.C.test_b)"
+        x, y = "tests/test_x.py::test_x", "tests/test_x.py::test_y"
+        for what, old, text, *wanted in (
+                ("names all", [], f"FAILED {NAMES[0]} - boom\n", [NAMES[0]]),
+                ("parts of a test", [], f"FAIL: {a} (i=1)\nFAIL: {a} (i=2)\nFAIL: {b} [two words]\nFAILED (failures=3)\n", None, [a, b]),
+                ("errors", [], f"FAILED {x} - boom\nERROR {y} - boom\nERROR tests/test_z.py - boom\n", None, [x, y, "tests/test_z.py"]),
+                ("red on the base", ["tests.test_x.test_x"], f"FAILED {x} - boom\n", None)):
+            with self.subTest(what):
+                fakelib.write_text(said, text)
+                self.sql("INSERT OR REPLACE INTO baseline VALUES(1, ?, ?, ?, ?)", "0" * 40, json.dumps(old), json.dumps(old), len(old))
+                if what != "names all":
+                    self.ork("loop", "resume", "L1", "--phase", "land")
+                self.reach()
+                self.assertEqual(self.loop_row()[:3], ("land", "parked", "red-suite"))
+                self.assertIn(self.loop()["failing"], wanted, text)
 
 
 if __name__ == "__main__":
