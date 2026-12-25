@@ -1,0 +1,4 @@
+Workspace {
+    members: ["painter"]
+    toolchain: "0.0.23"
+}

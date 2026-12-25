@@ -1,0 +1,369 @@
+/// Draws the time view of many loops into pixels of the caller: one lane per loop, with bars for
+/// its stages and a tick for every event. Edges are anti-aliased to 1/256 pixel in both
+/// directions, so a slow zoom doesn't jump.
+///
+/// Nothing is kept between two calls and nothing is allocated. A call paints whole rows from
+/// `View.first_row` on, as many as `pixels` holds, and never touches others: several threads can
+/// each paint their own rows of one picture.
+///
+/// A pixel is four bytes, the last one for alpha. The library doesn't care which of the
+/// others is red: the colours of the caller decide. The blend works on 16-bit lanes, as even the
+/// oldest x86-64 can multiply those eight at a time.
+namespace orkpaint
+
+pub const ABI: u32 = 1
+
+/// Not 0: that is what a caller gets when a call trapped.
+pub const DONE: u32 = 1
+/// Too narrow or too wide, no whole rows, or numbers that are not finite. Nothing was painted.
+pub const BAD_VIEW: u32 = 2
+/// A lane or a colour points outside its list. Nothing was painted.
+pub const BAD_SCENE: u32 = 3
+
+priv const MIN_WIDTH: u64 = 8
+priv const MAX_SIDE: u64 = 16384
+/// Added to every row, so that a lane scrolled half out at the top has no negative one.
+priv const ABOVE: u32 = 16384
+
+@repr(C) @derive(Copy)
+pub struct Tick {
+    /// Milliseconds since the start of the scene. The ticks of a lane are sorted by it.
+    pub at: u32
+    /// 0 for a moment.
+    pub length: u32
+    /// Number of its colour.
+    pub color: u16
+    /// Part of the lane's height, 255 is all of it.
+    pub tall: u8
+    pub unused: u8
+}
+
+@repr(C) @derive(Copy)
+pub struct Bar { pub from: u32, pub to: u32, pub color: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Lane {
+    pub first_tick: u32
+    pub ticks: u32
+    pub first_bar: u32
+    pub bars: u32
+    /// In pixels, from the top of the picture.
+    pub top: f32
+    pub height: f32
+    /// Length of the longest tick: how far left of the view one can start and still be seen.
+    pub longest: u32
+    pub unused: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct View {
+    /// The time at the left edge, in milliseconds since the start of the scene.
+    pub from: f64
+    pub pixels_per_ms: f64
+    pub width: u32
+    /// Distance between two rows in pixels.
+    pub stride: u32
+    /// Which row of the picture `pixels[0]` belongs to.
+    pub first_row: u32
+    pub background: u32
+    /// Narrowest tick in pixels, so that a moment is seen.
+    pub min_tick: f32
+    /// Of the corners of a bar.
+    pub radius: f32
+}
+
+/// Eight pixels are sixteen lanes of two channels each. `low` has the first and third channel of a
+/// colour, `high` the second and fourth; `weight` goes up to 256.
+@derive(Copy)
+priv struct Ink { low: simd<u16, 16>, high: simd<u16, 16>, weight: u32 }
+
+priv const EVEN: [bool; 16] = [true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false]
+/// Where each pixel of a block starts, in 1/256 pixels.
+priv const STARTS: [u16; 16] = [0, 0, 256, 256, 512, 512, 768, 768, 1024, 1024, 1280, 1280, 1536, 1536, 1792, 1792]
+
+@inline(always)
+priv fn all(x: u32) -> simd<u16, 16> { std.simd.u16x16.splat(x.to_u16()) }
+
+/// `a` in the lanes of the first two channels, `b` in the others.
+@inline(always)
+priv fn pair(a: u32, b: u32) -> simd<u16, 16> { std.simd.u16x16.select(std.simd.boolx16.from_array(EVEN), all(a), all(b)) }
+
+/// The picture stays opaque: a see-through ink still paints whole alpha.
+@inline(always) @overflow(wrap)
+priv fn ink(color: u32) -> Ink {
+    let a: u32 = color >> 24
+    Ink { low: pair(color & 0xff, (color >> 16) & 0xff), high: pair((color >> 8) & 0xff, 0xff), weight: a + (a >> 7) }
+}
+
+/// A box in 1/256 pixels, already cut to the picture.
+@derive(Copy)
+priv struct Edges { x0: u32, x1: u32, y0: u32, y1: u32 }
+
+/// `x` counted from the pixel `at`, within the eight pixels from there.
+@inline(always) @overflow(wrap)
+priv fn within(x: u32, at: u32) -> u32 { if x <= at << 8 { 0 } else { std.num.min(x - (at << 8), 2048) } }
+
+/// How much of each of the pixels `at..at + 8` lies between `x0` and `x1`, 0 to 256.
+@inline(always) @overflow(wrap)
+priv fn cover8(x0: u32, x1: u32, at: u32) -> simd<u16, 16> {
+    let left = std.simd.u16x16.from_array(STARTS)
+    let right = left + all(256)
+    let from = all(within(x0, at))
+    // The larger of `left` and `from`, the smaller of `right` and the end: made of the
+    // subtraction that stops at 0, as `u16` lanes have no other way on an old processor.
+    let a = std.simd.u16x16.sat_sub(left, from) + from
+    let b = right - std.simd.u16x16.sat_sub(right, all(within(x1, at)))
+    std.simd.u16x16.sat_sub(b, a)
+}
+
+/// `cover * weight / 256`. Whole times whole doesn't fit in 16 bits, and needs no product.
+@inline(always) @overflow(wrap)
+priv fn weigh(cover: simd<u16, 16>, weight: u32) -> simd<u16, 16> { if weight >= 256 { cover } else { (cover * all(weight)) >> all(8) } }
+
+/// How much of the row `y` lies between `y0` and `y1`, 0 to 256.
+@inline(always) @overflow(wrap)
+priv fn cover_row(y0: u32, y1: u32, y: u32) -> u32 {
+    let a: u32 = std.num.max(y0, y << 8)
+    let b: u32 = std.num.min(y1, (y + 1) << 8)
+    if b > a { b - a } else { 0 }
+}
+
+/// `ink * w + pixel * (256 - w)`. `low` and `high` are the ink, already times `w`, plus one half.
+@inline(always) @overflow(wrap)
+priv fn blend8(old: simd<u16, 16>, low: simd<u16, 16>, high: simd<u16, 16>, rest: simd<u16, 16>) -> simd<u16, 16> {
+    let l = ((old & all(0xff)) * rest + low) >> all(8)
+    let h = (old >> all(8)) * rest + high
+    l | (h & all(0xff00))
+}
+
+/// Paints the eight pixels at the byte `at`.
+@inline(always) @overflow(wrap)
+priv fn put8(mut px: [u8], at: u64, i: Ink, w: simd<u16, 16>) {
+    let new = blend8(std.simd.u16x16.load(px, at), i.low * w + all(128), i.high * w + all(128), all(256) - w)
+    std.simd.u16x16.store(new, mut px, at)
+}
+
+/// The rows of the picture that this call paints. `stride` is in bytes.
+@derive(Copy)
+priv struct Rows { first: u32, end: u32, width: u32, stride: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn at_row(rows: Rows, y: u32) -> u64 { (y - rows.first).to_u64() * rows.stride }
+
+/// A box of at most eight pixels in width: one blend per row.
+@inline(always) @overflow(wrap)
+priv fn narrow_box(mut px: [u8], rows: Rows, e: Edges, i: Ink, y_from: u32, y_to: u32, x: u32) {
+    let whole = weigh(cover8(e.x0, e.x1, x), i.weight)
+    let low = i.low * whole + all(128)
+    let high = i.high * whole + all(128)
+    let rest = all(256) - whole
+    let at: u64 = at_row(rows, y_from) + x.to_u64() * 4
+    for y in y_from..y_to {
+        let c: u32 = cover_row(e.y0, e.y1, y)
+        if c == 256 { std.simd.u16x16.store(blend8(std.simd.u16x16.load(px, at), low, high, rest), mut px, at) }
+        else { put8(mut px, at, i, weigh(whole, c)) }
+        at += rows.stride
+    }
+}
+
+/// One row from `x0` to `x1` with the weight `w` where a pixel is covered whole.
+@inline(always) @overflow(wrap)
+priv fn row_span(mut px: [u8], rows: Rows, y: u32, x0: u32, x1: u32, i: Ink, w: u32) {
+    if x1 <= x0 || w == 0 { return }
+    let row: u64 = at_row(rows, y)
+    let end: u32 = (x1 + 255) >> 8
+    let low = i.low * all(w) + all(128)
+    let high = i.high * all(w) + all(128)
+    let rest = all(256 - w)
+    let full_from: u32 = (x0 + 255) >> 8
+    let full_to: u32 = x1 >> 8
+    let x: u32 = x0 >> 8
+    while x < end {
+        // The last block moves left to stay in the row, and leaves out what is already painted.
+        let at: u32 = std.num.min(x, rows.width - 8)
+        let to: u64 = row + at.to_u64() * 4
+        if at >= full_from && at + 8 <= full_to && at == x {
+            std.simd.u16x16.store(blend8(std.simd.u16x16.load(px, to), low, high, rest), mut px, to)
+        } else { put8(mut px, to, i, weigh(cover8(std.num.max(x0, x << 8), x1, at), w)) }
+        x = at + 8
+    }
+}
+
+@overflow(wrap)
+priv fn tick_box(mut px: [u8], rows: Rows, e: Edges, i: Ink) {
+    let y_from: u32 = std.num.max(e.y0 >> 8, rows.first)
+    let y_to: u32 = std.num.min((e.y1 + 255) >> 8, rows.end)
+    if y_from >= y_to || e.x1 <= e.x0 { return }
+    let x: u32 = e.x0 >> 8
+    if ((e.x1 + 255) >> 8) - x <= 8 {
+        narrow_box(mut px, rows, e, i, y_from, y_to, std.num.min(x, rows.width - 8))
+        return
+    }
+    for y in y_from..y_to {
+        row_span(mut px, rows, y, e.x0, e.x1, i, (i.weight * cover_row(e.y0, e.y1, y)) >> 8)
+    }
+}
+
+/// A box with round corners. `raw0` and `raw1` are its ends before they were cut to the picture.
+@overflow(wrap)
+priv fn round_box(mut px: [u8], rows: Rows, e: Edges, raw0: i64, raw1: i64, radius: u32, i: Ink) {
+    let y_from: u32 = std.num.max(e.y0 >> 8, rows.first)
+    let y_to: u32 = std.num.min((e.y1 + 255) >> 8, rows.end)
+    let r: u32 = std.num.min(radius, std.num.min((e.y1 - e.y0) / 2, (std.num.min(raw1 - raw0, 1 << 24) / 2).to_u32()))
+    let limit: i64 = rows.width.to_i64() << 8
+    for y in y_from..y_to {
+        let mid: u32 = (y << 8) + 128
+        if r < 64 || (mid >= e.y0 + r + 128 && mid + r + 128 <= e.y1) {
+            row_span(mut px, rows, y, e.x0, e.x1, i, (i.weight * cover_row(e.y0, e.y1, y)) >> 8)
+            continue
+        }
+        // Four thin slices of the row, each with its own ends: a pixel weighs what they cover of it.
+        let x0: [u32; 4] = [0; 4]
+        let x1: [u32; 4] = [0; 4]
+        let left: u32 = limit.to_u32()
+        let right: u32 = 0
+        for s in 0u64..4 {
+            let line: u32 = (y << 8) + 32 + s.to_u32() * 64
+            if line < e.y0 || line >= e.y1 { continue }
+            let above: i64 = (e.y0 + r).to_i64() - line.to_i64()
+            let below: i64 = line.to_i64() - (e.y1 - r).to_i64()
+            let d: f32 = std.num.max(std.num.max(above, below), 0).to_f32()
+            let rr: f32 = r.to_f32()
+            let inset: i64 = r.to_i64() - (rr * rr - d * d).sqrt().to_i64()
+            x0[s] = cut(raw0 + inset, limit)
+            x1[s] = std.num.max(cut(raw1 - inset, limit), x0[s])
+            if x1[s] > x0[s] {
+                left = std.num.min(left, x0[s])
+                right = std.num.max(right, x1[s])
+            }
+        }
+        sliced_row(mut px, rows, y, left, right, x0, x1, i)
+    }
+}
+
+/// A row whose pixels weigh the mean of four spans, all of them within `left..right`.
+@overflow(wrap)
+priv fn sliced_row(mut px: [u8], rows: Rows, y: u32, left: u32, right: u32, x0: [u32; 4], x1: [u32; 4], i: Ink) {
+    let row: u64 = at_row(rows, y)
+    let x: u32 = left >> 8
+    while x << 8 < right {
+        // The last block moves left to stay in the row, and leaves out what is already painted.
+        let at: u32 = std.num.min(x, rows.width - 8)
+        let sum = all(0)
+        for s in 0u64..4 { sum = sum + cover8(std.num.max(x0[s], x << 8), x1[s], at) }
+        put8(mut px, row + at.to_u64() * 4, i, weigh(sum >> all(2), i.weight))
+        x = at + 8
+    }
+}
+
+/// Fills `n` bytes, at least 32 and whole pixels, with a colour.
+@inline(always) @overflow(wrap)
+priv fn fill_row(mut px: [u8], from: u64, n: u64, color: u32) {
+    let c = pair(color & 0xffff, color >> 16)
+    let end: u64 = from + n
+    let at: u64 = from
+    while at + 32 <= end {
+        std.simd.u16x16.store(c, mut px, at)
+        at += 32
+    }
+    if at < end { std.simd.u16x16.store(c, mut px, end - 32) }
+}
+
+/// First tick of a lane that ends after `t`.
+@overflow(wrap)
+priv fn first_seen(ticks: [Tick], t: f64) -> u64 {
+    if t <= 0.0 { return 0 }
+    let lo: u64 = 0
+    let hi: u64 = ticks.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if ticks[mid].at.to_f64() < t { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+@inline(always)
+priv fn fits(first: u32, n: u32, all: u64) -> bool { first.to_u64() + n.to_u64() <= all }
+
+/// Whether everything in the scene that is named by a number exists. Colours of ticks and bars are
+/// checked where they are used.
+priv fn scene_fits(lanes: [Lane], bars: [Bar], ticks: [Tick]) -> bool {
+    for l in lanes {
+        if !fits(l.first_tick, l.ticks, ticks.len()) || !fits(l.first_bar, l.bars, bars.len()) { return false }
+    }
+    true
+}
+
+@inline(always)
+priv fn sane(x: f64, most: f64) -> bool { x >= 0.0 - most && x <= most }
+
+/// A place in pixels to 1/256 pixels, cut to `0..=limit`.
+@inline(always) @overflow(wrap)
+priv fn cut(x: i64, limit: i64) -> u32 { std.num.clamp(x, 0, limit).to_u32() }
+
+@overflow(wrap)
+pub fn draw(mut px: [u8], v: View, lanes: [Lane], bars: [Bar], ticks: [Tick], colors: [u32]) -> u32 {
+    let width: u64 = v.width.to_u64()
+    let stride: u64 = v.stride.to_u64() * 4
+    if width < MIN_WIDTH || width > MAX_SIDE || stride < width * 4 || stride > 16 * MAX_SIDE { return BAD_VIEW }
+    if px.len() % stride != 0 || px.len() / stride + v.first_row.to_u64() > MAX_SIDE { return BAD_VIEW }
+    if !sane(v.from, 1.0e15) || !(v.pixels_per_ms > 0.0 && v.pixels_per_ms <= 1.0e6) { return BAD_VIEW }
+    if !(v.min_tick >= 0.0 && v.min_tick <= 256.0 && v.radius >= 0.0 && v.radius <= 256.0) { return BAD_VIEW }
+    if !scene_fits(lanes, bars, ticks) { return BAD_SCENE }
+
+    let n: u32 = (px.len() / stride).to_u32()
+    let rows = Rows { first: v.first_row + ABOVE, end: v.first_row + ABOVE + n, width: v.width, stride }
+    for y in 0..n.to_u64() { fill_row(mut px, y * stride, width * 4, v.background) }
+
+    let scale: f64 = v.pixels_per_ms * 256.0
+    let limit: i64 = width.to_i64() << 8
+    let least: i64 = (v.min_tick * 256.0).to_i64()
+    let radius: u32 = (v.radius * 256.0).to_u32()
+    let until: f64 = v.from + width.to_f64() / v.pixels_per_ms
+    let bottom: i64 = rows.end.to_i64() << 8
+    for l in lanes {
+        if !(l.top >= -16384.0 && l.top <= 16384.0 && l.height > 0.0 && l.height <= 16384.0) { continue }
+        let raw_top: i64 = ((l.top + ABOVE.to_f32()) * 256.0).to_i64()
+        let raw_end: i64 = raw_top + (l.height * 256.0).to_i64()
+        if raw_end <= rows.first.to_i64() << 8 || raw_top >= bottom { continue }
+        let high: i64 = raw_end - raw_top
+
+        for b in bars[l.first_bar.to_u64()..(l.first_bar.to_u64() + l.bars.to_u64())] {
+            if b.to <= b.from || b.color.to_u64() >= colors.len() { continue }
+            if b.to.to_f64() <= v.from || b.from.to_f64() >= until { continue }
+            let x0: i64 = ((b.from.to_f64() - v.from) * scale).to_i64()
+            let x1: i64 = std.num.max(((b.to.to_f64() - v.from) * scale).to_i64(), x0 + 1)
+            let e = Edges { x0: cut(x0, limit), x1: cut(x1, limit), y0: raw_top.to_u32(), y1: raw_end.to_u32() }
+            round_box(mut px, rows, e, x0, x1, radius, ink(colors[b.color.to_u64()]))
+        }
+
+        let mine: [Tick] = ticks[l.first_tick.to_u64()..(l.first_tick.to_u64() + l.ticks.to_u64())]
+        // A narrow tick is widened to both sides, so one just left of the view can reach into it.
+        let widened: f64 = v.min_tick.to_f64() / v.pixels_per_ms
+        let from: u64 = first_seen(mine, v.from - l.longest.to_f64() - widened)
+        for i in from..mine.len() {
+            let t: Tick = mine[i]
+            let at: f64 = t.at.to_f64()
+            if at > until + widened { break }
+            if t.color.to_u64() >= colors.len() { continue }
+            let x0: i64 = ((at - v.from) * scale).to_i64()
+            let long: i64 = (t.length.to_f64() * scale).to_i64()
+            let grow: i64 = if long < least { least - long } else { 0 }
+            let a: i64 = x0 - grow / 2
+            let tall: i64 = (high * (t.tall.to_i64() + 1)) >> 8
+            let y0: i64 = raw_top + (high - tall) / 2
+            tick_box(mut px, rows, Edges {
+                x0: cut(a, limit), x1: cut(a + long + grow, limit), y0: y0.to_u32(), y1: (y0 + tall).to_u32()
+            }, ink(colors[t.color.to_u64()]))
+        }
+    }
+    DONE
+}
+
+@export("orkpaint_abi")
+pub fn abi() -> u32 { ABI }
+
+@export("orkpaint_draw")
+pub fn draw_c(mut pixels: [u8], view: View, lanes: [Lane], bars: [Bar], ticks: [Tick], colors: [u32]) -> u32 {
+    draw(mut pixels, view, lanes, bars, ticks, colors)
+}
