@@ -24,6 +24,12 @@ def _common_head(bwrap):
             "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL"]
 
 
+def nested_bwrap_argv(bwrap):
+    """A bwrap inside the namespaces and dropped capabilities of a round, as Claude Code's Bash sandbox starts one."""
+    return [*_common_head(bwrap), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--",
+            bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-pid", "--", "true"]
+
+
 def _base_mounts(home):
     """Read-only root with private /dev, /proc and tmpfs /tmp, /run and $HOME (§7.3, §7.6)."""
     return ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
