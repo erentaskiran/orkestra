@@ -16,12 +16,23 @@ import harness
 DATA = os.path.join(harness.CLI, "references", "agent-events")
 PLACE_KEYS = ("file_path", "notebook_path", "path", "command")
 NAMES = ("DB_PASSWORD", "MYSQL_PASSWD", "passphrase", "DB_SECRET", "client_secret", "clientSecret", "GH_TOKEN", "API_KEY",
-         "apiKey", "PGPASSWORD", "AWS_SECRET_ACCESS_KEY", "secret-key", "PRIVATE_KEY", "credential", "api-key")
+         "apiKey", "PGPASSWORD", "AWS_SECRET_ACCESS_KEY", "secret-key", "PRIVATE_KEY", "credential", "api-key",
+         "db.password", "providers.consul.token")
 VALUE = "Tq8-mZ2.vK9_rL4!wN7"
 SPACED = "Tq8mZ2 vK9rL4 wN7pX3"
 NAMED = {"name": "{name}={value}", "quoted": "{name}=\"{value}\"", "json": "{{\"{name}\": \"{value}\"}}",
          "json-in-string": "{{\\\"{name}\\\": \\\"{value}\\\"}}", "yaml": "{name}: {value}",
-         "option": "run --{name} {value}", "option-equals": "run --{name}={value}"}
+         "option": "run --{name} {value}", "option-equals": "run --{name}={value}", "option-quoted": "run --{name} \"{value}\""}
+QUOTED = ("quoted", "option-quoted")
+SHUT = ("x=`cat .env`", "cat <`echo .env`", "docker run -v ~/.ssh:/k x", "docker run -v ~/.config:/k x", "x=`ls ~/.config`",
+        "docker run -v /work/prod.env:/k x", "docker run -v /work/tls.key:/k x", "cat .env~", "cat .env-prod", "cat .env{,.local}",
+        "x=`cat server.pem`", "curl file:///proc/self/environ", "cat ../../proc/self/environ", "docker run -v /proc:/p x",
+        "docker run -v /var/log:/l x", "x=`ls /var/log`", "cat id_rsa_work", "env -u FOO", "env -uFOO | sort", "env --unset=FOO",
+        "env --unset FOO", "env -i A=1", "env -C '/work/a b' > out", "FOO=1 env", "if true; then env; fi", "docker exec web env",
+        "ssh box 'env'", "sudo -E env", "bash -ec 'printenv'", "x=`export -p`")
+OPEN = ("env -u FOO make test", "env --unset=FOO make", "env A=1 make", "/usr/bin/env python3 run.py", "ls env", "make env",
+        "python3 -m venv env", "node -e 'run(process.env.MODE)'", "src/vite.env.d.ts", "src/proc/list.py", "cat src/proc.py",
+        "src/.configure.py", "ls /var/logs", "set -e", "export A=1", "grep keys src/monkey.py")
 ORDINARY = ("max_tokens=200000", "MAX_TOKENS=200000", "\"max_tokens\": 200000,", "--max-tokens 200000", "token_count: 48213",
             "sort_key=created_at_desc", "def read_token(path):", "if token == expected_value:")
 BODY = ("MIIfakeBodyAq8Zm2Vk9RL4wn7Px3", "Jd6Hs1Fg5madeUpMiddle0YaUeOiT", "Kc3Lv8Nb2madeUpLast7Qw4Er9Ty=")
@@ -78,7 +89,7 @@ class Issue747Cases(unittest.TestCase):
     def test_a_value_beside_a_name_of_a_secret_is_hidden(self):
         for name in NAMES:
             for form, text in NAMED.items():
-                for value in (VALUE, *([SPACED] if form == "quoted" else [])):
+                for value in (VALUE, *([SPACED] if form in QUOTED else [])):
                     with self.subTest(name=name, form=form, value=value):
                         shown = self.hide(text.format(name=name, value=value))
                         self.assertEqual([value[i:i + 8] for i in range(len(value) - 7) if value[i:i + 8] in shown], [])
@@ -165,6 +176,10 @@ class Issue747Cases(unittest.TestCase):
                             if ("call", block["tool_use_id"]) in ids:
                                 self.assertLess(ids.index(("call", block["tool_use_id"])), ids.index(("done", block["tool_use_id"])))
         self.assertTrue([e for events in self.expected.values() for e in events if e["kind"] == "test" and {"passed", "failed"} <= set(e)])
+
+    def test_a_closed_place_is_found_whatever_stands_beside_it(self):
+        self.assertEqual([c for c in SHUT if not self.shut(c)], [], "closed commands that no rule names")
+        self.assertEqual([c for c in OPEN if self.shut(c)], [], "open commands that a rule closes")
 
     def test_a_closed_place_is_found_in_every_key_that_names_one(self):
         places = self.rules["places"]

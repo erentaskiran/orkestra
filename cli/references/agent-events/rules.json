@@ -44,18 +44,19 @@
     "Glob": ["pattern"]
   },
   "closed": [
-    "(?:^|[\\s/='\"<>(:@,*{\\\\])\\.env(?:rc)?(?:$|[\\s/'\"*.;|&)<>,:}\\\\?\\[])",
-    "[\\w-]\\.env(?:$|[\\s'\";|&)<>])",
-    "\\.(?:pem|key|p12|pfx|jks|keystore|ppk)(?:$|[\\s'\"*;|&)<>,:}\\\\])",
+    "(?<![\\w.])\\.env(?:rc)?(?![A-Za-z])",
+    "[\\w-]\\.env(?![\\w./\\[(-])",
+    "\\.(?:pem|key|p12|pfx|jks|keystore|ppk)(?![\\w.\\[(-])",
     "\\.\\{[^}]*\\b(?:env|pem|key|p12|pfx)\\b[^}]*\\}",
-    "\\bid_(?:rsa|dsa|ecdsa|ed25519)\\b",
-    "(?:^|[\\s/='\"<>(:@,*{\\\\])\\.(?:ssh|gnupg|aws|config|netrc|npmrc|pypirc|git-credentials)(?:$|[\\s/'\"*;|&)<>,}\\\\])",
+    "(?<![A-Za-z0-9])id_(?:rsa|dsa|ecdsa|ed25519)(?![A-Za-z0-9])",
+    "(?<![\\w.)\\]])\\.(?:ssh|gnupg|aws|config|netrc|npmrc|pypirc|git-credentials)(?![\\w.-])",
     "\\.(?:docker|kube)/config",
-    "(?:^|[\\s='\"<>(:@,])/proc(?:$|[\\s/'\"*;|&)])",
-    "/var/log(?:$|[\\s/'\"*;|&)])",
-    "(?:^|[|;&(`\\n]|\\$\\(|-l?c[ \\t]+['\"]|\\bsudo[ \\t]+)[ \\t]*(?:(?:/usr)?/bin/)?env(?:[ \\t]+-[\\w-]+)*[ \\t]*(?:$|[|;&)>'\"`\\n]|2>)",
-    "(?:^|[|;&(`\\n]|\\$\\(|-l?c[ \\t]+['\"]|\\bsudo[ \\t]+)[ \\t]*(?:(?:/usr)?/bin/)?printenv\\b",
-    "(?:^|[|;&(`\\n]|\\$\\(|-l?c[ \\t]+['\"])[ \\t]*(?:(?:export|declare|typeset)(?:[ \\t]+-[px]+)?|set)[ \\t]*(?:$|[|;&)>'\"\\n])",
+    "(?<![\\w.~)}\\]-])/proc(?![\\w.-])",
+    "(?<![\\w-])proc/(?:self|thread-self|\\d+)(?![\\w.-])",
+    "/var/log(?![\\w.-])",
+    "(?:^|[|;&(`\\n]|-[a-z]*c[ \\t]+\\\\*['\"]|\\b(?:then|do|else|time|command|nohup|xargs)[ \\t]+|[{!][ \\t]+|\\b(?:sudo|doas|exec|ssh|timeout)[ \\t](?:[^\\n|;&]*[ \\t'\"])?)[ \\t]*(?:\\w+=\\S*[ \\t]+)*(?:[\\w./-]*/)?env(?:[ \\t]+(?:-[i0v]*(?:[uCa][ \\t]*(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s|;&)<>'\"`])+)?|--(?:unset|chdir|argv0)(?:=|[ \\t]+)(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s|;&)<>'\"`])+|--(?!unset|chdir|argv0)[\\w-]*(?:=[^\\s|;&)<>'\"`]*)?|\\w+=(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s|;&)<>'\"`])*))*[ \\t]*(?:$|[|;&)<>'\"`\\n\\\\#]|\\d>)",
+    "(?:^|[|;&(`\\n]|-[a-z]*c[ \\t]+\\\\*['\"]|\\b(?:then|do|else|time|command|nohup|xargs)[ \\t]+|[{!][ \\t]+|\\b(?:sudo|doas|exec|ssh|timeout)[ \\t](?:[^\\n|;&]*[ \\t'\"])?)[ \\t]*(?:\\w+=\\S*[ \\t]+)*(?:[\\w./-]*/)?printenv\\b",
+    "(?:^|[|;&(`\\n]|-[a-z]*c[ \\t]+\\\\*['\"]|\\b(?:then|do|else|time|command)[ \\t]+|[{!][ \\t]+)[ \\t]*(?:(?:export|declare|typeset)(?:[ \\t]+-[px]+)?|set)[ \\t]*(?:$|[|;&)<>'\"`\\n\\\\#]|\\d>)",
     "\\b(?:echo|printf)\\b[^\\n;|&]*\\$\\{?\\w*(?i:token|secret|passw|api_?key|credential|private_?key|access_?key)",
     "\\b(?:gh|glab)[ \\t]+auth[ \\t]+(?:token\\b|status\\b[^\\n;|&]*[ \\t](?:-t\\b|--show-token))",
     "\\b(?:git[ \\t]+credential|gcloud[ \\t]+auth[ \\t]+print-|aws[ \\t]+configure|pass[ \\t]+show|secret-tool|security[ \\t]+find-\\w+-password|kubectl[ \\t]+(?:get|describe)[ \\t]+secrets?)",
@@ -106,19 +107,19 @@
       "pattern": "(?P<keep>(?:^|\\s)(?:-u|--user)[ \\t]+[\"']?[^\\s:\"'/]+:)(?!\\[secret\\])[^\\s\"']{6,}"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)\")(?!\\[secret\\])(?:\\\\.|[^\"\\\\\\n])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|(?:(?<![\\w-])|(?<=\\\\[nrt]))--[^\\s\"'=\\\\]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)\")(?!\\[secret\\])(?:\\\\.|[^\"\\\\\\n])+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)')(?!\\[secret\\])(?:''|\\\\.|[^'\\\\\\n])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|(?:(?<![\\w-])|(?<=\\\\[nrt]))--[^\\s\"'=\\\\]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)')(?!\\[secret\\])(?:''|\\\\.|[^'\\\\\\n])+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)(?P<slashes>\\\\+)(?P<quote>[\"']))(?!\\[secret\\])(?:(?!(?<!\\\\)(?:(?P=slashes){2}\\\\{2})*(?P=slashes)(?P=quote))[^\\n])+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|(?:(?<![\\w-])|(?<=\\\\[nrt]))--[^\\s\"'=\\\\]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+)(?P<slashes>\\\\+)(?P<quote>[\"']))(?!\\[secret\\])(?:(?!(?<!\\\\)(?:(?P=slashes){2}\\\\{2})*(?P=slashes)(?P=quote))[^\\n])+"
     },
     {
       "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*)[|>][-+]?[ \\t]*\\n)(?![ \\t]*\\[secret\\])(?:[ \\t]+[^\\n]*(?:\\n|$))+"
     },
     {
-      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|--[\\w-]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+))(?!\\[secret\\]|\\\\*[\"']|[\\[{(]+(?:[\\s\"'\\\\]|$)|[|>][-+]?[ \\t]*\\n)(?:(?!\\\\+[nrt]|[,;&}\\])]*(?:\\s|$|\\\\*[\"'][,;&}\\]):.]*(?:[\\s\"'\\\\]|$)))\\S)+"
+      "pattern": "(?P<keep>(?:(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])(?:\\\\*[\"'])?[ \\t]*(?::=|:(?![:=])|=(?![=~>]))[ \\t]*|(?:(?<![\\w-])|(?<=\\\\[nrt]))--[^\\s\"'=\\\\]*?(?i:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|credential)(?![\\w-])[ \\t]+))(?!\\[secret\\]|\\\\*[\"']|[\\[{(]+(?:[\\s\"'\\\\]|$)|[|>][-+]?[ \\t]*\\n)(?:(?!\\\\+[nrt]|[,;&}\\])]*(?:\\s|$|\\\\*[\"'][,;&}\\]):.]*(?:[\\s\"'\\\\]|$)))\\S)+"
     }
   ]
 }

@@ -168,6 +168,7 @@ A list of patterns cannot find everything. These can be shown:
 - a password in running text without a name beside it;
 - a secret that is encoded, for example in base64;
 - a secret beside a name that is not in the list above, in a form that no other rule knows;
+- a value without quotes that begins with `=`, `>` or `~` right after `NAME=`, because `==`, `=>` and `=~` are code;
 - a way to a closed place that no pattern knows, such as a script that opens the file itself, or a search over a whole folder that also reads a closed file;
 - a piece from the middle of a key of several lines, without its first and last line.
 
