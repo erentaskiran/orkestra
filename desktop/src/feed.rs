@@ -151,15 +151,19 @@ impl Feed {
                 self.trouble = Some(trouble);
                 self.failures += 1;
             }
-            (Read::Days(days), answer) if days == self.past_days => match answer {
-                Ok(Answer::Day(day)) => {
-                    self.past = day.works;
-                    self.has_past = true;
-                    self.past_trouble = None;
+            (Read::Days(days), answer) if days == self.past_days => {
+                // From the end of the read: one that runs into the time limit is not due at once.
+                self.past_asked = Some(at);
+                match answer {
+                    Ok(Answer::Day(day)) => {
+                        self.past = day.works;
+                        self.has_past = true;
+                        self.past_trouble = None;
+                    }
+                    Err(trouble) => self.past_trouble = Some(trouble),
+                    _ => {}
                 }
-                Err(trouble) => self.past_trouble = Some(trouble),
-                _ => {}
-            },
+            }
             (Read::Work(id), answer) => {
                 self.detail_mark = self.work(id).map(|w| (id, mark(w)));
                 match answer {
@@ -383,6 +387,20 @@ mod tests {
         assert_eq!(feed.past_trouble, None);
         assert_eq!(feed.finished_name(7), "Finished, last 7 days");
         assert_eq!(feed.finished_name(1), "Finished today");
+    }
+
+    #[test]
+    fn a_read_of_the_past_that_runs_into_the_limit_is_not_due_at_once() {
+        let (mut feed, t) = (Feed::default(), Instant::now());
+        let week = Want { days: 7, ..SHOWN };
+        feed.next(week, t);
+        feed.got(day(), t);
+        assert_eq!(feed.next(week, t), Some(Read::Days(7)));
+        feed.got(Err(Trouble::Slow), after(t, 15_000));
+        feed.today_asked = Some(after(t, 29_000));
+        assert_eq!(feed.next(week, after(t, 29_000)), None);
+        feed.today_asked = Some(after(t, 30_000));
+        assert_eq!(feed.next(week, after(t, 30_000)), Some(Read::Days(7)));
     }
 
     #[test]

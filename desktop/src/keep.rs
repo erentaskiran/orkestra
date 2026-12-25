@@ -2,6 +2,7 @@
 //! one of ork.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -21,11 +22,12 @@ pub struct Kept {
     pub drafts: Drafts,
 }
 
-/// Loops of two states of ork have the same numbers, so each state has drafts of its own.
+/// Loops of two states of ork have the same numbers, so each state has drafts of its own. They are
+/// read one by one, so that an odd one costs no other.
 #[derive(Serialize, Deserialize)]
 struct File {
     dark: bool,
-    drafts: BTreeMap<String, Drafts>,
+    drafts: BTreeMap<String, Value>,
 }
 
 pub struct Keeper {
@@ -51,6 +53,16 @@ fn read(path: &Path) -> Option<File> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+fn drafts_of(value: Value) -> Drafts {
+    let Value::Object(entries) = value else {
+        return Drafts::new();
+    };
+    let read = |(id, draft): (String, Value)| {
+        Some((id.parse().ok()?, serde_json::from_value(draft).ok()?))
+    };
+    entries.into_iter().filter_map(read).collect()
+}
+
 fn place(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let base = env("XDG_STATE_HOME").map(PathBuf::from);
     let base = base.filter(|p| p.is_absolute()).or_else(|| {
@@ -71,6 +83,7 @@ impl Keeper {
             dark: file.as_ref().is_none_or(|f| f.dark),
             drafts: file
                 .and_then(|mut f| f.drafts.remove(&state))
+                .map(drafts_of)
                 .unwrap_or_default(),
         };
         Self {
@@ -97,8 +110,16 @@ impl Keeper {
         (kept != self.last).then(|| self.save(kept)).flatten()
     }
 
-    /// A save in any case, also when an earlier one failed or has not run yet.
-    pub fn save(&mut self, kept: Kept) -> Option<Save> {
+    /// The save before the end: also when the newest one failed or has not run yet, but not when
+    /// nothing is new, because another window may have written since.
+    pub fn last(&mut self, kept: Kept) -> Option<Save> {
+        let written = *self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        (kept != self.last || written < self.given)
+            .then(|| self.save(kept))
+            .flatten()
+    }
+
+    fn save(&mut self, kept: Kept) -> Option<Save> {
         self.last = kept.clone();
         self.given += 1;
         Some(Save {
@@ -135,7 +156,7 @@ impl Save {
         let mut drafts = read(&self.path).map(|f| f.drafts).unwrap_or_default();
         match self.kept.drafts.is_empty() {
             true => drafts.remove(&self.state),
-            false => drafts.insert(self.state.clone(), self.kept.drafts.clone()),
+            false => drafts.insert(self.state.clone(), serde_json::to_value(&self.kept.drafts)?),
         };
         let dark = self.kept.dark;
         let text = serde_json::to_vec(&File { dark, drafts })?;
@@ -241,6 +262,38 @@ mod tests {
             keeper.save(kept(false, "new")).unwrap().run();
             assert_eq!(folder.open("").kept(), &kept(false, "new"));
         }
+    }
+
+    #[test]
+    fn an_odd_draft_costs_no_other() {
+        let folder = Folder::new("odd");
+        folder.open("/a").save(kept(true, "a")).unwrap().run();
+        let text = fs::read_to_string(folder.file()).unwrap();
+        let odd = text.replacen("{\"377\":", "{\"x\":1,\"5\":[],\"377\":", 1);
+        assert_ne!(odd, text);
+        fs::write(
+            folder.file(),
+            odd.replacen("\"drafts\":{", "\"drafts\":{\"/b\":7,", 1),
+        )
+        .unwrap();
+        assert_eq!(folder.open("/a").kept(), &kept(true, "a"));
+        folder.open("/b").save(kept(true, "b")).unwrap().run();
+        assert_eq!(folder.open("/a").kept(), &kept(true, "a"));
+    }
+
+    #[test]
+    fn closing_an_idle_window_writes_nothing() {
+        let folder = Folder::new("idle");
+        let (mut idle, mut busy) = (folder.open(""), folder.open(""));
+        let nothing = idle.kept().clone();
+        assert!(idle.last(nothing).is_none());
+        let waits = busy.save(kept(true, "x"));
+        busy.last(kept(true, "x"))
+            .expect("the first save has not run")
+            .run();
+        drop(waits);
+        assert!(busy.last(kept(true, "x")).is_none());
+        assert_eq!(folder.open("").kept(), &kept(true, "x"));
     }
 
     #[test]

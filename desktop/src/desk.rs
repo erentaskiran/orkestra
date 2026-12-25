@@ -232,7 +232,7 @@ impl Desk {
 
     /// The same before the window goes, and waits for it.
     fn keep_now(&mut self) {
-        if let Some(save) = self.keeper.save(self.to_keep()) {
+        if let Some(save) = self.keeper.last(self.to_keep()) {
             save.run();
         }
     }
