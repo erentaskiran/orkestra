@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
@@ -47,6 +48,10 @@ class OldPlaces(unittest.TestCase):
         """ork.db keeps the proofs of promises as commands, such as `python3 -I tests/plan/test_recheck.py Issue432Recheck`."""
         p = subprocess.run([sys.executable, "-I", "tests/repo/test_map.py"], cwd=harness.ROOT, capture_output=True, text=True, errors="replace")
         self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_class_has_its_own_cost_under_the_old_path(self):
+        with mock.patch.object(sys.modules[__name__], "__file__", os.path.join(harness.ROOT, "tests", "repo", "test_old_places.py")):
+            self.assertEqual(harness.cost_name(OldPlaces), "repo/test_old_places.OldPlaces")
 
     def test_a_skill_finds_the_files_that_it_names(self):
         for name, (skill, setup) in self.links.items():

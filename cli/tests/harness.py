@@ -74,7 +74,7 @@ spent, running = {}, []
 
 def cost_name(cls):
     """<folder>/<file>.<class>, the name of a test class in cost.json, however the file was started."""
-    return f"{os.path.relpath(os.path.abspath(sys.modules[cls.__module__].__file__), HERE)[:-3]}.{cls.__qualname__}"
+    return f"{os.path.relpath(os.path.realpath(sys.modules[cls.__module__].__file__), HERE)[:-3]}.{cls.__qualname__}"
 
 
 def starts_python(words):
