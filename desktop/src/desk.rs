@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::act::{Act, Acts};
 use crate::feed::{Answer, Feed, Read, Want};
+use crate::keep::{Keeper, Kept};
 use crate::model::{Group, State, Time, Work};
 use crate::ork::{self, Call, Trouble};
 use crate::score::View;
@@ -20,6 +21,7 @@ pub const DAYS: u32 = 7;
 pub struct Desk {
     pub feed: Feed,
     pub acts: Acts,
+    pub keeper: Keeper,
     pub days: u32,
     visible: bool,
     /// Set once the first answer has chosen what the window opens on.
@@ -55,8 +57,20 @@ impl Desk {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let command = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command"));
         let answer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
+        let keeper = Keeper::open(|k| std::env::var_os(k));
+        let Kept { dark, drafts } = keeper.kept().clone();
+        theme::dress_inputs(dark, cx);
         let desk = cx.weak_entity();
+        let closing = desk.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.update(cx, |desk, _| desk.keep_now()).ok();
+            true
+        });
         let subscriptions = vec![
+            cx.on_app_quit(|desk: &mut Self, _| {
+                desk.keep_now();
+                std::future::ready(())
+            }),
             cx.subscribe_in(&filter, window, Self::on_filter),
             cx.subscribe_in(&command, window, Self::on_command),
             cx.subscribe_in(&answer, window, Self::on_answer),
@@ -80,8 +94,11 @@ impl Desk {
                 beat = beat.wrapping_add(1);
                 let tick = desk.update_in(cx, |desk, window, cx| {
                     desk.pump(window, cx);
-                    if beat.is_multiple_of(4) && desk.visible {
-                        cx.notify();
+                    if beat.is_multiple_of(4) {
+                        desk.keep(cx);
+                        if desk.visible {
+                            cx.notify();
+                        }
                     }
                 });
                 if tick.is_err() {
@@ -93,11 +110,12 @@ impl Desk {
 
         let mut desk = Self {
             feed: Feed::default(),
-            acts: Acts::default(),
+            acts: Acts::new(drafts),
+            keeper,
             days: 1,
             visible: true,
             opened: false,
-            dark: true,
+            dark,
             selected: None,
             focus,
             filter,
@@ -196,8 +214,35 @@ impl Desk {
         cx.notify();
     }
 
+    fn to_keep(&self) -> Kept {
+        Kept {
+            dark: self.dark,
+            drafts: self.acts.drafts().clone(),
+        }
+    }
+
+    /// Writes drafts and theme away from the window, when they changed.
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        if let Some(save) = self.keeper.changed(self.to_keep()) {
+            cx.background_executor()
+                .spawn(async move { save.run() })
+                .detach();
+        }
+    }
+
+    /// The same before the window goes, and waits for it.
+    fn keep_now(&mut self) {
+        if let Some(save) = self.keeper.save(self.to_keep()) {
+            save.run();
+        }
+    }
+
     fn start(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
+        let save = self.keeper.changed(self.to_keep());
         let done = cx.background_executor().spawn(async move {
+            if let Some(save) = save {
+                save.run();
+            }
             let program = ork::find(|k| std::env::var_os(k))?;
             ork::run(&program, &call, None)
         });

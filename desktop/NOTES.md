@@ -9,7 +9,7 @@ A GPUI window for Linux. It shows what the loops of ork do, and lets you answer 
 
 Needs Rust 1.95 or newer. `rust-toolchain.toml` picks 1.101.0 when cargo comes from rustup. To build it needs the headers of wayland, xkbcommon and xkbcommon-x11. It runs on Wayland and X11.
 
-It needs an ork that has `ork snapshot` and `ork loop answer`. It looks for ork in this order:
+It needs an ork that has `ork snapshot` with the `spans` of each loop, and `ork loop answer`; it says so when ork is older. It looks for ork in this order:
 
 1. `ORK_PROGRAM`, the path of `ork` or of `ork.py`
 2. `ork` on `PATH`
@@ -17,24 +17,28 @@ It needs an ork that has `ork snapshot` and `ork loop answer`. It looks for ork 
 
 `ORK_STATE` and the other variables of ork go on to ork as they are. To try actions, give it a copy of the state, never the real one.
 
+The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`, else below `~/.local/state`. It holds the theme and the answers that you have not sent, apart for each `ORK_STATE`. Only you can read it. It is written whole or not at all, and a broken one counts as empty. Of two windows that are open at once, the last to write wins.
+
 ## How it is built
 
 | File | Does |
 | --- | --- |
 | `wire.rs` | the only place that knows the JSON of ork, its command lines and its words for things |
-| `ork.rs` | finds ork, runs it, ends a read after 15 s, and says in plain words what went wrong |
+| `ork.rs` | finds ork, runs it, ends a read after 15 s with all that it started, and says in plain words what went wrong |
 | `feed.rs` | decides when to read what; keeps the last good answer |
 | `act.rs` | drafts, actions, and what came of them |
+| `keep.rs` | the file with the drafts and the theme |
 | `model.rs` | what the window shows, without a word about the format |
 | `desk.rs` | the window's state; starts the reads and actions that the two above decide on |
 | the others | drawing |
 
-- **Reads.** One at a time: `ork snapshot` every 2 s while the window can be seen, every 30 s while it cannot, and less often after each failure. The chosen work is read in detail only when it changed. The last 7 days are read once a minute, because they cost ork more.
+- **Reads.** One at a time: `ork snapshot` every 2 s while the window can be seen, every 30 s while it cannot, and less often after each failure. The chosen work is read in detail only when it changed. The last 7 days are read once a minute, because they cost ork more; when that fails, the window says that it shows only today, and tries again after 15 s.
 - **No answer.** The last good data stay, with their age, and time stands still in them.
-- **Actions.** One at a time, never ended by the window. An answer and a resume carry the `since` that was read, so ork refuses them when the work moved on. A text stays until ork has it. When ork stopped again in the meantime, the text must be confirmed for the new stop.
+- **Actions.** One at a time, never ended by the window. An answer and a resume carry the `since` that was read, so ork refuses them when the work moved on. A text stays until ork has it or its work has ended, also when the window is closed, and also the part that was written during a send. When ork stopped again in the meantime, the text must be confirmed for the new stop. Only the button "Yes, cancel it" cancels.
+- **No clear end.** When ork dies or fails during an answer, it may have the text all the same. The window says so. It takes the text as received once the notes of the loop hold it once more than before.
 - **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
 
-Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time. All three are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
+Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot. All four are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
 
 ## Visual language
 
@@ -73,7 +77,7 @@ The upper edge of the score can be dragged.
 
 ## Tests
 
-`cargo test` needs no ork and no screen: a small shell script plays ork. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced.
+`cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced.
 
 The feature `drive` lets a script press keys in the real window:
 

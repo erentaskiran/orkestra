@@ -4,6 +4,7 @@ mod desk;
 mod detail;
 mod feed;
 mod format;
+mod keep;
 mod keys;
 mod list;
 mod model;
@@ -28,7 +29,6 @@ fn main() {
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
-        theme::dress_inputs(true, cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-q", Quit, None),
             KeyBinding::new("ctrl-k", Commands, None),

@@ -32,6 +32,9 @@ impl Desk {
         };
         let mut notes = vec![spent];
         notes.extend(self.past_trouble());
+        if self.keeper.fails() {
+            notes.push("Your drafts and the theme cannot be kept on disk".into());
+        }
         notes.extend(warnings(day));
         let version = day.version.as_ref();
         let version = version.map_or("ork".into(), |v| format!("ork {v}"));
