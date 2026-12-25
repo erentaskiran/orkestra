@@ -14,6 +14,12 @@ look() {
   said=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 20 "$1/orkestra-desktop" 2>&1) || code=$?
   echo "$said" | head -n 5
   case $code:$said in 1:*"needs a display"*) ;; *) fail "it ends with $code, and not for want of a display" ;; esac
+  for text in LICENSE OFL-AtkinsonHyperlegibleMono.txt OFL-AtkinsonHyperlegibleNext.txt rust-library.html third-party.txt; do
+    [ -s "$1/licenses/$text" ] || fail "no licenses/$text"
+  done
+  grep -q '^gpui-kit [0-9]' "$1/licenses/third-party.txt" && grep -q '^Mozilla Public License Version 2.0' "$1/licenses/third-party.txt" ||
+    fail "third-party.txt does not have the crates and their texts"
+  [ -s "$1/ork/LICENSE" ] || fail "ork has no LICENSE"
   python3 "$1/ork/cli/ork.py" --help > /dev/null
   python3 "$1/ork/skills/orkestra/scripts/ork.py" --help > /dev/null
   [ ! -e "$1/ork/cli/tests" ] || fail "the tests of ork are in the package"

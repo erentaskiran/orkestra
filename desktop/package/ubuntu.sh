@@ -13,7 +13,7 @@ fetch() {
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -qy --no-install-recommends ca-certificates curl g++ make pkg-config xz-utils \
+apt-get install -qy --no-install-recommends ca-certificates curl g++ make pkg-config python3 xz-utils \
   libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 
 fetch https://static.rust-lang.org/dist rust-1.101.0-x86_64-unknown-linux-gnu.tar.xz \

@@ -17,6 +17,14 @@ contents:
     dst: /usr/share/applications/orkestra.desktop
   - src: orkestra.svg
     dst: /usr/share/icons/hicolor/scalable/apps/orkestra.svg
+  - src: /usr/lib/orkestra-desktop/licenses
+    dst: /usr/share/doc/orkestra-desktop/licenses
+    type: symlink
+    packager: deb
+  - src: /usr/lib/orkestra-desktop/licenses
+    dst: /usr/share/licenses/orkestra-desktop
+    type: symlink
+    packager: rpm
 scripts:
   preremove: before-remove.sh
 overrides:

@@ -32,6 +32,10 @@ The window needs an ork that is set up; the [quick start](../README.md#quick-sta
 
 For an update, do the same with the newer file. The window does not look for updates.
 
+## Licences
+
+The folder `licenses/` beside the program has `LICENSE` of orkestra itself, `third-party.txt` with every Rust crate in the program, its licence, its text and its source, `rust-library.html` for the library of Rust, and the licences of the two fonts. That is `/usr/lib/orkestra-desktop/licenses`, also reachable as `/usr/share/doc/orkestra-desktop/licenses` (Ubuntu, Debian) or `/usr/share/licenses/orkestra-desktop` (Fedora), and `~/.local/lib/orkestra-desktop/licenses` for the archive.
+
 ## Remove
 
 ```bash

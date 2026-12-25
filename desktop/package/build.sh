@@ -2,7 +2,7 @@
 set -eu
 fail() { echo "build.sh: $1" >&2; exit 1; }
 [ $# -eq 2 ] || fail "usage: build.sh <finished orkestra-desktop> <folder for the .deb, the .rpm and the .tar.gz>
-needs nfpm on PATH; ubuntu.sh builds the program too, for older systems than yours"
+needs nfpm, cargo and python3 on PATH; ubuntu.sh builds the program too, for older systems than yours"
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 top=$(cd "$here/../.." && pwd -P)
@@ -21,7 +21,8 @@ trap 'rm -rf "$work"' EXIT
 app=$work/app
 mkdir -p "$app/ork" "$app/licenses"
 cp "$program" "$app/orkestra-desktop"
-cp "$here/../assets/fonts/"OFL-*.txt "$app/licenses/"
+cp "$here/../assets/fonts/"OFL-*.txt "$top/LICENSE" "$app/licenses/"
+python3 -I "$here/licences.py" "$app/licenses"
 tar -C "$top" -cf "$work/ork.tar" --exclude=cli/tests --exclude=__pycache__ \
   VERSION LICENSE README.md install.sh cli docs skills scripts/ork.py
 tar -C "$app/ork" -xf "$work/ork.tar"
