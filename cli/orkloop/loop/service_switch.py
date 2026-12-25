@@ -3,6 +3,7 @@ import os
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 
 from . import service, snapshot, store, systemd
@@ -15,7 +16,9 @@ WAIT_S = 120
 LOGINCTL_S = 30
 UP = ("active", "reloading")
 PATH_LINE = re.compile(r'(?m)^Environment="?PATH=.*$')
+ENVIRONMENT_LINE = re.compile(r"(?m)^[ \t]*Environment[ \t]*=(.*)$")
 OWN_LINES = ("Environment=", "ExecStart=")
+NEW_MODE = 0o600
 
 
 def args_service(s):
@@ -115,16 +118,93 @@ def refuse_foreign(unit):
     return bool(fragment)
 
 
-def replace_file(path, text):
-    """Write text beside path and rename it over path, so that path never holds a part of it."""
+def expanded(word):
+    """word with the specifiers that ork can expand as systemd does, None when it holds another one."""
+    known = {"%": "%", "h": os.path.expanduser("~")}
+    if any(c not in known for c in re.findall(r"%(.)", word)):
+        return None
+    return re.sub(r"%(.)", lambda m: known[m[1]], word)
+
+
+def unit_variables(text):
+    """{name: value} of the ORK_ variables that systemd reads from the Environment= lines of a unit; the value is None
+    when ork cannot tell it. The reason that ork itself writes into the notify unit is left out."""
+    found = {}
+    for line in ENVIRONMENT_LINE.findall(text):
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            found.update(dict.fromkeys(re.findall(r"\bORK_\w+(?==)", line)))
+            continue
+        for word in words:
+            name, equals, value = word.partition("=")
+            if equals and name.startswith("ORK_") and word != service.NOTIFY_REASON:
+                found[name] = expanded(value)
+    return found
+
+
+def shell_variables():
+    """{file name: {name: value}} of the ORK_ variables that units written from this shell get."""
+    shell = {name: os.environ[name] for name in service.UNIT_VARIABLES if name in os.environ}
+    return dict.fromkeys((service.runner_unit(), service.notify_unit()), shell)
+
+
+def refuse_lost(*new):
+    """Refuse before any change when an ORK_ variable of an installed unit file is not in each of `new`, the variables
+    of the units to write, with the same value. No value is shown."""
+    lost, values = {}, {}
+    for unit in (service.runner_unit(), service.notify_unit()):
+        for name, value in unit_variables(read_unit(unit) or "").items():
+            values.setdefault(name, set()).add(value)
+            if value is None or any(units.get(unit, {}).get(name) != value for units in new):
+                lost.setdefault(name, []).append(unit_path(unit))
+    if not lost:
+        return
+    settable = sorted(name for name in lost if name in service.UNIT_VARIABLES and len(values[name]) == 1
+                      and None not in values[name] and os.environ.get(name) not in values[name])
+    others = sorted(set(lost) - set(settable))
+    said = ["ork changes nothing: the new unit files would lose or change "
+            + "; ".join(f"{name} of {' and '.join(paths)}" for name, paths in sorted(lost.items())) + "."]
+    if settable:
+        said.append(f"Set {', '.join(settable)} in this shell to the value that the unit file has, and run the command"
+                    " again.")
+    if others:
+        said.append(f"Setting {', '.join(others)} in the shell does not help: move it out of the unit file into a"
+                    " drop-in with `systemctl --user edit <unit>`, delete it in the unit file, and run the command"
+                    " again.")
+    raise Refused(" ".join(said))
+
+
+def mode_of(path):
+    """The permission bits of the file, None when there is none."""
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def write_file(path, data, mode):
+    """Write data beside path and rename it over path, so that path never holds a part of it. The file is at no moment
+    open to more users than mode says."""
     beside = f"{path}.{os.getpid()}.new"
     try:
-        with open(beside, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(text)
-        os.replace(beside, path)
-    except OSError as e:
         if os.path.lexists(beside):
             os.unlink(beside)
+        with open(os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(beside, path)
+    finally:
+        if os.path.lexists(beside):
+            os.unlink(beside)
+
+
+def replace_file(path, text, mode):
+    try:
+        write_file(path, text.encode("utf-8", "surrogateescape"), mode)
+    except OSError as e:
         raise Failed(f"{path} cannot be written: {e.strerror}.") from None
 
 
@@ -144,10 +224,12 @@ def write(texts):
         if path_line:
             text = PATH_LINE.sub(lambda m: path_line[0], text)
         old = read_unit(name)
+        mode = NEW_MODE if old is None else mode_of(unit_path(name))
         if old is not None and rest_of(old) != rest_of(text):
-            replace_file(unit_path(name) + ".old", old)
+            before = mode_of(unit_path(name) + ".old")
+            replace_file(unit_path(name) + ".old", old, mode if before is None else mode & before)
             say(f"{unit_path(name)} differed from the new unit; its old text is kept as {unit_path(name)}.old")
-        replace_file(unit_path(name), text)
+        replace_file(unit_path(name), text, mode)
         say(f"wrote {unit_path(name)}")
 
 
@@ -211,6 +293,7 @@ def turn_on():
     if now != "activating" and runner_in_terminal():
         raise Refused("a runner is on in a terminal; stop it first, because two runners must not work on one state"
                       " folder.")
+    refuse_lost(shell_variables())
     keep_lingering()
     if check_passed():
         say("the sandbox check has passed for this agent CLI")

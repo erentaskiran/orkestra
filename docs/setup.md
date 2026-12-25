@@ -56,6 +56,8 @@ A package that brings ork along keeps it in a folder of the system, which the ne
 
 To update, run `ork install` from the newer package. When the runner is installed as a service, its units are written anew, and a runner that is on is restarted with the new version. Rounds and steps that run go on with the old one. When the new version does not start, or a unit cannot be written or reloaded, the old units come back, a runner that was on is restarted with them, and the command ends with exit 1. A runner that was off stays off. A runner that you started in a terminal keeps its version until you start it again.
 
+The unit files keep their mode, also when the old ones come back, and a new unit file is readable for you only. The units get their `ORK_` variables, such as `ORK_WORKTREES` or `ORK_BRIEFS`, from your shell. When an installed unit has one that the new units would lose or get with another value, `ork install`, `ork install --back` and `ork service on` change nothing, name the variable and the file, and end with exit 3. Set the variable in the shell to the value in the unit and run the command again. A variable that ork does not write into units belongs in a drop-in (`systemctl --user edit`), not in the unit file.
+
 `ork install --back` changes to the version before, in the same way. A second `--back` returns.
 
 To link the skills of an installed ork, run its `install.sh`: `~/.local/share/orkestra-cli/current/install.sh`. The links lead through `current`, so they follow every later update and `ork install --back`. Its `--uninstall` removes these links, whichever installed version made them.
@@ -91,7 +93,7 @@ When the `claude` binary changes later, the runner checks again by itself and ho
 
 `ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash.
 
-`ork service on` sets that up. It turns lingering on when it is off, runs the sandbox check unless the recorded one passed for your `claude` binary, writes both units, enables the runner and starts it. A unit file that you had changed is kept as `<name>.old`. `ork service off` stops the runner and disables it. The units, the token and lingering stay, and rounds and steps that run go on to their end.
+`ork service on` sets that up. It turns lingering on when it is off, runs the sandbox check unless the recorded one passed for your `claude` binary, writes both units, enables the runner and starts it. A unit file that you had changed is kept as `<name>.old`, open to no more users than the file it copies. Modes and `ORK_` variables are treated as `ork install` treats them, see above. `ork service off` stops the runner and disables it. The units, the token and lingering stay, and rounds and steps that run go on to their end.
 
 Own lines for the unit belong into `systemctl --user edit ork-loop-runner.service`. ork never touches the file that this makes.
 
