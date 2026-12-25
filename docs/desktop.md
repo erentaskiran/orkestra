@@ -26,7 +26,7 @@ sudo dnf install ./orkestra-desktop-*.x86_64.rpm      # Fedora
 tar xf orkestra-desktop-*-linux-x86_64.tar.gz && orkestra-desktop-*/install   # others
 ```
 
-The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap` and `socat`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. When no window comes, start the program in a terminal; it says why.
+The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap`, `socat` and `curl`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. Where the desktop gives a window no title bar, as GNOME does, the window draws its own: drag it to move, click it twice to maximise. When no window comes, start the program in a terminal; it says why.
 
 The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` and "Show the setup of ork" opens it again. [Setup](setup.md) has the same without the window.
 
@@ -43,5 +43,14 @@ sudo apt remove orkestra-desktop                      # Ubuntu, Debian
 sudo dnf remove orkestra-desktop                      # Fedora
 ~/.local/lib/orkestra-desktop/install --remove        # the archive
 ```
+
+**On Fedora this also removes `gh`, `socat` and whatever else came with the package**, when nothing else needs it. A runner that is still on needs them: without `socat` no step starts, and without `gh` nothing reaches GitHub. To go on with ork without the window, keep them:
+
+```bash
+sudo dnf remove --no-autoremove orkestra-desktop
+sudo dnf mark user bubblewrap curl gh git socat       # else a later dnf autoremove takes them
+```
+
+On Ubuntu and Debian they stay until you run `apt autoremove`. `sudo apt-mark manual bubblewrap curl gh git socat` keeps them for good.
 
 One file of your own stays: `~/.local/state/orkestra-desktop/window.json`, with the theme and the answers that you have not sent. ork itself, its database and its service are not touched; [Setup](setup.md#install-update-uninstall) says how to remove those.
