@@ -36,6 +36,20 @@ def first_line(out):
     return (out.strip().splitlines() or ["no output"])[0][:200]
 
 
+def read_checks(out):
+    """The list of check dicts in gh pr checks --json output (the first line starting with `[`, else the whole
+    text), else None."""
+    lines = [x for x in out.splitlines() if x.startswith("[")]
+    for text in (lines[0] if lines else out, out):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(data, list) and all(isinstance(x, dict) for x in data):
+            return data
+    return None
+
+
 def pr_same(job, at):
     """Failed unless PR at['pr'] still has the verified head and goes into the base of job: every trial ran on that one
     (#507). An unreadable answer is Failed with what gh said."""

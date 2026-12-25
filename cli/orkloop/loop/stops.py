@@ -111,20 +111,26 @@ def last_refused(units, before):
 
 
 def claims_of(unit, units):
-    """(path, claimed) for each file that the result of round unit names."""
+    """(path, claimed, named change) for each file that the result of round unit names."""
     seen = {posixpath.normpath(p) for p in last_refused(units, unit["seq"])}
-    return [(p, posixpath.normpath(p) not in seen) for p in needed(result_of(unit)) or ()]
+    result = result_of(unit)
+    listed = result.get("needs_changes")
+    named = {}
+    for entry in listed if isinstance(listed, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            named.setdefault(posixpath.normpath(entry["path"]), entry)
+    return [(p, posixpath.normpath(p) not in seen, named.get(posixpath.normpath(p))) for p in needed(result) or ()]
 
 
 def blocked_files(units):
-    """(path, claimed) for the files of a max-rounds stop: of the verify step or blocked green round that ran last,
+    """(path, claimed, named change) for the files of a max-rounds stop: of the verify step or blocked green round that ran last,
     looking past judge rounds and the steps that only follow a round."""
     last = next((u for u in reversed(units) if u["outcome"] == "ok" and (
         u["role"] != "judge" if u["kind"] == "round" else u["role"] in RAN_AFTER_WORK)), None)
     if last is None:
         return []
     if last["kind"] == "step":
-        return [(p, False) for p in refused_by(last)] if last["role"] == "verify" else []
+        return [(p, False, None) for p in refused_by(last)] if last["role"] == "verify" else []
     if last["role"] == "green" and result_of(last).get("status") == "blocked":
         return claims_of(last, units)
     return []
@@ -160,15 +166,45 @@ def file_answer(c, loop, path):
         return path, "unknown"
 
 
+def work_file(c, loop, path):
+    """The bytes of path in the worktree of loop, None when it cannot be read."""
+    at = c.execute("SELECT wt FROM attempts WHERE id=?", (loop["attempt"],)).fetchone() if loop["attempt"] else None
+    return allow.read_work(at["wt"], path) if at and at["wt"] else None
+
+
+def shown_change(c, loop, path, entry):
+    """The change of a row: entry when it fits the work of the loop and the snapshot hides nothing in it, else None."""
+    from . import snapshot
+    change = None if entry is None else allow.change_in(work_file(c, loop, path), entry)
+    if change is None:
+        return None
+    prof = {k: str(v) for k, v in store.loop_profile(c).items() if v is not None}
+    return change if snapshot.hide(change, snapshot.secrets(prof)) == change else None
+
+
 def file_rows(c, loop, files):
     out, seen = [], set()
-    for path, claimed in files:
+    for path, claimed, entry in files:
         if posixpath.normpath(path) in seen:
             continue
         seen.add(posixpath.normpath(path))
         name, answer = file_answer(c, loop, path)
-        out.append(wanted("files", "file", name, answer, claimed))
+        out.append({**wanted("files", "file", name, answer, claimed), "change": shown_change(c, loop, name, entry),
+                    "change_command": None})
     return out
+
+
+def change_command(loop, cfg, units, row):
+    """The one shell line that allows the change of row and nothing else, None when there is none to print."""
+    if row["change"] is None or row["answer"] not in ("allow", "already") or not {TOTAL, BLOCKED} <= set(cfg):
+        return None
+    words = ["ork", "loop", "resume", f"L{loop['id']}"]
+    if loop["park_reason"] == "max-rounds" and (loop["phase"] == "green" or any(u["phase"] == "green" for u in units)):
+        words += ["--phase", "green"]
+    words += ["--since", str(store.since(loop["updated"], [u["ended"] for u in units]))]
+    path = row["wants"]
+    words += [f"--allow-change={path}"] if path.startswith("-") else ["--allow-change", path]
+    return shlex.join(words)
 
 
 def memory_hit(unit):
@@ -260,4 +296,7 @@ def stop_data(c, loop, cfg, units, limits):
         other = loop["park_reason"] not in (*LIMIT_PARKS, "question", "failed-twice")
         return {"about": "other" if other else "unknown", "wants": [], "command": None}
     about, wants = judged(c, loop, cfg, units, limits)
+    for row in wants:
+        if row["limit"] == "files":
+            row["change_command"] = change_command(loop, cfg, units, row)
     return {"about": about, "wants": wants, "command": command(loop, cfg, units, wants)}

@@ -22,7 +22,8 @@ WANT_KEYS = {"limit", "unit", "wants", "claimed", "answer"}
 
 
 def want(limit, unit, wants, claimed=False, answer="allow"):
-    return {"limit": limit, "unit": unit, "wants": wants, "claimed": claimed, "answer": answer}
+    none = {"change": None, "change_command": None} if limit == "files" else {}
+    return {"limit": limit, "unit": unit, "wants": wants, "claimed": claimed, "answer": answer, **none}
 
 
 def claimed(path, answer):
@@ -65,7 +66,7 @@ class SnapshotLimits(harness.Flow):
         stop = self.loop()["stop"]
         self.assertLessEqual({"reason", "detail", "questions", "about", "wants", "command"}, set(stop), "keys of stop")
         for row in stop["wants"]:
-            self.assertEqual(set(row), WANT_KEYS, row)
+            self.assertEqual(set(row), WANT_KEYS | ({"change", "change_command"} if row["limit"] == "files" else set()), row)
         return stop
 
     def wants(self, stop, about, *rows):

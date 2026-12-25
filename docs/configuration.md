@@ -135,6 +135,11 @@ With `moved` and `ci` the suite still runs on this machine before the merge when
 | Gitea credentials | `~/.config/orkestra/gitea.env` | `ORK_GITEA_ENV` |
 | Seconds between polls of `ork pr --wait` | `30` | `ORK_POLL_SECONDS` |
 
+- When a loop has merged its pull request, `loops/L<id>/merged.json` and `loops/L<id>/merged.diff` in the state folder keep what it changed, also after the branch, the worktree and the commit are gone. Both files are readable for the owner only.
+  - `merged.json` holds `base` and `head` (the commit the loop's work stands on, and the merged, verified commit), `files` (`path`, `added` and `deleted` lines for each changed file; both counts are null for a binary file), `checks` (`name`, `result`, `started`, `ended` and `link` for each check of the pull request) and `diff_missing`. A time or link that the forge does not give is null. On Gitea, `started` and `ended` are the times at which the commit status was created and last updated. `checks` is null when they could not be read.
+  - `merged.diff` is the diff from `base` to `head`. It is stored up to 5 MiB, and `diff_missing` is the number of bytes that are not stored. A binary file is only named.
+  - When the record cannot be stored, the loop goes on and you get one `record-failed` notification.
+  - Loops merged before this change have no record, and a job that lands with a local merge gets none.
 - The runner makes the daily copies and keeps the newest 14.
 - The runner removes the folder of an ended post step (`loops/L0/u<seq>` in the state folder) by itself, 10 days after the step ended. Look into a failed post step before then.
 - With `ORK_STATE` set, three defaults move with it: briefs to `$ORK_STATE/briefs`, round caches to `$ORK_STATE-cache/agent`, hidden tests to `$ORK_STATE-hidden/L<id>`.
