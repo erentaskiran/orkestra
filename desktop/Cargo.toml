@@ -1,6 +1,6 @@
 [package]
 name = "orkestra-desktop"
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -19,6 +19,9 @@ rustix = { version = "1.1", features = ["process"] }
 [features]
 # Lets a script press keys in the window and take pictures of it. Not for normal use.
 drive = ["gpui-kit/driver-in-release"]
+
+[patch.crates-io]
+wayland-protocols-plasma = { path = "no-kde-blur" }
 
 [profile.dev]
 debug = 0

@@ -34,6 +34,10 @@ jobs:
             ~/.cargo/git/db
             desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('desktop/rust-toolchain.toml', 'desktop/Cargo.lock') }}
+      - name: Syntax of the package scripts
+        run: for f in package/install package/*.sh; do sh -n "$f"; done
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Licences of the crates
+        run: python3 -I tests/test_licences.py && python3 -I package/licences.py "$RUNNER_TEMP/licences"
       - run: cargo test --locked

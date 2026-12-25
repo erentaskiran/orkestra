@@ -38,6 +38,8 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 - **No clear end.** When ork dies or fails during an answer, it may have the text all the same. The window says so. It takes the text as received once the notes of the loop hold it once more than before.
 - **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
 
+`no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
+
 Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot. All four are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
 
 ## Visual language
@@ -74,6 +76,30 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 | ctrl-q | quit |
 
 The upper edge of the score can be dragged.
+
+## Package
+
+`package/` makes a `.deb`, a `.rpm` and a `.tar.gz` for the release. The version is that of the file `VERSION` at the top; the one in `Cargo.toml` stays 0.0.0. The status line shows it when ork has another one, and `orkestra-desktop --version` prints it.
+
+| File | Does |
+| --- | --- |
+| `ubuntu.sh` | in a fresh container of ubuntu:22.04: fetches Rust and nfpm, checks their SHA-256, builds the program and calls `build.sh` |
+| `build.sh` | makes the three files from a finished program |
+| `nfpm.yaml` | name, contents and dependencies of the `.deb` and the `.rpm` |
+| `licences.py` | collects the licences of the crates in the program into `licenses/`; `licences/` has the texts of the few crates that are published without one |
+| `install` | goes into the `.tar.gz`: installs into `~/.local`, updates, removes |
+| `try.sh` | in a fresh container of any of the systems: installs, starts and removes the `package` of that system or the `archive` |
+
+The same as in the release, from the top of the repository:
+
+    podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out ubuntu:22.04 /src/desktop/package/ubuntu.sh /out
+    podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out:ro debian:12 /src/desktop/package/try.sh /out package
+
+The container is old on purpose: a program needs the glibc it was built with, or a newer one. `build.sh` reads that version from the program and writes it into the dependencies. A window also needs a Vulkan driver, which the program loads by itself, so `ldd` does not name it. The packages recommend that of Mesa, which can draw without a graphics card; a machine with a driver of its own can do without. All three forms have the same folder: the program, `ork/` with ork but without its tests, and `licenses/`. For a new Rust, change `rust-toolchain.toml` and the name and sum in `ubuntu.sh` together; a test compares them.
+
+`package/orkestra.svg` is the icon: the double bar at the end of a piece, as the score shows it for finished work. The names `orkestra.svg` and `orkestra.desktop` follow from the app id in `main.rs`.
+
+A new crate whose licence is not on the list in `licences.py`, or that comes without its text, ends the build with its name; `desktop.yml` runs the same for each pull request. Before you add a licence to the list, see that it fits with the LICENSE of the repository: no GPL, no AGPL.
 
 ## Tests
 

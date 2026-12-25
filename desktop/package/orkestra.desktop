@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ork
+GenericName=Development Loops
+Comment=See what the loops of ork do, and answer what they ask
+Exec=/usr/lib/orkestra-desktop/orkestra-desktop
+Icon=orkestra
+Terminal=false
+Categories=Development;
+Keywords=orkestra;agent;loop;
+StartupNotify=true
+StartupWMClass=orkestra

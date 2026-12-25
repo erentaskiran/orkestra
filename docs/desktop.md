@@ -1,0 +1,47 @@
+# The desktop window
+
+The window shows what the loops of ork do, and lets you answer what they ask. It is for Linux on x86-64, with Wayland or X11. The [releases](https://github.com/erentaskiran/orkestra/releases) have it in three forms, each with the version in its name.
+
+| Your system | File |
+|---|---|
+| Ubuntu 22.04 or newer, Debian 12 or newer | `orkestra-desktop_<version>_amd64.deb` |
+| Fedora | `orkestra-desktop-<version>-1.x86_64.rpm` |
+| Others with glibc 2.35 or newer, or no root | `orkestra-desktop-<version>-linux-x86_64.tar.gz` |
+
+Take one form, not two: a copy in your home directory hides the one of the system in the menu.
+
+## Install
+
+Download the file and `SHA256SUMS` into one folder, and check the file there:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Then, in the same folder, one of these:
+
+```bash
+sudo apt install ./orkestra-desktop_*_amd64.deb       # Ubuntu, Debian
+sudo dnf install ./orkestra-desktop-*.x86_64.rpm      # Fedora
+tar xf orkestra-desktop-*-linux-x86_64.tar.gz && orkestra-desktop-*/install   # others
+```
+
+The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap` and `socat`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. When no window comes, start the program in a terminal; it says why.
+
+The window needs an ork that is set up; the [quick start](../README.md#quick-start) does that. The packages have an ork inside, in the folder `ork/` beside the program, but the window does not use it by itself yet.
+
+For an update, do the same with the newer file. The window does not look for updates. It may be open meanwhile; the next start is the new one. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
+
+## Licences
+
+The folder `licenses/` beside the program has `LICENSE` of orkestra itself, `third-party.txt` with every Rust crate in the program, its licence, its text and its source, `rust-library.html` for the library of Rust, and the licences of the two fonts. That is `/usr/lib/orkestra-desktop/licenses`, also reachable as `/usr/share/doc/orkestra-desktop/licenses` (Ubuntu, Debian) or `/usr/share/licenses/orkestra-desktop` (Fedora), and `~/.local/lib/orkestra-desktop/licenses` for the archive.
+
+## Remove
+
+```bash
+sudo apt remove orkestra-desktop                      # Ubuntu, Debian
+sudo dnf remove orkestra-desktop                      # Fedora
+~/.local/lib/orkestra-desktop/install --remove        # the archive
+```
+
+One file of your own stays: `~/.local/state/orkestra-desktop/window.json`, with the theme and the answers that you have not sent. ork itself, its database and its service are not touched; [Setup](setup.md#install-update-uninstall) says how to remove those.

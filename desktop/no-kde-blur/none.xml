@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="ork_none">
+  <interface name="ork_none_factory" version="1">
+    <request name="create">
+      <arg name="made" type="new_id" interface="ork_none_effect"/>
+      <arg name="on" type="object" interface="wl_surface"/>
+    </request>
+    <request name="unset">
+      <arg name="on" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="ork_none_effect" version="1">
+    <request name="commit"/>
+    <request name="release" type="destructor"/>
+  </interface>
+</protocol>

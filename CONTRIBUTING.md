@@ -24,6 +24,8 @@ CI runs `bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scri
 
 A change below `desktop/` runs `.github/workflows/desktop.yml` too: `cargo fmt --check`, clippy without warnings and `cargo test`, with the Rust version of `desktop/rust-toolchain.toml`.
 
+To try the packages of the window before a release, start the workflow `desktop-package` by hand on your branch: `gh workflow run desktop-package.yml --ref <branch>`. It builds them, installs, starts and removes them on five systems, and keeps them as an artifact of the run. It has no right to publish. [desktop/NOTES.md](desktop/NOTES.md#package) has the same for your own machine.
+
 The names of a CI job start with the folder it tests, such as `cli`. A new product gets jobs, checks and rules of its own beside these.
 
 An `ork loop` job that works on this repository needs settings with these paths:
@@ -66,7 +68,11 @@ Ordinary pull requests (features and fixes) do not touch `VERSION` or `CHANGELOG
 1. The maintainer opens a release pull request to `main` that bumps `VERSION` (major, minor, or patch relative to `main`'s `VERSION`) and adds a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` written from the pull requests merged since the last release (they say `Fixes #n`).
 2. Before that pull request is merged, the newest commit of `main` has a green `tests` run: `gh run list --workflow test.yml --event push --commit "$(git ls-remote origin refs/heads/main | cut -f1)"`. A failed run gets an issue and a fix first; a cancelled one is run again.
 3. The `version` workflow (`.github/workflows/version.yml`) runs `python3 tools/version.py pr --base <main's VERSION>` on every pull request to `main`. It only checks and never commits to a PR branch: `VERSION` equal to `main`'s passes (no bump, no `CHANGELOG.md` change expected); `VERSION` above `main`'s passes only when `CHANGELOG.md` has a non-empty section for that version; `VERSION` below `main`'s fails. Contributors can run the same command locally before opening a PR.
-4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 tools/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive`, and publishes the GitHub release with the `v<x.y.z>` tag. Merges that do not change `VERSION` release nothing.
+4. After the release pull request is merged, the release workflow (`.github/workflows/release.yml`) sees a `VERSION` that has no tag yet, runs the tests, takes the release notes from that version's `CHANGELOG.md` section (`python3 tools/version.py notes <x.y.z>`), builds a `.tar.gz` with `git archive` and the packages of the desktop window, and publishes them with `SHA256SUMS` as the GitHub release with the `v<x.y.z>` tag. When one of these steps fails, there is no release. A start by hand on another branch than `main` does nothing. Merges that do not change `VERSION` release nothing.
+
+After a half failed release, merge nothing before it is repaired, because the next push to `main` would be released under that version. Delete the draft release if there is one, then run the failed jobs again: `gh run rerun <run> --failed`.
+
+`release.yml` and `desktop-package.yml` name actions by commit and images by digest; nothing updates them by itself. Before a release, look for newer ones with `gh api repos/actions/checkout/commits/v4 --jq .sha` and `docker buildx imagetools inspect ubuntu:22.04`, and change the version in the name of the step too. Rust and nfpm stand with their SHA-256 in `desktop/package/ubuntu.sh`.
 
 ## Roadmap
 
