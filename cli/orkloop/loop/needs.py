@@ -13,7 +13,7 @@ import subprocess
 from . import service, service_switch, snapshot, store
 from ..forge import pull
 from ..round import collect, launch
-from ..sandbox import check, probe
+from ..sandbox import check, isolation, probe
 from ..state import core
 from ..state.config import LOOP_KEYS, LOOP_ROLES
 
@@ -28,9 +28,23 @@ PACMAN = "sudo pacman -S --needed git bubblewrap socat github-cli curl"
 FAMILIES = {"debian": APT, "ubuntu": APT, "fedora": DNF, "rhel": DNF, "arch": PACMAN}
 CLAUDE_FIX = "curl -fsSL https://claude.ai/install.sh | bash"
 IDENTITY_FIX = 'git config --global user.name "Your Name"\ngit config --global user.email "you@example.com"'
-USERNS_FIX = ("sudo apt install apparmor-profiles\n"
-              "sudo install -m644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/\n"
-              "sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict")
+USERNS_FIX = """sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+  sudo mkdir -p /etc/apparmor.d/disable
+  sudo ln -sfn /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/bwrap-userns-restrict
+  sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+fi
+sudo apparmor_parser -r /etc/apparmor.d/bwrap"""
+USERNS_TOLD = ("AppArmor restricts user namespaces here. The fix lets bwrap, and with it every program that starts it,"
+               " make user namespaces, which Ubuntu restricts")
 
 
 def args_setup(s):
@@ -157,12 +171,13 @@ def git_row(package):
 def userns_row(bwrap):
     if not bwrap:
         return row("userns", False, "not known yet: bwrap is needed first", None)
-    done, why = answered([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--",
-                          "true"])
+    done, why = answered(isolation.nested_bwrap_argv(bwrap))
     if done is not None and not done.returncode:
-        return row("userns", True, "bwrap starts a sandbox", None)
-    text = why or f"bwrap does not start a sandbox (exit {done.returncode}): {probe.err_tail(done.stderr)}"
-    return row("userns", False, text, USERNS_FIX if probe.apparmor_restricts_userns() else None)
+        return row("userns", True, "a bwrap inside a bwrap starts", None)
+    text = why or f"a bwrap inside a bwrap does not start (exit {done.returncode}): {probe.err_tail(done.stderr)}"
+    if not probe.apparmor_restricts_userns():
+        return row("userns", False, text, None)
+    return row("userns", False, f"{text}. {USERNS_TOLD}", USERNS_FIX)
 
 
 def path_row(name, program, path, fix):
