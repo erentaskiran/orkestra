@@ -1,3 +1,4 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
 {"k":"gap","t":null,"why":"unknown","name":"mode","u":"L1/u2","at":"L1/u2:22:2107300471"}
 {"k":"say","t":1767261602.27,"text":"I look at the price table first. Grüße, 日本, 😀.","u":"L1/u2","at":"L1/u2:469:2107300471"}
 {"k":"use","t":1767261602.27,"in":15,"cached":100,"made":1,"u":"L1/u2","at":"L1/u2:469:2107300471"}

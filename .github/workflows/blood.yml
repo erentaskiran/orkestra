@@ -35,6 +35,7 @@ jobs:
       - name: Test the reader as a program
         run: |
           python3 -I blood/tests/test_reader.py -v
+          python3 -I blood/tests/test_forms.py -v
           python3 -I blood/tests/test_passwords.py -v
       - name: Test the build script
         run: python3 -I blood/tests/test_build.py -v

@@ -1,0 +1,6 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
+{"k":"call","t":1894269600.0,"id":"p-call-1","do":"agent","for":"Count the kites","u":"L1/u2","at":"L1/u2:272:2598889255"}
+{"k":"say","t":1894269602.0,"text":"I look for the kites.","sub":1,"u":"L1/u2","at":"L1/u2:551:2598889255"}
+{"k":"call","t":1894269603.0,"id":"p-call-2","do":"find","sub":1,"path":"src","u":"L1/u2","at":"L1/u2:774:2598889255"}
+{"k":"done","t":1894269604.0,"id":"p-call-2","do":"find","ok":true,"s":1.0,"out":"src/shop.py:3","u":"L1/u2","at":"L1/u2:948:2598889255"}
+{"k":"done","t":1894269605.0,"id":"p-call-1","do":"agent","ok":true,"s":5.0,"u":"L1/u2","at":"L1/u2:1133:2598889255"}

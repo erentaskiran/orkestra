@@ -4,11 +4,14 @@
 texts.json      texts and what has to come of them; `text` is a list of parts, so that no line here looks like a real secret
                 an answer that still shows its secret names the known limit in `limit`
 commands.json   commands whose output is never shown, ones whose output is, and known limits
-session.jsonl   a session, and in events.jsonl every event of it
-These files are the contract: change an answer only on purpose."""
+sessions/       a folder for each case: session.jsonl, for one also session-2.jsonl with its later content, and in events.jsonl every line that comes of it
+secrets.json    made-up secrets in parts. In sessions/ {{name}} stands for one of them and {{x*300}} for 300 letters x
+sum.json        the summary of sessions/everything
+docs/events.md describes the format. These files are the contract: change an answer only on purpose."""
 import json
 import os
 import random
+import re
 import resource
 import subprocess
 import tempfile
@@ -29,6 +32,15 @@ def read(name):
 
 
 RULES = json.loads(read("../rules.json"))
+
+
+SECRETS = {name: "".join(parts) for name, parts in json.loads(read("secrets.json")).items()}
+CASES = sorted(os.listdir(os.path.join(HERE, "sessions")))
+
+
+def session(case, name="session.jsonl"):
+    """A file of a case with its marks filled in."""
+    return re.sub(r"\{\{(?:x\*(\d+)|([\w-]+))\}\}", lambda m: "x" * int(m[1]) if m[1] else json.dumps(SECRETS[m[2]])[1:-1], read(f"sessions/{case}/{name}"))
 
 
 def line(x):
@@ -76,6 +88,15 @@ class Reader(unittest.TestCase):
     def run_reader(self, *orders, mode="once", head=None):
         return subprocess.run([READER, mode], input=(rules() if head is None else head) + b"".join(orders), capture_output=True, timeout=60,
                               preexec_fn=limit)
+
+    def follow(self, *orders):
+        p = subprocess.Popen([READER, "follow"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        p.stdin.write(rules() + b"".join(orders))
+        p.stdin.flush()
+        return p
 
     def events(self, *orders, **more):
         p = self.run_reader(*orders, **more)
@@ -181,12 +202,32 @@ class Secrets(Reader):
 
 
 class Format(Reader):
-    def test_every_event_of_a_session(self):
-        p = self.run_reader(opened(os.path.join(HERE, "session.jsonl"), "L1/u2"))
-        self.assertEqual((p.returncode, p.stdout.decode().splitlines()[1:-1]), (0, read("events.jsonl").splitlines()))
+    def same(self, lines, case):
+        """`rules` in hello changes with the rules, so it counts as 0 here."""
+        lines[0] = re.sub(r'"rules":\d+', '"rules":0', lines[0])
+        self.assertEqual(lines, session(case, "events.jsonl").splitlines())
+
+    def test_every_event_of_each_session(self):
+        for case in CASES:
+            if case != "restart":
+                with self.subTest(case):
+                    p = self.run_reader(opened(self.file(session(case).encode()), "L1/u2"))
+                    lines = p.stdout.decode().splitlines()
+                    self.assertEqual((p.returncode, lines.pop()), (0, '{"k":"end"}'))
+                    self.same(lines, case)
+
+    def test_a_session_that_starts_again(self):
+        want = session("restart", "events.jsonl").splitlines()
+        p = self.follow(opened(self.file(session("restart").encode()), "L1/u2"))
+        before = [x["k"] for x in map(json.loads, want)].index("gap")
+        lines = [p.stdout.readline() for _ in range(before)]
+        self.file(session("restart", "session-2.jsonl").encode())
+        lines += [p.stdout.readline() for _ in want[before:]]
+        p.stdin.close()
+        self.same([x.decode().rstrip("\n") for x in lines], "restart")
 
     def test_sum(self):
-        path = os.path.join(HERE, "session.jsonl")
+        path = os.path.join(HERE, "sessions", "everything", "session.jsonl")
         p = self.run_reader(opened(path, "L1/u2", t0=1767261600, step=10), line({"do": "close", "u": "L1/u2"}), mode="sum")
         self.assertEqual(json.loads(p.stdout.splitlines()[1]), json.loads(read("sum.json")))
 
@@ -246,6 +287,21 @@ class Files(Reader):
         got = self.events(opened(self.file(call(1) + answer(1, "word Token9 = abc/def " * 150_000))))
         self.assertLess(len(json.dumps(got[-1])), 5000)
 
+    def test_the_longest_line(self):
+        most = 4 << 20
+        for more in (0, 1):
+            with self.subTest(more=more):
+                long = said(2, {"type": "text", "text": "word "}).rstrip(b"\n")
+                filled = most + more - len(long)
+                long = long.replace(b"word ", b"word " + b"y" * filled)
+                content = call(1) + long + b"\n" + answer(1)
+                path = self.file(content)
+                full = self.events(opened(path))
+                self.assertEqual([e.get("why", e["k"]) for e in full], ["call", "use", "too long", "done"] if more else ["call", "use", "say", "use", "done"])
+                if not more:
+                    self.assertEqual(len(full[2]["text"]) + full[2]["left"], len(b"word ") + filled)
+                self.assertEqual(self.events(opened(path, **{"from": len(content) - len(answer(1)), "mark": zlib.crc32(content[:256])})), full[-1:])
+
     def test_no_text_is_slow(self):
         for part in ("token", "token ", "password='", "a@", "://", "-----BEGIN PRIVATE KEY", "-----END ", "\x1b]", "\u0131", "aB3", "ghp_", "--token ",
                      "--", '"--token",', "sshpass -p ", "mysql ", "os.environ", 'sh -c "env ',
@@ -260,7 +316,7 @@ class Files(Reader):
 
     def test_damaged_files(self):
         rnd = random.Random(int(os.environ.get("SEED", "1")))
-        lines = read("session.jsonl").encode().splitlines(keepends=True)
+        lines = session("everything").encode().splitlines(keepends=True)
         orders = []
         for n in range(400):
             b = bytearray(b"".join(rnd.choice(lines) for _ in range(rnd.randrange(1, 30))))
@@ -273,15 +329,6 @@ class Files(Reader):
 
 
 class Follow(Reader):
-    def follow(self, *orders):
-        p = subprocess.Popen([READER, "follow"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.addCleanup(p.stdout.close)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        p.stdin.write(rules() + b"".join(orders))
-        p.stdin.flush()
-        return p
-
     def test_a_file_that_grows_and_starts_again(self):
         rnd = random.Random(3)
         content = b"".join(call(i) + answer(i) for i in range(40))

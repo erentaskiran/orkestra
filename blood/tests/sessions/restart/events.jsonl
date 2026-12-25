@@ -1,0 +1,5 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
+{"k":"say","t":1893664800.0,"text":"The first content of the file.","u":"L1/u2","at":"L1/u2:136:3035879634"}
+{"k":"say","t":1893664801.0,"text":"A second line of the first content.","u":"L1/u2","at":"L1/u2:277:3035879634"}
+{"k":"gap","why":"file changed","u":"L1/u2","at":"L1/u2:0:-"}
+{"k":"say","t":1893668400.0,"text":"The file started again with this.","u":"L1/u2","at":"L1/u2:139:-"}

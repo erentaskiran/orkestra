@@ -21,7 +21,6 @@ orkestra/
 │   │   └── step/             work between rounds: start, commit, verify, trial, sync, land
 │   ├── references/           what the code reads
 │   │   ├── loop-roles.md     role instructions for ork loop rounds (orkestra-loop-v1)
-│   │   ├── agent-events/     rules and made-up test data of the live agent events (docs/events.md)
 │   │   └── loop-schemas/     JSON schemas for loop round results and CLI JSON output
 │   └── tests/                stdlib test suite: cli/tests/<folder>/test_<module>.py for cli/orkloop/<folder>/<module>.py
 │       ├── harness.py        what the test files share; cost.json limits ork calls and new processes per class
