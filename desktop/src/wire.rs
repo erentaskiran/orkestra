@@ -4,7 +4,8 @@ pub mod setup;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Unit, Work};
+use crate::lack::{Cause, Held, Lack, Room};
+use crate::model::{Day, Detail, Health, Kind, Least, Span, State, Step, Stop, Unit, Work};
 use crate::ork::{Call, Trouble};
 use crate::secret::Secret;
 
@@ -111,6 +112,16 @@ struct WireDay {
     today_usd: f64,
     loops: Vec<WireLoop>,
     recent: Vec<WireLoop>,
+    /// Only a later ork than 0.9.0 says it.
+    #[serde(default)]
+    held: Option<WireHeld>,
+}
+
+/// While the last look of the runner refused a start.
+#[derive(Deserialize)]
+struct WireHeld {
+    since: Option<f64>,
+    why: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +136,11 @@ struct WireHealth {
 struct WireLimits {
     parallel: Option<f64>,
     daily_usd: Option<f64>,
+    /// None inside is no number, outside an ork that does not say it.
+    #[serde(default, deserialize_with = "said")]
+    min_mem_gb: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "said")]
+    min_disk_gb: Option<Option<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +226,10 @@ fn small<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
     Ok(number.and_then(|n| n.try_into().ok()))
 }
 
+fn said<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(from).map(Some)
+}
+
 fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Trouble> {
     let broken = |e: serde_json::Error| Trouble::Broken(e.to_string());
     let head: Head = serde_json::from_str(text).map_err(broken)?;
@@ -224,6 +244,30 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
     let d: WireDay = parse(text)?;
     let loops = d.loops.into_iter().chain(d.recent);
     let works: Result<Vec<_>, _> = loops.filter_map(work).collect();
+    let mut works = works?;
+    let look = d.held.map(|h| Held {
+        cause: cause(h.why.as_deref().unwrap_or_default()),
+        is_last_look: true,
+        since: h.since,
+    });
+    // What the runner found is old when it is off, and while ork drains no work would start anyway.
+    let starts = d.health.runner && !d.health.drain;
+    for work in &mut works {
+        let held = match work.state {
+            State::Queued => starts,
+            State::Waiting => work.held.is_some(),
+            _ => false,
+        };
+        if let Some(look) = look.as_ref().filter(|_| held) {
+            // One in the queue may wait for another work or a check of its brief too.
+            if work.state == State::Waiting {
+                work.wait = Some(look.brief());
+            }
+            work.held = Some(look.clone());
+        }
+    }
+    let least = d.limits.min_mem_gb.zip(d.limits.min_disk_gb);
+    let real = |size: Option<f64>| size.filter(|&gb| gb > 0.);
     Ok(Day {
         now: d.now as f64,
         version: d.version,
@@ -235,9 +279,13 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
         },
         parallel: d.limits.parallel.map(|n| n as u32),
         daily_usd: d.limits.daily_usd,
+        least: least.map(|(memory, disk)| Least {
+            memory: real(memory),
+            disk: real(disk),
+        }),
         today_usd: d.today_usd,
         spend: d.spend.into_iter().map(|s| s.usd).collect(),
-        works: works?,
+        works,
     })
 }
 
@@ -263,6 +311,22 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
     let Some(spans) = l.spans else {
         return Some(Err(Trouble::OldOrk));
     };
+    let waits = l.wait.as_deref();
+    let open = spans
+        .last()
+        .filter(|s| s.end.is_none() && s.kind == "place");
+    let why = open.and_then(|s| s.why.as_deref()).unwrap_or_default();
+    // For another work, not for the machine.
+    let waits_for_other = why.contains("waits for L");
+    let held = (waits == Some("admission") && !waits_for_other).then(|| Held {
+        cause: cause(why),
+        is_last_look: false,
+        since: None,
+    });
+    let wait = match &held {
+        Some(held) => Some(held.brief()),
+        None => waits.map(wait_words),
+    };
     Some(Ok(Work {
         id,
         repo: l.repo,
@@ -281,7 +345,8 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
         ended: l.ended.map(|t| t as f64),
         since: l.since,
         usd: l.usd,
-        wait: l.wait.as_deref().map(wait_words),
+        wait,
+        held,
         stop: l.stop.map(stop),
         spans: spans.into_iter().map(span).collect(),
     }))
@@ -301,9 +366,38 @@ fn state(name: &str, ended: bool) -> State {
     }
 }
 
+/// ork writes "memory: 3.20 GB available - 0.00 GB reserved = 3.20 GB < min 6 GB" and
+/// "disk: 12.00 GB free < min 20 GB; ...".
+fn lack(why: &str) -> Option<Lack> {
+    let (room, rest) = why.split_once(": ")?;
+    let room = match room {
+        "memory" => Room::Memory,
+        "disk" => Room::Disk,
+        _ => return None,
+    };
+    let (free, needs) = rest.split_once(" < min ")?;
+    let free = free.rsplit("= ").next()?;
+    let number = |s: &str| s.split_whitespace().next()?.parse::<f64>().ok();
+    Some(Lack {
+        room,
+        needs: number(needs)?,
+        free: number(free)?,
+    })
+}
+
+/// Why the runner does not begin a step, from the words of ork.
+fn cause(why: &str) -> Cause {
+    match lack(why) {
+        Some(lack) => Cause::Room(lack),
+        None if why.starts_with("psi:") => Cause::Busy,
+        None if why.starts_with("starts:") => Cause::Turn,
+        None => Cause::Other(why.into()),
+    }
+}
+
 fn wait_words(name: &str) -> String {
     match name {
-        "admission" => "Waits for free memory".into(),
+        "admission" => "Waits for its turn".into(),
         "budget" => "Waits for the daily budget".into(),
         "provider" => "Waits for the AI provider".into(),
         "merge" => "Waits for its pull request".into(),
@@ -329,6 +423,7 @@ fn span(s: WireSpan) -> Span {
     let why = s.why.map(|w| match kind {
         Kind::You => reason(&w).0,
         Kind::Provider => until_words(w),
+        Kind::Place => lack(&w).map_or(w, |l| l.noted()),
         _ => w,
     });
     Span {
@@ -472,6 +567,139 @@ pub mod tests {
             .iter()
             .find(|w| w.id == id)
             .expect("in the fixture")
+    }
+
+    #[test]
+    fn a_wait_for_memory_or_disk_says_how_much() {
+        let read = |why: &str| {
+            let mut day: serde_json::Value = serde_json::from_str(DAY).unwrap();
+            let work = &mut day["loops"][0];
+            work["state"] = "waiting:admission".into();
+            work["wait"] = "admission".into();
+            work["step"] = serde_json::Value::Null;
+            work["stop"] = serde_json::Value::Null;
+            work["spans"] = serde_json::json!([{"kind": "place", "round": null, "start": 1000,
+                "end": null, "usd": 0, "failed": false, "bad": null, "red": false, "why": why}]);
+            super::day(&day.to_string()).unwrap().works.remove(0)
+        };
+        let work = read("memory: 5.20 GB available - 1.50 GB reserved = 3.70 GB < min 6 GB");
+        let lack = work.held.as_ref().unwrap().lack().unwrap();
+        assert_eq!((lack.room, lack.needs, lack.free), (Room::Memory, 6., 3.7));
+        assert_eq!(work.wait.as_deref(), Some("Waits for free memory"));
+        assert!(
+            work.spans[0]
+                .why
+                .as_ref()
+                .unwrap()
+                .contains("only with 6 GB")
+        );
+        assert!(
+            !work.is_starved(9e9),
+            "the piece may have begun for another reason"
+        );
+        let work = read(
+            "disk: 12.00 GB free < min 20 GB; ork clean removes the worktrees of merged tasks",
+        );
+        assert_eq!(work.held.unwrap().lack().unwrap().free, 12.);
+        assert_eq!(work.wait.as_deref(), Some("Waits for free disk space"));
+        for (why, words) in [
+            (
+                "psi: memory some avg10 22 > max 10",
+                "Waits until memory is less busy",
+            ),
+            ("verify: waits for L364 u7 verify", "Waits for its turn"),
+            (
+                "starts: 1 already started this tick (max 1)",
+                "Waits for its turn",
+            ),
+            ("memory: something new", "Waits for room to run"),
+        ] {
+            let work = read(why);
+            assert_eq!(work.wait.as_deref(), Some(words));
+            assert!(work.held.is_none_or(|h| h.lack().is_none()));
+        }
+    }
+
+    /// A day as ork gives it when the runner did not start anything at its last look.
+    pub fn held(held: serde_json::Value, change: impl Fn(&mut serde_json::Value)) -> Day {
+        let mut day: serde_json::Value = serde_json::from_str(DAY).unwrap();
+        day["held"] = held;
+        change(&mut day);
+        super::day(&day.to_string()).unwrap()
+    }
+
+    const MEMORY: &str = "memory: 4.00 GB available - 0.00 GB reserved = 4.00 GB < min 6 GB";
+
+    fn queued(day: &Day) -> &Work {
+        let mut queued = day.works.iter().filter(|w| w.state == State::Queued);
+        queued.next().expect("in the fixture")
+    }
+
+    #[test]
+    fn a_queued_work_says_why_it_does_not_start() {
+        let look = |since: serde_json::Value| serde_json::json!({"since": since, "why": MEMORY});
+        let day = held(look(1000.into()), |_| ());
+        let work = queued(&day);
+        assert_eq!(work.wait, None, "it may wait for something else too");
+        let why = work.held.as_ref().unwrap();
+        assert_eq!((why.lack().unwrap().free, why.since), (4., Some(1000.)));
+        assert!(!work.is_starved(1299.) && work.is_starved(1300.));
+        let others = day.works.iter().filter(|w| w.state != State::Queued);
+        assert!(others.filter(|w| w.held.is_some()).count() == 0);
+
+        let day = held(look(serde_json::Value::Null), |_| ());
+        let work = queued(&day);
+        assert!(work.held.is_some() && !work.is_starved(9e9));
+        for day in [
+            held(serde_json::Value::Null, |_| ()),
+            held(look(1.into()), |d| d["health"]["runner"] = false.into()),
+            held(look(1.into()), |d| d["health"]["drain"] = true.into()),
+            super::day(DAY).unwrap(),
+        ] {
+            let work = queued(&day);
+            assert_eq!((&work.wait, &work.held), (&None, &None));
+        }
+    }
+
+    #[test]
+    fn the_last_look_of_the_runner_counts_more_than_an_old_note() {
+        let look = serde_json::json!({"since": 5000, "why": MEMORY});
+        let read = |look: &serde_json::Value, note: &str| {
+            let day = held(look.clone(), |day| {
+                let work = &mut day["loops"][0];
+                work["state"] = "waiting:admission".into();
+                work["wait"] = "admission".into();
+                work["spans"] = serde_json::json!([{"kind": "place", "round": null, "start": 1000,
+                    "end": null, "usd": 0, "failed": false, "why": note}]);
+            });
+            day.works[0].clone()
+        };
+        let work = read(&look, "psi: memory some avg10 22 > max 10");
+        assert_eq!(work.wait.as_deref(), Some("Waits for free memory"));
+        assert_eq!(work.held.unwrap().since, Some(5000.), "not 1000");
+        let work = read(&serde_json::Value::Null, MEMORY);
+        assert_eq!(work.held.unwrap().since, None);
+        let work = read(&look, "verify: waits for L364 u7 verify");
+        assert_eq!(work.wait.as_deref(), Some("Waits for its turn"));
+    }
+
+    #[test]
+    fn the_limits_of_the_machine_may_be_missing_or_none() {
+        let read = |memory: serde_json::Value| {
+            held(serde_json::Value::Null, |day| {
+                day["limits"]["min_mem_gb"] = memory.clone();
+                day["limits"]["min_disk_gb"] = 20.into();
+            })
+        };
+        let least = |memory| Least {
+            memory,
+            disk: Some(20.),
+        };
+        assert_eq!(read(3.5.into()).least, Some(least(Some(3.5))));
+        let none = read(serde_json::Value::Null);
+        assert_eq!(none.least, Some(least(None)));
+        assert_eq!(read(0.into()).least, Some(least(None)), "0 is no limit");
+        assert_eq!(super::day(DAY).unwrap().least, None);
     }
 
     #[test]

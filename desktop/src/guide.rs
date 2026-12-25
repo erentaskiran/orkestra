@@ -30,6 +30,8 @@ pub struct Memory {
     /// ork was seen to be set up once.
     pub was_set_up: bool,
     pub no_github: bool,
+    /// The needs of the system without which the user went on, by the names that ork gives them.
+    pub skipped: Vec<String>,
     /// The last job that this window made.
     pub job: Option<String>,
 }
@@ -141,6 +143,7 @@ impl Guide {
     pub fn known(&self, has_work: bool) -> Known {
         Known {
             no_github: self.memory.no_github,
+            skips: self.lacking().all(|id| self.memory.skipped.contains(id)),
             has_work,
         }
     }
@@ -271,6 +274,19 @@ impl Guide {
         let known = self.known(has_work);
         let machine = self.machine.as_ref();
         machine.map_or(Standing::Open, |m| m.standing(step, known))
+    }
+
+    /// What the system lacks, apart from room, which comes and goes.
+    fn lacking(&self) -> impl Iterator<Item = &String> {
+        let missing = self.machine.iter().flat_map(Machine::missing);
+        missing.filter(|n| !n.is_room()).map(|n| &n.id)
+    }
+
+    /// ork may ask for something that this machine cannot have, or that only this ork knows of. One
+    /// that is missing later opens the step again.
+    pub fn go_without_the_rest(&mut self) {
+        self.memory.skipped = self.lacking().cloned().collect();
+        self.chosen = None;
     }
 
     pub fn go_without_github(&mut self) {

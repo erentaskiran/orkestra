@@ -177,7 +177,7 @@ if known=$(/sbin/ldconfig -p 2>/dev/null); then
     case $known in *"$library "*) ;; *) missing="$missing $library" ;; esac
   done
 fi
-for program in git python3 bwrap socat; do
+for program in git python3 bwrap socat curl; do
   command -v "$program" >/dev/null || missing="$missing $program"
 done
 if command -v fc-list >/dev/null && ! fc-list : family | grep -qE '^(DejaVu Sans|Noto Sans|Ubuntu|Cantarell|Adwaita Sans|Arial|Helvetica)(,|$)'; then
@@ -187,8 +187,8 @@ fi
 echo "Still missing:" $missing
 family=" $(. /etc/os-release && echo "${ID:-} ${ID_LIKE:-}") "
 case $family in
-  *" debian "*|*" ubuntu "*) echo "  sudo apt install libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 fonts-dejavu-core mesa-vulkan-drivers git python3 bubblewrap socat" ;;
-  *" fedora "*|*" rhel "*) echo "  sudo dnf install libwayland-client libxcb libxkbcommon libxkbcommon-x11 dejavu-sans-fonts dejavu-sans-mono-fonts mesa-vulkan-drivers git python3 bubblewrap socat" ;;
-  *" arch "*) echo "  sudo pacman -S --needed wayland libxcb libxkbcommon libxkbcommon-x11 ttf-dejavu vulkan-swrast git python bubblewrap socat" ;;
+  *" debian "*|*" ubuntu "*) echo "  sudo apt install libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 fonts-dejavu-core mesa-vulkan-drivers git python3 bubblewrap socat curl" ;;
+  *" fedora "*|*" rhel "*) echo "  sudo dnf install libwayland-client libxcb libxkbcommon libxkbcommon-x11 dejavu-sans-fonts dejavu-sans-mono-fonts mesa-vulkan-drivers git python3 bubblewrap socat curl" ;;
+  *" arch "*) echo "  sudo pacman -S --needed wayland libxcb libxkbcommon libxkbcommon-x11 ttf-dejavu vulkan-swrast git python bubblewrap socat curl" ;;
   *) echo "Install the packages of your system that have them." ;;
 esac

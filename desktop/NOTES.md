@@ -34,6 +34,7 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 | `secret.rs` | a text that does not print itself, and the guard on the memory |
 | `setup.rs` | starts what the three above decide on; the fields |
 | `setup_page.rs`, `setup_steps.rs` | drawing the setup |
+| `lack.rs` | why ork begins no step, in words, and what can be done about it |
 | `model.rs` | what the window shows, without a word about the format |
 | `desk.rs` | the window's state; starts the reads and actions that the two above decide on |
 | the others | drawing |
@@ -42,14 +43,14 @@ The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`
 - **No answer.** The last good data stay, with their age, and time stands still in them.
 - **Actions.** One at a time, never ended by the window. An answer and a resume carry the `since` that was read, so ork refuses them when the work moved on. A text stays until ork has it or its work has ended, also when the window is closed, and also the part that was written during a send. When ork stopped again in the meantime, the text must be confirmed for the new stop. Only the button "Yes, cancel it" cancels.
 - **No clear end.** When ork dies or fails during an answer, it may have the text all the same. The window says so. It takes the text as received once the notes of the loop hold it once more than before.
-- **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
+- **Not known.** ork does not write down what an agent does at this moment, what a finished change is good for, or what an answer would lead to. The window does not guess. Why a work does not begin its next step is in two places. `held` at the top of the snapshot is what the runner found when it last looked, with the time since when it has held work back; a work in the queue has only that. After 5 minutes of it the window stops to say that all is quiet and shows what can be done; while the runner is off, that it has to be turned on first. The note of a waiting work itself says what was short once, but not when: ork makes one piece of several waits in a row, with the start of the first and the reason of the last. So the window gives a note without a time, and never counts the 5 minutes from it. An ork without `held` does not say why a work in the queue does not start, and then the window does not either. A wait has the name that ork noted; it can hold hours in which the runner was off, and the window says so for long ones.
 
 ## Setup
 
 Someone who has only this window gets from here to the first work. The screen opens by itself when ork is not there or was never brought to work, and closes by itself when ork has work. Everybody else finds it with ctrl-k. What is true is always what `ork setup` says; it is read at the start, when you come back to the window, after each action, and once a minute while the screen is open. It can take 2 minutes when programs hang, and nothing waits for it.
 
 - **ork.** When there is none and the package of this window has one, `ork install` runs from there, without a question. It refuses when another ork is on the machine; the window then says which, and how to use that one. Nothing of the user is replaced. When the package has a newer ork than the one that this window installed, a line offers the update; a user's own ork is never updated. `--anyway` is only ever said after the user was refused and then said yes to a question, for that one time: only when the refusal of ork names it, for the installation as for an update. An update that was refused and closed is not offered again until the runner has another owner or the window starts anew.
-- **Commands for the system** are shown with a button that copies them. The window runs none.
+- **Commands for the system** are shown with a button that copies them. The window runs none. Each has to work in a terminal that was open before: a program below the home has its full path with ~, because `~/.local/bin` is on no PATH until the next login when an installation has just made it.
 - **Token.** It goes from a masked field to the stdin of `ork token` and nowhere else. The type `Secret` prints as `[hidden]`, and what ork says is searched for it before it is shown. While the field is there, the process is not dumpable: no other program of the user can read its memory, and a crash writes none to disk. Copies in freed memory can stay until the window closes, and the clipboard has the token too, which the row says.
 - **Closing the window.** `ork token`, `ork gh-login` and the making of a repository end with it, as a group, first as with ctrl-c. `ork install` and `ork service` go on: they write into a file without a name, not into a pipe that would break. After that the next start finds the true state.
 - **Repository.** `plan-new`, `plan-set`, `plan-move` and `preflight`, each harmless when it ran before. A job that a cut off try left is taken up again: by its folder, or by its name and title when it has no folder yet.
@@ -70,6 +71,9 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 | Claude Code was updated, the runner is on | Done. The step says that ork tests its sandbox again first |
 | Claude Code was updated, the runner is off | Open when the screen is opened, and the button says that the test comes first |
 | The runner belongs to another ork | The step names it and offers no button. It has a line for a terminal that stops that runner and then removes its unit, but only when the window has read a unit file that starts that very ork: the name has a tag that the window cannot know, and a wrong one would remove the runner of this ork. Else it says in words what to do. When it is on, it counts as on |
+| Little free memory or disk | A note at the first step, not a step to do: it changes from hour to hour. The runner step names the limits before anything runs: the ones of this ork when the snapshot has them, else the ones that ork begins with |
+| A need that this window does not know | Shown with the name, the text and the commands of ork, and it holds up the first step until the user says “Go on all the same” |
+| Something of the system is missing, and the user went on all the same | A note at the first step. The window keeps the names of what was missing, so another one opens the step again |
 | An ork without `ork setup`, but with a snapshot | The normal window. The setup says whose ork it is and that it is too old |
 
 `no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
@@ -92,6 +96,7 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 12. **The setup** has the names of its steps left of the line at 288 px and what there is to do right of it. Only one step is wide, and only it has the blue: a square, and one button for the thing that it waits for. What came of a command stands at the top of the fields when those are many, so that a small window shows it. The double bar marks a step that is done. The one-time code of GitHub is set in 34, because it is read here and typed elsewhere.
 13. **A question** that cannot be taken back has its yes and no at the left, in a row below it, away from the button that asked. A yes counts from 0.6 s after the question, and the second half of a double click never does. `src/yes.rs` proves it with the places of the buttons.
 14. **The score** opens on the work of today, at least 2 and at most 6 hours of it, so that a wait of a day does not press the work of minutes into nothing. Move it or zoom out for the rest.
+15. **The bar of the window** is only there when the desktop leaves it to the window (`src/bar.rs`). It has the ground of the list, a hairline below, and the buttons that the desktop offers, on the side where it has them. The size of the page comes from `bar::room`, never from the window: that one includes the shadow.
 
 ## Keys
 

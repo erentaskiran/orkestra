@@ -5,11 +5,15 @@ use gpui_kit::component::input::InputContentType;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Window, div, px};
 
+use std::path::Path;
+
 use crate::desk::Desk;
 use crate::detail::{MAIN_W, single};
 use crate::format;
 use crate::guide::Task;
+use crate::lack::gb;
 use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
+use crate::model::Least;
 use crate::ork::{self, in_terminal};
 use crate::setup_page::{main_button, side_button, small_words, still, words};
 use crate::theme::{BASE, READ, mono, text};
@@ -115,29 +119,43 @@ impl Desk {
             div()
                 .flex()
                 .gap_3()
-                .child(div().flex_none().child(name.to_string()))
+                .child(div().flex_none().max_w(px(240.)).child(name.to_string()))
                 .child(detail)
         });
-        let page = page
-            .child(words(
-                "ork lets Claude work in a sandbox, so that it cannot touch the rest of your files. Linux has the tools for this, but something is missing here:",
-            ))
-            .child(div().pt_2().max_w(px(MAIN_W)).line_height(px(20.)).children(lines));
+        let first = match missing.iter().all(|n| n.is_room()) {
+            true => {
+                "The packages are there. But work waits when the machine is short of room, and it is now:"
+            }
+            false => {
+                "ork lets Claude work in a sandbox, so that it cannot touch the rest of your files. Linux has the tools for this, but something is missing here:"
+            }
+        };
+        let page = page.child(words(first)).child(
+            div()
+                .pt_2()
+                .max_w(px(MAIN_W))
+                .line_height(px(20.))
+                .children(lines),
+        );
         let page = match fixes(&missing) {
             fixes if fixes.is_empty() => page,
             fixes => {
-                let page =
-                    page.child(words("Run this in a terminal. It asks for your password:").pt_4());
-                let ids = ["fix-0", "fix-1", "fix-2", "fix-3"];
-                let blocks = fixes.iter().zip(ids);
-                page.children(
-                    blocks
-                        .map(|(fix, id)| self.command(id, fix, cx))
-                        .collect::<Vec<_>>(),
-                )
+                let page = page.child(words(how_to_run(&fixes)).pt_4());
+                let blocks = fixes.iter().enumerate();
+                let blocks = blocks.map(|(i, fix)| self.command(("fix", i), fix, cx));
+                page.children(blocks.collect::<Vec<_>>())
             }
         };
-        page.child(self.look_row(cx))
+        let open = self.setup.guide.standing(Step::System, self.has_work()) == Standing::Open;
+        let on = match open {
+            true => side_button("go-on", "Go on all the same", &p)
+                .on_click(cx.listener(|desk, _, window, cx| desk.go_without_the_rest(window, cx))),
+            false => self.back_button(cx),
+        };
+        let page = page.child(self.look_row(cx).child(on));
+        page.when(open, |d| {
+            d.child(small_words(all_the_same(machine.runner.check), &p).pt_3())
+        })
     }
 
     fn claude(&self, page: Div, machine: &Machine, cx: &mut Context<Self>) -> Div {
@@ -180,7 +198,7 @@ impl Desk {
         let page = page
             .child(words(first))
             .children(why.map(|w| self.ork_words(&w)))
-            .child(self.command("setup-token", "claude setup-token", cx));
+            .child(self.command("setup-token", &setup_token(machine, &self.setup.home), cx));
         let Some(field) = &self.setup.token else {
             return page;
         };
@@ -434,10 +452,15 @@ impl Desk {
         let on = main_button("turn-on", name, true, &p).on_click(single(
             cx.listener(|desk, _, window, cx| desk.turn_runner(true, window, cx)),
         ));
+        let least = self.feed.day.as_ref().and_then(|d| d.least);
         page.child(words(
             "The runner is the part of ork that does the work, in the background.",
         ))
-        .children(runner_words(machine).into_iter().map(|s| words(s).pt_3()))
+        .children(
+            runner_words(machine, least)
+                .into_iter()
+                .map(|s| words(s).pt_3()),
+        )
         .children(failed)
         .child(div().pt_4().flex().child(on))
         .children(self.outcome_words(Task::TurnOn))
@@ -550,16 +573,48 @@ fn remove_runner(unit: &str) -> String {
     )
 }
 
-/// What is missing, for a person, and what ork says about it.
+/// With the path of the claude that ork found. The bare name fails right after Claude Code was
+/// installed: its folder is new, and terminals have it on their PATH only after the next login.
+fn setup_token(machine: &Machine, home: &Path) -> String {
+    let found = machine.need("claude").filter(|n| n.ok);
+    let path = found
+        .map(|n| Path::new(n.text.trim()))
+        .filter(|p| p.is_absolute());
+    let claude = path.map_or("claude".into(), |p| ork::path_in_terminal(p, home));
+    format!("{claude} setup-token")
+}
+
+/// What is missing, for a person, and what ork says about it. A row that this window does not know
+/// has only the name that ork gives it.
 fn need_words(need: &Need) -> (&str, &str) {
     let name = match need.id.as_str() {
         "userns" => "The right to make a sandbox",
         "bwrap" => "bubblewrap",
         "systemd" => "systemd for your user",
-        "git" | "socat" | "timeout" => &need.id,
-        _ => return (&need.text, ""),
+        "memory" => "Free memory",
+        "disk" => "Free disk space",
+        other => other,
     };
     (name, &need.text)
+}
+
+/// What going on without a need means. ork tests the sandbox once, not each time the runner is turned on.
+fn all_the_same(tested: bool) -> &'static str {
+    match tested {
+        true => {
+            "Without these, work can fail. The sandbox has passed its test before, so ork does not test it again when the runner is turned on."
+        }
+        false => {
+            "Without these, ork may not be able to work here. If you go on, the test of the sandbox before the runner starts shows more."
+        }
+    }
+}
+
+fn how_to_run(fixes: &[String]) -> &'static str {
+    match fixes.iter().any(|f| f.contains("sudo ")) {
+        true => "Run this in a terminal. It asks for your password:",
+        false => "Run this in a terminal:",
+    }
 }
 
 /// The commands for all that is missing, each once.
@@ -577,9 +632,17 @@ fn done_words(step: Step, machine: &Machine) -> String {
     match step {
         Step::System => match machine.missing().as_slice() {
             [] => "All there.".into(),
+            missing if missing.iter().all(|n| n.is_room()) => {
+                let texts: Vec<_> = missing.iter().map(|n| n.text.as_str()).collect();
+                format!("The packages are there, but: {}", texts.join("; "))
+            }
             missing => {
                 let texts: Vec<_> = missing.iter().map(|n| n.text.as_str()).collect();
-                format!("Work goes on here, but: {}", texts.join("; "))
+                let begin = match machine.works() {
+                    true => "Work goes on here, but",
+                    false => "You went on without all of it",
+                };
+                format!("{begin}: {}", texts.join("; "))
             }
         },
         Step::Claude => match machine.need("claude") {
@@ -636,7 +699,7 @@ fn git_words(machine: &Machine) -> String {
 }
 
 /// What the button of the runner costs and does, in the numbers of this ork.
-fn runner_words(machine: &Machine) -> Vec<String> {
+fn runner_words(machine: &Machine, least: Option<Least>) -> Vec<String> {
     let Runner {
         check,
         check_rounds,
@@ -660,6 +723,30 @@ fn runner_words(machine: &Machine) -> Vec<String> {
         if check { "The" } else { "Then the" }
     );
     vec![test, then, limits(&machine.budget)]
+        .into_iter()
+        .chain(room_words(machine, least))
+        .collect()
+}
+
+/// What the machine has to have free. An ork that does not say its limits does not say either why a
+/// queued work does not start, so then there are the numbers that ork begins with, and no promise.
+fn room_words(machine: &Machine, least: Option<Least>) -> Option<String> {
+    let rule = match least {
+        None => Some("ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits.".to_string()),
+        Some(least) => {
+            let part = |size: Option<f64>, of: &str| size.map(|s| format!("{} of {of}", gb(s)));
+            let parts = [part(least.memory, "memory"), part(least.disk, "disk")];
+            match parts.into_iter().flatten().collect::<Vec<_>>().join(" and ") {
+                all if all.is_empty() => None,
+                all => Some(format!("ork begins each step only while the machine has {all} free. Until then the work waits, and this window says so.")),
+            }
+        }
+    };
+    let short = machine.needs.iter().filter(|n| n.is_room() && !n.ok);
+    let short: Vec<_> = short.map(|n| n.text.trim_end_matches('.')).collect();
+    let now = (!short.is_empty()).then(|| format!("Now: {}.", short.join("; ")));
+    let all: Vec<_> = rule.into_iter().chain(now).collect();
+    (!all.is_empty()).then(|| all.join(" "))
 }
 
 fn limits(budget: &Budget) -> String {
@@ -683,7 +770,7 @@ mod tests {
     #[test]
     fn the_runner_says_what_it_costs_in_the_numbers_of_ork() {
         let mut machine = new();
-        let text = |m: &Machine| runner_words(m).join(" ");
+        let text = |m: &Machine| runner_words(m, None).join(" ");
         let told = text(&machine);
         for part in [
             "10 short sessions",
@@ -749,6 +836,68 @@ mod tests {
             done_words(Step::Git, &m).ends_with(" Without GitHub."),
             "not known yet"
         );
+    }
+
+    #[test]
+    fn the_token_command_has_the_path_that_ork_found() {
+        let mut m = done();
+        let home = Path::new("/home/ada");
+        let mut at = |ok, text: &str| {
+            let need = m.needs.iter_mut().find(|n| n.id == "claude").unwrap();
+            (need.ok, need.text) = (ok, text.into());
+            setup_token(&m, home)
+        };
+        assert_eq!(
+            at(true, "/home/ada/.local/bin/claude"),
+            "~/.local/bin/claude setup-token"
+        );
+        assert_eq!(
+            at(true, "/opt/my claude/claude"),
+            "'/opt/my claude/claude' setup-token"
+        );
+        assert_eq!(at(false, "claude is not on /x"), "claude setup-token");
+    }
+
+    #[test]
+    fn a_row_that_the_window_does_not_know_has_its_name_text_and_command() {
+        let row = |id: &str, text: &str, fix: Option<&str>| Need {
+            id: id.into(),
+            ok: false,
+            text: text.into(),
+            fix: fix.map(Into::into),
+        };
+        let curl = row("curl", "curl is not on PATH", Some("sudo apt install curl"));
+        assert_eq!(need_words(&curl), ("curl", "curl is not on PATH"));
+        let mut m = done();
+        m.needs.push(curl);
+        assert_eq!(m.missing().len(), 1);
+        assert_eq!(fixes(&m.missing()), ["sudo apt install curl"]);
+        assert!(done_words(Step::System, &m).contains("curl is not on PATH"));
+        assert!(how_to_run(&fixes(&m.missing())).contains("password"));
+        assert!(!how_to_run(&["ork clean".into()]).contains("password"));
+
+        let mut m = done();
+        m.needs
+            .push(row("memory", "3.1 GB free, ork needs 6 GB", None));
+        m.needs
+            .push(row("disk", "9 GB free, ork needs 20 GB", None));
+        let words = done_words(Step::System, &m);
+        assert!(words.starts_with("The packages are there, but: 3.1 GB free"));
+        let said = runner_words(&m, None).pop().unwrap();
+        assert!(said.contains("6 GB of memory and 20 GB of disk"));
+        assert!(said.ends_with("Now: 3.1 GB free, ork needs 6 GB; 9 GB free, ork needs 20 GB."));
+        let rule = |least| room_words(&done(), least).unwrap();
+        assert!(rule(None).ends_with("the work waits."));
+        let least = |memory, disk| Some(Least { memory, disk });
+        let said = rule(least(Some(3.5), Some(20.)));
+        assert!(
+            said.contains("3.5 GB of memory and 20 GB of disk free") && !said.contains("unless")
+        );
+        assert!(said.ends_with("this window says so."));
+        assert!(rule(least(None, Some(20.))).contains("has 20 GB of disk free"));
+        assert_eq!(room_words(&done(), least(None, None)), None);
+        assert!(all_the_same(false).contains("the test of the sandbox"));
+        assert!(all_the_same(true).contains("does not test it again"));
     }
 
     #[test]

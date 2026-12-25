@@ -1,5 +1,7 @@
 //! What the window shows, without a word about how ork writes it down. `wire` fills it.
 
+use crate::lack::Held;
+
 /// Seconds since 1970. A fraction only matters for drawing.
 pub type Time = f64;
 
@@ -156,6 +158,8 @@ pub struct Work {
     pub since: Option<i64>,
     pub usd: f64,
     pub wait: Option<String>,
+    /// Why ork does not begin its next step, or its first.
+    pub held: Option<Held>,
     pub stop: Option<Stop>,
     pub spans: Vec<Span>,
 }
@@ -199,6 +203,11 @@ impl Work {
             .map_or(self.length(now), |s| s.length(self.end(now)))
     }
 
+    /// Whether ork has held it back for so long that somebody should know.
+    pub fn is_starved(&self, now: Time) -> bool {
+        self.held.as_ref().is_some_and(|h| h.is_long(now))
+    }
+
     /// Since when it stands still for the user. None while a step that began before still runs.
     pub fn rests_since(&self) -> Option<Time> {
         let last = self.last().filter(|s| s.end.is_none())?;
@@ -235,6 +244,14 @@ pub struct Health {
     pub notify_fails: bool,
 }
 
+/// What the machine has to have free before ork begins a step, in GB. None where
+/// there is no limit, or ork gives no number: then there is nothing to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Least {
+    pub memory: Option<f64>,
+    pub disk: Option<f64>,
+}
+
 /// Everything ork said in one answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Day {
@@ -243,6 +260,8 @@ pub struct Day {
     pub health: Health,
     pub parallel: Option<u32>,
     pub daily_usd: Option<f64>,
+    /// None for an ork that does not say it.
+    pub least: Option<Least>,
     pub today_usd: f64,
     /// Spent on each of the last days, the oldest first, today last.
     pub spend: Vec<f64>,

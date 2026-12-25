@@ -50,12 +50,12 @@ pub fn main_button(
 
 /// Another way to go, or a small help. Reached with Tab, which the normal window does not need.
 pub fn side_button(
-    id: impl Into<SharedString>,
+    id: impl Into<gpui_kit::ElementId>,
     name: impl Into<SharedString>,
     p: &Palette,
 ) -> Stateful<Div> {
     let ring = p.ink2;
-    quiet_button(id.into(), name, p)
+    quiet_button(id, name, p)
         .tab_index(0)
         .border_1()
         .border_color(gpui_kit::transparent_black())
@@ -333,10 +333,10 @@ impl Desk {
         let (command, known) = wrapper(&outcome.ork);
         let how = match known {
             true => {
-                "Is that ork yours? Then use it here too. This line lets the window, and every terminal, find it:"
+                "Is that ork yours? Then use it here too. This line lets the window find it, and every terminal after your next login:"
             }
             false => {
-                "Is that ork yours? Then use it here too. This line lets the window, and every terminal, find it. Put the path of your ork.py into it:"
+                "Is that ork yours? Then use it here too. This line lets the window find it, and every terminal after your next login. Put the path of your ork.py into it:"
             }
         };
         let page = page
@@ -394,7 +394,12 @@ impl Desk {
     }
 
     /// Lines for a terminal, with a button that copies them. This window never runs them.
-    pub fn command(&self, id: &'static str, lines: &str, cx: &mut Context<Self>) -> Div {
+    pub fn command(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        lines: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.pal();
         let fresh = |(text, at): &(String, std::time::Instant)| {
             text == lines && at.elapsed() < std::time::Duration::from_secs(2)

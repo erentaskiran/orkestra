@@ -27,6 +27,20 @@ fn the_release_is_built_with_the_rust_of_the_tests() {
     );
 }
 
+/// The second step of the setup is a line with curl. A recommendation can be left out without a word.
+#[test]
+fn both_packages_bring_every_program_of_the_setup() {
+    let recipe = read(package().join("nfpm.yaml"));
+    let depends: Vec<_> = recipe.split("    depends:\n").skip(1).collect();
+    assert_eq!(depends.len(), 2);
+    for part in depends {
+        let needed = part.split("    recommends:").next().unwrap();
+        for program in ["git ", "python3 ", "bubblewrap\n", "socat\n", "curl\n"] {
+            assert!(needed.contains(&format!("      - {program}")), "{program}");
+        }
+    }
+}
+
 /// The desktop finds name and icon of a window through its app id.
 #[test]
 fn the_menu_entry_belongs_to_the_window() {
