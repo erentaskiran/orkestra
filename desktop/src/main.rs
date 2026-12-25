@@ -23,6 +23,8 @@ mod setup_page;
 mod setup_steps;
 mod status;
 mod theme;
+#[cfg(test)]
+mod walk;
 mod wire;
 
 use gpui_kit::prelude::*;

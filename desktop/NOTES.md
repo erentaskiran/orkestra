@@ -87,7 +87,7 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 9. **No boxes.** Order comes from type, space and hairlines. A selection is a filled row. Corners are square, but for buttons. The one frame is the field you write in.
 10. **Motion** only where something changed: a row glows for a second after your action, and running work grows.
 11. **A title stands once.** The list has the titles. The score has numbers, times and cost, and shows a title under the mouse.
-12. **The setup** has the names of its steps left of the line at 288 px and what there is to do right of it. Only one step is wide, and only it has the blue: a square, and one button for the thing that it waits for. The double bar marks a step that is done. The one-time code of GitHub is set in 34, because it is read here and typed elsewhere.
+12. **The setup** has the names of its steps left of the line at 288 px and what there is to do right of it. Only one step is wide, and only it has the blue: a square, and one button for the thing that it waits for. What came of a command stands at the top of the fields when those are many, so that a small window shows it. The double bar marks a step that is done. The one-time code of GitHub is set in 34, because it is read here and typed elsewhere.
 13. **The score** opens on the work of today, at least 2 and at most 6 hours of it, so that a wait of a day does not press the work of minutes into nothing. Move it or zoom out for the rest.
 
 ## Keys
@@ -110,7 +110,7 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 
 The upper edge of the score can be dragged.
 
-In the setup, tab goes from field to button, enter does what the button says, esc leaves a field and then the setup, and `r` and `t` do the same as above.
+In the setup, tab goes through the open step first, then to the buttons of the finished ones and “Close”. While a command runs, “Cancel” comes first. Enter does what the button says, esc leaves a field and then the setup, and `r` and `t` do the same as above.
 
 ## Package
 
@@ -138,7 +138,7 @@ A new crate whose licence is not on the list in `licences.py`, or that comes wit
 
 ## Tests
 
-`cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced, and two of `ork setup`: a new machine and one where all is done.
+`cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. For the setup, `tests/fake-setup.sh` is an ork that remembers what it was told, and `src/walk.rs` goes with it from a bare machine to a runner that is on, and through the mixed states. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced, and two of `ork setup`: a new machine and one where all is done.
 
 The feature `drive` lets a script press keys in the real window:
 
