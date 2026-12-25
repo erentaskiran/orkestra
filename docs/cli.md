@@ -9,7 +9,7 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot` |
+| For programs | `snapshot`, `setup` |
 | Your own suites | `heavy` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |
@@ -29,6 +29,27 @@
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
+
+### Setup
+
+`ork setup` prints what this machine still lacks before the first loop. It repairs, downloads and starts nothing that is missing; it only names the command for a person.
+
+- Success is exit `0` and exactly one line of JSON on stdout.
+- An `ork.db` that cannot be read is exit `1`, with nothing on stdout and one sentence on stderr.
+- It writes nothing. Without an `ork.db` the answer is complete: the settings have their defaults, `queued` is `0` and `repos` is `[]`, and neither `ork.db` nor its folder is made.
+- `format` in the answer is `1`, with the same rule as for `snapshot`. `version` is the version of this ork and `path` the real path of its `ork.py`.
+
+| part | what it means |
+|---|---|
+| `needs` | Rows `{id, ok, text, fix}`, always in this order: `git` (2.31 or newer), `bwrap` (on `PATH`), `userns` (a real start of `bwrap`), `socat` (on `loop.step_path`), `timeout` (`loop.timeout_bin`), `systemd` (`systemctl --user` answers), `claude` (on `loop.step_path`), `identity` (git has `user.name` and `user.email`). `text` says what was found or what is wrong. `fix` is `null` when `ok`, else the commands, one per line, or `null` when there is none. A missing package has the same line for `git`, `bwrap`, `socat` and `gh`, so show it once. |
+| `token` | `{set, since, refused, text}`: whether `loop.auth_token_file` gives a token, the time of that file in epoch seconds, and why a named file gives none. `refused` is true when the last ended round was refused this token; a new token file ends it at once. |
+| `github` | `{gh, login, text, fix}`: whether `gh` is there and `gh auth status` succeeds. `text` is what `gh` said when it is not logged in. `gh` is optional, so it is not in `needs`. |
+| `runner` | `{on, check, failed, other, check_rounds, check_round_usd}`: whether a runner is on; whether the recorded check passed and is for the agent CLI of now; the failed probes of that check; the `ork.py` that the installed runner unit starts when it is not of this checkout; how many rounds `ork loop runner --check` starts and the USD limit of each. |
+| `budget` | `{round_usd, loop_usd, daily_usd}`, `null` for no limit. |
+| `queued` | The loops that a runner would work on: not done, cancelled, parked or paused. |
+| `repos` | Rows `{job, repo, landing, suite, setup, ready}` for the jobs in draft, next or open that have a repository, the oldest first. `ready` is true when the job is not a draft and its newest preflight passed. |
+
+A call takes well under a second plus the question of `gh` to GitHub, but up to 2 minutes when programs hang, so a window must not wait for it.
 
 ### Actions
 

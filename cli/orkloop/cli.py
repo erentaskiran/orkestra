@@ -52,6 +52,7 @@ from .loop.byhand import args_heavy
 from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
 from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
+from .loop.needs import args_setup
 from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_memory_list, args_memory_reject
 from .loop.queue import args_loop_enqueue, args_loop_pause
 from .loop.service import args_loop_runner
@@ -188,6 +189,7 @@ def main(argv=None):
     args_loop_event(ls)
     args_loops(s)
     args_snapshot(s)
+    args_setup(s)
     args_heavy(s)
     x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")
     cs = x.add_subparsers(dest="claim_cmd", required=True)
