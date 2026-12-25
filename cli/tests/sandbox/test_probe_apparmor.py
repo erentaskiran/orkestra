@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the nested sandbox under AppArmor: the row `userns` of `ork setup`, `ork loop runner --check`, docs/setup.md (#729).
+"""Tests for the nested sandbox under AppArmor: the row `userns` of `ork setup`, `ork loop runner --check`, the docs (#729).
 Run: python3 -I cli/tests/sandbox/test_probe_apparmor.py -v"""
 import json
 import os
@@ -137,6 +137,10 @@ class Issue729AppArmor(harness.CheckRounds):
         with open(self.kernel) as f:
             return files, {x: os.path.exists(os.path.join(off, x)) for x in os.listdir(off)}, json.load(f)
 
+    def page(self, name):
+        with open(os.path.join(harness.ROOT, "docs", name), encoding="utf-8") as f:
+            return f.read()
+
     def paste(self, text):
         p = subprocess.run(["sh"], input=text.replace(ETC, self.etc) + "\necho still-open\n", env=self.env, cwd=self.d,
                            capture_output=True, text=True, errors="replace", timeout=60)
@@ -150,9 +154,10 @@ class Issue729AppArmor(harness.CheckRounds):
         self.no_nested("1")
         row = self.userns()
         self.assertIs(row["ok"], False, row)
-        with open(os.path.join(harness.ROOT, "docs", "setup.md"), encoding="utf-8") as f:
-            page = f.read()
-        for text, parts in ((row["text"], ("bwrap", "every program", "user namespaces", "Ubuntu")), (page, ("AppArmor", "every program"))):
+        page, reference = (self.page(name) for name in ("setup.md", "cli.md"))
+        self.assertEqual([x for x in reference.splitlines() if "(a real start of `bwrap`)" in x], [], "docs/cli.md has the old meaning of `userns`")
+        told = ("No permissions to create a new namespace", "bwrap", "every program", "user namespaces", "Ubuntu")
+        for text, parts in ((row["text"], told), (page, ("AppArmor", "every program"))):
             for part in parts:
                 self.assertIn(part.lower(), words(text).lower())
         blocks = [x for x in re.findall(r"```\w*\n(.*?)```", page, re.S) if ETC in x]
