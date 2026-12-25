@@ -1,0 +1,63 @@
+mod answer;
+mod ask;
+mod data;
+mod desk;
+mod detail;
+mod format;
+mod keys;
+mod list;
+mod model;
+mod overview;
+mod palette;
+mod score;
+mod score_paint;
+mod score_tip;
+mod status;
+mod theme;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point,
+    px, size,
+};
+
+gpui_kit::actions!(ork, [Quit, Commands]);
+
+fn main() {
+    gpui_kit::application().run(|cx: &mut App| {
+        gpui_kit::init(cx);
+        theme::load_fonts(cx);
+        theme::dress_inputs(true, cx);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-k", Commands, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus([Menu::new("ork").items([
+            MenuItem::action("Commands", Commands),
+            MenuItem::separator(),
+            MenuItem::action("Quit ork", Quit),
+        ])]);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1320.), px(840.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(960.), px(600.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("ork".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.), px(13.))),
+            }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| desk::Desk::new(window, cx))
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
