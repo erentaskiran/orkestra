@@ -303,7 +303,7 @@ def old_units(names, current):
     unit = service.runner_unit()
     if not starts_another(current):
         return {name: (file_bytes(service_switch.unit_path(name)), mode(name)) for name in names}
-    path_line = service_switch.PATH_LINE.search(service_switch.read_unit(unit) or "")
+    path_line = service_switch.PATH_LINE.search(service_switch.joined(service_switch.read_unit(unit) or ""))
     texts = printed_units(current)
     if path_line:
         texts = {name: service_switch.PATH_LINE.sub(lambda m: path_line[0], text) for name, text in texts.items()}

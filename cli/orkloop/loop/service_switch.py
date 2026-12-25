@@ -126,11 +126,27 @@ def expanded(word):
     return re.sub(r"%(.)", lambda m: known[m[1]], word)
 
 
+def joined(text):
+    """The text of a unit with its lines as systemd reads them: a line that ends in a backslash goes on in the next
+    one, also past comment lines. Comment lines are left out."""
+    lines, open_line = [], ""
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("#", ";")):
+            continue
+        line = open_line + line
+        if (len(line) - len(line.rstrip("\\"))) % 2:
+            open_line = line[:-1] + " "
+        else:
+            lines.append(line)
+            open_line = ""
+    return "\n".join([*lines, open_line])
+
+
 def unit_variables(text):
     """{name: value} of the ORK_ variables that systemd reads from the Environment= lines of a unit; the value is None
     when ork cannot tell it. The reason that ork itself writes into the notify unit is left out."""
     found = {}
-    for line in ENVIRONMENT_LINE.findall(text):
+    for line in ENVIRONMENT_LINE.findall(joined(text)):
         try:
             words = shlex.split(line)
         except ValueError:
@@ -215,7 +231,7 @@ def rest_of(text):
 def write(texts):
     """Write the unit files. The PATH line of an installed runner stays; a file that someone else may have changed is
     kept as <name>.old."""
-    path_line = PATH_LINE.search(read_unit(service.runner_unit()) or "")
+    path_line = PATH_LINE.search(joined(read_unit(service.runner_unit()) or ""))
     try:
         os.makedirs(os.path.dirname(unit_path("")), exist_ok=True)
     except OSError as e:

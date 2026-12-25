@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for an ORK_ variable of an installed unit whose value has a systemd specifier.
+"""Tests for an ORK_ variable of an installed unit that has a systemd specifier or stands on a continued line.
 Run: python3 -I cli/tests/loop/test_service_switch_specifier.py -v"""
 import contextlib
 import io
@@ -69,6 +69,30 @@ class Issue727Specifiers(harness.Sim):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = cli.main(list(command))
         return code, out.getvalue()
+
+    def test_a_continued_line_is_read_as_one(self):
+        with self.ork_of(self.old, {}):
+            base = service.unit_texts()
+        for case, lines, shell, wanted in (
+                ("not in the shell", 'Environment="A=1" \\\n  "ORK_BRIEFS=/kept/b"\n', {}, 3),
+                ("past a comment line", 'Environment="A=1" \\\n# note\n  "ORK_BRIEFS=/kept/b"\n', {}, 3),
+                ("after a PATH line, the same in the shell", 'Environment="PATH=/kept/p" \\\n  "ORK_BRIEFS=/kept/b"\n',
+                 {"ORK_BRIEFS": "/kept/b"}, 0)):
+            texts = {name: text.replace("[Service]\n", "[Service]\n" + lines) for name, text in base.items()}
+            for command in (("service", "on"), ("install",), ("install", "--back")):
+                with self.subTest(case=case, command=command):
+                    self.begin(texts)
+                    before = self.unit_files_and_links()
+                    code, out = self.run_ork(command, shell)
+                    self.assertEqual(code, wanted, out)
+                    self.assertNotIn("/kept/", out)
+                    after = self.unit_files_and_links()
+                    if code:
+                        self.assertEqual(after, before, "a refused command changed something")
+                        self.assertIn("ORK_BRIEFS", out)
+                    else:
+                        runner = after[0]["ork-loop-runner.service"]
+                        self.assertIn('Environment="PATH=/kept/p"    "ORK_BRIEFS=/kept/b"\n', runner)
 
     def test_a_specifier_counts_with_what_systemd_reads(self):
         with self.ork_of(self.old, {}):
