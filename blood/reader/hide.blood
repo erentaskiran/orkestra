@@ -1,0 +1,719 @@
+/// The one gate for text: what may be a secret becomes `[hidden]`.
+///
+/// `rules.json` says what to hide, `tests/texts.json` what comes of it. The steps run one after the
+/// other, each on the result of the one before. A step first looks for places where it could match,
+/// 32 bytes at a time, and copies nothing if there is none.
+namespace orkread
+
+priv const HIDDEN: [u8; 8] = b"[hidden]"
+
+@derive(Copy)
+pub struct Range { from: u64, to: u64 }
+
+/// A known start of a token, and how many letters of the token must follow.
+priv struct Prefix { text: Vec<u8>, least: u64 }
+
+/// A secret that ork knows, word for word. A `solid` one can only stand within a long run.
+priv struct Exact { text: Vec<u8>, solid: bool }
+
+priv const EXACT: u8 = 1
+priv const PREFIX: u8 = 2
+
+/// A name in small letters, and where in it the pair stands that `next_keyword` looks for.
+priv struct Keyword { text: Vec<u8>, pair: u64 }
+
+pub struct Gate {
+    pub flags: Flags
+    priv exact: Vec<Exact>
+    priv prefixes: Vec<Prefix>
+    priv keywords: Vec<Keyword>
+    priv value_least: u64
+    priv run_least: u64
+    priv run_digits: u64
+    priv part_least: u64
+    priv line_least: u64
+    /// Whether a keyword starts with this byte, in either case.
+    priv firsts: [bool; 256]
+    /// For each two letters: whether a known secret (`EXACT`) or a prefix (`PREFIX`) starts with them.
+    priv pairs: Vec<u8>
+    /// Long runs of token letters in the text, valid while no step has changed it since.
+    priv runs: Vec<Range>
+    priv spare: std.bytes.Bytes
+}
+
+pub fn Gate.new() -> Gate {
+    Gate {
+        flags: Flags { names: [], least: 1, apart: [], attached: [] }, exact: [], prefixes: [], keywords: [], value_least: 8, run_least: 24, run_digits: 3, part_least: 20, line_least: 60
+        firsts: [false; 256], pairs: Vec.filled(0x1_0000, 0u8), runs: [], spare: std.bytes.Bytes.new()
+    }
+}
+
+/// Copies `d` into `out`, but for the parts that were replaced.
+pub struct Patch { done: u64, hit: bool }
+
+@inline(always)
+pub fn Patch.put(mut p: Patch, d: [u8], from: u64, to: u64, text: [u8], mut out: std.bytes.Bytes) {
+    if !p.hit { out.clear() }
+    out.push_bytes(d[p.done..from])
+    out.push_bytes(text)
+    p.done = to
+    p.hit = true
+}
+
+@inline(always)
+pub fn Patch.end(p: Patch, d: [u8], mut out: std.bytes.Bytes) -> bool {
+    if p.hit { out.push_bytes(d[p.done..]) }
+    p.hit
+}
+
+// ---- control letters ----
+
+/// Length of the thing to take away at `at`: a colour code, or one letter nobody sees. 0 is none.
+@overflow(wrap)
+priv fn control_len(d: [u8], at: u64) -> u64 {
+    let c: u8 = d[at]
+    let n: u64 = d.len()
+    if c == 0x1b && at + 1 < n {
+        if d[at + 1] == '[' {
+            let i: u64 = at + 2
+            while i < n && (is_digit8(d[i]) || d[i] == ';' || d[i] == '?') { i += 1 }
+            while i < n && d[i] >= ' ' && d[i] <= '/' { i += 1 }
+            if i < n && d[i] >= '@' && d[i] <= '~' { return i + 1 - at }
+        }
+        if d[at + 1] == ']' {
+            let i: u64 = at + 2
+            while i < n && d[i] != 7 && d[i] != 0x1b { i += 1 }
+            if i < n && d[i] == 7 { return i + 1 - at }
+            if i + 1 < n && d[i + 1] == '\\' { return i + 2 - at }
+        }
+        return 1
+    }
+    if c < 0x20 { return if c == '\t' || c == '\n' { 0 } else { 1 } }
+    if c == 0x7f { return 1 }
+    if c < 0x80 { return 0 }
+    let l = letter_at(d, at)
+    let bad: bool = l.c <= 0x9f || (l.c >= 0x200b && l.c <= 0x200f) || (l.c >= 0x202a && l.c <= 0x202e)
+        || (l.c >= 0x2060 && l.c <= 0x2069) || l.c == 0xfeff
+    if bad { l.len } else { 0 }
+}
+
+@overflow(wrap)
+priv fn drop_controls(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = 0
+    while at < d.len() {
+        let x = load32(d, at)
+        // The three first bytes of the letters above, and everything under a space but tab and newline.
+        let odd = ((x < all(0x20)) & (x != all('\t')) & (x != all('\n'))) | (x == all(0x7f)) | (x == all(0xc2)) | (x == all(0xe2)) | (x == all(0xef))
+        let m: u32 = odd.bitmask()
+        while m != 0 {
+            let i: u64 = at + m.trailing_zeros().to_u64()
+            m &= m - 1
+            if i >= d.len() { break }
+            if i < p.done { continue }
+            let n: u64 = control_len(d, i)
+            if n > 0 { p.put(d, i, i + n, [], mut out) }
+        }
+        at += 32
+    }
+    p.end(d, mut out)
+}
+
+// ---- secrets that ork knows, and private keys ----
+
+priv fn drop_exact(d: [u8], secret: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, secret)
+    while at < d.len() {
+        p.put(d, at, at + secret.len(), HIDDEN, mut out)
+        at = find(d, at + secret.len(), secret)
+    }
+    p.end(d, mut out)
+}
+
+/// `d[at..]` is `[A-Z ]*PRIVATE KEY` as far as such letters go: the place behind it, or 0.
+@overflow(wrap)
+priv fn key_header(d: [u8], at: u64, whole: bool) -> u64 {
+    let end: u64 = at
+    while end < d.len() && (is_upper8(d[end]) || d[end] == ' ') { end += 1 }
+    if whole { return if ends(d[at..end], b"PRIVATE KEY") { end } else { 0 } }
+    let last: u64 = 0
+    let i: u64 = std.bytes.find(d, at, end, b"PRIVATE KEY")
+    while i < end {
+        last = i + 11
+        i = std.bytes.find(d, last, end, b"PRIVATE KEY")
+    }
+    last
+}
+
+@overflow(wrap)
+priv fn drop_private_keys(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    if !has(d, b"PRIVATE KEY") { return false }
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, b"-----BEGIN ")
+    while at < d.len() {
+        let head: u64 = key_header(d, at + 11, false)
+        if head == 0 { at = find(d, at + 11, b"-----BEGIN "); continue }
+        let to: u64 = d.len()
+        let e: u64 = find(d, head, b"-----END ")
+        while e < d.len() {
+            let tail: u64 = key_header(d, e + 9, true)
+            if tail != 0 && starts(d, tail, b"-----") { to = tail + 5; break }
+            e = find(d, e + 9, b"-----END ")
+        }
+        p.put(d, at, to, HIDDEN, mut out)
+        at = find(d, to, b"-----BEGIN ")
+    }
+    p.end(d, mut out)
+}
+
+// ---- runs of letters that tokens are made of ----
+
+/// `[A-Za-z0-9_.+/=-]`: the letters of both the known tokens and the mixed runs.
+@inline(always)
+priv fn is_token8(c: u8) -> bool { is_lower8(c | 0x20) || (c >= '-' && c <= '9') || c == '_' || c == '+' || c == '=' }
+
+@inline(always)
+priv fn token_mask(x: simd<u8, 32>) -> u32 {
+    (between(x | all(0x20), 'a', 25) | between(x, '-', 12) | (x == all('_')) | (x == all('+')) | (x == all('='))).bitmask()
+}
+
+/// Every run of at least 15 such letters. One that long holds 8 of them at a multiple of 8.
+@overflow(wrap)
+priv fn find_runs(d: [u8], mut runs: Vec<Range>) {
+    runs.clear()
+    let at: u64 = 0
+    let done: u64 = 0
+    while at < d.len() {
+        let m: u64 = token_mask(load32(d, at)).to_u64() | (token_mask(load32(d, at + 32)).to_u64() << 32)
+        let y: u64 = m & (m >> 4) & 0x0f0f_0f0f_0f0f_0f0f
+        y &= y >> 2
+        y &= y >> 1
+        y &= 0x0101_0101_0101_0101
+        while y != 0 {
+            let i: u64 = at + y.trailing_zeros()
+            y &= y - 1
+            if i < done { continue }
+            let from: u64 = i
+            while from > done && is_token8(d[from - 1]) { from -= 1 }
+            let to: u64 = i + 8
+            while to < d.len() && token_mask(load32(d, to)) == 0xffff_ffff { to += 32 }
+            while to < d.len() && is_token8(d[to]) { to += 1 }
+            if to - from >= 15 { runs.push(Range { from, to }) }
+            done = to
+        }
+        at += 64
+        if done > at { at = done & ~63 }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn pair_number(a: u8, b: u8) -> u64 { a.to_u64() | (b.to_u64() << 8) }
+
+/// What can start somewhere in the long runs: `EXACT`, `PREFIX`, both or nothing.
+@overflow(wrap)
+priv fn peek_runs(d: [u8], g: Gate) -> u8 {
+    let seen: u8 = 0
+    let pairs: [u8] = g.pairs
+    for r in g.runs {
+        for i in r.from + 1..r.to { seen |= pairs[pair_number(d[i - 1], d[i])] }
+    }
+    seen
+}
+
+/// `[A-Za-z0-9_.-]`
+@inline(always)
+priv fn is_prefix_letter(c: u8) -> bool { is_word8(c) || c == '.' || c == '-' }
+
+@overflow(wrap)
+priv fn drop_prefixes(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    for r in g.runs {
+        let i: u64 = r.from
+        while i < r.to {
+            if i + 1 == d.len() || g.pairs[pair_number(d[i], d[i + 1])] & PREFIX == 0 { i += 1; continue }
+            let next: u64 = i + 1
+            for x in g.prefixes {
+                if !starts(d, i, x.text) { continue }
+                let from: u64 = i + x.text.len()
+                let to: u64 = from
+                while to < r.to && is_prefix_letter(d[to]) { to += 1 }
+                if to - from >= x.least {
+                    p.put(d, i, to, HIDDEN, mut out)
+                    next = to
+                    break
+                }
+            }
+            i = next
+        }
+    }
+    p.end(d, mut out)
+}
+
+/// Whether a part of a run looks like chance: large, small and enough digits.
+@overflow(wrap)
+priv fn is_mixed(d: [u8], digits_least: u64) -> bool {
+    let upper: bool = false
+    let lower: bool = false
+    let n: u64 = 0
+    for c in d {
+        if is_upper8(c) { upper = true }
+        else if is_lower8(c) { lower = true }
+        else if is_digit8(c) { n += 1 }
+    }
+    upper && lower && n >= digits_least
+}
+
+@overflow(wrap)
+priv fn run_is_secret(d: [u8], g: Gate) -> bool {
+    if d.len() >= g.line_least { return is_mixed(d, 1) }
+    let from: u64 = 0
+    while from <= d.len() {
+        let to: u64 = d.find_byte(from, d.len(), '/')
+        if to - from >= g.part_least && is_mixed(d[from..to], g.run_digits) { return true }
+        from = to + 1
+    }
+    false
+}
+
+/// Hides mixed runs of `[A-Za-z0-9_+/=-]`, and in the others exactly 32 letters of `[0-9a-f]`.
+@overflow(wrap)
+priv fn drop_runs(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    for r in g.runs {
+        let from: u64 = r.from
+        while from < r.to {
+            let to: u64 = d.find_byte(from, r.to, '.')
+            if to - from >= g.run_least && run_is_secret(d[from..to], g) { p.put(d, from, to, HIDDEN, mut out) }
+            else if to - from >= 32 {
+                let i: u64 = from
+                while i < to {
+                    let a: u64 = i
+                    while i < to && (is_digit8(d[i]) || (d[i] >= 'a' && d[i] <= 'f')) { i += 1 }
+                    if i - a == 32 { p.put(d, a, i, HIDDEN, mut out) }
+                    i += 1
+                }
+            }
+            from = to + 1
+        }
+    }
+    p.end(d, mut out)
+}
+
+// ---- values behind names like password ----
+
+/// The small ASCII letter for `c`, also for the few others that Unicode takes for one when case
+/// is ignored. 0 if there is none.
+@inline(always)
+priv fn small(c: u32) -> u8 {
+    if c < 0x80 { let b: u8 = c.to_u8(); return if is_upper8(b) { b | 0x20 } else { b } }
+    if c == 0x130 || c == 0x131 { 'i' } else if c == 0x17f { 's' } else if c == 0x212a { 'k' } else { 0 }
+}
+
+/// Behind `word` at `at` in any case, or 0.
+@inline(always) @overflow(wrap)
+priv fn behind_word(d: [u8], at: u64, word: [u8]) -> u64 {
+    let i: u64 = at
+    for w in word {
+        let l = letter_at(d, i)
+        if l.len == 0 || small(l.c) != w { return 0 }
+        i += l.len
+    }
+    i
+}
+
+/// Longest keyword in bytes, when each of its letters is written in the longest way.
+priv const KEYWORD_BYTES: u64 = 48
+
+/// The first keyword that starts in `from..to`, with the place behind it. Empty if there is none.
+@overflow(wrap)
+priv fn keyword_from(d: [u8], g: Gate, from: u64, to: u64) -> Range {
+    for s in from..to {
+        if !g.firsts[d[s].to_u64()] { continue }
+        for w in g.keywords {
+            let e: u64 = behind_word(d, s, w.text)
+            if e != 0 { return Range { from: s, to: e } }
+        }
+    }
+    Range { from: d.len(), to: d.len() }
+}
+
+/// The first place from `from` on where a keyword starts, with the place behind it.
+///
+/// Each keyword holds one of six pairs of letters that are rare together. Only where one stands,
+/// or an odd letter that counts as i, s or k, can a keyword be.
+@overflow(wrap)
+priv fn next_keyword(d: [u8], g: Gate, from: u64) -> Range {
+    let at: u64 = from
+    while at < d.len() {
+        let x = load32(d, at) | all(0x20)
+        let y = load32(d, at + 1) | all(0x20)
+        let odd = (x == all(0xe4)) | (x == all(0xe5)) | ((x == all(0xe2)) & (y == all(0xa4)))
+        let pair = ((x == all('k')) & ((y == all('e')) | (y == all('i')))) | ((x == all('c')) & (y == all('r')))
+            | ((x == all('s')) & (y == all('w'))) | ((x == all('z')) & (y == all('a'))) | ((x == all('b')) & (y == all('e')))
+        let m: u32 = (pair | odd).bitmask()
+        while m != 0 {
+            let i: u64 = at + m.trailing_zeros().to_u64()
+            m &= m - 1
+            let low: u64 = if i - from > KEYWORD_BYTES { i - KEYWORD_BYTES } else { from }
+            if d[i] >= 0x80 {
+                let r = keyword_from(d, g, low, i + 1)
+                if r.from < d.len() { return r }
+                continue
+            }
+            for w in g.keywords {
+                if w.text[w.pair] != d[i] | 0x20 || i - from < w.pair { continue }
+                // One that starts even earlier can only hold its pair further on.
+                if behind_word(d, i - w.pair, w.text) != 0 { return keyword_from(d, g, low, i + 1) }
+            }
+        }
+        at += 32
+    }
+    Range { from: d.len(), to: d.len() }
+}
+
+/// Where a pair of `next_keyword` stands in `word`, or its length.
+@overflow(wrap)
+priv fn pair_in(word: [u8]) -> u64 {
+    for i in 1..word.len() {
+        let a: u8 = word[i - 1]
+        let b: u8 = word[i]
+        if (a == 'k' && (b == 'e' || b == 'i')) || (a == 'c' && b == 'r') || (a == 's' && b == 'w') || (a == 'z' && b == 'a') || (a == 'b' && b == 'e') { return i - 1 }
+    }
+    word.len()
+}
+
+/// `[^\s"'\\,;(){}\[\]$<>]`
+@inline(always)
+priv fn is_value(c: u32) -> bool {
+    if c >= 0x80 { return !is_blank(c) }
+    let b: u8 = c.to_u8()
+    !(is_blank(c) || b == '"' || b == '\'' || b == '\\' || b == ',' || b == ';' || b == '(' || b == ')' || b == '{' || b == '}'
+        || b == '[' || b == ']' || b == '$' || b == '<' || b == '>')
+}
+
+/// The value at `at`: as long as it can be with at least `least` letters, and not in front of
+/// `[\w(.\[]`. Empty if there is none.
+@overflow(wrap)
+priv fn value_at(d: [u8], at: u64, least: u64) -> Range {
+    let to: u64 = at
+    let n: u64 = 0
+    loop {
+        let l = letter_at(d, to)
+        if l.len == 0 || !is_value(l.c) { break }
+        to += l.len
+        n += 1
+    }
+    while n >= least {
+        let l = letter_at(d, to)
+        if l.len == 0 || !(is_word(l.c) || l.c == '(' || l.c == '.' || l.c == '[') { return Range { from: at, to } }
+        to = before(d, to)
+        n -= 1
+    }
+    Range { from: at, to: at }
+}
+
+@inline(always) @overflow(wrap)
+priv fn skip_quote(d: [u8], at0: u64) -> u64 {
+    let at: u64 = at0
+    if at < d.len() && d[at] == '\\' { at += 1 }
+    if at < d.len() && (d[at] == '"' || d[at] == '\'') { at += 1 }
+    at
+}
+
+/// What stands between `:` or `=` and the value: space, a quote, `Bearer `.
+@overflow(wrap)
+priv fn value_behind(d: [u8], sign_end: u64, least: u64) -> Range {
+    let at: u64 = skip_quote(d, skip_blank(d, sign_end))
+    let word: u64 = behind_word(d, at, b"bearer")
+    if word == 0 { word = behind_word(d, at, b"token") }
+    if word == 0 { word = behind_word(d, at, b"basic") }
+    if word != 0 {
+        let v: u64 = skip_blank(d, word)
+        if v > word {
+            let r = value_at(d, v, least)
+            if r.to > r.from { return r }
+        }
+    }
+    value_at(d, at, least)
+}
+
+/// Whether what stands before the value makes it a secret, whatever it looks like.
+@overflow(wrap)
+priv fn head_says_secret(m: [u8]) -> bool {
+    let last: u8 = m[m.len() - 1]
+    if last == '"' || last == '\'' || ends(m, b": ") { return true }
+    // A name in large letters with `=`, perhaps with a newline behind it.
+    let e: u64 = if last == '\n' { m.len() - 1 } else { m.len() }
+    if e > 1 && m[e - 1] == '=' && is_upper8(m[0]) {
+        let good: bool = true
+        for c in m[1..e - 1] { if !(is_upper8(c) || is_digit8(c) || c == '_' || c == '-') { good = false; break } }
+        if good { return true }
+    }
+    // `bearer` or `basic` and white space at the end.
+    let b: u64 = m.len()
+    while b > 0 {
+        let i: u64 = before(m, b)
+        if !is_blank(letter_at(m, i).c) { break }
+        b = i
+    }
+    if b == m.len() { return false }
+    let s: u64 = b
+    for i in 0u64..6 {
+        if s == 0 { break }
+        s = before(m, s)
+        if i == 4 && behind_word(m, s, b"basic") == b { return true }
+        if i == 5 && behind_word(m, s, b"bearer") == b { return true }
+    }
+    false
+}
+
+/// Without digits a value may be a name in code or a path; those stay.
+priv fn value_is_secret(v: [u8]) -> bool {
+    if has_digit(v) { return true }
+    if is_name(v) { return false }
+    let mark: bool = false
+    let at: u64 = 0
+    while at < v.len() {
+        let l = letter_at(v, at)
+        if l.c == '/' || l.c == '.' { mark = true }
+        else if !(is_word(l.c) || l.c == ':' || l.c == '-') { return true }
+        at += l.len
+    }
+    !mark
+}
+
+@overflow(wrap)
+priv fn drop_values(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let k = next_keyword(d, g, 0)
+    while k.from < d.len() {
+        let name: u64 = k.to
+        loop {
+            let l = letter_at(d, name)
+            if l.len == 0 || !(is_word(l.c) || l.c == '-') { break }
+            name += l.len
+        }
+        let quoted: u64 = skip_quote(d, name)
+        let sign: u64 = skip_blank(d, quoted)
+        let v = Range { from: 0, to: 0 }
+        if sign < d.len() && (d[sign] == ':' || d[sign] == '=') {
+            v = value_behind(d, sign + 1, g.value_least)
+            if v.to == v.from && starts(d, sign, b"=>") { v = value_behind(d, sign + 2, g.value_least) }
+        }
+        // White space alone also stands between a name and its value.
+        if v.to == v.from && sign > quoted { v = value_behind(d, sign, g.value_least) }
+        if v.to == v.from {
+            // Any other keyword in the same name has the same thing behind it.
+            k = next_keyword(d, g, name)
+            continue
+        }
+        if head_says_secret(d[k.from..v.from]) || value_is_secret(d[v.from..v.to]) { p.put(d, v.from, v.to, HIDDEN, mut out) }
+        k = next_keyword(d, g, v.to)
+    }
+    p.end(d, mut out)
+}
+
+// ---- addresses ----
+
+@overflow(wrap)
+priv fn drop_url_users(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, b"://")
+    while at < d.len() {
+        let i: u64 = at + 3
+        let n: u64 = 0
+        while n <= 300 {
+            let l = letter_at(d, i)
+            if l.len == 0 || l.c == '/' || l.c == '@' || l.c == '"' || l.c == '\'' || is_blank(l.c) { break }
+            i += l.len
+            n += 1
+        }
+        if n >= 1 && n <= 300 && i < d.len() && d[i] == '@' {
+            p.put(d, at + 3, i, HIDDEN, mut out)
+            i += 1
+        } else { i = at + 1 }
+        at = find(d, i, b"://")
+    }
+    p.end(d, mut out)
+}
+
+/// `[\w-]{1,63}` at `at` when all of the run fits, else `at`.
+@inline(always) @overflow(wrap)
+priv fn label_end(d: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    let n: u64 = 0
+    loop {
+        let l = letter_at(d, i)
+        if l.len == 0 || !(is_word(l.c) || l.c == '-') { return i }
+        i += l.len
+        n += 1
+        if n > 63 { return at }
+    }
+}
+
+/// Behind the last part of a host name, 2 to 24 ASCII letters, or 0.
+@inline(always) @overflow(wrap)
+priv fn country_end(d: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i < d.len() && is_lower8(d[i] | 0x20) { i += 1 }
+    if i - at < 2 || i - at > 24 || is_word(letter_at(d, i).c) { 0 } else { i }
+}
+
+@overflow(wrap)
+priv fn drop_mails(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let sign: u64 = d.find_byte(0, d.len(), '@')
+    while sign < d.len() {
+        let from: u64 = sign
+        let n: u64 = 0
+        while from > p.done && n < 64 {
+            let i: u64 = before(d, from)
+            let c: u32 = letter_at(d, i).c
+            if !(is_word(c) || c == '.' || c == '+' || c == '-') { break }
+            from = i
+            n += 1
+        }
+        if n > 0 {
+            // One label, up to four more, and the country: the longest that fits.
+            let best: u64 = 0
+            let at: u64 = sign + 1
+            for _ in 0u64..5 {
+                let e: u64 = label_end(d, at)
+                if e == at || e >= d.len() || d[e] != '.' { break }
+                at = e + 1
+                let c: u64 = country_end(d, at)
+                if c != 0 { best = c }
+            }
+            if best != 0 { p.put(d, from, best, b"[mail]", mut out) }
+        }
+        let next: u64 = std.num.max(sign + 1, p.done)
+        sign = d.find_byte(next, d.len(), '@')
+    }
+    p.end(d, mut out)
+}
+
+/// `[^/\s'"`<>()\[\]{},;:]`
+@inline(always)
+priv fn is_user(c: u32) -> bool {
+    if c >= 0x80 { return !is_blank(c) }
+    let b: u8 = c.to_u8()
+    !(is_blank(c) || b == '/' || b == '\'' || b == '"' || b == '`' || b == '<' || b == '>' || b == '(' || b == ')' || b == '['
+        || b == ']' || b == '{' || b == '}' || b == ',' || b == ';' || b == ':')
+}
+
+@overflow(wrap)
+priv fn drop_homes(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, b"/home/")
+    while at < d.len() {
+        let i: u64 = at + 6
+        loop {
+            let l = letter_at(d, i)
+            if l.len == 0 || !is_user(l.c) { break }
+            i += l.len
+        }
+        if i > at + 6 { p.put(d, at, i, b"~", mut out) } else { i = at + 1 }
+        at = find(d, i, b"/home/")
+    }
+    p.end(d, mut out)
+}
+
+/// Adds a secret that ork knows.
+@overflow(wrap)
+pub fn Gate.add_exact(mut g: Gate, secret: [u8]) {
+    if secret.len() == 0 { return }
+    let solid: bool = secret.len() >= 15
+    for c in secret { solid = solid && is_token8(c) }
+    if solid { g.pairs[pair_number(secret[0], secret[1])] |= EXACT }
+    g.exact.push(Exact { text: secret.to_vec(), solid })
+}
+
+/// Adds a start of a token. False if these steps can't look for it.
+@overflow(wrap)
+pub fn Gate.add_prefix(mut g: Gate, text: [u8], least: u64) -> bool {
+    // `find_runs` gives runs of 15 letters and more.
+    if text.len() < 2 || text.len() + least < 15 || least == 0 { return false }
+    for c in text { if !is_prefix_letter(c) { return false } }
+    g.pairs[pair_number(text[0], text[1])] |= PREFIX
+    g.prefixes.push(Prefix { text: text.to_vec(), least })
+    true
+}
+
+/// Adds a name that stands before a secret. False if these steps can't look for it.
+@overflow(wrap)
+pub fn Gate.add_keyword(mut g: Gate, text: [u8]) -> bool {
+    let pair: u64 = pair_in(text)
+    if pair == text.len() || text.len() * 3 > KEYWORD_BYTES { return false }
+    for c in text { if !(is_lower8(c) || c == '_' || c == '-') { return false } }
+    let c: u8 = text[0]
+    g.firsts[c.to_u64()] = true
+    g.firsts[(c & 0xdf).to_u64()] = true
+    if c == 'i' { g.firsts[0xc4] = true }
+    if c == 's' { g.firsts[0xc5] = true }
+    if c == 'k' { g.firsts[0xe2] = true }
+    g.keywords.push(Keyword { text: text.to_vec(), pair })
+    true
+}
+
+/// Hides everything in `s` that the rules name.
+pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes) {
+    if s.len() == 0 { return }
+    let out = std.mem.replace(mut g.spare, std.bytes.Bytes.new())
+    if drop_controls(s, mut out) { std.mem.swap(mut s, mut out) }
+    find_runs(s, mut g.runs)
+    let starts: u8 = peek_runs(s, g)
+    let changed: bool = false
+    for x in g.exact {
+        if x.solid && starts & EXACT == 0 { continue }
+        if drop_exact(s, x.text, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    }
+    if drop_private_keys(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if changed { find_runs(s, mut g.runs); changed = false }
+    if starts & PREFIX != 0 && drop_prefixes(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if drop_flags(mut s, g.flags, mut out) { changed = true }
+    if drop_values(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if s.view_of().find_byte(0, s.len(), '@') < s.len() {
+        if drop_url_users(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+        if drop_mails(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    }
+    if changed { find_runs(s, mut g.runs) }
+    if g.runs.len() > 0 && drop_runs(s, g, mut out) { std.mem.swap(mut s, mut out) }
+    if drop_homes(s, mut out) { std.mem.swap(mut s, mut out) }
+    g.spare = move out
+}
+
+/// Most letters that are looked at. Of a longer text the middle goes, at line ends.
+priv const HIDE_MOST: u64 = 0x8_0000
+priv const HIDE_PART: u64 = 0x1_0000
+
+/// Hides first and cuts after it, so that no half of a secret stays. Of `most` letters the last
+/// `tail` come from the end. Gives how many letters were left out.
+@overflow(wrap)
+pub fn Gate.cut(mut g: Gate, mut s: std.bytes.Bytes, most: u64, tail: u64) -> u64 {
+    if s.len() > HIDE_MOST && letters(s) > HIDE_MOST {
+        let short = std.bytes.Bytes.with_capacity(2 * HIDE_PART + 1)
+        let a: [u8] = first_letters(s, HIDE_PART)
+        let b: [u8] = last_letters(s, HIDE_PART)
+        let ae: u64 = a.len()
+        while ae > 0 && a[ae - 1] != '\n' { ae -= 1 }
+        let bs: u64 = find(b, 0, b"\n")
+        short.push_bytes(a[0..ae])
+        short.push_byte('\n')
+        short.push_bytes(if bs < b.len() { b[bs + 1..] } else { b })
+        std.mem.swap(mut s, mut short)
+    }
+    g.hide(mut s)
+    if s.len() <= most { return 0 }
+    let n: u64 = letters(s)
+    if n <= most { return 0 }
+    if tail == 0 { s.truncate(after_letters(s, most)); return n - most }
+    let out = std.mem.replace(mut g.spare, std.bytes.Bytes.new())
+    out.clear()
+    out.push_bytes(first_letters(s, most - tail))
+    out.push_bytes(b"\n[...]\n")
+    out.push_bytes(last_letters(s, tail))
+    std.mem.swap(mut s, mut out)
+    g.spare = move out
+    n - most
+}

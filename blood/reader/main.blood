@@ -1,0 +1,445 @@
+/// `ork-read`: orders of ork on stdin, events of session files on stdout, one JSON object per line.
+///
+/// `ork-read follow` looks at the open files every quarter of a second until stdin closes.
+/// `ork-read once` reads what is there, then says `end`. `ork-read sum` gives one `sum` line for
+/// each file when it is closed.
+namespace orkread
+
+priv const FORMAT: u64 = 1
+priv const VERSION: [u8; 5] = b"0.1.0"
+
+priv const CHUNK: u64 = 0x4_0000
+priv const LINE_MOST: u64 = 0x40_0000
+priv const FILES_MOST: u64 = 256
+priv const LOOK_MS: i32 = 250
+priv const FLUSH_AT: u64 = 0x1_0000
+
+@repr(C) @derive(Copy)
+priv struct PollFd { fd: i32, wants: i16, got: i16 }
+priv const POLL_IN: i16 = 1
+priv const POLL_GONE: i16 = 0x18
+
+priv extern service Waiting {
+    fn poll(mut fds: [PollFd], ms: i32) -> i32 = "poll"
+}
+
+priv enum Mode { Follow, Once, Sum }
+
+/// Why the program can't go on. The text goes to stderr and names no content.
+priv struct Stop { why: str }
+
+/// A file that grows. `at` is always behind a line end; half a line waits in the file.
+priv struct Tail {
+    unit: Vec<u8>
+    path: str
+    session: Session
+    at: u64
+    inode: u64
+    mark: Option<u32>
+    /// Resume: lines before this place only rebuild the open calls.
+    upto: u64
+    want: Option<u32>
+    /// Length so far of a line that is too long to keep.
+    skipping: u64
+    /// For a summary.
+    start: i64
+    step: i64
+}
+
+/// `,"u":"L1/u2","at":"L1/u2:123:456"}` and a newline
+priv fn Tail.put_place(t: Tail, mut out: std.bytes.Bytes) {
+    out.push_bytes(b",\"u\":")
+    write_string(t.unit, mut out)
+    out.push_bytes(b",\"at\":")
+    let at = std.bytes.Bytes.from_vec(t.unit.view_of().to_vec())
+    at.push_byte(':')
+    at.push_u64(t.at)
+    at.push_byte(':')
+    if t.mark is .Some(m) { at.push_u64(m.to_u64()) } else { at.push_byte('-') }
+    write_string(at, mut out)
+    out.push_bytes(b"}\n")
+}
+
+priv fn Tail.gap(t: Tail, mut k: Desk, why: [u8], bytes: u64) {
+    if k.counting { return }
+    k.out.push_bytes(b"{\"k\":\"gap\",\"why\":\"")
+    k.out.push_bytes(why)
+    k.out.push_byte('"')
+    if bytes > 0 { put_number(mut k.out, b",\"bytes\":", bytes) }
+    t.put_place(mut k.out)
+}
+
+priv fn Tail.reset(mut t: Tail, mut k: Desk) {
+    t.at = 0
+    t.mark = .None
+    t.skipping = 0
+    t.session = Session.new()
+    t.gap(mut k, b"file changed", 0)
+}
+
+priv fn flush(mut k: Desk, least: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if k.out.len() <= least { return }
+    std.sys.Stdio.write_out(k.out)?
+    k.out.clear()
+}
+
+/// Reads what is new in the file. A file that can't be read now is looked at again later.
+priv fn Tail.look(mut t: Tail, mut k: Desk, mut buffer: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let opened = try std.sys.Fs.open(t.path, .ReadNonBlockNoFollow)
+    let .Ok(fd) = opened else { return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = try std.sys.Fs.stat_fd(fd)
+    let .Ok(st) = stat else { return }
+    if !(st.kind is .File) { return }
+    let raw: i32 = fd.borrow().raw_fd()
+    if (t.inode != 0 && t.inode != st.inode) || st.len < t.at { t.reset(mut k) }
+    t.inode = st.inode
+    if st.len <= t.at { return }
+    if t.mark is .None {
+        buffer.clear()
+        let n: u64 = buffer.read_at(raw, 0, 256) ?? 0
+        t.mark = if n == 256 { .Some(std.hash.crc32(buffer)) } else { .None }
+        if t.upto > 0 {
+            let good: bool = st.len >= t.upto
+            if t.want is .Some(w) { good = good && t.mark is .Some(m) && m == w }
+            if good {
+                buffer.clear()
+                good = (buffer.read_at(raw, t.upto - 1, 1) ?? 0) == 1 && buffer.byte(0) == '\n'
+            }
+            if !good {
+                let mark = t.mark
+                t.upto = 0
+                t.reset(mut k)
+                t.mark = mark
+            }
+        }
+    }
+    buffer.clear()
+    let place = std.bytes.Bytes.new()
+    let next: u64 = t.at
+    loop {
+        let seen: u64 = buffer.len()
+        let n: u64 = buffer.read_at(raw, next, CHUNK) ?? 0
+        if n == 0 { return }
+        next += n
+        let from: u64 = 0
+        let nl: u64 = buffer.view_of().find_byte(seen, buffer.len(), '\n')
+        if t.skipping > 0 {
+            if nl == buffer.len() {
+                t.skipping += n
+                t.at = next
+                buffer.clear()
+                continue
+            }
+            t.at = next - n + (nl - seen) + 1
+            t.gap(mut k, b"too long", t.skipping + (nl - seen))
+            t.skipping = 0
+            from = nl + 1
+            nl = buffer.view_of().find_byte(from, buffer.len(), '\n')
+        }
+        if nl == buffer.len() {
+            if from > 0 { buffer.consume(from) }
+            if buffer.len() > LINE_MOST {
+                t.skipping = buffer.len()
+                t.at = next
+                buffer.clear()
+            }
+            continue
+        }
+        while nl < buffer.len() {
+            t.at += nl + 1 - from
+            if !is_silent(buffer.view_range(from, nl)) {
+                place.clear()
+                t.put_place(mut place)
+                let start: u64 = k.out.len()
+                t.session.feed(mut k, buffer.view_range(from, nl), place)
+                if t.at <= t.upto { k.out.truncate(start) }
+                flush(mut k, FLUSH_AT)?
+            }
+            from = nl + 1
+            nl = buffer.view_of().find_byte(from, buffer.len(), '\n')
+        }
+        buffer.consume(from)
+    }
+}
+
+// ---- orders ----
+
+priv fn text_of(d: [u8], v: Range) -> str fails { LineError, std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    read_string(d, v, mut b)?
+    std.bytes.Bytes.into_str(move b)?
+}
+
+/// The strings of the array `name`.
+priv fn texts_of(d: [u8], o: Range, name: [u8]) -> Vec<Vec<u8>> fails { LineError } {
+    let all: Vec<Vec<u8>> = []
+    let i = items(d, field(d, o, name)?)?
+    while i.at != BAD {
+        let b = std.bytes.Bytes.new()
+        read_string(d, i.item(d)?, mut b)?
+        all.push(b.into_vec())
+    }
+    all
+}
+
+/// The same for words that are looked for, so none may be empty.
+priv fn words_of(d: [u8], o: Range, name: [u8]) -> Vec<Vec<u8>> fails { LineError, Stop } {
+    let all = texts_of(d, o, name)?
+    for x in all { if x.len() == 0 { fail Stop { why: "an empty word in the rules" } } }
+    all
+}
+
+/// Takes the rules. A rule that this program doesn't know how to apply ends it: better no events
+/// than events with a secret.
+priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malformed, Stop } {
+    if !is_text(d, field(d, o, b"v")?, b"1") { fail Stop { why: "the rules have another version" } }
+    let w = walk(d, o)?
+    let known: Vec<str> = ["do", "v", "note", "exact", "prefix", "prefix_set", "keyword", "value_min", "mixed_run", "hex_exact",
+        "no_content_paths", "no_content_suffix", "no_content_dirs", "no_output_words", "no_output_code", "flag", "flag_min", "flag_p"]
+    while w.at != BAD {
+        let m = w.next(d)?
+        let found: bool = false
+        for n in known { if is_text(d, m.key, n) { found = true; break } }
+        if !found { fail Stop { why: "the rules hold a rule that this reader doesn't know" } }
+    }
+    k.gate = Gate.new()
+    for x in texts_of(d, o, b"exact")? { k.gate.add_exact(x) }
+    let i = items(d, field(d, o, b"prefix")?)?
+    while i.at != BAD {
+        let p = items(d, i.item(d)?)?
+        let text = text_of(d, p.item(d)?)?
+        if p.at == BAD { fail .Odd }
+        let least: u64 = whole_number(d, p.item(d)?)
+        if !k.gate.add_prefix(text, least) { fail Stop { why: "a prefix in the rules can't be looked for" } }
+    }
+    for x in texts_of(d, o, b"keyword")? { if !k.gate.add_keyword(x) { fail Stop { why: "a keyword in the rules can't be looked for" } } }
+    let r = field(d, o, b"mixed_run")?
+    let sets: bool = is_string(d, field(d, o, b"prefix_set")?, b"A-Za-z0-9_.-") && is_string(d, field(d, r, b"set")?, b"A-Za-z0-9_+/=-")
+        && is_text(d, field(d, o, b"hex_exact")?, b"[32]")
+    if !sets { fail Stop { why: "the rules name letters that this reader doesn't look for" } }
+    k.gate.value_least = whole_number(d, field(d, o, b"value_min")?)
+    k.gate.run_least = whole_number(d, field(d, r, b"min")?)
+    k.gate.run_digits = whole_number(d, field(d, r, b"digits_min")?)
+    k.gate.part_least = whole_number(d, field(d, r, b"part_min")?)
+    k.gate.line_least = whole_number(d, field(d, r, b"line_min")?)
+    if k.gate.value_least == 0 || k.gate.run_least < 15 || k.gate.run_least > 32 || k.gate.part_least == 0 {
+        fail Stop { why: "a number in the rules is out of range" }
+    }
+    let p = field(d, o, b"flag_p")?
+    k.gate.flags = Flags {
+        names: words_of(d, o, b"flag")?, least: whole_number(d, field(d, o, b"flag_min")?)
+        apart: words_of(d, p, b"apart")?, attached: words_of(d, p, b"attached")?
+    }
+    if k.gate.flags.least == 0 { fail Stop { why: "a number in the rules is out of range" } }
+    k.closed = Closed {
+        names: words_of(d, o, b"no_content_paths")?, endings: words_of(d, o, b"no_content_suffix")?
+        folders: words_of(d, o, b"no_content_dirs")?, words: words_of(d, o, b"no_output_words")?
+        code: words_of(d, o, b"no_output_code")?
+    }
+}
+
+/// Checksum of the order without the known secrets, so that it says nothing about them.
+priv fn rules_sum(d: [u8], o: Range) -> u32 fails { LineError } {
+    let e = field(d, o, b"exact")?
+    if e.to == 0 { fail .Odd }
+    std.hash.crc32_from(std.hash.crc32_from(std.hash.crc32(d[0..e.from + 1]), d[e.to - 1..e.to]), d[e.to..])
+}
+
+/// An event that ork made itself, with every text of it through the gate.
+@overflow(wrap)
+priv fn pass(mut k: Desk, d: [u8], e: Range) fails { LineError } {
+    if e.to == 0 || d[e.from] != '{' { fail .Odd }
+    let at: u64 = e.from
+    while at < e.to {
+        let c: u8 = d[at]
+        if c != '"' {
+            if !is_space(c) { k.out.push_byte(c) }
+            at += 1
+            continue
+        }
+        let end: u64 = string_end(d, at + 1, e.to)
+        if end == BAD { fail .Unreadable }
+        let colon: u64 = skip_space(d, end, e.to)
+        if colon < e.to && d[colon] == ':' { k.out.push_bytes(d[at..end]) }
+        else {
+            k.text.clear()
+            read_string(d, Range { from: at, to: end }, mut k.text)?
+            k.gate.hide(mut k.text)
+            write_string(k.text, mut k.out)
+        }
+        at = end
+    }
+    k.out.push_byte('\n')
+}
+
+priv fn signed_number(d: [u8], v: Range) -> i64 { whole_number(d, v).to_i64() }
+
+priv fn open_order(d: [u8], o: Range) -> Tail fails { LineError, std.Malformed, Stop } {
+    let cli = field(d, o, b"cli")?
+    if cli.to != 0 && !is_string(d, cli, b"claude") { fail Stop { why: "this reader knows only the files of claude" } }
+    let want: Option<u32> = .None
+    let mark = field(d, o, b"mark")?
+    if is_number(d, mark) { want = .Some(whole_number(d, mark).to_u32()) }
+    let unit: str = text_of(d, field(d, o, b"u")?)?
+    Tail {
+        unit: std.bytes.of_str(unit), path: text_of(d, field(d, o, b"path")?)?, session: Session.new(), at: 0, inode: 0, mark: .None
+        upto: whole_number(d, field(d, o, b"from")?), want, skipping: 0
+        start: signed_number(d, field(d, o, b"t0")?), step: std.num.max(signed_number(d, field(d, o, b"step")?), 1)
+    }
+}
+
+/// The one line that a summary is.
+priv fn Tail.put_sum(mut t: Tail, mut out: std.bytes.Bytes) {
+    out.push_bytes(b"{\"k\":\"sum\",\"u\":")
+    write_string(t.unit, mut out)
+    put_number(mut out, b",\"use\":[", t.session.sum.use_in)
+    put_number(mut out, b",", t.session.sum.cached)
+    put_number(mut out, b",", t.session.sum.made)
+    put_number(mut out, b"],\"files\":", t.session.sum.files.len())
+    out.push_bytes(b",\"n\":{")
+    let first: bool = true
+    for kind in b"recstTx" {
+        let n: u64 = 0
+        for c in t.session.sum.cells { if c.kind == kind { n += 1 } }
+        if n == 0 { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_byte('"')
+        out.push_byte(kind)
+        put_number(mut out, b"\":", n)
+    }
+    if t.session.sum.edits_done {
+        if !first { out.push_byte(',') }
+        put_number(mut out, b"\"add\":", t.session.sum.add)
+        put_number(mut out, b",\"del\":", t.session.sum.del)
+    }
+    out.push_byte('}')
+    if t.session.sum.last_test is .Some((ran, bad)) {
+        put_number(mut out, b",\"test\":[", ran)
+        put_number(mut out, b",", bad)
+        out.push_byte(']')
+    }
+    put_number(mut out, b",\"step\":", t.step.to_u64())
+    out.push_bytes(b",\"act\":[")
+    let start: i64 = t.start
+    let step: i64 = t.step
+    for c in mut t.session.sum.cells { c.second = std.num.max(c.second - start, 0) / step }
+    t.session.sum.cells.sort_by { a, b => if a.second != b.second { a.second.cmp(b.second) } else { a.kind.cmp(b.kind) } }
+    let i: u64 = 0
+    let last: i64 = 0
+    while i < t.session.sum.cells.len() {
+        let c: Cell = t.session.sum.cells[i]
+        let n: u64 = 0
+        while i < t.session.sum.cells.len() && t.session.sum.cells[i].second == c.second && t.session.sum.cells[i].kind == c.kind { n += 1; i += 1 }
+        if last != 0 || out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        out.push_i64(c.second - last)
+        out.push_bytes(b",\"")
+        out.push_byte(c.kind)
+        put_number(mut out, b"\",", n)
+        last = c.second
+    }
+    out.push_bytes(b"]}\n")
+}
+
+/// Everything that lives as long as the program.
+priv struct Reader { desk: Desk, tails: Vec<Tail>, buffer: std.bytes.Bytes, ready: bool, mode: Mode }
+
+/// Carries out one order.
+priv fn Reader.obey(mut r: Reader, d: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, LineError, std.Malformed, Stop } {
+    let from: u64 = skip_space(d, 0, d.len())
+    if from == d.len() { return }
+    let to: u64 = value_end(d, from, d.len())
+    if to == BAD || !std.bytes.is_valid_utf8(d) { fail .Unreadable }
+    let o = Range { from, to }
+    let what = field(d, o, b"do")?
+    if is_string(d, what, b"rules") {
+        take_rules(mut r.desk, d, o)?
+        let sum: u32 = rules_sum(d, o)?
+        if !r.ready {
+            put_number(mut r.desk.out, b"{\"k\":\"hello\",\"v\":", FORMAT)
+            r.desk.out.push_bytes(b",\"reader\":\"")
+            r.desk.out.push_bytes(VERSION)
+            put_number(mut r.desk.out, b"\",\"rules\":", sum.to_u64())
+            r.desk.out.push_bytes(b"}\n")
+        }
+        r.ready = true
+        return
+    }
+    if !r.ready { fail Stop { why: "the first order must be the rules" } }
+    if is_string(d, what, b"open") {
+        if r.tails.len() >= FILES_MOST { fail Stop { why: "too many files" } }
+        r.tails.push(open_order(d, o)?)
+    } else if is_string(d, what, b"close") {
+        let unit = text_of(d, field(d, o, b"u")?)?
+        let i: u64 = 0
+        while i < r.tails.len() {
+            if !r.tails[i].unit.view_of().eq(unit) { i += 1; continue }
+            let t = r.tails.remove(i) ?? return
+            r.finish(move t)?
+        }
+    } else if is_string(d, what, b"pass") { pass(mut r.desk, d, field(d, o, b"e")?)? }
+    else { fail Stop { why: "an unknown order" } }
+}
+
+/// Reads the rest of a file that gets no more.
+priv fn Reader.finish(mut r: Reader, move t: Tail) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    t.look(mut r.desk, mut r.buffer)?
+    if r.mode is .Sum { t.put_sum(mut r.desk.out) }
+}
+
+priv fn Reader.run(mut r: Reader) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Waiting } fails { std.sys.IoError, LineError, std.Malformed, Stop } {
+    let orders = std.bytes.Bytes.new()
+    let open: bool = true
+    while open {
+        // Only `follow` looks by itself; the others wait for the next order.
+        let fds: [PollFd; 2] = [PollFd { fd: 0, wants: POLL_IN, got: 0 }, PollFd { fd: 1, wants: 0, got: 0 }]
+        let _ = Waiting.poll(mut fds, if r.mode is .Follow && r.tails.len() > 0 { LOOK_MS } else { -1 })
+        if fds[1].got & POLL_GONE != 0 { return }
+        if fds[0].got != 0 {
+            let seen: u64 = orders.len()
+            if std.sys.Stdio.read_in(mut orders)? == 0 { open = false }
+            let from: u64 = 0
+            let nl: u64 = orders.view_of().find_byte(seen, orders.len(), '\n')
+            while nl < orders.len() {
+                r.obey(orders.view_range(from, nl))?
+                from = nl + 1
+                nl = orders.view_of().find_byte(from, orders.len(), '\n')
+            }
+            orders.consume(from)
+            if orders.len() > 2 * LINE_MOST { fail Stop { why: "an order is too long" } }
+        }
+        if r.mode is .Follow && open {
+            for i in 0..r.tails.len() { r.tails[i].look(mut r.desk, mut r.buffer)? }
+        }
+        flush(mut r.desk, 0)?
+    }
+    if r.mode is .Follow { return }
+    while r.tails.len() > 0 {
+        let t = r.tails.remove(0) ?? return
+        r.finish(move t)?
+    }
+    r.desk.out.push_bytes(b"{\"k\":\"end\"}\n")
+    flush(mut r.desk, 0)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let word: str = if args.len() == 1 { args[0].clone() } else { "" }
+    let mode: Mode = if word == "follow" { .Follow } else if word == "once" { .Once } else if word == "sum" { .Sum } else {
+        std.sys.Stdio.eprintln(if word == "--version" { "ork-read 0.1.0, format 1" } else { "usage: ork-read follow|once|sum" })
+        return if word == "--version" { 0 } else { 2 }
+    }
+    let r = Reader { desk: Desk.new(), tails: [], buffer: std.bytes.Bytes.new(), ready: false, mode }
+    r.desk.counting = r.mode is .Sum
+    let why: str = provide { std.os.Libc, Waiting } {
+        try { r.run()?; "" } catch {
+            Stop { why } => why
+            std.sys.IoError { .. } => "reading or writing failed"
+            _ => "an order can't be read"
+        }
+    }
+    if why == "" { return 0 }
+    std.sys.Stdio.eprintln("ork-read: $why")
+    1
+}

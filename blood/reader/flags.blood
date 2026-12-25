@@ -1,0 +1,138 @@
+/// Secrets on a command line: `--password word`, `--api-key=word`, `sshpass -p word`.
+///
+/// The flag says that a secret follows, so here a plain word is one too.
+namespace orkread
+
+/// The names of `rules.json`. `apart` and `attached` are programs whose `-p` takes a password, as
+/// `-p word` and as `-pword`; for most others `-p` is a port, a path or a prompt.
+pub struct Flags { pub names: Vec<Vec<u8>>, pub least: u64, pub apart: Vec<Vec<u8>>, pub attached: Vec<Vec<u8>> }
+
+priv const NOTHING: Range = Range { from: 0, to: 0 }
+
+@inline(always)
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '\'' }
+
+/// A variable, a pattern, a path or a word that was hidden already: not the secret itself.
+@overflow(wrap)
+priv fn stands_for_value(v: [u8]) -> bool {
+    let c: u8 = v[0]
+    c == ' ' || c == '$' || c == '{' || c == '<' || c == '%' || c == '[' || c == '`' || c == '/'
+        || starts(v, 0, b"./") || starts(v, 0, b"../") || starts(v, 0, b"~/")
+}
+
+/// `TOKEN` or `API_TOKEN` in a usage text.
+@overflow(wrap)
+priv fn is_usage_word(g: Flags, v: [u8]) -> bool {
+    for c in v { if !(is_upper8(c) || c == '_') { return false } }
+    for n in g.names { if behind_word(v, v.len() - std.num.min(n.len(), v.len()), n) == v.len() { return true } }
+    false
+}
+
+/// The word or the quoted text at `at`, without its quotes. Empty if only a name stands there.
+@overflow(wrap)
+priv fn flag_word(g: Flags, d: [u8], at: u64, least: u64) -> Range {
+    let from: u64 = skip_quote(d, at)
+    let to: u64 = from
+    let closed: bool = false
+    if from > at && is_quote(d[from - 1]) {
+        while to < d.len() && d[to] != '\n' && d[to] != d[from - 1] { to += 1 }
+        closed = to < d.len() && d[to] != '\n'
+        if closed && d[at] == '\\' && to > from && d[to - 1] == '\\' { to -= 1 }
+    }
+    if !closed {
+        to = from
+        loop {
+            let l = letter_at(d, to)
+            if l.len == 0 || is_blank(l.c) || l.c == '"' || l.c == '\'' || l.c == '`' || l.c == ';' || l.c == '|' || l.c == '&'
+                || l.c == ')' || l.c == '<' || l.c == '>' { break }
+            to += l.len
+        }
+        while to > from && (d[to - 1] == ',' || d[to - 1] == '.' || d[to - 1] == ']' || d[to - 1] == '\\') { to -= 1 }
+    }
+    if to == from || letters(d[from..to]) < least { return NOTHING }
+    let v: [u8] = d[from..to]
+    if stands_for_value(v) || is_usage_word(g, v) { NOTHING } else { Range { from, to } }
+}
+
+/// The value behind the flag `d[from..to]`: after `=`, after one space, or as the next text of a
+/// list as in `["--password", "word"]`.
+@overflow(wrap)
+priv fn behind_flag(g: Flags, d: [u8], from: u64, to: u64, least: u64) -> Range {
+    if to == d.len() { return NOTHING }
+    let quoted: bool = from > 0 && is_quote(d[from - 1])
+    if d[to] == '=' {
+        // `"--token=" + x`: the quote belongs to the flag.
+        if quoted && to + 1 < d.len() && d[to + 1] == d[from - 1] { return NOTHING }
+        return flag_word(g, d, to + 1, least)
+    }
+    let at: u64 = to + 1
+    if d[to] != ' ' {
+        let list: u64 = skip_quote(d, to)
+        if !quoted || list == to || list == d.len() || d[list] != ',' { return NOTHING }
+        at = skip_blank(d, list + 1)
+        if skip_quote(d, at) == at { return NOTHING }
+    }
+    // Another flag.
+    let next: u64 = skip_quote(d, at)
+    if next < d.len() && d[next] == '-' { NOTHING } else { flag_word(g, d, at, least) }
+}
+
+@overflow(wrap)
+priv fn is_secret_flag(g: Flags, name: [u8]) -> bool {
+    if starts(name, 0, b"no-") { return false }
+    for n in g.names {
+        if ends(name, n) && (name.len() == n.len() || name[name.len() - n.len() - 1] == '-' || name[name.len() - n.len() - 1] == '_') { return true }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn drop_long_flags(d: [u8], g: Flags, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, b"--")
+    while at < d.len() {
+        let to: u64 = at + 2
+        while to < d.len() && (is_word8(d[to]) || d[to] == '-') { to += 1 }
+        if (at == 0 || !is_word8(d[at - 1])) && is_secret_flag(g, d[at + 2..to]) {
+            let v = behind_flag(g, d, at, to, g.least)
+            if v.to > v.from {
+                p.put(d, v.from, v.to, HIDDEN, mut out)
+                to = v.to
+            }
+        }
+        at = find(d, to, b"--")
+    }
+    p.end(d, mut out)
+}
+
+/// Hides what stands behind `-p` in each call of `program`.
+@overflow(wrap)
+priv fn drop_short_flag(d: [u8], g: Flags, program: [u8], attached: bool, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, program)
+    while at < d.len() {
+        let i: u64 = at + program.len()
+        let apart: bool = at == 0 || !(is_word8(d[at - 1]) || d[at - 1] == '-' || d[at - 1] == '.')
+        if apart && i < d.len() && (d[i] == ' ' || is_quote(d[i])) {
+            while i + 2 < d.len() && d[i] != '|' && d[i] != ';' && d[i] != '&' && (d[i] != '\n' || d[i - 1] == '\\') {
+                if (d[i] == ' ' || is_quote(d[i])) && d[i + 1] == '-' && d[i + 2] == 'p' {
+                    let v = if attached { flag_word(g, d, i + 3, 1) } else { behind_flag(g, d, i + 1, i + 3, 1) }
+                    if v.to > v.from { p.put(d, v.from, v.to, HIDDEN, mut out); i = v.to; break }
+                }
+                i += 1
+            }
+        }
+        at = find(d, i, program)
+    }
+    p.end(d, mut out)
+}
+
+/// Hides the values of all flags that the rules name.
+pub fn drop_flags(mut s: std.bytes.Bytes, g: Flags, mut out: std.bytes.Bytes) -> bool {
+    let changed: bool = false
+    if drop_long_flags(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if !has(s, b"-p") { return changed }
+    for x in g.apart { if drop_short_flag(s, g, x, false, mut out) { std.mem.swap(mut s, mut out); changed = true } }
+    for x in g.attached { if drop_short_flag(s, g, x, true, mut out) { std.mem.swap(mut s, mut out); changed = true } }
+    changed
+}

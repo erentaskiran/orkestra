@@ -1,0 +1,186 @@
+/// The counts of a test run in the output of a command: unittest, pytest and cargo.
+namespace orkread
+
+priv const NAMES_MOST: u64 = 20
+
+priv struct TestRun { ran: u64, bad: u64, skip: u64, names: Vec<Range> }
+
+/// Digits from `at` on. `to` is `at` if there are none.
+@derive(Copy)
+priv struct Number { n: u64, to: u64 }
+
+@overflow(wrap)
+priv fn number_at(s: [u8], at: u64) -> Number {
+    let to: u64 = at
+    let n: u64 = 0
+    while to < s.len() && is_digit8(s[to]) {
+        if n < 1_000_000_000_000 { n = n * 10 + (s[to] - '0').to_u64() }
+        to += 1
+    }
+    Number { n, to }
+}
+
+/// Behind `[\d.]+s`, or 0.
+@overflow(wrap)
+priv fn seconds_end(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i < s.len() && (is_digit8(s[i]) || s[i] == '.') { i += 1 }
+    if i > at && i < s.len() && s[i] == 's' { i + 1 } else { 0 }
+}
+
+/// Behind the letters from `at` on that are no white space.
+@overflow(wrap)
+priv fn solid_end(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    loop {
+        let l = letter_at(s, i)
+        if l.len == 0 || is_blank(l.c) { return i }
+        i += l.len
+    }
+}
+
+/// `Ran 12 tests in 0.5s`
+@overflow(wrap)
+priv fn unittest_line(s: [u8], mut r: TestRun) -> bool {
+    let n = number_at(s, 4)
+    if n.to == 4 || !starts(s, n.to, b" test") { return false }
+    let at: u64 = n.to + 5
+    if at < s.len() && s[at] == 's' { at += 1 }
+    if !starts(s, at, b" in ") || seconds_end(s, at + 4) == 0 { return false }
+    r.ran += n.n
+    true
+}
+
+/// What stands in the brackets of `FAILED (failures=1, errors=2)`
+@overflow(wrap)
+priv fn unittest_failed(s: [u8], mut r: TestRun) {
+    let done: u64 = 0
+    let at: u64 = find(s, 0, b"=")
+    while at < s.len() {
+        let from: u64 = at
+        while from > done {
+            let i: u64 = before(s, from)
+            if !is_word(letter_at(s, i).c) { break }
+            from = i
+        }
+        let n = number_at(s, at + 1)
+        if from < at && n.to > at + 1 {
+            let k: [u8] = s[from..at]
+            if k.eq(b"failures") || k.eq(b"errors") { r.bad += n.n }
+            if k.eq(b"skipped") { r.skip += n.n }
+            done = n.to
+        }
+        at = find(s, at + 1, b"=")
+    }
+}
+
+/// `== 3 passed, 1 failed in 0.12s ==`
+@overflow(wrap)
+priv fn pytest_line(s: [u8], mut r: TestRun) -> bool {
+    let at: u64 = 0
+    while at < s.len() && s[at] == '=' { at += 1 }
+    if at < s.len() && s[at] == ' ' { at += 1 }
+    let ran: u64 = 0
+    let bad: u64 = 0
+    let skip: u64 = 0
+    let any: bool = false
+    loop {
+        let n = number_at(s, at)
+        if n.to == at || n.to >= s.len() || s[n.to] != ' ' { break }
+        let w: u64 = n.to + 1
+        let e: u64 = w
+        while e < s.len() && is_lower8(s[e]) { e += 1 }
+        let k: [u8] = s[w..e]
+        if k.eq(b"passed") { ran += n.n }
+        else if k.eq(b"failed") || k.eq(b"error") || k.eq(b"errors") { ran += n.n; bad += n.n }
+        else if k.eq(b"skipped") { skip += n.n }
+        else if !(k.eq(b"warning") || k.eq(b"warnings") || k.eq(b"deselected") || k.eq(b"xfailed") || k.eq(b"xpassed")) { break }
+        any = true
+        at = if starts(s, e, b", ") { e + 2 } else { e }
+    }
+    if !any || !starts(s, at, b" in ") || seconds_end(s, at + 4) == 0 { return false }
+    r.ran += ran
+    r.bad += bad
+    r.skip += skip
+    true
+}
+
+/// `test result: ok. 5 passed; 0 failed; 1 ignored`
+@overflow(wrap)
+priv fn cargo_line(s: [u8], mut r: TestRun) -> bool {
+    let at: u64 = 13
+    loop {
+        let l = letter_at(s, at)
+        if l.len == 0 || !is_word(l.c) { break }
+        at += l.len
+    }
+    if at == 13 || !starts(s, at, b". ") { return false }
+    let a = number_at(s, at + 2)
+    if a.to == at + 2 || !starts(s, a.to, b" passed; ") { return false }
+    let b = number_at(s, a.to + 9)
+    if b.to == a.to + 9 || !starts(s, b.to, b" failed; ") { return false }
+    let c = number_at(s, b.to + 9)
+    if c.to == b.to + 9 || !starts(s, c.to, b" ignored") { return false }
+    r.ran += a.n + b.n
+    r.bad += b.n
+    r.skip += c.n
+    true
+}
+
+/// Where in the line `s` the name of a failed test stands.
+@overflow(wrap)
+priv fn failed_name(s: [u8]) -> Range {
+    let at: u64 = if starts(s, 0, b"FAIL: ") { 6 } else if starts(s, 0, b"ERROR: ") { 7 } else { 0 }
+    if at != 0 { return Range { from: at, to: solid_end(s, at) } }
+    if starts(s, 0, b"FAILED ") {
+        let e: u64 = solid_end(s, 7)
+        let i: u64 = find(s[0..e], 8, b"::")
+        if i + 2 < e { return Range { from: 7, to: e } }
+    }
+    if starts(s, 0, b"test ") {
+        let e: u64 = solid_end(s, 5)
+        if e > 5 && starts(s, e, b" ... FAILED") { return Range { from: 5, to: e } }
+    }
+    NONE
+}
+
+/// The names are places in `s`, each only once.
+@overflow(wrap)
+priv fn read_tests(s: [u8]) -> Option<TestRun> {
+    let r = TestRun { ran: 0, bad: 0, skip: 0, names: [] }
+    let ran: bool = false
+    let hit: bool = false
+    let failed: Vec<Range> = []
+    let at: u64 = 0
+    while at <= s.len() {
+        let end: u64 = s.find_byte(at, s.len(), '\n')
+        if end > at {
+            let l: [u8] = s[at..end]
+            let c: u8 = l[0]
+            if c == 'R' { if starts(l, 0, b"Ran ") && unittest_line(l, mut r) { ran = true } }
+            else if c == 't' { if starts(l, 0, b"test result: ") && cargo_line(l, mut r) { hit = true } }
+            else if c == '=' || c == ' ' || is_digit8(c) { if pytest_line(l, mut r) { hit = true } }
+            else if c == 'F' && starts(l, 0, b"FAILED (") { failed.push(Range { from: at + 8, to: end }) }
+            if (c == 'F' || c == 'E' || c == 't') && r.names.len() < NAMES_MOST {
+                let n = failed_name(l)
+                if n.to > n.from {
+                    let name: [u8] = l[n.from..n.to]
+                    let new: bool = true
+                    for x in r.names { if s[x.from..x.to].eq(name) { new = false; break } }
+                    if new { r.names.push(Range { from: at + n.from, to: at + n.to }) }
+                }
+            }
+        }
+        at = end + 1
+    }
+    if !ran && !hit { return .None }
+    if ran {
+        for f in failed {
+            let l: [u8] = s[f.from..f.to]
+            let e: u64 = l.len()
+            while e > 0 && l[e - 1] != ')' { e -= 1 }
+            if e > 0 { unittest_failed(l[0..e - 1], mut r) }
+        }
+    }
+    .Some(move r)
+}
