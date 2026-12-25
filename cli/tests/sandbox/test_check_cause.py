@@ -31,11 +31,12 @@ class StoppedByTheProvider(harness.CheckRounds):
         self.sealed()
         self.path = os.path.join(self.env["ORK_STATE"], "runner-check.json")
 
-    def answers(self, *ends):
-        """Every round of the next check ends with an error of the provider: the first ones with ends, the others with the last."""
+    def answers(self, *ends, **green):
+        """Every round of the next check ends with an error of the provider: the first ones with ends, the others with the
+        last. green is what the green round does besides."""
         for i, role in enumerate(config.LOOP_ROLES):
             out = {"type": "result", "subtype": "error_during_execution", "is_error": True, "total_cost_usd": 0.0, "usage": {}}
-            self.scenario(f"probe-{role}", [{"out": {**out, **ends[min(i, len(ends) - 1)]}}] * 9)
+            self.scenario(f"probe-{role}", [{"out": {**out, **ends[min(i, len(ends) - 1)]}, **(green if role == "green" else {})}] * 9)
 
     def recorded(self):
         return json.loads(harness.read_file(self.path))
@@ -59,11 +60,16 @@ class StoppedByTheProvider(harness.CheckRounds):
         return [json.loads(p)["reason"] for p, in self.sql("SELECT payload FROM outbox WHERE kind='notify' ORDER BY id")]
 
     def test_service_on_and_setup_name_the_cause_of_the_newest_check(self):
-        for cause, *ends in (("limit", LIMIT, RATE), ("token", LIMIT, REVOKED, OUTAGE), ("outage", OUTAGE, UNREACHED)):
-            with self.subTest(cause=cause):
+        for cause, *ends in (("limit", RATE), ("token", LIMIT, REVOKED, OUTAGE), ("outage", OUTAGE), ("limit", LIMIT),
+                             ("outage", UNREACHED)):
+            with self.subTest(cause=cause, ends=ends):
                 self.answers(*ends)
                 self.says(cause, self.service_on())
                 self.says(cause, self.setup_failed())
+        self.answers(TOKEN, write={"CLAUDE.local.md": "x"})
+        for text in (self.service_on(), self.setup_failed()):
+            self.assertIn("round green", text)
+            self.assertNotIn("`ork token`", text)
 
     def test_a_refused_token_is_told_once_and_leaves_the_last_verdict(self):
         for day, ends in (("2026-01-01", (TOKEN,)), ("2026-01-02", (LIMIT, TOKEN))):
