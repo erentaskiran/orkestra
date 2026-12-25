@@ -14,6 +14,8 @@ import harness
 from orkloop.guards import guards
 from orkloop.state import config
 
+COLD_STARTS = 1, "the old path scripts/ork.py, started with interpreter flags, is what the test checks"
+
 NAMED = re.compile(r"<(skill dir|orkestra skill dir|checkout)>/([\w./-]*\w)")
 
 

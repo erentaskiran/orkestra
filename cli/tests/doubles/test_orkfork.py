@@ -102,6 +102,16 @@ def direct_starts(source):
     return n
 
 
+def said_starts(source):
+    """The number in the top-level line COLD_STARTS = <number>, "<reason>": 0 without one, None for another form."""
+    for x in ast.parse(source).body:
+        if isinstance(x, ast.Assign) and [ast.unparse(y) for y in x.targets] == ["COLD_STARTS"]:
+            v = [getattr(y, "value", None) for y in x.value.elts] if isinstance(x.value, ast.Tuple) else []
+            good = len(v) == 2 and type(v[0]) is int and type(v[1]) is str and v[1].strip()
+            return v[0] if good else None
+    return 0
+
+
 class Forked(harness.Sim):
     """Runs test processes of their own as scripts, with ORK_TEST_SPAWN removed."""
 
@@ -415,26 +425,8 @@ class Issue332ForkServer(Forked):
 
 @unittest.skipUnless(hasattr(os, "pidfd_open"), "the helpers use cold starts here")
 class Issue332ColdStartGuards(unittest.TestCase):
-    """Cold starts of ork.py cost most of the suite's CPU. Use self.ork. A test that needs a cold start changes DIRECT
-    and gives the reason in its commit."""
-    DIRECT = {
-        "attempt/test_landing.py": 1,
-        "attempt/test_settle_lock.py": 1,
-        "doubles/test_live.py": 1,
-        "forge/test_gitea.py": 2,
-        "harness.py": 1,
-        "live/scenarios.py": 2,
-        "loop/test_control_allowfile.py": 1,
-        "loop/test_service.py": 2,
-        "loop/test_versions.py": 1,
-        "loop/test_versions_skills.py": 1,
-        "plan/test_watch.py": 3,
-        "repo/test_old_places.py": 1,
-        "round/test_dirs.py": 2,
-        "round/test_launch.py": 2,
-        "state/test_core.py": 2,
-        "state/test_integrity.py": 1,
-    }
+    """Cold starts of ork.py cost most of the suite's CPU. Use self.ork; start ork.py as a process only when self.ork
+    cannot do it. A file that does says so in one top-level line: COLD_STARTS = <number of starts>, "<reason>"."""
 
     def cold_setup_starts(self, cls):
         """The commands with cli/ork.py that one setUp, tearDown and clean-up of cls start, the server left out."""
@@ -470,15 +462,19 @@ class Issue332ColdStartGuards(unittest.TestCase):
         self.assertEqual(self.cold_setup_starts(Cold), [[sys.executable, harness.ORK, "plans"]])
 
     def test_direct_starts_are_the_known_ones(self):
-        got = {}
+        wrong = []
         for path in sorted(glob.glob(os.path.join(harness.HERE, "*.py")) + glob.glob(os.path.join(harness.HERE, "*", "test_*.py")) + glob.glob(os.path.join(harness.HERE, "live", "*.py"))):
             if path != os.path.abspath(__file__):
                 with open(path, encoding="utf-8") as f:
-                    n = direct_starts(f.read())
-                if n:
-                    got[os.path.relpath(path, harness.HERE)] = n
-        self.assertEqual(got, self.DIRECT, "a test file starts ork.py directly more or less often than DIRECT says: "
-                                           "use self.ork, or change DIRECT and say why in the commit")
+                    source = f.read()
+                n, said = direct_starts(source), said_starts(source)
+                if n != said:
+                    wrong.append(f"{os.path.relpath(path, harness.HERE)}: starts {n}, "
+                                 f"its line says {'no number with a reason' if said is None else said}")
+        if wrong:
+            self.fail("\n".join(["these test files start ork.py directly more or less often than they say:", *wrong,
+                                 "Use self.ork unless it cannot do the job. A file that has to start ork.py says so in "
+                                 'one top-level line: COLD_STARTS = <number of starts>, "<reason>"']))
 
     def test_source_guard_counts_starts_only(self):
         for source, n in (('run([sys.executable, ORK, "plans"])', 1), ('f"{py} {ORK} loops"', 1),

@@ -11,6 +11,8 @@ import fakelib
 import orkfork
 from orkloop.loop import store
 
+COLD_STARTS = 1, "loop answer reads the answer from stdin, which self.ork cannot give"
+
 OLD, FIXED, UNTOUCHED = "tests/test_old.py", "tests/test_fixed.py", "src/m.txt"
 ACCEPT = "test -f src/x.py"
 BRIEF = f"ROLE: implement\nTASK: set x\nEDIT: none\nCREATE: src/x.py\nACCEPT: {ACCEPT}"

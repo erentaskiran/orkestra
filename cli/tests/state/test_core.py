@@ -18,6 +18,8 @@ from orkloop.round import prompt
 from orkloop.sandbox import probe
 from orkloop.state import core
 
+COLD_STARTS = 2, "these tests run the ork.py of a copied checkout, once as a runner that stays, to see its build"
+
 
 class Issue234RunnerBuild(harness.Steps):
     copy_ork = False
