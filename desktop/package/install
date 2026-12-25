@@ -13,48 +13,145 @@ USAGE
 fail() { echo "install: $1" >&2; exit 1; }
 
 [ -z "${SUDO_USER:-}" ] || fail "run it without sudo, it installs for one user"
-here=$(cd "$(dirname "$0")" && pwd -P)
-data=${XDG_DATA_HOME:-$HOME/.local/share}
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+case ${XDG_DATA_HOME:-} in /*) data=$XDG_DATA_HOME ;; *) data=$HOME/.local/share ;; esac
 app=$HOME/.local/lib/orkestra-desktop
 entry=$data/applications/orkestra.desktop
 icon=$data/icons/hicolor/scalable/apps/orkestra.svg
+mark=.made-by-orkestra-install
+exec_line="Exec=\"$app/orkestra-desktop\""
 
-case ${1:-} in
-  "") ;;
-  --remove)
-    rm -rf "$app" "$app.new" "$app.old" "$entry" "$icon"
-    for folder in "$HOME/.local/lib" "$data/applications" "$data"/icons/hicolor/scalable/apps "$data"/icons/hicolor/scalable \
-      "$data"/icons/hicolor "$data"/icons; do
-      rmdir "$folder" 2>/dev/null || true
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+ours() { [ ! -L "$1" ] && [ -f "$1/$mark" ]; }
+starts_us() { [ -f "$1" ] && grep -qxF "$exec_line" "$1"; }
+noted() { if ours "$2"; then sed -n "s/^$1 //p" "$2/$mark"; fi; }
+beside() { echo "$(dirname "$1")/.orkestra-install.$(basename "$1")"; }
+
+discard() {
+  if ! there "$1"; then return 0; fi
+  if ours "$1"; then
+    find "$1" -mindepth 1 -maxdepth 1 ! -name "$mark" ! -name install -exec rm -rf {} +
+    rm -f "$1/install"
+    rm -f "$1/$mark"
+  fi
+  rmdir "$1"
+}
+drop_menu() {
+  old_entry=$(noted entry "$1")
+  old_icon=$(noted icon "$1")
+  if [ -z "$old_entry" ]; then return 0; fi
+  if [ "$old_entry" != "${2:-}" ]; then
+    rm -f "$(beside "$old_entry")"
+    if starts_us "$old_entry"; then
+      if [ -n "$old_icon" ]; then rm -f "$(beside "$old_icon")" "$old_icon"; fi
+      rm -f "$old_entry"
+    elif there "$old_entry"; then
+      echo "left    $old_entry (changed, it is not as this install wrote it)"
+      if [ -n "$old_icon" ] && there "$old_icon"; then echo "left    $old_icon"; fi
+    elif [ -n "$old_icon" ] && there "$old_icon"; then
+      echo "left    $old_icon (its menu entry is gone)"
+    fi
+    old_data=${old_entry%/applications/orkestra.desktop}
+    for empty in applications icons/hicolor/scalable/apps icons/hicolor/scalable icons/hicolor icons; do
+      rmdir "$old_data/$empty" 2>/dev/null || true
     done
-    echo "removed $app"
-    kept=${XDG_STATE_HOME:-$HOME/.local/state}/orkestra-desktop
-    if [ -e "$kept" ]; then echo "left    $kept (the theme and answers you have not sent)"; fi
-    exit 0 ;;
-  -h|--help) usage; exit 0 ;;
-  *) usage >&2; exit 2 ;;
-esac
+  fi
+}
+
+case ${1:-} in ""|--remove) ;; -h|--help) usage; exit 0 ;; *) usage >&2; exit 2 ;; esac
+for folder in "$app" "$app.new" "$app.old"; do
+  if there "$folder" && ! ours "$folder" && { [ -L "$folder" ] || ! rmdir "$folder" 2>/dev/null; }; then
+    fail "$folder is not from this install, move it away first; nothing was changed"
+  fi
+done
+
+if [ "${1:-}" = --remove ]; then
+  if ! there "$app" && ! there "$app.new" && ! there "$app.old"; then
+    rmdir "$HOME/.local/lib" 2>/dev/null || true
+    echo "not installed: there is no $app"
+    exit 0
+  fi
+  for folder in "$app.new" "$app.old" "$app"; do
+    drop_menu "$folder"
+    discard "$folder"
+  done
+  rmdir "$HOME/.local/lib" 2>/dev/null || true
+  echo "removed $app"
+  kept=${XDG_STATE_HOME:-$HOME/.local/state}/orkestra-desktop
+  if [ -e "$kept" ]; then echo "left    $kept (the theme and answers you have not sent)"; fi
+  exit 0
+fi
 
 [ "$(uname -sm)" = "Linux x86_64" ] || fail "this program is for Linux on x86-64, not for $(uname -sm)"
-if [ "$here" -ef "$app" ]; then fail "this is the installed copy; run the install of a newer archive"; fi
-case $app in *[\"\`\$\\%]*) fail "the menu cannot start a program below $HOME" ;; esac
+if [ "$here" -ef "$app.old" ] && ! there "$app"; then
+  mv -T "$app.old" "$app"
+  echo "brought back $app"
+  exit 0
+fi
+for folder in "$app" "$app.new" "$app.old"; do
+  if [ "$here" -ef "$folder" ]; then fail "this is the installed copy; run the install of a newer archive"; fi
+done
+case $app$data in *[\"\`\$\\%]*|*"
+"*) fail "the menu cannot start a program below $HOME" ;; esac
 libraries=$(LC_ALL=C ldd "$here/orkestra-desktop" 2>&1 || true)
 case $libraries in
   *"version \`GLIBC_"*) fail "this system is too old: $(echo "$libraries" | sed -n 's/.*version `\(GLIBC_[0-9.]*\).*/\1/p' | sort -uV | tail -n 1) is not there" ;;
 esac
 
-mkdir -p "$HOME/.local/lib" "$(dirname "$entry")" "$(dirname "$icon")"
-trap 'rm -rf "$app.new"' EXIT
-rm -rf "$app.new" "$app.old"
-cp -RP "$here" "$app.new"
-if [ -e "$app" ]; then mv "$app" "$app.old"; fi
-mv "$app.new" "$app"
-rm -rf "$app.old"
-cp "$app/orkestra.svg" "$icon"
-APP=$app awk '/^Exec=/ { print "Exec=\"" ENVIRON["APP"] "/orkestra-desktop\""; next } { print }' "$app/orkestra.desktop" > "$entry"
-touch "$data/icons/hicolor"
+bring_back() {
+  if ! there "$app" && ours "$app.old"; then mv -T "$app.old" "$app"; fi
+}
+trap 'bring_back; if ours "$app.new"; then discard "$app.new"; fi' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+bring_back
+write_entry=yes write_icon=yes
+known_entry=$(noted entry "$app") known_icon=$(noted icon "$app")
+if there "$entry" && ! starts_us "$entry"; then write_entry=no write_icon=no; fi
+if there "$icon" && [ "$known_icon" != "$icon" ] && [ "$(noted icon "$app.old")" != "$icon" ]; then write_icon=no; fi
+write_mark() {
+  echo "The install of orkestra-desktop made this folder, and removes it with --remove."
+  if [ $write_entry = yes ] || [ "$known_entry" = "$entry" ]; then echo "entry $entry"; fi
+  if [ $write_icon = yes ] || [ "$known_icon" = "$icon" ]; then echo "icon $icon"; fi
+}
+
+discard "$app.new"
+mkdir -p "$HOME/.local/lib"
+mkdir "$app.new"
+write_mark > "$app.new/$mark"
+cp -RP "$here/." "$app.new/"
+write_mark > "$app.new/$mark"
+drop_menu "$app.old" "$entry"
+discard "$app.old"
+if there "$app"; then
+  echo "updating $app"
+  echo "  should this be cut off and the program be gone: run this install again, or $app.old/install"
+  mv -T "$app" "$app.old"
+fi
+mv -T "$app.new" "$app"
+if [ $write_entry = yes ]; then
+  mkdir -p "$(dirname "$entry")"
+  rm -f "$(beside "$entry")"
+  LINE=$exec_line awk '/^Exec=/ { print ENVIRON["LINE"]; next } { print }' "$app/orkestra.desktop" > "$(beside "$entry")"
+  mv -fT "$(beside "$entry")" "$entry"
+else
+  echo "kept    $entry, which does not start this copy as this install would write it"
+fi
+if [ $write_icon = yes ]; then
+  mkdir -p "$(dirname "$icon")"
+  rm -f "$(beside "$icon")"
+  cp "$app/orkestra.svg" "$(beside "$icon")"
+  mv -fT "$(beside "$icon")" "$icon"
+  touch "$data/icons/hicolor"
+elif there "$icon"; then
+  echo "kept    $icon, which is not from this install"
+fi
+drop_menu "$app.old" "$entry"
+discard "$app.old"
 echo "installed $app"
-echo "Start it from the menu: ork"
+if [ $write_entry = yes ]; then echo "Start it from the menu: ork"; else echo "Start it with $app/orkestra-desktop"; fi
 
 missing=$(echo "$libraries" | awk '/not found/ { print $1 }')
 if known=$(/sbin/ldconfig -p 2>/dev/null); then
