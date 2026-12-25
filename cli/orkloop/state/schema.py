@@ -49,6 +49,8 @@ def db():
       ended TEXT, outcome TEXT, usd REAL, tokens INTEGER, peak_bytes INTEGER, compacted INTEGER DEFAULT 0,
       retry_of INTEGER, error TEXT);
     CREATE TABLE IF NOT EXISTS loop_allowed(loop INTEGER, path TEXT, PRIMARY KEY(loop, path));
+    CREATE TABLE IF NOT EXISTS loop_changes(id INTEGER PRIMARY KEY, loop INTEGER, path TEXT, line INTEGER,
+      before TEXT, after TEXT, seen BLOB);
     CREATE TABLE IF NOT EXISTS loop_commits(loop INTEGER, unit INTEGER, sha TEXT PRIMARY KEY, role TEXT);
     CREATE TABLE IF NOT EXISTS dossier(id INTEGER PRIMARY KEY, loop INTEGER, section TEXT, author TEXT,
       text TEXT, replaces INTEGER, unit INTEGER, external INTEGER DEFAULT 0, ts TEXT);
