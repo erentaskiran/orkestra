@@ -28,7 +28,9 @@ Coding agents make you choose: watch every step, or take their word for it. orke
 
 ## Quick start
 
-Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
+**With a window.** Take the `.deb`, `.rpm` or `.tar.gz` from the [releases](https://github.com/erentaskiran/orkestra/releases). It brings ork along, and leads from an empty machine to the first task ([install and remove](docs/desktop.md)).
+
+**In a terminal.** Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
 
 ```bash
 git clone https://github.com/erentaskiran/orkestra ~/.local/share/orkestra-src
@@ -36,7 +38,7 @@ cd ~/.local/share/orkestra-src && ./install.sh
 alias ork='python3 ~/.local/share/orkestra-src/cli/ork.py'   # put this line into ~/.bashrc too
 ```
 
-Give it a token and test the sandbox (this runs 8 short sessions on Claude Haiku and takes a couple of minutes):
+Give it a token and test the sandbox (this runs 10 short sessions on Claude Haiku and takes a couple of minutes):
 
 ```bash
 mkdir -p ~/.config/orkestra
@@ -75,7 +77,7 @@ ork issue 42 --job rate-limit           # an open issue that you opened
 
 `ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
 
-Run `ork loops` in a second terminal to see what the loop is doing. To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
+Run `ork loops` in a second terminal to see what the loop is doing, or open the [desktop window](docs/desktop.md). To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 
 ## How it works
 

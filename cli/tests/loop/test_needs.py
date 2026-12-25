@@ -33,7 +33,8 @@ REPO = {"job", "repo", "landing", "suite", "setup", "ready"}
 KEYS_MESSAGE = ("the keys of the answer changed: needs.FORMAT goes up when a key goes away or changes its meaning; "
                 "it does not go up when a key is added")
 IDENTITY = 'git config --global user.name "Your Name"\ngit config --global user.email "you@example.com"'
-APPARMOR = """sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+APPARMOR = """{
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
 
@@ -47,7 +48,8 @@ if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
   sudo ln -sfn /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/bwrap-userns-restrict
   sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
 fi
-sudo apparmor_parser -r /etc/apparmor.d/bwrap"""
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+}"""
 APT = "sudo apt install git bubblewrap socat gh curl"
 DNF = "sudo dnf install git bubblewrap socat gh curl"
 PACMAN = "sudo pacman -S --needed git bubblewrap socat github-cli curl"
