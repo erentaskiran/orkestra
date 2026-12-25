@@ -13,7 +13,7 @@ A setting can come from four levels. A later one wins:
 
 `ork loop config <job> <n>` shows every setting of a task, its value and its level.
 
-- When a loop starts, its settings are frozen. So are the job's `SUITE` and `SETUP`; `ork loop resume <L-id> --take-job-suite` takes the new ones.
+- When a loop starts, its settings are frozen. So are the job's `SUITE` and `SETUP`; `ork loop resume <L-id> --take-job-suite` takes the new ones. `ork loop resume <L-id> --set budget.loop_usd=<n>` raises the money limit of one loop.
 - A task with a brief enters a loop only with the values that its last passing `ork brief-check` saw. So set what decides which checks run on the task or the job before that check, and not with `--set`.
 
 ## Common settings

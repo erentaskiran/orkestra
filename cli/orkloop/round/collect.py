@@ -355,6 +355,10 @@ def loop_park_due(loop, cfg):
 
 
 def loop_spent(loop, cfg):
-    """What a loop that loop_park_due parks has used, and its limits."""
-    return (f"{loop['total_rounds'] or 0} rounds of loop.max_total_rounds {cfg['loop.max_total_rounds']},"
-            f" ${loop['usd'] or 0:.2f} of budget.loop_usd {cfg['budget.loop_usd']}")
+    """What a loop that loop_park_due parks has used, and its limits; for loop-usd also the command that raises the
+    limit."""
+    spent = (f"{loop['total_rounds'] or 0} rounds of loop.max_total_rounds {cfg['loop.max_total_rounds']},"
+             f" ${loop['usd'] or 0:.2f} of budget.loop_usd {cfg['budget.loop_usd']}")
+    if loop_park_due(loop, cfg) == "loop-usd":
+        spent += f"; raise it with: ork loop resume L{loop['id']} --set budget.loop_usd=<n>"
+    return spent

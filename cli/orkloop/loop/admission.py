@@ -180,17 +180,22 @@ def budget_state(spend_rows, today, cfg):
             "hit": usd_hit or tokens_hit}
 
 
-def loop_budget_hit(loop_usd, cfg):
-    """True when a loop's spend reached budget.loop_usd; absent means 20, only "unset"/"none" disable it (design §3, B1)."""
+def loop_usd_limit(cfg):
+    """budget.loop_usd of a loop as a number, None without a cap; absent means 20, only "unset"/"none" disable it
+    (design §3, B1)."""
     lim = cfg.get("budget.loop_usd")
     if isinstance(lim, str):
         if lim.strip().lower() in ("unset", "none"):
-            return False
+            return None
         if not lim.strip():
             lim = None
-    if lim is None:
-        lim = 20
-    return float(loop_usd) >= float(lim)
+    return 20.0 if lim is None else float(lim)
+
+
+def loop_budget_hit(loop_usd, cfg):
+    """True when a loop's spend reached budget.loop_usd."""
+    lim = loop_usd_limit(cfg)
+    return lim is not None and float(loop_usd) >= lim
 
 
 def charge(usage, cfg):
