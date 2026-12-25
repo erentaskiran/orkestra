@@ -52,6 +52,7 @@ guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected g
 guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
+loop/allow: the files a person allowed one loop to change beside its brief: their checks and what rounds are told
 loop/alive: when the runner was alive: the mark of each tick and the host gaps
 loop/answer: reads the owner's answer to the question of a brief round from the issue and resumes the loop
 loop/backup: the daily copy of ork.db
