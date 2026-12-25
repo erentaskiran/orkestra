@@ -229,10 +229,67 @@ fn is_script(program: &Path) -> bool {
     program.extension().is_some_and(|e| e == "py")
 }
 
-/// The systemd unit of the runner, None for a state folder of its own: that has a tag in the name.
-pub fn runner_unit(env: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
-    let own = env("ORK_STATE").or(env("ORK_UNIT_TAG"));
-    own.is_none().then_some("ork-loop-runner.service")
+/// The environment. A test has an empty one, so that a window in a test never meets the ork, the home
+/// or the kept file of the person who runs it.
+pub fn env(name: &str) -> Option<OsString> {
+    match cfg!(test) {
+        true => None,
+        false => std::env::var_os(name),
+    }
+}
+
+/// The unit of a runner, among the user's own unit files, whose file starts this ork.py. The name
+/// cannot be worked out: it has a tag for another state folder, which only the wrapper of that ork may
+/// know. None without such a file, with more than one, and with a file that is not plain to read.
+pub fn unit_that_starts(ork: &str, home: &Path) -> Option<String> {
+    let folder = home.join(".config/systemd/user");
+    let names = fs::read_dir(&folder).ok()?.flatten();
+    let names = names.filter_map(|e| e.file_name().into_string().ok());
+    let mut units = names.filter(|name| {
+        let tag = name
+            .strip_prefix("ork-")
+            .and_then(|n| n.strip_suffix("loop-runner.service"));
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+        let tag = tag.and_then(|t| {
+            if t.is_empty() {
+                Some("")
+            } else {
+                t.strip_suffix('-').filter(|t| !t.is_empty())
+            }
+        });
+        tag.is_some_and(|t| t.chars().all(plain)) && starts(&folder.join(name), ork, home)
+    });
+    units.next().filter(|_| units.next().is_none())
+}
+
+/// Whether the only ExecStart of this unit file runs this ork.py.
+fn starts(unit: &Path, ork: &str, home: &Path) -> bool {
+    let text = fs::read_to_string(unit).unwrap_or_default();
+    let mut lines = text
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter_map(|(name, line)| (name.trim() == "ExecStart").then_some(line));
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    // An addition of the user can start something else.
+    let more = fs::read_dir(unit.with_added_extension("d"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    if more.into_iter().any(|e| {
+        fs::read_to_string(e.path())
+            .unwrap_or_default()
+            .contains("ExecStart")
+    }) {
+        return false;
+    }
+    let home = home.to_string_lossy();
+    let word = |w: &str| w.replace("%h", &home).replace("$$", "$").replace("%%", "%");
+    let odd = line.contains(['"', '\'', '\\']);
+    let mut words = line.split_whitespace().map(word);
+    let script = words.find(|w| w == "ork.py" || w.ends_with("/ork.py"));
+    !odd && script.as_deref() == Some(ork)
 }
 
 /// How somebody calls this ork in a terminal.
@@ -441,7 +498,7 @@ fn collect(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> 
 
 /// The ork that this window uses.
 pub fn here() -> Result<PathBuf, Trouble> {
-    find(|k| std::env::var_os(k))
+    find(env)
 }
 
 /// Finds ork, runs a reading command and gives its text.
@@ -549,6 +606,43 @@ pub mod tests {
         );
         assert!(matches!(got, Err(Trouble::Slow(_))));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_unit_is_named_only_when_its_file_starts_that_ork() {
+        let home = std::env::temp_dir().join(format!("ork-desktop-units-{}", std::process::id()));
+        let folder = home.join(".config/systemd/user");
+        fs::create_dir_all(&folder).unwrap();
+        let unit = |name: &str, ork: &str| {
+            let text = format!("[Service]\nExecStart=/usr/bin/python3 {ork} loop runner\n");
+            fs::write(folder.join(name), text).unwrap();
+        };
+        let found = || unit_that_starts("/src/cli/ork.py", &home);
+        assert_eq!(found(), None);
+        // The unit of the window's own ork has the usual name, and the other one a tag.
+        unit(
+            "ork-loop-runner.service",
+            "%h/.local/share/orkestra-cli/0.9.0/cli/ork.py",
+        );
+        assert_eq!(found(), None, "never the window's own");
+        unit("ork-1a2b3c-loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found().as_deref(), Some("ork-1a2b3c-loop-runner.service"));
+        let two = "[Service]\nExecStart=python3 /src/cli/ork.py\nExecStart = other\n";
+        fs::write(folder.join("ork-1a2b3c-loop-runner.service"), two).unwrap();
+        assert_eq!(found(), None, "it starts two things");
+        unit("ork-1a2b3c-loop-runner.service", "/src/cli/ork.py");
+        let more = folder.join("ork-1a2b3c-loop-runner.service.d");
+        fs::create_dir_all(&more).unwrap();
+        fs::write(more.join("override.conf"), "[Service]\nExecStart=\n").unwrap();
+        assert_eq!(found(), None, "it can start something else");
+        fs::remove_dir_all(&more).unwrap();
+        unit("ork-other-loop-runner.service", "\"/src/cli/ork.py\"");
+        unit("ork-a;b-loop-runner.service", "/src/cli/ork.py");
+        unit("ork--loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found().as_deref(), Some("ork-1a2b3c-loop-runner.service"));
+        unit("ork-loop-runner.service", "/src/cli/ork.py");
+        assert_eq!(found(), None, "which of the two?");
+        fs::remove_dir_all(&home).ok();
     }
 
     #[test]

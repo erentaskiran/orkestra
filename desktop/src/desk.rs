@@ -59,7 +59,7 @@ impl Desk {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let command = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command"));
         let answer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
-        let keeper = Keeper::open(|k| std::env::var_os(k));
+        let keeper = Keeper::open(crate::ork::env);
         let Kept {
             dark,
             drafts,

@@ -409,18 +409,16 @@ impl Desk {
             return page.child(self.busy("Turning the runner off", doing.since));
         }
         if let Some(other) = &runner.other {
+            let unit = self.setup.other_unit.as_deref();
             return page
                 .child(words("The runner that is installed here belongs to another ork:"))
                 .child(self.ork_words(other))
-                                .child(
-                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork. Or, if you do not need that one any more, this stops its runner and then removes it:")
+                .child(
+                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork.")
                         .pt_4(),
                 )
-                .child(self.command(
-                    "remove-runner",
-                    &remove_runner(ork::runner_unit(|k| std::env::var_os(k))),
-                    cx,
-                ))
+                .child(words(leave_runner(unit)).pt_3())
+                .children(unit.map(|u| self.command("remove-runner", &remove_runner(u), cx)))
                 .child(self.look_row(cx));
         }
         let failed =
@@ -457,7 +455,7 @@ impl Desk {
             return page;
         };
         let found = self.setup.found.clone().unwrap_or_default();
-        let ork = in_terminal(&found, |k| std::env::var_os(k));
+        let ork = in_terminal(&found, ork::env);
         let lines = wire::first_work(repo, &ork).join("\n");
         let first = match repo.uses_github() {
             true => format!(
@@ -530,18 +528,24 @@ fn what_ork_does(repo: &Repo) -> &'static str {
     }
 }
 
-/// Stops the runner of another ork before its file goes: without the file, the runner would go on and
-/// nothing could name it. Not with `ork service off`, which older orks do not have.
-fn remove_runner(unit: Option<&str>) -> String {
-    let (find, unit) = match unit {
-        Some(unit) => ("", unit),
-        None => (
-            "systemctl --user list-unit-files 'ork-*loop-runner.service'\n",
-            "NAME",
-        ),
-    };
+/// What to do with a runner of another ork that nobody needs. Only with a name for its unit can a
+/// command follow: a wrong name would remove the runner of this ork.
+fn leave_runner(unit: Option<&str>) -> &'static str {
+    match unit {
+        Some(_) => {
+            "Or, if you do not need that one any more, this stops its runner and then removes it:"
+        }
+        None => {
+            "Or, if you do not need that one any more, stop and disable its systemd service first, and delete its unit file only after that. The file is in ~/.config/systemd/user, its name ends with loop-runner.service, and its line ExecStart names the ork above. Look at that line first: another file there can belong to the ork of this window."
+        }
+    }
+}
+
+/// Stops the runner before its file goes: without the file it would go on, and nothing could name it.
+/// Not with `ork service off`, which older orks do not have.
+fn remove_runner(unit: &str) -> String {
     format!(
-        "{find}systemctl --user disable --now {unit} && rm ~/.config/systemd/user/{unit} && systemctl --user daemon-reload"
+        "systemctl --user disable --now {unit} && rm ~/.config/systemd/user/{unit} && systemctl --user daemon-reload"
     )
 }
 
@@ -747,10 +751,16 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_is_stopped_before_its_file_goes() {
-        let line = remove_runner(ork::runner_unit(|_| None));
-        assert!(line.starts_with("systemctl --user disable --now ork-loop-runner.service && rm "));
-        let own = ork::runner_unit(|k| (k == "ORK_STATE").then(|| "/s".into()));
-        assert!(remove_runner(own).starts_with("systemctl --user list-unit-files"));
+    fn a_runner_is_stopped_before_its_file_goes_and_only_by_a_name_that_is_known() {
+        let unit = "ork-1a2b3c-loop-runner.service";
+        let line = remove_runner(unit);
+        assert!(line.starts_with(&format!("systemctl --user disable --now {unit} && rm ")));
+        assert_eq!(
+            line.matches("loop-runner").count(),
+            line.matches(unit).count()
+        );
+        assert!(leave_runner(Some(unit)).ends_with(':'));
+        let told = leave_runner(None);
+        assert!(told.contains("first") && !told.contains("rm ") && !told.contains("systemctl"));
     }
 }

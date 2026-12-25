@@ -23,6 +23,8 @@ pub struct Setup {
     pub home: PathBuf,
     /// The ork that is in use.
     pub found: Option<PathBuf>,
+    /// The systemd unit that starts the other ork, when its file says so.
+    pub other_unit: Option<String>,
     live: Option<Live>,
     /// Only there while its step is open.
     pub token: Option<Entity<InputState>>,
@@ -44,8 +46,9 @@ impl Setup {
             |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         Self {
             guide: Guide::new(memory, package),
-            home: std::env::var_os("HOME").unwrap_or_default().into(),
+            home: home(),
             found: None,
+            other_unit: None,
             live: None,
             token: None,
             token_events: None,
@@ -74,15 +77,37 @@ impl Setup {
     }
 }
 
+/// What one look at this machine gives.
+struct Look {
+    found: Option<PathBuf>,
+    other_unit: Option<String>,
+    answer: Result<Machine, Trouble>,
+}
+
 /// Runs on a thread of its own.
-fn look() -> (Option<PathBuf>, Result<Machine, Trouble>) {
+fn look() -> Look {
     let program = match ork::here() {
         Ok(program) => program,
-        Err(trouble) => return (None, Err(trouble)),
+        Err(trouble) => {
+            return Look {
+                found: None,
+                other_unit: None,
+                answer: Err(trouble),
+            };
+        }
     };
     let text = ork::read_with(&program, &wire::setup_call(), ork::SETUP_LIMIT);
-    let machine = text.and_then(|t| wire::machine(&t));
-    (Some(program), machine)
+    let answer = text.and_then(|t| wire::machine(&t));
+    let other = answer.as_ref().ok().and_then(|m| m.runner.other.as_ref());
+    Look {
+        found: Some(program),
+        other_unit: other.and_then(|o| ork::unit_that_starts(o, &home())),
+        answer,
+    }
+}
+
+fn home() -> PathBuf {
+    ork::env("HOME").unwrap_or_default().into()
 }
 
 /// Its place in the list, under the head.
@@ -104,10 +129,11 @@ impl Desk {
         }
         let answer = cx.background_executor().spawn(async { look() });
         cx.spawn_in(window, async move |desk, cx| {
-            let (found, answer) = answer.await;
+            let look = answer.await;
             desk.update_in(cx, |desk, window, cx| {
-                desk.setup.found = found;
-                if desk.setup.guide.got(answer, Instant::now()) {
+                desk.setup.found = look.found;
+                desk.setup.other_unit = look.other_unit;
+                if desk.setup.guide.got(look.answer, Instant::now()) {
                     let call = desk.setup.guide.install();
                     desk.launch(call, window, cx);
                 }
