@@ -3,9 +3,9 @@ name: blood
 on:
   push:
     branches: [main]
-    paths: ["blood/**", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "docs/events.md", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
   pull_request:
-    paths: ["blood/**", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "docs/events.md", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,9 @@ jobs:
           python3 -I blood/tests/test_reader.py -v
           python3 -I blood/tests/test_forms.py -v
           python3 -I blood/tests/test_passwords.py -v
+          python3 -I blood/tests/test_generated.py -v
+          python3 -I blood/tests/test_rules.py -v
+          python3 -I blood/tests/test_page.py -v
       - name: Test the build script
         run: python3 -I blood/tests/test_build.py -v
       - name: Rust as in rust-toolchain.toml

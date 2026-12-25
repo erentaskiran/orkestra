@@ -150,6 +150,8 @@ class Secrets(Reader):
                     later = [call(2, tool="BashOutput", bash_id="b7x"), call(2, tool="TaskOutput", task_id="b7x"), call(2, "cat /tmp/tasks/b7x.output")]
                     self.assertEqual([self.shown(start, x, answer(2, "plain words"))[1] for x in later], [want] * 3)
                     self.assertEqual(self.shown(start, call(2, "cat b7x9.txt"), answer(2, "plain words"))[1], True)
+                    for several in ("tail /tmp/tasks/*.output", "cat /tmp/tasks/b?x.output", "cd /tmp/tasks; cat *", "grep -r a /tmp/tasks", "cat $D/*.output"):
+                        self.assertEqual(self.shown(start, call(2, several), answer(2, "plain words"))[1], want, several)
 
     def test_an_answer_to_an_unknown_call_shows_nothing(self):
         got = self.events(opened(self.file(answer(7, "plain words"))))
@@ -200,6 +202,19 @@ class Secrets(Reader):
                 shown = json.dumps(self.events(line({"do": "pass", "e": {"text": "\n".join(lines)}})))
                 self.assertEqual([x for x in key if x[5:30] in shown], [])
 
+    def test_the_short_last_line_of_a_key(self):
+        """No END follows, and each line can have something in front of it."""
+        rnd = random.Random(9)
+        fronts = {"plain": lambda i: "", "log": lambda i: "web_1  | ", "grep": lambda i: f"a/key:{i + 8}:", "diff": lambda i: "+", "quote": lambda i: "> ", "numbers": lambda i: f"{i + 8:6}\t"}
+        for count in range(200):
+            last = "".join(rnd.choice(LETTERS + "+/") for _ in range(rnd.randint(6, 60))) + "="
+            key = ["".join(rnd.choice(LETTERS + "+/") for _ in range(64)) for _ in range(3)] + [last]
+            for name, front in fronts.items():
+                for end in ("\n", "\\n") if name == "plain" else ("\n",):
+                    text = end.join(front(i) + x for i, x in enumerate(key))
+                    with self.subTest(name, count=count):
+                        self.assertNotIn(last[:6], self.events(line({"do": "pass", "e": {"text": text}}))[0]["text"])
+
 
 class Format(Reader):
     def same(self, lines, case):
@@ -246,7 +261,7 @@ class Format(Reader):
         path = opened(self.file(call(1)))
         for name, head, orders in (("no rules", b"", [path]), ("unknown rule", rules(new_rule=1), []), ("other version", rules(v=2), []),
                                    ("empty word", rules(name=[""]), []), ("a name without a hook", rules(name=["salt"]), []),
-                                   ("a flag nobody looks for", rules(program_flag=[["x", "z", "both"]]), []), ("a place nobody looks for", rules(no_content_paths=["*"]), []), ("no JSON", None, [b"xx\n"]), ("unknown order", None, [line({"do": "x"})]),
+                                   ("a flag nobody looks for", rules(program_flag=[["x", "zz", "both"]]), []), ("a place nobody looks for", rules(no_content_paths=["*"]), []), ("no JSON", None, [b"xx\n"]), ("unknown order", None, [line({"do": "x"})]),
                                    ("no path", None, [line({"do": "open", "u": "x"})]), ("other CLI", None, [opened("x", cli="other")])):
             with self.subTest(name):
                 p = self.run_reader(*orders, head=head)
@@ -306,13 +321,40 @@ class Files(Reader):
         for part in ("token", "token ", "password='", "a@", "://", "-----BEGIN PRIVATE KEY", "-----END ", "\x1b]", "\u0131", "aB3", "ghp_", "--token ",
                      "--", '"--token",', "sshpass -p ", "mysql ", "os.environ", 'sh -c "env ',
                      "PASSWORD='\"'\"'", '\\"token\\": \\"', "password: |\n ", "Authorization: ", '["token", ', "password { ", "u:p@", "u:p@tcp(", "curl -u a ", "$(", "`", "(", "[a",
-                     "/.e*", "{a,", ".{a,b}", "echo $", "env ", "sudo -u ", "-----END PRIVATE KEY-----\n", "abcdefghijklmnopqrstuvwxyz\n", "\u017f"):
+                     "/.e*", "{a,", ".{a,b}", "echo $", "env ", "sudo -u ", "-----END PRIVATE KEY-----\n", "abcdefghijklmnopqrstuvwxyz\n", "\u017f", '{"token":', '{"value":"x","name":"', "| token ", "**token** ", "`token`: `", "token {\n",
+                     "://a:b@", "sudo -S ", "echo x|sudo -S ", "xK7#", "htpasswd -b ", '{"', "Ab1" * 30 + "\n", "<key>token</key>", "token = $'", "a.output", "/tasks/"):
             text = (part * (480_000 // len(part)))
             path = self.file(call(1, text) + answer(1) + call(2) + answer(2, text))
             start = time.monotonic()
             self.assertEqual(len(self.events(opened(path))), 6)
             with self.subTest(part):
                 self.assertLess(time.monotonic() - start, 2)
+
+    def test_no_command_is_slow(self):
+        """Things in each other cost no more than one time their length. What is too much to follow is closed."""
+        for part, end in (("-exec env A=1 sh x ", ""), ("env ", ""), ("sudo ", "ls"), ("sh -c ", "x"), ("$(echo ", ""), ("\"$(echo ", ""), ("`echo ", ""), ("(", ""), ("{ ", ""),
+                          ("xargs ", "ls"), ("env -S ", "x"), ("<(cat ", ""), ("find . -exec ", "ls"), ("nice env A=$(", ""), ("exec $(which ", ""), ("\\\"", ""), ("a;env -u x ", "ls"),
+                          ("ssh h ", "x"), ("docker exec x ", "ls"), ("${x:-", ""), ("eval \"", ""), ("{a,b}", ""), ("cat {", ""), ("<<E ", "")):
+            times = {}
+            for count in (30, 3000, 60_000):
+                path = self.file(call(1, "find . " + part * count + end))
+                start = time.monotonic()
+                self.assertEqual([e["k"] for e in self.events(opened(path))], ["call", "use"])
+                times[count] = time.monotonic() - start
+            with self.subTest(part):
+                self.assertLess(times[30], 0.2)
+                self.assertLess(times[60_000], 2)
+
+    def test_many_jobs_are_not_slow(self):
+        jobs = b"".join(call(i, "make", run_in_background=True) + answer(i, f"ID: job{i:09}") for i in range(4000))
+        path = self.file(jobs + b"".join(call(5000 + i, "echo " + "job0 " * 200_000) for i in range(5)))
+        start = time.monotonic()
+        self.assertEqual([e.get("closed") for e in self.events(opened(path)) if e["k"] == "call"][-5:], [1] * 5)
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_what_is_too_deep_is_closed(self):
+        for part in ("$(echo ", "\"$(echo "):
+            self.assertEqual(["closed" in e for e in self.events(opened(self.file(call(1, part * 5000)))) if e["k"] == "call"], [True])
 
     def test_damaged_files(self):
         rnd = random.Random(int(os.environ.get("SEED", "1")))

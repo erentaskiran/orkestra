@@ -7,10 +7,10 @@ fn of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn gate() -> Gate {
     let g = Gate.new()
     assert g.add_prefix(b"ghp_", 20) && g.add_prefix(b"sk-", 20)
-    for k in ["token", "password", "api_key", "bearer", "cookie", "authorization", "secret"] { assert g.add_keyword(k, false) }
-    for k in ["pass", "pwd"] { assert g.add_keyword(k, true) }
-    g.program_flags = [ProgramFlag { program: of("sshpass"), flag: 'p', apart: true, attached: true }, ProgramFlag { program: of("docker login"), flag: 'p', apart: true, attached: true }
-        ProgramFlag { program: of("mysql"), flag: 'p', apart: false, attached: true }]
+    for k in ["token", "password", "api_key", "bearer", "cookie", "authorization", "secret"] { assert g.add_keyword(k, false, false) }
+    for k in ["pass", "pwd"] { assert g.add_keyword(k, true, false) }
+    g.program_flags = [ProgramFlag { program: of("sshpass"), flag: 'p', apart: true, attached: true, last: false }, ProgramFlag { program: of("docker login"), flag: 'p', apart: true, attached: true, last: false }
+        ProgramFlag { program: of("mysql"), flag: 'p', apart: false, attached: true, last: false }]
     g.no_user = [of("docker")]
     g.add_exact(b"a word that ork knows")
     g.add_exact(b"Zq9known+Secret/x")

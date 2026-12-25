@@ -2,6 +2,10 @@
 ///
 /// What a call would do is not worked out. A command is only taken apart into words, without its quotes,
 /// and a place named anywhere in it closes the call. A command that prints counts where a command can stand.
+/// What stands in `$(..)` or backquotes is a command of its own. In the word around it one letter, `UNKNOWN`,
+/// stands for its output, so a path that begins with it is judged by its end.
+///
+/// The work for one text has a limit that grows with its length. A text that needs more is closed.
 namespace orkread
 
 /// From `rules.json`. `names` and `folders` are patterns with `*`, `?` and `[..]`.
@@ -28,21 +32,37 @@ pub fn Closed.new() -> Closed { Closed { names: [], except: [], folders: [], wor
 pub fn Closed.prepare(mut c: Closed) -> bool {
     c.starts = Vec.filled(0x1_0000, false)
     for n in c.names {
-        if n.len() > 1 && !is_pattern8(n[0]) && !is_pattern8(n[1]) { c.starts[pair_number(n[0], n[1])] = true }
+        if n.len() > 1 && !is_pattern8(n[0]) && !is_pattern8(n[1]) { c.starts[pair_number(small8(n[0]), small8(n[1]))] = true }
         else if has(n, b".") { c.loose.push(n.view_of().to_vec()) }
         else { return false }
     }
     for f in c.folders {
         let at: u64 = if starts(f, 0, b"/") { 1 } else { 0 }
         if f.len() < at + 2 || is_pattern8(f[at]) || is_pattern8(f[at + 1]) { return false }
-        c.starts[pair_number(f[at], f[at + 1])] = true
+        c.starts[pair_number(small8(f[at]), small8(f[at + 1]))] = true
     }
     true
 }
 
 /// A word of a command: its place in the text without quotes, and in the command.
 @derive(Copy)
-priv struct Word { from: u64, to: u64, raw: Range, quoted: bool, target: bool }
+priv struct Word { from: u64, to: u64, raw: Range, quoted: bool, target: bool, given: bool }
+
+/// Stands for text that nobody knows here.
+priv const UNKNOWN: u8 = 1
+
+/// The steps that are left for one text.
+pub struct Work { left: u64 }
+
+pub fn Work.of(length: u64) -> Work { Work { left: 200 + 16 * std.num.min(length, 0x1000_0000) } }
+
+/// Takes one step. False if there is none left.
+@inline(always) @overflow(wrap)
+priv fn Work.step(mut w: Work) -> bool {
+    if w.left == 0 { return false }
+    w.left -= 1
+    true
+}
 
 /// One command of a line, while it is read.
 priv struct Command {
@@ -50,11 +70,9 @@ priv struct Command {
     words: Vec<Word>
     /// The open brackets and quotes around it. What stands in one of these quotes is read as commands.
     around: Vec<u8>
-    /// The quotes that go on behind a `$(..)` in them.
-    waiting: Vec<u8>
     /// It stands in the brackets of a call as in `print(env)`: only a word in quotes is a command there.
     call: bool
-    /// It goes on behind a `$(..)`, so its first word is no command.
+    /// It goes on after `WORDS_MOST` words, so its first word is no command.
     rest: bool
     /// What a search looks for: not a place, and no code.
     pattern: Range
@@ -66,14 +84,18 @@ priv const WORDS_MOST: u64 = 4096
 priv const PREFIXES: [[u8]; 29] = [b"then", b"do", b"else", b"elif", b"if", b"while", b"until", b"!", b"{", b"}", b"time", b"exec", b"command", b"builtin", b"nohup", b"sudo", b"doas"
     b"setsid", b"xargs", b"eval", b"nice", b"ionice", b"stdbuf", b"timeout", b"strace", b"systemd-run", b"watch", b"heavy", b"unbuffer"]
 /// Programs that start another one from somewhere in their arguments.
-priv const RUNNERS: [[u8]; 28] = [b"ssh", b"docker", b"podman", b"nerdctl", b"kubectl", b"oc", b"sh", b"bash", b"zsh", b"dash", b"ksh", b"ash", b"fish", b"su", b"eval", b"chroot", b"nsenter", b"lxc"
+priv const RUNNERS: [[u8]; 48] = [b"docker-compose", b"podman-compose", b"busybox", b"toybox", b"uv", b"uvx", b"poetry", b"pipenv", b"pdm", b"hatch", b"conda", b"mamba", b"nix", b"mise", b"npx", b"bunx"
+    b"pnpm", b"yarn", b"wsl", b"vagrant", b"ssh", b"docker", b"podman", b"nerdctl", b"kubectl", b"oc", b"sh", b"bash", b"zsh", b"dash", b"ksh", b"ash", b"fish", b"su", b"eval", b"chroot", b"nsenter", b"lxc"
     b"distrobox", b"toolbox", b"flatpak-spawn", b"machinectl", b"adb", b"env", b"parallel", b"entr", b"npm", b"make"]
 priv const LANGUAGES: [[u8]; 6] = [b"node", b"deno", b"bun", b"ruby", b"perl", b"php"]
 priv const SEARCHES: [[u8]; 7] = [b"grep", b"egrep", b"fgrep", b"zgrep", b"rg", b"ag", b"ack"]
 
 // ---- places ----
 
-/// Whether the pattern `p` fits all of `s`.
+@inline(always) @overflow(wrap)
+priv fn small8(c: u8) -> u8 { if is_upper8(c) { c | 0x20 } else { c } }
+
+/// Whether the pattern `p` fits all of `s`, in any case of letters.
 @overflow(wrap)
 priv fn fits(p: [u8], s: [u8]) -> bool {
     let i: u64 = 0
@@ -98,7 +120,7 @@ priv fn fits(p: [u8], s: [u8]) -> bool {
                     good = hit != no
                     next = e + 1
                 } else { good = s[j] == '['; next = i + 1 }
-            } else { good = p[i] == '?' || p[i] == s[j]; next = i + 1 }
+            } else { good = p[i] == '?' || small8(p[i]) == small8(s[j]); next = i + 1 }
         }
         if good { i = next; j += 1; continue }
         if star == BAD { return false }
@@ -171,7 +193,7 @@ priv fn path_is_closed(c: Closed, p: [u8], loose: bool) -> bool {
         let pattern: bool = false
         let dot: bool = false
         for x in part { if is_pattern8(x) { pattern = true } else if x == '.' { dot = true } }
-        let known: bool = pattern || (part.len() > 1 && c.starts[pair_number(part[0], part[1])])
+        let known: bool = pattern || (part.len() > 1 && c.starts[pair_number(small8(part[0]), small8(part[1]))])
         if !known && !dot { first = false; at = e; continue }
         let hit: bool = false
         for n in (if known { c.names } else { c.loose }) {
@@ -196,7 +218,7 @@ priv fn parts_paths(c: u8) -> bool {
 @overflow(wrap)
 priv fn names_closed_place(c: Closed, s: [u8]) -> bool {
     let loose: bool = false
-    for x in s { if x <= ' ' { loose = true; break } }
+    for x in s { if x <= ' ' && x != UNKNOWN { loose = true; break } }
     let at: u64 = 0
     while at < s.len() {
         if parts_paths(s[at]) { at += 1; continue }
@@ -309,7 +331,7 @@ priv fn shows_environment(k: Desk, s: [u8], pattern: Range) -> bool {
 // ---- commands ----
 
 priv fn Command.new() -> Command {
-    Command { clean: std.bytes.Bytes.new(), words: [], around: [], waiting: [], call: false, rest: false, pattern: NOTHING }
+    Command { clean: std.bytes.Bytes.new(), words: [], around: [], call: false, rest: false, pattern: NOTHING }
 }
 
 priv fn Command.text(c: Command, i: u64) -> [u8] { c.clean.view_range(c.words[i].from, c.words[i].to) }
@@ -347,7 +369,7 @@ priv fn Command.next(c: Command, at: u64) -> u64 {
 
 /// Whether the words of the rule `rule` stand here from `i` on, with nothing but flags and their values between them.
 @overflow(wrap)
-priv fn Command.follows(c: Command, i: u64, rule: [u8]) -> bool {
+priv fn Command.follows(c: Command, mut w: Work, i: u64, rule: [u8]) -> bool {
     let e: u64 = rule.find_byte(0, rule.len(), ' ')
     if !c.program(i).eq(rule[0..e]) { return false }
     let at: u64 = i + 1
@@ -358,6 +380,7 @@ priv fn Command.follows(c: Command, i: u64, rule: [u8]) -> bool {
         let good: bool = false
         let gap: bool = true
         while at < c.words.len() && !good && gap {
+            if !w.step() { return true }
             let t: [u8] = c.text(at)
             if want.eq(b"*") { good = t.len() > 0 && t[0] != '-' && !c.words[at].target }
             else { good = fits(want, t) }
@@ -374,8 +397,9 @@ priv const PS_VALUES: [[u8]; 12] = [b"-o", b"-eo", b"-p", b"-u", b"-U", b"-C", b
 
 /// `ps auxe`: letters without `-` that ask for the environment.
 @overflow(wrap)
-priv fn Command.shows_processes(c: Command, i: u64) -> bool {
+priv fn Command.shows_processes(c: Command, mut w: Work, i: u64) -> bool {
     for j in i + 1..c.words.len() {
+        if !w.step() { return true }
         let t: [u8] = c.text(j)
         if t.len() == 0 || !all_of(t, is_letter8) || c.words[j].target { continue }
         // The value of a flag: `-o pid`, `-C node`.
@@ -387,22 +411,24 @@ priv fn Command.shows_processes(c: Command, i: u64) -> bool {
 
 /// Whether the command that starts with the word `i` prints secrets.
 @overflow(wrap)
-priv fn Command.prints(c: Command, k: Desk, i: u64) -> bool {
+priv fn Command.prints(c: Command, k: Desk, mut w: Work, i: u64) -> bool {
+    if !w.step() { return true }
     if i >= c.words.len() || c.words[i].target { return false }
     let p: [u8] = c.program(i)
     let known: bool = false
-    for w in k.closed.words { if starts(w, 0, p) && c.follows(i, w) { known = true; break } }
+    for x in k.closed.words { if starts(x, 0, p) && c.follows(mut w, i, x) { known = true; break } }
     if !known { return false }
-    if p.eq(b"ps") { return c.shows_processes(i) }
+    if p.eq(b"ps") { return c.shows_processes(mut w, i) }
     if p.eq(b"env") {
         let j: u64 = c.next(i + 1)
         while j < c.words.len() {
+            if !w.step() { return true }
             let t: [u8] = c.text(j)
             // The end of `find -exec`.
             if t.eq(b";") { return true }
             if t.eq(b"--help") || t.eq(b"--version") { return false }
             if t.eq(b"-u") || t.eq(b"-C") || t.eq(b"--unset") || t.eq(b"--chdir") || t.eq(b"--argv0") || t.eq(b"-a") { j += 1 }
-            else if !(starts(t, 0, b"-") || is_setting(t)) { return c.closes(k, j) }
+            else if !(starts(t, 0, b"-") || is_setting(t)) { return c.closes(k, mut w, j) }
             j = c.next(j + 1)
         }
         return true
@@ -423,11 +449,12 @@ priv fn Command.prints(c: Command, k: Desk, i: u64) -> bool {
 
 /// Whether the command from the word `at` on prints secrets, itself or by a program that it starts.
 @overflow(wrap)
-priv fn Command.closes(c: Command, k: Desk, at: u64) -> bool {
+priv fn Command.closes(c: Command, k: Desk, mut w: Work, at: u64) -> bool {
     let i: u64 = at
     let steps: u64 = 0
     // What stands in front of the program.
     while i < c.words.len() {
+        if !w.step() { return true }
         let t: [u8] = c.text(i)
         if c.words[i].target { i += 1; continue }
         if is_setting(t) {
@@ -442,19 +469,22 @@ priv fn Command.closes(c: Command, k: Desk, at: u64) -> bool {
         // Its flags. The word behind a flag is its value or the program.
         while i < c.words.len() && (starts(c.text(i), 0, b"-") || is_digit8(byte_at(c.text(i), 0))) {
             i += 1
-            if i < c.words.len() && !starts(c.text(i), 0, b"-") && starts(c.text(i - 1), 0, b"-") && c.prints(k, i) { return true }
+            if i < c.words.len() && !starts(c.text(i), 0, b"-") && starts(c.text(i - 1), 0, b"-") && c.prints(k, mut w, i) { return true }
         }
-        if steps > 0 && i + 1 < c.words.len() && i > at + 1 && starts(c.text(i - 1), 0, b"-") && c.prints(k, i + 1) { return true }
+        if steps > 0 && i + 1 < c.words.len() && i > at + 1 && starts(c.text(i - 1), 0, b"-") && c.prints(k, mut w, i + 1) { return true }
     }
     if i >= c.words.len() { return false }
-    if c.prints(k, i) { return true }
+    if c.prints(k, mut w, i) { return true }
     let p: [u8] = c.program(i)
-    let runs: bool = is_exactly_one_of(p, RUNNERS) && !p.eq(b"make")
+    // Nobody knows what `$X` or `$(..)` runs.
+    let runs: bool = (is_exactly_one_of(p, RUNNERS) && !p.eq(b"make")) || byte_at(p, 0) == UNKNOWN || byte_at(p, 0) == '$'
     let echoes: bool = p.eq(b"echo") || p.eq(b"printf")
     for j in i + 1..c.words.len() {
         // `find -exec`, and `--` in front of a command.
+        if !w.step() { return true }
         let behind: [u8] = c.text(j - 1)
-        if (runs || behind.eq(b"--") || starts(behind, 0, b"-exec")) && !p.eq(b"env") && !is_exactly_one_of(p, SEARCHES) && c.prints(k, j) { return true }
+        if j > i + 1 && (behind.eq(b"run") || behind.eq(b"exec")) { runs = true }
+        if (runs || behind.eq(b"--") || starts(behind, 0, b"-exec")) && !p.eq(b"env") && !is_exactly_one_of(p, SEARCHES) && c.prints(k, mut w, j) { return true }
         if echoes && c.shows_variable(k.gate, j) { return true }
     }
     false
@@ -496,15 +526,19 @@ priv fn Command.pattern_word(c: Command) -> u64 {
 
 /// Ends the command. Says whether it closes the call.
 @overflow(wrap)
-priv fn Command.end(mut c: Command, k: Desk, callee: bool) -> bool {
+priv fn Command.end(mut c: Command, k: Desk, mut w: Work, callee: bool) -> bool {
     let closed: bool = false
     if c.words.len() > 0 {
         let skip: u64 = c.pattern_word()
         if skip != BAD && c.pattern.to == 0 { c.pattern = c.words[skip].raw }
-        for i in 0..c.words.len() { if i != skip && names_closed_place(k.closed, c.text(i)) { closed = true; break } }
+        for i in 0..c.words.len() {
+            if i != skip && names_closed_place(k.closed, c.text(i)) { closed = true; break }
+            // `cat <<< "$API_TOKEN"`
+            if c.words[i].given && c.shows_variable(k.gate, i) { closed = true; break }
+        }
         // `set(x)` calls a function; `(` ends the words of a command, not its name.
         if callee { let _ = try c.words.pop() }
-        if !closed && c.words.len() > 0 && !c.rest && !(c.call && !c.words[0].quoted) { closed = c.closes(k, 0) }
+        if !closed && c.words.len() > 0 && !c.rest && !(c.call && !c.words[0].quoted) { closed = c.closes(k, mut w, 0) }
     }
     c.words.clear()
     c.clean.clear()
@@ -515,11 +549,11 @@ priv fn Command.end(mut c: Command, k: Desk, callee: bool) -> bool {
 
 /// Whether the quote that opens at `at` holds commands: behind `sh -c`, `ssh host` or `system(`.
 @overflow(wrap)
-priv fn Command.holds_commands(c: Command, s: [u8], at: u64) -> bool {
+priv fn Command.holds_commands(c: Command, mut w: Work, s: [u8], at: u64) -> bool {
     if at > 0 && (s[at - 1] == '(' || s[at - 1] == '[') { return true }
     let i: u64 = 0
     while i < c.words.len() && (is_setting(c.text(i)) || is_exactly_one_of(c.program(i), PREFIXES)) {
-        if c.text(i).eq(b"eval") || c.text(i).eq(b"watch") { return true }
+        if !w.step() || c.text(i).eq(b"eval") || c.text(i).eq(b"watch") { return true }
         i += 1
     }
     if i >= c.words.len() { return false }
@@ -534,48 +568,135 @@ priv fn Command.holds_commands(c: Command, s: [u8], at: u64) -> bool {
     p.eq(b"ssh") && c.words.len() > i + 1 && c.words.len() - i < 12
 }
 
+/// How far the command around a `$(..)` was read.
+priv struct Reading {
+    c: Command
+    /// The quote whose content is read, or 0.
+    data: u8
+    word: bool
+    quoted: bool
+    target: bool
+    given: bool
+    /// Behind `<<`, and in the lines that follow it.
+    here: bool
+    body: bool
+    /// Where the word begins, in `c.clean` and in the text.
+    from: u64
+    raw: u64
+    /// What ends it: `)`, a backquote, or 0 for the whole text.
+    closer: u8
+    /// The backquotes have a backslash, as they stand in others.
+    escaped: bool
+}
+
+/// Most `$(..)` in each other. A command with more is closed.
+priv const DEPTH_MOST: u64 = 64
+
+priv fn Reading.new(closer: u8, escaped: bool) -> Reading {
+    Reading { c: Command.new(), data: 0, word: false, quoted: false, target: false, given: false, here: false, body: false, from: 0, raw: 0, closer, escaped }
+}
+
+@overflow(wrap)
+priv fn Reading.end_word(mut r: Reading, at: u64) {
+    if !r.word { r.from = r.c.clean.len(); return }
+    r.c.words.push(Word { from: r.from, to: r.c.clean.len(), raw: Range { from: r.raw, to: at }, quoted: r.quoted, target: r.target, given: r.given })
+    r.word = false
+    r.quoted = false
+    r.target = false
+    r.given = false
+    r.from = r.c.clean.len()
+}
+
+/// Ends the command. Says whether it closes the call.
+@overflow(wrap)
+priv fn Reading.end_command(mut r: Reading, k: Desk, mut w: Work, at: u64, callee: bool) -> bool {
+    r.end_word(at)
+    let closed: bool = r.c.end(k, mut w, callee)
+    r.from = 0
+    r.target = false
+    r.given = false
+    closed
+}
+
+/// What stands in place of a `$(..)` that begins at `at`.
+@overflow(wrap)
+priv fn Reading.push_unknown(mut r: Reading, at: u64) {
+    if !r.word { r.word = true; r.raw = at; r.from = r.c.clean.len() }
+    r.c.clean.push_byte(UNKNOWN)
+}
+
+/// Whether the output of this command is run and can be `env`, as in `$(which env)`.
+@overflow(wrap)
+priv fn Reading.names_printer(r: Reading) -> bool {
+    for i in 0..r.c.words.len() {
+        let p: [u8] = r.c.program(i)
+        if p.eq(b"env") || p.eq(b"printenv") { return true }
+    }
+    false
+}
+
+/// Whether a `$(..)` here would be the program of a command.
+@overflow(wrap)
+priv fn Reading.runs_next(r: Reading) -> bool {
+    if r.word || r.data != 0 { return false }
+    for i in 0..r.c.words.len() { if !is_setting(r.c.text(i)) && !is_exactly_one_of(r.c.program(i), PREFIXES) { return false } }
+    true
+}
+
 /// Whether the output of the command `s` is closed.
 @overflow(wrap)
 priv fn closed_command(k: Desk, s: [u8]) -> bool {
-    let c = Command.new()
+    let w = Work.of(s.len())
+    let outer: Vec<Reading> = []
+    let r = Reading.new(0, false)
+    let pattern: Range = NOTHING
     let i: u64 = 0
-    let data: u8 = 0
-    let word: bool = false
-    let quoted: bool = false
-    let target: bool = false
-    let here: bool = false
-    let body: bool = false
-    let from: u64 = 0
-    let raw: u64 = 0
-    loop {
-        let ch: u8 = byte_at(s, i)
-        let done: bool = i >= s.len()
-        let gone: bool = data != 0 && (done || (ch == '\n' && body))
-        if gone { data = 0 }
-        if data != 0 {
-            if ch == data { data = 0; i += 1; continue }
-            if data == '"' {
-                if ch == '\\' && i + 1 < s.len() { c.clean.push_byte(s[i + 1]); i += 2; continue }
-                if ch == '`' || (ch == '$' && byte_at(s, i + 1) == '(') {
-                    if c.clean.len() > from { c.words.push(Word { from, to: c.clean.len(), raw: Range { from: raw, to: i }, quoted, target }) }
-                    if c.end(k, false) { return true }
-                    c.around.push(if ch == '`' { '`' } else { ')' })
-                    c.waiting.push(data)
-                    data = 0
-                    word = false
-                    quoted = false
-                    target = false
-                    from = 0
-                    i += if ch == '`' { 1 } else { 2 }
-                    continue
-                }
-            }
-            c.clean.push_byte(ch)
+    while i < s.len() {
+        let ch: u8 = s[i]
+        if !w.step() { return true }
+        if ch == '\n' && r.body { r.data = 0 }
+        // `$(`, a backquote, and one with a backslash in the backquotes around it.
+        let single: bool = r.data != 0 && r.data != '"'
+        let slashed: bool = ch == '\\' && byte_at(s, i + 1) == '`' && r.closer == '`'
+        let tick: bool = ch == '`' || slashed
+        if !single && tick && r.closer == '`' && r.escaped == slashed {
+            // It ends, whatever is still open in it.
+            r.end_word(i)
+            let runs: bool = r.names_printer()
+            if r.end_command(k, mut w, i, false) { return true }
+            if pattern.to == 0 { pattern = r.c.pattern }
+            r = outer.pop() ?? break
+            if runs && r.runs_next() { return true }
+            r.push_unknown(i)
+            i += if slashed { 2 } else { 1 }
+            continue
+        }
+        if !single && (tick || (ch == '$' && byte_at(s, i + 1) == '(')) {
+            if outer.len() >= DEPTH_MOST { return true }
+            outer.push(std.mem.replace(mut r, Reading.new(if tick { '`' } else { ')' }, slashed)))
+            i += if ch == '`' { 1 } else { 2 }
+            continue
+        }
+        if r.data != 0 {
+            if ch == r.data { r.data = 0; i += 1; continue }
+            if r.data == '"' && ch == '\\' && i + 1 < s.len() { r.c.clean.push_byte(s[i + 1]); i += 2; continue }
+            r.c.clean.push_byte(ch)
             i += 1
             continue
         }
-        let last: u8 = if c.around.len() > 0 { c.around[c.around.len() - 1] } else { 0 }
-        let ends_command: bool = done || ch == ';' || ch == '|' || (ch == '&' && byte_at(s, i + 1) != '>') || ch == '\n' || ch == '(' || ch == ')' || ch == '`'
+        let last: u8 = if r.c.around.len() > 0 { r.c.around[r.c.around.len() - 1] } else { 0 }
+        if ch == ')' && last == 0 && r.closer == ')' {
+            r.end_word(i)
+            let runs: bool = r.names_printer()
+            if r.end_command(k, mut w, i, false) { return true }
+            if pattern.to == 0 { pattern = r.c.pattern }
+            r = outer.pop() ?? break
+            if runs && r.runs_next() { return true }
+            r.push_unknown(i)
+            i += 1
+            continue
+        }
+        let ends_command: bool = ch == ';' || ch == '|' || (ch == '&' && byte_at(s, i + 1) != '>') || ch == '\n' || ch == '(' || ch == ')'
         let blank: bool = ch == ' ' || ch == '\t' || ch == '\r'
         // The end of a quote that holds commands.
         let leaves: bool = is_quote(ch) && last == ch
@@ -583,87 +704,67 @@ priv fn closed_command(k: Desk, s: [u8]) -> bool {
         // `["env", "x"]`
         let lists: bool = (ch == '[' && is_quote(byte_at(s, i + 1))) || ((ch == ',' || ch == ']') && i > 0 && is_quote(s[i - 1]))
         if ends_command || blank || leaves || redirects || lists {
-            if word {
-                let number: bool = redirects && !quoted && all_of(c.clean.view_range(from, c.clean.len()), is_digit8)
-                if number { c.clean.truncate(from) } else { c.words.push(Word { from, to: c.clean.len(), raw: Range { from: raw, to: i }, quoted, target }) }
-                word = false
-                quoted = false
-                target = false
-            }
-            from = c.clean.len()
-            if c.words.len() >= WORDS_MOST {
-                if c.end(k, false) { return true }
-                from = 0
-                c.rest = true
+            // `2>`: the number is no word.
+            if r.word && redirects && !r.quoted && all_of(r.c.clean.view_range(r.from, r.c.clean.len()), is_digit8) { r.c.clean.truncate(r.from); r.word = false }
+            r.end_word(i)
+            if r.c.words.len() >= WORDS_MOST {
+                if r.end_command(k, mut w, i, false) { return true }
+                r.c.rest = true
             }
         }
         if ends_command {
-            if c.end(k, ch == '(' && i > 0 && is_word8(s[i - 1])) { return true }
-            from = 0
-            target = false
-            if done { break }
-            if ch == '(' { c.around.push(')'); c.waiting.push(0); c.call = i > 0 && is_word8(s[i - 1]) }
-            else if ch == '`' && last != '`' { c.around.push('`'); c.waiting.push(0) }
-            else if ch == ')' || ch == '`' {
-                if last == ch {
-                    let _ = try c.around.pop()
-                    data = c.waiting.pop() ?? 0
-                    if data != 0 { c.rest = true }
-                }
-            } else if ch == '\n' && here { body = true }
+            let call: bool = ch == '(' && i > 0 && is_word8(s[i - 1])
+            if r.end_command(k, mut w, i, call) { return true }
+            if ch == '(' { r.c.around.push(')'); r.c.call = call }
+            else if ch == ')' && last == ch { let _ = try r.c.around.pop() }
+            else if ch == '\n' && r.here { r.body = true }
             i += 1
             continue
         }
         if blank || lists { i += 1; continue }
-        if leaves { let _ = try c.around.pop(); let _ = try c.waiting.pop(); i += 1; continue }
+        if leaves { let _ = try r.c.around.pop(); i += 1; continue }
         if redirects {
-            if starts(s, i, b"<<") && !starts(s, i, b"<<<") { here = true }
+            r.given = starts(s, i, b"<<<")
+            if starts(s, i, b"<<") && !r.given { r.here = true }
             while i < s.len() && (s[i] == '<' || s[i] == '>' || s[i] == '&' || s[i] == '-' || s[i] == '!' || (s[i] == '|' && s[i - 1] == '>')) { i += 1 }
-            target = true
+            r.target = true
             continue
         }
-        if ch == '#' && !word { i = line_end(s, i); continue }
-        if ch == '$' && byte_at(s, i + 1) == '(' {
-            if word { c.words.push(Word { from, to: c.clean.len(), raw: Range { from: raw, to: i }, quoted, target }); word = false }
-            if c.end(k, false) { return true }
-            from = 0
-            quoted = false
-            target = false
-            c.around.push(')')
-            c.waiting.push(0)
-            i += 2
-            continue
-        }
+        if ch == '#' && !r.word { i = line_end(s, i); continue }
         if ch == '\\' {
             let next: u8 = byte_at(s, i + 1)
             i += 2
             // An escaped quote in a quote that holds commands.
             if next == 0 || next == '\n' || (is_quote(next) && last == next) { continue }
-            if !word { word = true; raw = i - 2; from = c.clean.len() }
-            c.clean.push_byte(next)
+            if !r.word { r.word = true; r.raw = i - 2; r.from = r.c.clean.len() }
+            r.c.clean.push_byte(next)
             continue
         }
         if is_quote(ch) {
-            if !word && c.holds_commands(s, i) {
-                if c.end(k, false) { return true }
-                from = 0
-                c.around.push(ch)
-                c.waiting.push(0)
-                quoted = true
+            if !r.word && r.c.holds_commands(mut w, s, i) {
+                if r.end_command(k, mut w, i, false) { return true }
+                r.c.around.push(ch)
+                r.quoted = true
                 i += 1
                 continue
             }
-            if !word { word = true; quoted = true; raw = i; from = c.clean.len() }
+            if !r.word { r.word = true; r.quoted = true; r.raw = i; r.from = r.c.clean.len() }
             // `f"/proc/{pid}"`: the letter belongs to the quote.
-            else if c.clean.len() - from < 3 && all_of(c.clean.view_range(from, c.clean.len()), { x => has(b"bBrRfFuU", [x]) }) { c.clean.truncate(from) }
-            data = ch
+            else if r.c.clean.len() - r.from < 3 && all_of(r.c.clean.view_range(r.from, r.c.clean.len()), { x => has(b"bBrRfFuU", [x]) }) { r.c.clean.truncate(r.from) }
+            r.data = ch
             i += 1
             continue
         }
-        if !word { word = true; raw = i; from = c.clean.len() }
+        if !r.word { r.word = true; r.raw = i; r.from = r.c.clean.len() }
         // `$'..'` is a quote too.
-        if !(ch == '$' && is_quote(byte_at(s, i + 1))) { c.clean.push_byte(ch) }
+        if !(ch == '$' && is_quote(byte_at(s, i + 1))) { r.c.clean.push_byte(ch) }
         i += 1
     }
-    shows_environment(k, s, c.pattern)
+    loop {
+        if r.end_command(k, mut w, s.len(), false) { return true }
+        if pattern.to == 0 { pattern = r.c.pattern }
+        r = outer.pop() ?? break
+        r.push_unknown(s.len())
+    }
+    shows_environment(k, s, pattern)
 }

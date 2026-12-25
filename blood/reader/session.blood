@@ -18,6 +18,8 @@ priv const ID_MOST: u64 = 256
 priv const ODD_MOST: u64 = 256
 /// Background jobs of closed calls that are remembered.
 priv const JOBS_MOST: u64 = 4096
+/// Jobs times the length of an input.
+priv const JOB_WORK_MOST: u64 = 0x1000_0000
 
 @derive(Copy)
 priv enum Do { Read, Edit, Run, Find, Agent, Answer, Plan, Other }
@@ -146,14 +148,40 @@ priv fn is_job8(c: u8) -> bool { is_word8(c) || c == '-' }
 /// Whether the input names a background job of a call that was closed, or of one that was open.
 @overflow(wrap)
 priv fn Session.names_job(s: Session, input: [u8], closed: bool) -> bool {
+    // Too much to look for: then it is as if a closed job were named.
+    if s.jobs.len() * input.len() > JOB_WORK_MOST { return closed }
+    let any: bool = closed && s.jobs.len() > 0 && names_any_job(input)
     for j in s.jobs {
         if j.closed != closed { continue }
+        if closed && any { return true }
         let at: u64 = find(input, 0, j.id)
         while at < input.len() {
             let e: u64 = at + j.id.len()
             if (at == 0 || !is_job8(input[at - 1])) && !is_job8(byte_at(input, e)) { return true }
             at = find(input, e, j.id)
         }
+    }
+    false
+}
+
+/// Whether the input names the outputs of jobs by a pattern: `/tmp/tasks/*.output`, `$D/*.output`, `/tmp/tasks`.
+@overflow(wrap)
+priv fn names_any_job(input: [u8]) -> bool {
+    let at: u64 = find(input, 0, b".output")
+    while at < input.len() {
+        let i: u64 = at
+        while i > 0 && at - i < NAME_MOST && (is_job8(input[i - 1]) || has(b"*?[]{},$", [input[i - 1]])) { i -= 1 }
+        for c in input[i..at] { if !is_job8(c) { return true } }
+        at = find(input, at + 7, b".output")
+    }
+    at = find(input, 0, b"/tasks")
+    while at < input.len() {
+        let i: u64 = at + 6
+        if !is_job8(byte_at(input, i)) {
+            if byte_at(input, i) == '/' { i += 1 }
+            if !(is_job8(byte_at(input, i)) || byte_at(input, i) == '.') { return true }
+        }
+        at = find(input, at + 6, b"/tasks")
     }
     false
 }

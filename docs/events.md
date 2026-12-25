@@ -205,7 +205,9 @@ A call is closed
 
 - when any text of its input names such a place, also inside a longer word, behind a `$(`, or as a pattern that can match one. Only texts that the agent writes, such as `content` and `new_string`, and the `pattern` of Grep are not searched;
 - when it is a command that prints the environment, a login or a log of the system, also behind `sudo`, `ssh` or `sh -c`, or inside a pipe. `no_output_words` and `no_output_code` name them;
-- when it asks for the output of a background job whose call was closed or is unknown.
+- when it asks for the output of a background job whose call was closed or is unknown, also by a pattern such as `tasks/*.output`.
+
+What stands in `$(..)`, `<(..)` or backquotes is a command of its own and is checked like one, at each depth and also in double quotes. A path with an unknown beginning, such as `"$(git rev-parse --show-toplevel)/.env"`, `$X/.env` or `*/.env`, is judged by its end. The work for one command grows with its length and has a ceiling: a command that is too deep or too much to follow is closed.
 
 Then no event has its output, its changed lines or its command text. Its `path` and `for` can show.
 
@@ -216,9 +218,10 @@ In doubt a call is closed. So a harmless command is closed too when it only name
 These are hidden in every text, also when colour codes stand inside them:
 
 - secrets that ork knows, also as they stand in JSON;
-- private keys, also one whose start or end is cut off;
+- private keys, also one whose start or end is cut off or whose lines have something in front of them;
 - tokens by their start, such as `ghp_`, and long random words that have capitals, small letters and digits;
 - the value beside a name that marks a secret, whatever the value looks like: `DB_PASS=x`, `"apiKey": "x"`, `--token x`, `Cookie: x`, `<password>x</password>`. The name has `password`, `token`, `secret`, `pass`, `pwd`, `api key` or the like as a part, in any case of letters, with `_`, `-`, `.` or nothing between the parts;
+- each word near such a name that looks like a secret, whatever stands between them: in the same line, in the next line and in the same JSON object. It looks like one when capitals, small letters, digits, signs or letters that no word has beside each other change often in a short space. The names of logins count too: `-u name:` and `://name:x@`;
 - the user and the password in an address, and passwords behind `curl -u name:`, `sshpass -p`, `mysql -p` and other flags in the rules;
 - mail addresses, and the folder of a user below `/home`.
 
@@ -226,13 +229,15 @@ These are hidden in every text, also when colour codes stand inside them:
 
 A value in quotes ends at its closing quote. Any other value ends at white space, in a command also at `;`, `|`, `&` and brackets.
 
-Code that only fetches a value stays, such as `token = read_token(x)`, and so do types and empty values, such as `token: str`. Other code beside such a name is hidden too. Names that only count, such as `max_tokens`, mark no secret.
+Code that only fetches a value stays, such as `token = read_token(x)`, and so do types and empty values, such as `token: str`. Other code beside such a name is hidden too, and near such a name some code that is dense in signs, which is no secret. Names that only count, such as `max_tokens`, mark no secret.
 
 ## Known limits
 
 No rule finds everything. These can show:
 
-- a password without a name or a flag beside it, also in `echo x | docker login --password-stdin` and in SQL;
+- a password without a name or a flag beside it;
+- a password that reads like a word, or a short one mostly of brackets and quotes, where its name is near but no rule knows the form: in a sentence, a cell of a table, a column of a CSV file, `printf 'password=%s' x`;
+- a password with quotes or backslashes in a command that stands in a string in a string;
 - a password that looks like a placeholder, such as `<name>`, `{name}` or `$NAME`, or like a path, such as `./name`;
 - 40 hex letters and 64 hex letters without a name: they look like a commit and a checksum;
 - a random key without a name that has few digits: of 24 letters and digits about a quarter show, of 32 one in twelve, of AWS secrets with `/` in them one in eight;
@@ -240,6 +245,7 @@ No rule finds everything. These can show:
 - a password with quotes in an address that is not encoded;
 - the output of a command that is built or decoded while it runs;
 - the output of a script that an earlier step wrote;
+- a login that a tool prints and no rule names, such as an entry of `crontab -l`;
 - the environment in other code than the rules name;
 - a search over a whole folder that also reads a closed file;
 - a home folder outside `/home`.

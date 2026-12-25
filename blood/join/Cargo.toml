@@ -6,3 +6,4 @@ rust-version = "1.95"
 publish = false
 links = "orkpaint"
 description = "The safe Rust side of the painter, which is written in Blood"
+license = "PolyForm-Noncommercial-1.0.0"

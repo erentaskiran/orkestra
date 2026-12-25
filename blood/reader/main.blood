@@ -217,7 +217,7 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
     if !is_text(d, field(d, o, b"v")?, b"1") { fail Stop { why: "the rules have another version" } }
     let w = walk(d, o)?
     let known: Vec<str> = ["do", "v", "note", "exact", "prefix", "prefix_set", "value_min", "mixed_run", "hex_exact",
-        "no_content_paths", "no_content_except", "no_content_dirs", "no_output_words", "no_output_code", "name", "name_part", "program_flag", "no_user"]
+        "no_content_paths", "no_content_except", "no_content_dirs", "no_output_words", "no_output_code", "name", "name_part", "near_name", "near_min", "near_score", "program_flag", "no_user"]
     while w.at != BAD {
         let m = w.next(d)?
         let found: bool = false
@@ -234,8 +234,9 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
         let least: u64 = whole_number(d, p.item(d)?)
         if !k.gate.add_prefix(text, least) { fail Stop { why: "a prefix in the rules can't be looked for" } }
     }
-    for x in words_of(d, o, b"name")? { if !k.gate.add_keyword(x, false) { fail Stop { why: "a name in the rules can't be looked for" } } }
-    for x in words_of(d, o, b"name_part")? { if !k.gate.add_keyword(x, true) { fail Stop { why: "a name in the rules can't be looked for" } } }
+    for x in words_of(d, o, b"name")? { if !k.gate.add_keyword(x, false, false) { fail Stop { why: "a name in the rules can't be looked for" } } }
+    for x in words_of(d, o, b"name_part")? { if !k.gate.add_keyword(x, true, false) { fail Stop { why: "a name in the rules can't be looked for" } } }
+    for x in words_of(d, o, b"near_name")? { if !k.gate.add_keyword(x, true, true) { fail Stop { why: "a name in the rules can't be looked for" } } }
     let r = field(d, o, b"mixed_run")?
     let sets: bool = is_string(d, field(d, o, b"prefix_set")?, b"A-Za-z0-9_.-") && is_string(d, field(d, r, b"set")?, b"A-Za-z0-9_+/=-")
         && is_text(d, field(d, o, b"hex_exact")?, b"[32]")
@@ -245,7 +246,9 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
     k.gate.run_digits = whole_number(d, field(d, r, b"digits_min")?)
     k.gate.part_least = whole_number(d, field(d, r, b"part_min")?)
     k.gate.line_least = whole_number(d, field(d, r, b"line_min")?)
-    if k.gate.value_least == 0 || k.gate.run_least < 15 || k.gate.run_least > 32 || k.gate.part_least == 0 {
+    k.gate.near_least = whole_number(d, field(d, o, b"near_min")?)
+    k.gate.near_score = whole_number(d, field(d, o, b"near_score")?)
+    if k.gate.near_least < 4 || k.gate.near_score == 0 || k.gate.value_least == 0 || k.gate.run_least < 15 || k.gate.run_least > 32 || k.gate.part_least == 0 {
         fail Stop { why: "a number in the rules is out of range" }
     }
     let f = items(d, field(d, o, b"program_flag")?)?
@@ -258,9 +261,9 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
         let how = one.item(d)?
         let apart: bool = is_string(d, how, b"apart") || is_string(d, how, b"both")
         let attached: bool = is_string(d, how, b"attached") || is_string(d, how, b"both")
-        // `drop_program_flags` looks for these letters only.
-        if program == "" || !(flag == "p" || flag == "P" || flag == "a" || flag == "w") || !(apart || attached) { fail Stop { why: "a flag in the rules can't be looked for" } }
-        k.gate.program_flags.push(ProgramFlag { program: std.bytes.of_str(program), flag: flag.byte(0), apart, attached })
+        let last: bool = is_string(d, how, b"last")
+        if program == "" || flag.len() != 1 || !is_letter8(flag.byte(0)) || !(apart || attached || last) { fail Stop { why: "a flag in the rules can't be looked for" } }
+        k.gate.program_flags.push(ProgramFlag { program: std.bytes.of_str(program), flag: flag.byte(0), apart, attached, last })
     }
     k.gate.no_user = words_of(d, o, b"no_user")?
     k.closed = Closed.new()

@@ -2,8 +2,9 @@
 /// `redis-cli -a x`, `curl -u name:x`. For most programs `-p` is a port, a path or a prompt.
 namespace orkread
 
-/// `flag` is the letter. The value is the next word (`apart`), hangs on the letter (`attached`), or both work.
-pub struct ProgramFlag { pub program: Vec<u8>, pub flag: u8, pub apart: bool, pub attached: bool }
+/// `flag` is the letter. The value is the next word (`apart`), hangs on the letter (`attached`), or both work; with `last`
+/// it is the last word of the command.
+pub struct ProgramFlag { pub program: Vec<u8>, pub flag: u8, pub apart: bool, pub attached: bool, pub last: bool }
 
 priv const NOTHING: Range = Range { from: 0, to: 0 }
 /// How far in front of a flag its program is looked for.
@@ -66,20 +67,57 @@ priv fn attached_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Rang
     if to == at || stands_for_value(g, d[at..to], shell && s.quote != '\'') { NOTHING } else { Range { from: at, to } }
 }
 
+/// The last word of the command that goes on at `at`, if at least two words follow.
+@overflow(wrap)
+priv fn last_word(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range {
+    let i: u64 = skip_tabs(d, at)
+    let last: u64 = 0
+    let n: u64 = 0
+    while i < d.len() && i - at < PROGRAM_NEAR {
+        let e: u64 = shell_word_end(d, i, true)
+        if e == i { break }
+        last = i
+        n += 1
+        i = skip_tabs(d, e)
+    }
+    if n < 2 { NOTHING } else { attached_value(g, d, last, s, shell) }
+}
+
+/// Where the letter `flag` stands in the letters behind the `-` at `at`, as in `-su`. 0 if it isn't there.
+@overflow(wrap)
+priv fn flag_letter(d: [u8], at: u64, flag: u8) -> u64 {
+    let i: u64 = at + 1
+    while i - at < 8 && is_letter8(byte_at(d, i)) {
+        if d[i] == flag { return i }
+        i += 1
+    }
+    0
+}
+
+/// `r`, but of `curl -b name=x` only the value; without `=` it is a file.
+@overflow(wrap)
+priv fn cookie_or_all(d: [u8], x: ProgramFlag, r: Range) -> Range {
+    if x.flag != 'b' { return r }
+    let sign: u64 = d.find_byte(r.from, r.to, '=')
+    if sign + 1 < r.to { Range { from: sign + 1, to: r.to } } else { NOTHING }
+}
+
 /// The value of the flag whose `-` stands at `at`.
 @overflow(wrap)
 priv fn program_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range {
     let long: bool = d[at + 1] == '-'
-    let e: u64 = at + 2
+    let u: u64 = if long { at + 1 } else { std.num.max(flag_letter(d, at, 'u'), flag_letter(d, at, 'U')) }
+    let known: bool = u != 0
+    if !known { for x in g.program_flags { if flag_letter(d, at, x.flag) != 0 { known = true; break } } }
+    if !known { return NOTHING }
+    let e: u64 = u + 1
     if long {
         if starts(d, at, b"--user") { e = at + 6 } else if starts(d, at, b"--proxy-user") { e = at + 12 } else { return NOTHING }
         if byte_at(d, e) != ' ' && byte_at(d, e) != '=' { return NOTHING }
     }
     let c: u8 = byte_at(d, e)
-    // The flag stands in quotes itself: `["-p", "x"]`.
-    let quoted: Quote = if is_quote(d[at - 1]) { quote_at(d, e) } else { NO_QUOTE }
     let command: [u8] = d[command_start(d, at)..at]
-    if long || d[at + 1] == 'u' || d[at + 1] == 'U' {
+    if u != 0 && (u == at + 1 || has_program(command, b"curl")) {
         let curl: bool = has_program(command, b"curl")
         if !curl && !long && d[at + 1] == 'U' { return NOTHING }
         if !curl { for x in g.no_user { if has_program(command, x) { return NOTHING } } }
@@ -87,15 +125,22 @@ priv fn program_value(g: Gate, d: [u8], at: u64, s: Shell, shell: bool) -> Range
         return if curl { user_value(g, d, e, s, shell) } else { NOTHING }
     }
     for x in g.program_flags {
-        if x.flag != d[at + 1] || !has_program(command, x.program) { continue }
+        let letter: u64 = flag_letter(d, at, x.flag)
+        if letter == 0 || !has_program(command, x.program) { continue }
+        if x.last { return last_word(g, d, letter + 1, s, shell) }
+        e = letter + 1
+        c = byte_at(d, e)
+        // The flag stands in quotes itself: `["-p", "x"]`.
+        let quoted: Quote = if is_quote(d[at - 1]) { quote_at(d, e) } else { NO_QUOTE }
         let apart: bool = c == ' ' || c == '\t' || (quoted.mark != 0 && byte_at(d, quoted.to) == ',')
         if apart && x.apart {
             let v: u64 = skip_tabs(d, e)
             if starts(d, v, b"\\\n") { v = skip_blank(d, v + 1) }
             if quoted.mark != 0 { v = skip_blank(d, quoted.to + 1) }
-            return if is_flag(d, v) { NOTHING } else { attached_value(g, d, v, s, shell) }
+            if is_flag(d, v) { return NOTHING }
+            return cookie_or_all(d, x, attached_value(g, d, v, s, shell))
         }
-        if !apart && x.attached { return attached_value(g, d, e, s, shell) }
+        if !apart && x.attached { return cookie_or_all(d, x, attached_value(g, d, e, s, shell)) }
     }
     NOTHING
 }
@@ -111,7 +156,7 @@ priv fn drop_program_flags(d: [u8], g: Gate, shell: bool, mut out: std.bytes.Byt
         let y = load32(d, at + 1)
         let z = load32(d, at + 2)
         let m: u32 = ((y == all('-')) & ((x == all(' ')) | (x == all('"')) | (x == all('\'')) | (x == all('\t')))
-            & ((z == all('p')) | (z == all('P')) | (z == all('a')) | (z == all('w')) | (z == all('u')) | (z == all('U')) | (z == all('-')))).bitmask()
+            & (between(z | all(0x20), 'a', 25) | (z == all('-')))).bitmask()
         while m != 0 {
             let i: u64 = at + m.trailing_zeros().to_u64() + 1
             m &= m - 1
@@ -122,6 +167,45 @@ priv fn drop_program_flags(d: [u8], g: Gate, shell: bool, mut out: std.bytes.Byt
             if v.to > v.from { p.put(d, v.from, v.to, HIDDEN, mut out) }
         }
         at += 32
+    }
+    p.end(d, mut out)
+}
+
+/// Behind the `echo` or `printf` whose output goes into the pipe at `to`, or 0. A string in it can hold a `|` too.
+@overflow(wrap)
+priv fn behind_printer(d: [u8], to: u64) -> u64 {
+    let i: u64 = skip_tabs(d, command_start(d, to))
+    if starts(d, i, b"echo ") { return i + 5 }
+    if starts(d, i, b"printf ") { return i + 7 }
+    if to == 0 || !(is_quote(d[to - 1])) { return 0 }
+    let from: u64 = to
+    while from > 0 && d[from - 1] != '\n' && to - from < PROGRAM_NEAR { from -= 1 }
+    let words: [[u8]; 2] = [b"echo ", b"printf "]
+    for w in words {
+        let e: u64 = std.bytes.find(d, from, to, w)
+        if e < to && is_quote(byte_at(d, e + w.len())) { return e + w.len() }
+    }
+    0
+}
+
+/// Hides what `echo` or `printf` gives to a program that reads a password: `echo x | sudo -S ls`, `echo x | docker login --password-stdin`.
+@overflow(wrap)
+priv fn drop_piped(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let words: [[u8]; 2] = [b"sudo -S", b"-stdin"]
+    for word in words {
+        if p.hit { break }
+        let at: u64 = find(d, 0, word)
+        while at < d.len() {
+            let pipe: u64 = command_start(d, at)
+            if pipe > 1 && d[pipe - 1] == '|' {
+                let to: u64 = skip_tabs_back(d, 0, pipe - 1)
+                let e: u64 = behind_printer(d, to)
+                while e != 0 && starts(d, e, b"-") && byte_at(d, e + 2) == ' ' { e += 3 }
+                if e != 0 && e < to && e >= p.done && !stands_for_value(g, d[e..to], true) && !starts(d, e, b"\"$") { p.put(d, e, to, HIDDEN, mut out) }
+            }
+            at = find(d, at + word.len(), word)
+        }
     }
     p.end(d, mut out)
 }

@@ -136,6 +136,14 @@ class AgentEvents(unittest.TestCase):
         self.assertTrue(limits)
         self.assertEqual([x for x in limits if x not in self.page.split("## Known limits")[1]], [])
 
+    def test_no_home_folder_of_a_real_person(self):
+        paths = [path for top in ("blood", "docs") for path in glob.glob(os.path.join(harness.ROOT, top, "**", "*"), recursive=True)
+                 if os.path.isfile(path) and re.search(r"/blood/(tests|reader|painter|join/(src|tests))/|/blood/[^/]+$|/docs/events\.md$", path) and not path.endswith(".pyc")]
+        self.assertGreater(len(paths), 30)
+        for path in paths:
+            with self.subTest(os.path.relpath(path, harness.ROOT)), open(path, encoding="utf-8", errors="replace") as f:
+                self.assertEqual(set(re.findall(r"(?:/home|/Users|[Uu]sers\\+)/?([\w.-]+)", f.read())) - {"a", "anna", "bob"}, set())
+
     def test_ork_commits_the_test_data(self):
         for path in glob.glob(os.path.join(DATA, "**", "*.json*"), recursive=True):
             with self.subTest(os.path.relpath(path, DATA)):
