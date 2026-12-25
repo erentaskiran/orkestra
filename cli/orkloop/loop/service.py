@@ -59,6 +59,15 @@ def sd_notify(state):
         s.sendall(state.encode())
 
 
+UNIT_VARIABLES = ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN", "ORK_AGENT_CACHE",
+                  "ORK_UNIT_TAG")
+NOTIFY_REASON = "ORK_NOTIFY_REASON=runner failure: %i"
+
+
+def notify_unit():
+    return f"{unit_file('notify@')}.service"
+
+
 def unit_texts():
     """{file name: text} of the runner's systemd user service (Q2: Type=notify, watchdog, outside the admission slice)
     and of the OnFailure= template that runs notify.cmd."""
@@ -71,8 +80,7 @@ def unit_texts():
     dirs.loop_hidden_root()
     dirs.loop_cache_root()
     env = "".join(f"Environment={k}={unit(shlex.quote(os.environ[k]))}\n"
-                  for k in ("ORK_STATE", "ORK_WORKTREES", "ORK_BRIEFS", "ORK_SESSIONS", "ORK_HIDDEN",
-                            "ORK_AGENT_CACHE", "ORK_UNIT_TAG") if k in os.environ)
+                  for k in UNIT_VARIABLES if k in os.environ)
     path = unit(shlex.quote(os.environ.get("PATH", os.defpath)))
     xdg = unit(shlex.quote(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")))
     c = schema.db()
@@ -92,7 +100,7 @@ def unit_texts():
                     f"[Install]\nWantedBy=default.target\n",
             f"{notify}.service": f"[Unit]\nDescription=ork notify: %i failed\n\n"
                     f"[Service]\nType=oneshot\nEnvironment=PATH={path}\nEnvironment=XDG_RUNTIME_DIR={xdg}\n"
-                    f"Environment=\"ORK_NOTIFY_REASON=runner failure: %i\"\n{env}ExecStart={run}\n"}
+                    f"Environment=\"{NOTIFY_REASON}\"\n{env}ExecStart={run}\n"}
 
 
 def runner_units():

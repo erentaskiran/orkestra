@@ -38,6 +38,8 @@ def cmd_install(a):
         os.makedirs(core.versions_root(), exist_ok=True)
         with locked():
             target, current, ours = checked(a.back, a.anyway)
+            if ours:
+                refuse_lost_variables(a.back, target, current)
             remove_leftovers()
             if not a.back:
                 copy_package(target)
@@ -275,35 +277,46 @@ def file_bytes(path):
         return None
 
 
+def starts_another(current):
+    """Whether the installed runner unit starts another version than `current`, as after a killed call."""
+    return current is not None and core.version_of(service_switch.installed_ork(service.runner_unit())) != current
+
+
+def refuse_lost_variables(back, target, current):
+    """The units of a version that is not copied yet get what this ork would write; an installed one prints its own."""
+    def variables(version):
+        return {name: service_switch.unit_variables(text) for name, text in printed_units(version).items()}
+
+    new = [variables(target) if back else service_switch.shell_variables()]
+    if starts_another(current):
+        new.append(variables(current))
+    service_switch.refuse_lost(*new)
+
+
 def old_units(names, current):
-    """{file name: bytes or None} to go back to: the files on disk when they start the version `current`, else the
-    units that this version prints, with the installed PATH line."""
+    """{file name: (bytes or None, mode)} to go back to: the files on disk when they start the version `current`, else
+    the units that this version prints, with the installed PATH line. The mode is that of each file on disk."""
+    def mode(name):
+        found = service_switch.mode_of(service_switch.unit_path(name))
+        return service_switch.NEW_MODE if found is None else found
+
     unit = service.runner_unit()
-    if current is None or core.version_of(service_switch.installed_ork(unit)) == current:
-        return {name: file_bytes(service_switch.unit_path(name)) for name in names}
-    path_line = service_switch.PATH_LINE.search(service_switch.read_unit(unit) or "")
+    if not starts_another(current):
+        return {name: (file_bytes(service_switch.unit_path(name)), mode(name)) for name in names}
+    path_line = service_switch.PATH_LINE.search(service_switch.joined(service_switch.read_unit(unit) or ""))
     texts = printed_units(current)
     if path_line:
         texts = {name: service_switch.PATH_LINE.sub(lambda m: path_line[0], text) for name, text in texts.items()}
-    return {name: text.encode("utf-8", "surrogateescape") for name, text in texts.items()}
+    return {name: (text.encode("utf-8", "surrogateescape"), mode(name)) for name, text in texts.items()}
 
 
-def put_back(path, data):
-    if file_bytes(path) == data:
+def put_back(path, data, mode):
+    if file_bytes(path) == data and (data is None or service_switch.mode_of(path) == mode):
         return
     if data is None:
         os.unlink(path)
         return
-    beside = f"{path}.{os.getpid()}.new"
-    try:
-        with open(beside, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(beside, path)
-    finally:
-        if os.path.lexists(beside):
-            os.unlink(beside)
+    service_switch.write_file(path, data, mode)
 
 
 def change(target, current, ours):
@@ -338,9 +351,9 @@ def change(target, current, ours):
 def go_back(unit, old, links, was_on):
     """Put the old unit files and links back and restart the old runner; what the user is told about it."""
     failed = []
-    for name, data in old.items():
+    for name, (data, mode) in old.items():
         try:
-            put_back(service_switch.unit_path(name), data)
+            put_back(service_switch.unit_path(name), data, mode)
         except OSError as e:
             failed.append(reason(e))
     try:
