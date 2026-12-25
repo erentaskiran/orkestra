@@ -232,11 +232,12 @@ class WorkflowFiles(unittest.TestCase):
         self.assertIn("\npermissions:\n  contents: read\n", head)
         self.assertEqual(sorted(jobs), ["cli", "desktop", "release", "version"])
         self.assertEqual(self.trigger(head), "  push:\n    branches: [main]\n  workflow_dispatch:")
-        self.assertEqual(self.conditions("release.yml"), ["needs.version.outputs.new == 'true'"] * 3)
+        self.assertEqual(self.conditions("release.yml"), ["github.ref == 'refs/heads/main'", *["needs.version.outputs.new == 'true'"] * 2,
+                                                              "github.ref == 'refs/heads/main' && needs.version.outputs.new == 'true'"])
         self.assert_limits(jobs["cli"], 45)
         self.assertIn(f"run: {self.RUNNER}--jobs 4 --timeout 600 - {self.FILES}\n", jobs["cli"])
         self.assertIn("    needs: version\n    if: needs.version.outputs.new == 'true'\n", jobs["cli"])
-        self.assertIn("    needs: [version, cli, desktop]\n    if: needs.version.outputs.new == 'true'\n", jobs["release"])
+        self.assertIn("    needs: [version, cli, desktop]\n    if: github.ref == 'refs/heads/main' && needs.version.outputs.new == 'true'\n", jobs["release"])
         self.assertEqual([n for n, text in jobs.items() if "permissions" in text], ["release"])
         self.assertIn("\n    permissions:\n      contents: write\n    env:\n", jobs["release"])
         self.assertNotIn("junit_unittest", jobs["release"])
@@ -256,12 +257,22 @@ class WorkflowFiles(unittest.TestCase):
         self.assertEqual(self.trigger(head), "  workflow_call:\n  workflow_dispatch:")
         self.assertIn("\npermissions:\n  contents: read\n", head)
         self.assertEqual(sorted(jobs), ["build", "try"])
-        self.assertIn("    container: ubuntu:22.04\n", jobs["build"])
+        self.assertIn("    container: ubuntu:22.04@sha256:", jobs["build"])
         for name, text in jobs.items():
             with self.subTest(job=name):
                 self.assertIn("          persist-credentials: false\n", text)
                 for word in ("permissions", "secrets", "token", "gh release", "actions/cache", "continue-on-error", "always()"):
                     self.assertNotIn(word, text)
+
+    def test_what_makes_a_release_is_pinned(self):
+        for name in ("release.yml", "desktop-package.yml"):
+            text = self.text(".github", "workflows", name)
+            uses = [u for u in re.findall(r"uses: (\S+)", text) if not u.startswith("./")]
+            images = re.findall(r"\b(?:ubuntu|debian|fedora):\S+", text)
+            self.assertTrue(uses)
+            for found in uses + images:
+                with self.subTest(file=name, found=found):
+                    self.assertRegex(found, r"@([0-9a-f]{40}|sha256:[0-9a-f]{64})$")
 
     def test_pre_commit_hook_runs_no_tests(self):
         hook = self.text(".githooks", "pre-commit")
