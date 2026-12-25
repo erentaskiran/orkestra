@@ -218,6 +218,14 @@ class TimelineWaits(Story):
             out = self.story(step("green", 0, 1), ev(1, kind, "said"), step("verify", 9, 10), end=10)
             self.assertEqual(self.waits(out), [(want, at(1), at(9), "said" if want == "place" else None)])
 
+    def test_waits_after_a_refused_round(self):
+        for events, want, why in ((("parked", "invalid-twice: x"), "person", "invalid-twice"),
+                                  (("heavy-wait", "said"), "place", "said")):
+            out = self.story(step("red", 0, 1), unit("redcheck", "red", 1, 6, outcome="failed"),
+                             ev(6, "invalid-result", "u1 red invalid: x"), ev(6, *events),
+                             ev(40, "resumed"), step("red", 40, 50), end=50)
+            self.assertEqual(self.waits(out), [(want, at(6), at(40), why)])
+
     def test_place_inside_a_pause(self):
         out = self.story(step("green", 0, 1), ev(1, "paused"), ev(3, "heavy-wait", "x"), ev(8, "resumed"), end=9)
         self.assertEqual(self.kinds(out), ["build", "paused", "other"])

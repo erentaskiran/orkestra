@@ -111,7 +111,7 @@ def _by_gap(timed, events):
         detail = e["detail"] if isinstance(e["detail"], str) else ""
         if e["kind"] == "unit-start" or e["kind"] in UNIT_ENDS:
             unit = UNIT.match(detail)
-            if unit:
+            if unit and int(unit.group(1)) >= seq:
                 seq, running = int(unit.group(1)), e["kind"] == "unit-start"
                 merge = PENDING.match(detail)
                 if merge:
