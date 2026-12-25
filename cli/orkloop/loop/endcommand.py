@@ -74,12 +74,13 @@ def below(table, root):
 
 
 def agents(table, session, token):
-    """The processes of the round that have the session id in their arguments and none such as a child. The wrapper
-    and the sandbox above the agent have it too."""
+    """The processes of the round that have the session id as the value of an option and none such as a child. The
+    wrapper and the sandbox above the agent have it too."""
     found = {}
     for p in table.values():
         argv = words(p.pid, "cmdline")
-        if ("--session-id", session) in zip(argv, argv[1:]) and f"ORK_ROUND={token}" in words(p.pid, "environ"):
+        given = any(option.startswith("--") and value == session for option, value in zip(argv, argv[1:]))
+        if given and f"ORK_ROUND={token}" in words(p.pid, "environ"):
             found[p.pid] = p
     above = {p.parent for p in found.values()}
     return [p for pid, p in found.items() if pid not in above]
