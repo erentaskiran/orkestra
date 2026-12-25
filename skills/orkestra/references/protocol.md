@@ -499,6 +499,7 @@ that task yourself. Before the job's first attempt it needs a passed
   A loop that misses one for `loop.ci.missing_min` (60) minutes parks as `ci-missing`.
   Repair CI and resume it, or correct the names on the job and with `ORK loop resume
   <L-id> --set 'loop.ci.expect=<name>'`; cancel and re-enqueue a queued one.
+- **`loop.merge_by=person`:** a person merges the ready PR. Never merge it yourself.
 - **`loop.trial_suite=moved` or `ci` needs a base branch that is never force-pushed:** ork
   does not see when the PR's checks tested a base that is gone. Else keep `always`.
 - **Damaged `ork.db`.** Any command, the runner's too, stops with exit 65 when it finds

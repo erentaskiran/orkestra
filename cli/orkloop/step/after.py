@@ -90,6 +90,9 @@ def step_after(c, lid, u, outcome, result):
         collect.provider_wait(c, loop, u)
         return
     detail = None
+    if outcome != "ok" and loop["phase"] == "land" and store.ready_since(c, loop) is not None:
+        c.execute("UPDATE loops SET state='waiting:merge', updated=? WHERE id=?", (core.now(), lid))
+        return
     if red_refused(u):
         rnd = start.held_round(c, u)
         refuse_round(c, loop, rnd, refusal(u))
