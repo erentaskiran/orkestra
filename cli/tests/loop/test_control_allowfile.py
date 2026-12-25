@@ -90,14 +90,23 @@ class AllowFile(harness.Flow):
         self.start(1, "start")
         self.refused_by_verify(6, *BOTH, lid=2)
 
-    def test_with_tdd_on(self):
+    def test_with_tdd_on_and_a_file_in_a_later_call(self):
         self.begin("loop.tdd=on")
-        self.sql("UPDATE loops SET phase='green', state='parked', park_reason='question'")
-        self.resume(*ALLOW)
+        self.sql("UPDATE loops SET phase='red', state='parked', park_reason='question'")
+        dotted = orkfork.run(["loop", "resume", "L1", "--allow-file", UNTOUCHED, "--allow-file", "./a.txt"], self.env)
+        self.assertIn(dotted.returncode, (0, 3), f"./a.txt must be allowed as a.txt or refused: {dotted.stderr}")
+        if dotted.returncode:
+            self.resume("--allow-file", UNTOUCHED, "--allow-file", "a.txt")
+        self.scenario("red", [{"out": harness.result({})}] * 2)
+        self.drive()
+        self.assertEqual(self.loop_row()[:3], ("red", "parked", "invalid-twice"))
+        self.assertEqual([UNTOUCHED in prompt for prompt in self.prompts("red")], [True] * 2, f"which red prompts name {UNTOUCHED}")
+        self.sql("UPDATE loops SET phase='green'")
+        self.resume("--allow-file", OLD)
         self.scenario("green", [self.green(1), {"hang": True}])
         self.scenario("review", [{"hang": True}])
         self.drive_on(3)
-        self.assertEqual((self.loop_row()[0], self.rounds()), ("review", []))
+        self.assertEqual((self.loop_row()[0], self.rounds()), ("review", []), "the files of both calls are allowed")
 
     def test_what_is_refused_and_a_paused_loop(self):
         aid, wt = self.begin("loop.protected_globs=ci/**")
