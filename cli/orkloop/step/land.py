@@ -127,7 +127,7 @@ def _land(c, ctx):
     job = core.get_job(c, loop["job"])
     if at["state"] in ("merged", "cleaned"):
         return pullrequest._merged(c, loop, at, f"attempt already {at['state']}")
-    if store.person_merges(ctx["cfg"]) and job["landing"] in ("pr", "gitea") and at["pr"] and (
+    if at["pr"] and job["landing"] in ("pr", "gitea") and store.person_merges(ctx["cfg"]) and (
             at["state"] in ("approved", "pr_open", "kept") or store.ready_since(c, loop) is not None):
         verdict = _person(c, ctx, job, at)
         if verdict:

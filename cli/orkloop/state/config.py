@@ -92,10 +92,10 @@ def _loop_keys():
                                       "group 2 marks a percentage); its last match on stdout, else stderr, is the "
                                       "score; unset: the built-in score and killed/total lines"),
         "loop.acceptance": ("on", "PJTS", False, "on | off: acceptance round after review pass"),
-        "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
         "loop.merge_by": ("ork", "PJT", False,
                           "ork | person: who merges the pull request of a loop; with person ork leaves it open once it is "
                           "ready and only watches for the merge or the close"),
+        "loop.merge_method": ("merge", "PJ", False, "merge | squash: how the land step merges a GitHub PR"),
         "loop.trial_suite": ("always", "PJ", False,
                              "always | moved | ci: always runs the suite in every trial merge; moved leaves it out "
                              "before the push of a new head to a GitHub PR, and there the checks named in "
