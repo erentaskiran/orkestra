@@ -217,6 +217,35 @@ class Updated(Case):
         self.ended("update", 0)
 
 
+class Reopened(Case):
+    """A person closes the ready pull request, opens it again and merges it after ork kept the attempt."""
+
+    def merged_again(self):
+        self.pr(state="open" if isinstance(self, harness.GiteaLand) else "OPEN")
+        self.merge()
+        return len(self.said())
+
+    def test_the_wait_ends_when_reconcile_saw_the_close(self):
+        self.settle_in()
+        self.ready()
+        self.close()
+        self.ork("reconcile", "j")
+        told = self.merged_again()
+        self.poll(HOUR, 24 * HOUR, 24 * HOUR)
+        self.ended("rebase", told + 1)
+
+    def test_the_wait_ends_when_the_parked_loop_is_resumed(self):
+        self.settle_in()
+        self.ready()
+        self.close()
+        self.poll(HOUR)
+        self.assertEqual(self.loop_row()[1:3], ("parked", "pr-closed"), self.said())
+        told = self.merged_again()
+        self.ork("loop", "resume", "L1")
+        self.poll(HOUR, 24 * HOUR, 24 * HOUR)
+        self.ended("rebase", told + 1)
+
+
 def forge(case, base, person, **own):
     name = base.__name__ + case.__name__
     return type(name, (case, base), {**helpers(person), **own})
@@ -232,7 +261,7 @@ def github_fails(self):
     os.replace(gh + ".good", gh)
 
 
-for case in (Seen, Early, Due, Looks, After, Updated):
+for case in (Seen, Early, Due, Looks, After, Updated, Reopened):
     for made in (forge(case, harness.Land, fixed.GitHub, bad_looks=github_fails),
                  forge(case, harness.GiteaLand, fixed.Gitea)):
         globals()[made.__name__] = made

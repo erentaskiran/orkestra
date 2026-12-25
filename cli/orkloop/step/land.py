@@ -111,7 +111,11 @@ def _person(c, ctx, job, at):
     if away:
         return {"event": "merge-not-counted", "detail": f"PR #{n}: {pull.merged_elsewhere(job, base)}"}
     if holds:
-        return wait("changed while it was read")
+        if settle.changed(c, job, at):
+            return wait("changed while it was read")
+        return {"event": "merge-not-counted",
+                "detail": f"PR #{n} was merged, but its attempt was {at['state']} by then, "
+                          "so it does not count and no task after this one starts"}
     return {"event": "merge-not-counted",
             "detail": f"PR #{n} was merged at {(head or '?')[:12]}, which lacks the verified commits at {at['head'][:12]}, "
                       "so it does not count and no task after this one starts"}

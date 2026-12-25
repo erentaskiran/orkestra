@@ -74,7 +74,7 @@ With `loop.merge_by=person` ([default `ork`](configuration.md#who-merges)) a loo
 - **What it leaves alone.** From then on the loop only watches. When the base moves or a check turns red, it runs no trial, no rerun, no sync and no round, and pushes nothing. It does not park while the pull request is open, however long that takes: `loop.merge_wait_max_h` does not count, and a look that fails changes nothing.
 - **How often it looks.** About every 10 minutes, never less than 5 or more than 60 minutes apart while the runner ticks and admission lets the look start.
 - **After a merge.** The attempt is merged, the loop ends as after its own merge, and the tasks that come after it start. This also holds when you added commits on top, for example with **Update branch**, and when the branch is deleted.
-- **After a close.** The loop parks (`pr-closed`), the attempt is kept, one notification says that the pull request was closed, and ork opens no other one. A pull request that you open again is not watched.
+- **After a close.** The loop parks (`pr-closed`), the attempt is kept, one notification says that the pull request was closed, and ork opens no other one. A pull request that you open again is not watched, and its merge does not count.
 - **After a merge that does not count** (into another base than the job's, or with a head that lacks the verified commits, as after an update by rebase): the loop parks (`merge-not-counted`), no task after it starts, and one notification says why. When the other base reaches the job's base later, resume the loop.
 
 A merge or a close before the pull request is ready counts the same way. A job with local landing has no pull request and merges as before.

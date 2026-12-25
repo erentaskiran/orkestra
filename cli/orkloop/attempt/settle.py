@@ -89,6 +89,13 @@ def settle_pr(c, job, at, held=False):
                   (info.get("mergeCommit") or {}).get("oid"), held)
 
 
+def changed(c, job, at):
+    """Whether the attempt or its job is another one by now than when at and job were read."""
+    now, its = get_attempt(c, at["id"]), get_job(c, job["id"])
+    return any(now[key] != at[key] for key in ("state", "head", "pr")) or \
+        any(its[key] != job[key] for key in ("base", "landing"))
+
+
 def record(c, job, at, state, base, head, commit, held=False):
     """Move attempt at as its PR says and commit, under the state lock. The answer counts only for what was asked about:
     when the attempt or the job is another one by now, nothing is written. Returns the state the attempt then has."""
@@ -99,10 +106,8 @@ def record(c, job, at, state, base, head, commit, held=False):
         if holds is None:
             return at["state"]
     with contextlib.nullcontext() if held else core.locked():
-        now, its = get_attempt(c, at["id"]), get_job(c, job["id"])
-        if any(now[key] != at[key] for key in ("state", "head", "pr")) or \
-                any(its[key] != job[key] for key in ("base", "landing")):
-            return now["state"]
+        if changed(c, job, at):
+            return get_attempt(c, at["id"])["state"]
         if away:
             print(f"{at['id']}: PR #{at['pr']}: {pull.merged_elsewhere(job, base)}", file=sys.stderr)
         elif state == "MERGED":
