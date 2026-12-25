@@ -61,6 +61,10 @@ The `stop` of a parked loop has `about`, `wants` and `command` beside `reason`, 
 - `already`: the loop may do it now.
 - `unknown`: not checked, or no amount is known.
 
+A row of `files` also has `change` and `change_command`. `change` is the exact change that the round wants in the file, `{line, before, after}`: `line` is the number, from 1, of the first line it replaces, or before which it adds; `before` are the lines that stand there now, empty when lines are only added; `after` are the new lines, empty when lines are only taken away. The lines have no line end. `change` is `null` when the round named none, when a verify and not a round named the file, when `before` is not what stands at that line in the work of the loop, when the line lies past the end of the file, when a side has more than 20 lines or an entry holds a line break, when the file cannot be read as UTF-8 text, and when something in it would be hidden as a secret.
+
+`change_command` is one shell line `ork loop resume L<id> ... --since <n> --allow-change <path>` that allows exactly this change for this loop only. It is `null` when `change` is `null` or `answer` is `never` or `unknown`. It does not raise a limit of money.
+
 The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in a `limit` stop are those that are used up. The other rows are:
 
 | stop | row |
@@ -75,6 +79,8 @@ The rows of `loop.max_total_rounds`, `loop.max_rounds` and `budget.loop_usd` in 
 A `failed-twice` after any other kill for memory is `unknown`, and without one it is `other`.
 
 `command` is one shell line `ork loop resume L<id> ...` that allows every row with answer `allow` for this loop only. It is `null` when no row is `allow`, when a row is `never` or `unknown`, or when ork cannot print a command that works.
+
+`ork loop resume L<id> --allow-change <path>` lets a parked loop make the change that its present stop shows for this path, and nothing else in the file. It can be repeated and goes with the same options as `--allow-file`, with the same refused files. A later `ork verify` and the verify step accept the file when its difference to the base is made of the allowed changes, each at the place where it was shown; several changes of one file add up. It exits `3`, with nothing changed, when the stop has no `change` for one of the paths, when the loop is not parked, or when `--since` is given and the loop has moved.
 
 ### Setup
 

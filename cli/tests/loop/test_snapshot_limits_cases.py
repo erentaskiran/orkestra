@@ -18,7 +18,7 @@ BLOCKED = "loop.max_rounds"
 
 
 def files(*rows):
-    made = ({"limit": "files", "unit": "file", "wants": p, "claimed": claimed, "answer": answer} for p, claimed, answer in rows)
+    made = ({"limit": "files", "unit": "file", "wants": p, "claimed": claimed, "answer": answer, "change": None, "change_command": None} for p, claimed, answer in rows)
     return sorted(made, key=lambda row: row["wants"])
 
 
