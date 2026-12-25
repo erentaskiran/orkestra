@@ -1,0 +1,63 @@
+name: orkestra-desktop
+arch: amd64
+version: ${VERSION}
+section: devel
+maintainer: "Eren Taşkıran <101654590+erentaskiran@users.noreply.github.com>"
+vendor: orkestra
+homepage: https://github.com/erentaskiran/orkestra
+license: PolyForm-Noncommercial-1.0.0
+description: |
+  The desktop window of ork
+  Shows what the loops of ork do, and lets you answer what they ask.
+contents:
+  - src: app
+    dst: /usr/lib/orkestra-desktop
+    type: tree
+  - src: orkestra.desktop
+    dst: /usr/share/applications/orkestra.desktop
+  - src: orkestra.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/orkestra.svg
+scripts:
+  preremove: before-remove.sh
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC})
+      - libgcc-s1
+      - libwayland-client0
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - fonts-dejavu-core
+      - git (>= 1:2.31)
+      - python3 (>= 3.10)
+      - bubblewrap
+      - socat
+    recommends:
+      - libvulkan1
+      - mesa-vulkan-drivers
+      - gh
+      - curl
+  rpm:
+    depends:
+      - glibc >= ${GLIBC}
+      - libgcc
+      - libwayland-client
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - dejavu-sans-fonts
+      - dejavu-sans-mono-fonts
+      - git >= 2.31
+      - python3 >= 3.10
+      - bubblewrap
+      - socat
+    recommends:
+      - vulkan-loader
+      - mesa-vulkan-drivers
+      - gh
+      - curl
+deb:
+  compression: xz
+rpm:
+  compression: xz

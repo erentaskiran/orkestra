@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+fail() { echo "try.sh: $1" >&2; exit 1; }
+case $#:${2:-} in 2:package|2:archive) ;; *) fail "usage, as root in a fresh container: try.sh <folder with the packages> package|archive" ;; esac
+packages=$(cd "$1" && pwd -P)
+export HOME=/tmp/try-home XDG_STATE_HOME=/tmp/try-state DEBIAN_FRONTEND=noninteractive
+mkdir "$HOME"
+
+quiet() { "$@" > /tmp/try-log 2>&1 || { tail -n 20 /tmp/try-log; fail "failed: $*"; }; }
+look() {
+  if ldd "$1/orkestra-desktop" 2>&1 | grep 'not found'; then fail "a library is missing"; fi
+  "$1/orkestra-desktop" --version
+  code=0
+  said=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 20 "$1/orkestra-desktop" 2>&1) || code=$?
+  echo "$said" | head -n 5
+  case $code:$said in 1:*"needs a display"*) ;; *) fail "it ends with $code, and not for want of a display" ;; esac
+  python3 "$1/ork/cli/ork.py" --help > /dev/null
+  python3 "$1/ork/skills/orkestra/scripts/ork.py" --help > /dev/null
+  [ ! -e "$1/ork/cli/tests" ] || fail "the tests of ork are in the package"
+}
+left() { find / -xdev -iname '*orkestra*' -not -path "$packages/*" -not -path "$packages" -not -path '/proc/*' 2>/dev/null; }
+
+before=$(left)
+if command -v apt-get > /dev/null; then
+  quiet apt-get update
+  install="apt-get install -y --no-install-recommends" remove="apt-get purge -y" file=$(ls "$packages"/orkestra-desktop_*_amd64.deb)
+else
+  install="dnf install -y --setopt=install_weak_deps=False" remove="dnf remove -y" file=$(ls "$packages"/orkestra-desktop-*.x86_64.rpm)
+fi
+
+if [ "$2" = package ]; then
+  quiet $install "$file"
+  look /usr/lib/orkestra-desktop
+  quiet $remove orkestra-desktop
+else
+  mkdir /tmp/try-tar
+  tar -C /tmp/try-tar -xf "$packages"/orkestra-desktop-*-linux-x86_64.tar.gz
+  /tmp/try-tar/*/install | tee /tmp/try-said
+  advice=$(sed -n 's/^  sudo \([a-z]*\) install /\1 install -y /p' /tmp/try-said)
+  [ -z "$advice" ] || quiet $advice
+  /tmp/try-tar/*/install | tee /tmp/try-said
+  if grep -q '^Still missing' /tmp/try-said; then fail "the command above does not bring all"; fi
+  rm -r /tmp/try-tar
+  look "$HOME/.local/lib/orkestra-desktop"
+  "$HOME/.local/lib/orkestra-desktop/install" --remove
+fi
+[ "$(left)" = "$before" ] || fail "it leaves $(left)"
+echo "all well"

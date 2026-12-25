@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+usage() {
+  cat <<'USAGE'
+Install the desktop window of ork for you alone, without root:
+
+  ./install            copy it to ~/.local/lib/orkestra-desktop and add it to the menu; also for an update
+  ./install --remove   take all of that away again
+
+The installed copy has this script too: ~/.local/lib/orkestra-desktop/install --remove
+USAGE
+}
+fail() { echo "install: $1" >&2; exit 1; }
+
+[ -z "${SUDO_USER:-}" ] || fail "run it without sudo, it installs for one user"
+here=$(cd "$(dirname "$0")" && pwd -P)
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+app=$HOME/.local/lib/orkestra-desktop
+entry=$data/applications/orkestra.desktop
+icon=$data/icons/hicolor/scalable/apps/orkestra.svg
+
+case ${1:-} in
+  "") ;;
+  --remove)
+    rm -rf "$app" "$app.new" "$app.old" "$entry" "$icon"
+    for folder in "$HOME/.local/lib" "$data/applications" "$data"/icons/hicolor/scalable/apps "$data"/icons/hicolor/scalable \
+      "$data"/icons/hicolor "$data"/icons; do
+      rmdir "$folder" 2>/dev/null || true
+    done
+    echo "removed $app"
+    kept=${XDG_STATE_HOME:-$HOME/.local/state}/orkestra-desktop
+    if [ -e "$kept" ]; then echo "left    $kept (the theme and answers you have not sent)"; fi
+    exit 0 ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+[ "$(uname -sm)" = "Linux x86_64" ] || fail "this program is for Linux on x86-64, not for $(uname -sm)"
+if [ "$here" -ef "$app" ]; then fail "this is the installed copy; run the install of a newer archive"; fi
+case $app in *[\"\`\$\\%]*) fail "the menu cannot start a program below $HOME" ;; esac
+libraries=$(LC_ALL=C ldd "$here/orkestra-desktop" 2>&1 || true)
+case $libraries in
+  *"version \`GLIBC_"*) fail "this system is too old: $(echo "$libraries" | sed -n 's/.*version `\(GLIBC_[0-9.]*\).*/\1/p' | sort -uV | tail -n 1) is not there" ;;
+esac
+
+mkdir -p "$HOME/.local/lib" "$(dirname "$entry")" "$(dirname "$icon")"
+trap 'rm -rf "$app.new"' EXIT
+rm -rf "$app.new" "$app.old"
+cp -RP "$here" "$app.new"
+if [ -e "$app" ]; then mv "$app" "$app.old"; fi
+mv "$app.new" "$app"
+rm -rf "$app.old"
+cp "$app/orkestra.svg" "$icon"
+APP=$app awk '/^Exec=/ { print "Exec=\"" ENVIRON["APP"] "/orkestra-desktop\""; next } { print }' "$app/orkestra.desktop" > "$entry"
+touch "$data/icons/hicolor"
+echo "installed $app"
+echo "Start it from the menu: ork"
+
+missing=$(echo "$libraries" | awk '/not found/ { print $1 }')
+if known=$(/sbin/ldconfig -p 2>/dev/null); then
+  for library in libwayland-client.so.0 libvulkan.so.1; do
+    case $known in *"$library "*) ;; *) missing="$missing $library" ;; esac
+  done
+fi
+for program in git python3 bwrap socat; do
+  command -v "$program" >/dev/null || missing="$missing $program"
+done
+if command -v fc-list >/dev/null && ! fc-list : family | grep -qE '^(DejaVu Sans|Noto Sans|Ubuntu|Cantarell|Adwaita Sans|Arial|Helvetica)(,|$)'; then
+  missing="$missing DejaVu-fonts"
+fi
+[ -n "$missing" ] || exit 0
+echo "Still missing:" $missing
+family=" $(. /etc/os-release && echo "${ID:-} ${ID_LIKE:-}") "
+case $family in
+  *" debian "*|*" ubuntu "*) echo "  sudo apt install libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 fonts-dejavu-core mesa-vulkan-drivers git python3 bubblewrap socat" ;;
+  *" fedora "*|*" rhel "*) echo "  sudo dnf install libwayland-client libxcb libxkbcommon libxkbcommon-x11 dejavu-sans-fonts dejavu-sans-mono-fonts mesa-vulkan-drivers git python3 bubblewrap socat" ;;
+  *" arch "*) echo "  sudo pacman -S --needed wayland libxcb libxkbcommon libxkbcommon-x11 ttf-dejavu vulkan-swrast git python bubblewrap socat" ;;
+  *) echo "Install the packages of your system that have them." ;;
+esac
