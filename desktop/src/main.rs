@@ -25,7 +25,14 @@ use gpui_kit::{
 
 gpui_kit::actions!(ork, [Quit, Commands]);
 
+/// The version of the repository. That in Cargo.toml says nothing.
+pub const VERSION: &str = include_str!("../../VERSION").trim_ascii();
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("orkestra-desktop {VERSION}");
+        return;
+    }
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);

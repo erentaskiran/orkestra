@@ -1,6 +1,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, div, px};
 
+use crate::VERSION;
 use crate::desk::Desk;
 use crate::format;
 use crate::model::{Day, Group};
@@ -21,7 +22,8 @@ impl Desk {
             .text_color(p.ink2);
         let commands = text(12.).text_color(p.ink3).child("Commands Ctrl+K");
         let Some(day) = &self.feed.day else {
-            return bar.child(div().flex_1()).child(commands);
+            let own = mono(12.).pl_6().text_color(p.ink3).child(versions(None));
+            return bar.child(div().flex_1()).child(commands).child(own);
         };
         let running = self.count(Group::Running);
         let runner = runner_words(day, running, self.count(Group::Queued));
@@ -36,8 +38,7 @@ impl Desk {
             notes.push("Your drafts and the theme cannot be kept on disk".into());
         }
         notes.extend(warnings(day));
-        let version = day.version.as_ref();
-        let version = version.map_or("ork".into(), |v| format!("ork {v}"));
+        let version = versions(day.version.as_deref());
         let runner_color = if day.health.runner { p.ink2 } else { p.you };
         bar.child(
             text(12.)
@@ -57,6 +58,15 @@ impl Desk {
         )
         .child(commands)
         .child(mono(12.).pl_6().text_color(p.ink3).child(version))
+    }
+}
+
+/// One number while ork and the window are of the same release.
+fn versions(ork: Option<&str>) -> String {
+    match ork {
+        Some(v) if v == VERSION => format!("ork {v}"),
+        Some(v) => format!("window {VERSION}, ork {v}"),
+        None => format!("window {VERSION}"),
     }
 }
 
@@ -102,5 +112,13 @@ mod tests {
         assert_eq!(words, "Runner is on, 1 of 3 places taken");
         day.health.runner = false;
         assert_eq!(runner_words(&day, 0, 2), "Runner is off, nothing goes on");
+    }
+
+    #[test]
+    fn a_window_of_another_release_than_ork_shows_both_versions() {
+        assert_eq!(versions(Some(VERSION)), format!("ork {VERSION}"));
+        let both = versions(Some("0.0.1"));
+        assert_eq!(both, format!("window {VERSION}, ork 0.0.1"));
+        assert_eq!(versions(None), format!("window {VERSION}"));
     }
 }
