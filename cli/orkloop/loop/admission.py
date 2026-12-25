@@ -36,6 +36,11 @@ def _val(cfg, key):
         return v
 
 
+def min_free(cfg, key):
+    """The least free GiB that admit() asks for under `admission.min_mem_gb` or `admission.min_disk_gb`."""
+    return _val(cfg, key)
+
+
 def read_meminfo(proc_root):
     """Parse <proc_root>/meminfo into {name: bytes} (design §7.4, requirement B2)."""
     out = {}
