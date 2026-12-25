@@ -22,6 +22,8 @@ Code carries no comment lines and no trailing comments (a shebang is not a comme
 
 CI runs `bash -n install.sh skills/orkestra/scripts/snap.sh skills/orkestra/scripts/overlap.sh` and the suite on Ubuntu, split into six jobs per Python version (`cli (3.14) 1/6`). A pull request is tested on Python 3.10 and 3.14, and the files that `cli-spawn` in `.github/workflows/test.yml` lists (they run most `ork.py` commands) once more with `ORK_TEST_SPAWN=1` (check `cli-spawn`). A push to `main` is tested on 3.10, 3.11, 3.12, 3.13 and 3.14, and the whole suite once more with `ORK_TEST_SPAWN=1`. While a run on `main` is going, only the newest push waits for its turn, so a commit between two merges can end without a run. For a failed `tests` run on `main` the maintainer opens an issue.
 
+A change below `desktop/` runs `.github/workflows/desktop.yml` too: `cargo fmt --check`, clippy without warnings and `cargo test`, with the Rust version of `desktop/rust-toolchain.toml`.
+
 The names of a CI job start with the folder it tests, such as `cli`. A new product gets jobs, checks and rules of its own beside these.
 
 An `ork loop` job that works on this repository needs settings with these paths:

@@ -1,0 +1,619 @@
+//! The only place that knows how ork writes its answers and how it wants to be called.
+
+use serde::{Deserialize, Deserializer};
+
+use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Unit, Work};
+use crate::ork::{Call, Trouble};
+
+/// The format this window reads. ork raises its number when a key goes away or changes its meaning.
+const FORMAT: u64 = 1;
+
+pub fn day_call(days: u32) -> Call {
+    let mut args = vec!["snapshot".to_string()];
+    if days > 1 {
+        args.extend(["--days".into(), days.to_string()]);
+    }
+    Call { args, stdin: None }
+}
+
+pub fn detail_call(id: u32) -> Call {
+    Call {
+        args: vec!["snapshot".into(), format!("L{id}")],
+        stdin: None,
+    }
+}
+
+fn loop_call(verb: &str, id: u32, since: Option<i64>, stdin: Option<String>) -> Call {
+    let mut args = vec!["loop".to_string(), verb.into(), format!("L{id}")];
+    if let Some(since) = since {
+        args.extend(["--since".into(), since.to_string()]);
+    }
+    Call { args, stdin }
+}
+
+pub fn answer_call(id: u32, since: i64, text: String) -> Call {
+    loop_call("answer", id, Some(since), Some(text))
+}
+
+pub fn resume_call(id: u32, since: i64) -> Call {
+    loop_call("resume", id, Some(since), None)
+}
+
+pub fn pause_call(id: u32) -> Call {
+    loop_call("pause", id, None, None)
+}
+
+pub fn cancel_call(id: u32) -> Call {
+    loop_call("cancel", id, None, None)
+}
+
+/// What the end of an action means.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Done,
+    /// A rule of ork said no, and nothing was changed.
+    Refused,
+    /// This ork does not know the command, so nothing was changed.
+    TooOld,
+    NotStarted,
+    /// It failed or was killed, perhaps after it had written.
+    Unsure,
+}
+
+pub fn end_of_action(code: Option<i32>, stderr: &str) -> End {
+    match code {
+        Some(0) => End::Done,
+        Some(3) => End::Refused,
+        Some(2) if is_unknown_command(stderr) => End::TooOld,
+        Some(2) => End::Refused,
+        _ => End::Unsure,
+    }
+}
+
+fn is_unknown_command(stderr: &str) -> bool {
+    stderr.contains("invalid choice") || stderr.contains("unrecognized arguments")
+}
+
+/// Why a read that ended with `code` gave nothing.
+pub fn trouble(code: i32, stderr: &str) -> Trouble {
+    if code == 2 && is_unknown_command(stderr) {
+        return Trouble::OldOrk;
+    }
+    let said = last_line(stderr);
+    if said.contains("there is no ork.db") {
+        return Trouble::NoWorkYet;
+    }
+    Trouble::Said(said)
+}
+
+fn last_line(text: &str) -> String {
+    let line = text.lines().rev().find(|l| !l.trim().is_empty());
+    let line = line.unwrap_or("").trim();
+    let line = line.strip_prefix("ork: ").unwrap_or(line);
+    line.chars().take(400).collect()
+}
+
+#[derive(Deserialize)]
+struct Head {
+    format: u64,
+}
+
+#[derive(Deserialize)]
+struct WireDay {
+    now: i64,
+    version: Option<String>,
+    health: WireHealth,
+    limits: WireLimits,
+    spend: Vec<WireSpend>,
+    today_usd: f64,
+    loops: Vec<WireLoop>,
+    recent: Vec<WireLoop>,
+}
+
+#[derive(Deserialize)]
+struct WireHealth {
+    runner: bool,
+    check_failed: Vec<String>,
+    drain: bool,
+    notify: String,
+}
+
+#[derive(Deserialize)]
+struct WireLimits {
+    parallel: Option<f64>,
+    daily_usd: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct WireSpend {
+    usd: f64,
+}
+
+#[derive(Deserialize)]
+struct WireLoop {
+    #[serde(default, deserialize_with = "small")]
+    id: Option<u32>,
+    repo: String,
+    title: String,
+    #[serde(default, deserialize_with = "small")]
+    issue: Option<u32>,
+    issue_url: Option<String>,
+    state: String,
+    step: Option<WireStep>,
+    created: i64,
+    ended: Option<i64>,
+    since: Option<i64>,
+    usd: f64,
+    wait: Option<String>,
+    #[serde(default, deserialize_with = "small")]
+    pr: Option<u32>,
+    pr_url: Option<String>,
+    stop: Option<WireStop>,
+    /// The first ork with a snapshot had none.
+    spans: Option<Vec<WireSpan>>,
+}
+
+#[derive(Deserialize)]
+struct WireStep {
+    role: String,
+    model: Option<String>,
+    since: i64,
+}
+
+#[derive(Deserialize)]
+struct WireStop {
+    reason: String,
+    detail: String,
+    questions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WireSpan {
+    kind: String,
+    #[serde(default, deserialize_with = "small")]
+    round: Option<u32>,
+    start: i64,
+    end: Option<i64>,
+    usd: f64,
+    failed: bool,
+    why: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireDetail {
+    id: u32,
+    units: Vec<WireUnit>,
+    notes: Vec<WireNote>,
+    request: String,
+}
+
+#[derive(Deserialize)]
+struct WireUnit {
+    started: i64,
+    ended: Option<i64>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireNote {
+    author: String,
+    text: String,
+}
+
+/// A number that is no u32 counts as missing, so that it cannot spoil the whole answer.
+fn small<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    let number = Option::<serde_json::Number>::deserialize(from)?;
+    let number = number.and_then(|n| n.as_u64());
+    Ok(number.and_then(|n| n.try_into().ok()))
+}
+
+fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Trouble> {
+    let broken = |e: serde_json::Error| Trouble::Broken(e.to_string());
+    let head: Head = serde_json::from_str(text).map_err(broken)?;
+    match head.format {
+        FORMAT => serde_json::from_str(text).map_err(broken),
+        n if n > FORMAT => Err(Trouble::NewFormat),
+        _ => Err(Trouble::OldOrk),
+    }
+}
+
+pub fn day(text: &str) -> Result<Day, Trouble> {
+    let d: WireDay = parse(text)?;
+    let loops = d.loops.into_iter().chain(d.recent);
+    let works: Result<Vec<_>, _> = loops.filter_map(work).collect();
+    Ok(Day {
+        now: d.now as f64,
+        version: d.version,
+        health: Health {
+            runner: d.health.runner,
+            failed_checks: d.health.check_failed,
+            drain: d.health.drain,
+            notify_fails: d.health.notify == "failing",
+        },
+        parallel: d.limits.parallel.map(|n| n as u32),
+        daily_usd: d.limits.daily_usd,
+        today_usd: d.today_usd,
+        spend: d.spend.into_iter().map(|s| s.usd).collect(),
+        works: works?,
+    })
+}
+
+pub fn detail(text: &str) -> Result<Detail, Trouble> {
+    let d: WireDetail = parse(text)?;
+    let unit = |u: WireUnit| Unit {
+        started: u.started as f64,
+        ended: u.ended.map(|t| t as f64),
+        error: u.error,
+    };
+    let told = d.notes.into_iter().filter(|n| n.author == "user");
+    Ok(Detail {
+        id: d.id,
+        units: d.units.into_iter().map(unit).collect(),
+        told: told.map(|n| n.text).collect(),
+        request: d.request,
+    })
+}
+
+/// None for a work without a usable number: no command could name it.
+fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
+    let id = l.id?;
+    let Some(spans) = l.spans else {
+        return Some(Err(Trouble::OldOrk));
+    };
+    Some(Ok(Work {
+        id,
+        repo: l.repo,
+        title: title(&l.title),
+        issue: l.issue,
+        issue_url: l.issue_url,
+        pull: l.pr,
+        pull_url: l.pr_url,
+        state: state(&l.state, l.ended.is_some()),
+        step: l.step.map(|s| Step {
+            role: s.role,
+            model: s.model,
+            since: s.since as f64,
+        }),
+        created: l.created as f64,
+        ended: l.ended.map(|t| t as f64),
+        since: l.since,
+        usd: l.usd,
+        wait: l.wait.as_deref().map(wait_words),
+        stop: l.stop.map(stop),
+        spans: spans.into_iter().map(span).collect(),
+    }))
+}
+
+/// A state of a later ork counts as running, or as done when the work has ended.
+fn state(name: &str, ended: bool) -> State {
+    match name {
+        "queued" => State::Queued,
+        "parked" => State::Parked,
+        "paused" => State::Paused,
+        "cancelled" => State::Cancelled,
+        "done" => State::Done,
+        _ if ended => State::Done,
+        _ if name.starts_with("waiting") => State::Waiting,
+        _ => State::Running,
+    }
+}
+
+fn wait_words(name: &str) -> String {
+    match name {
+        "admission" => "Waits for free memory".into(),
+        "budget" => "Waits for the daily budget".into(),
+        "provider" => "Waits for the AI provider".into(),
+        "merge" => "Waits for its pull request".into(),
+        other => format!("Waits: {other}"),
+    }
+}
+
+fn span(s: WireSpan) -> Span {
+    let kind = match s.kind.as_str() {
+        "plan" => Kind::Plan,
+        "build" => Kind::Build,
+        "check" => Kind::Check,
+        "review" => Kind::Review,
+        "merge" => Kind::Merge,
+        "person" => Kind::You,
+        "paused" => Kind::Paused,
+        "ci" => Kind::Ci,
+        "place" => Kind::Place,
+        "provider" => Kind::Provider,
+        "queue" => Kind::Queue,
+        _ => Kind::Other,
+    };
+    let why = s.why.map(|w| match kind {
+        Kind::You => reason(&w).0,
+        Kind::Provider => until_words(w),
+        _ => w,
+    });
+    Span {
+        kind,
+        round: s.round.unwrap_or(0),
+        start: s.start as f64,
+        end: s.end.map(|t| t as f64),
+        usd: s.usd,
+        failed: s.failed,
+        why: why.filter(|w| !w.is_empty() && !is_unit(w)),
+    }
+}
+
+/// ork notes the end of a provider's limit in UTC; a person wants the local time.
+fn until_words(why: String) -> String {
+    let at = why.strip_prefix("until ").and_then(|t| t.parse().ok());
+    at.map_or(why, |t: jiff::Timestamp| {
+        format!("until {}", crate::format::clock(t.as_second() as f64))
+    })
+}
+
+/// "u12", the number of a step inside ork, tells a reader nothing.
+fn is_unit(why: &str) -> bool {
+    let digits = why.strip_prefix('u').unwrap_or("");
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+fn stop(s: WireStop) -> Stop {
+    let (brief, words) = reason(&s.reason);
+    Stop {
+        asks: s.reason == "question",
+        brief,
+        words,
+        detail: s.detail,
+        questions: s.questions,
+    }
+}
+
+/// The reasons of a stop, short for a list and as a sentence. One that is new here is shown as ork
+/// names it.
+fn reason(code: &str) -> (String, String) {
+    let (brief, words) = match code {
+        "question" => ("Asks you something", "ork asks you something."),
+        "max-rounds" => (
+            "Too many rounds",
+            "It used its allowed rounds and is still not accepted.",
+        ),
+        "max-total-rounds" => ("Too many rounds", "It has used all the rounds it may take."),
+        "max-challenges" => (
+            "Plan not accepted",
+            "The plan was sent back as often as is allowed.",
+        ),
+        "loop-usd" => ("Spent its budget", "It has spent all the money it may use."),
+        "budget-hit-twice" => ("Step over budget", "One step ran out of its budget twice."),
+        "failed-ci" => ("Red CI", "The checks of the pull request are red."),
+        "ci-missing" => (
+            "CI is missing",
+            "The pull request has no checks to wait for.",
+        ),
+        "red-suite" => (
+            "Red tests",
+            "The tests are red together with the newest base branch.",
+        ),
+        "conflict" => (
+            "Merge conflict",
+            "The change conflicts with the base branch.",
+        ),
+        "refused-5-times" => ("Merge refused", "The merge was refused five times."),
+        "merge-wait-max" => (
+            "Merge waits too long",
+            "The pull request was not merged in the time ork waits.",
+        ),
+        "provider-wait-max" => (
+            "AI provider limit",
+            "The limit of the AI provider lasted longer than ork waits.",
+        ),
+        "lost-twice" => ("Step got lost", "One step ended twice without a result."),
+        "failed-twice" => ("Step failed", "One step failed twice."),
+        "timeout-twice" => ("Step too slow", "One step ran out of time twice."),
+        "invalid-twice" => (
+            "Unusable result",
+            "One step gave a result twice that ork cannot use.",
+        ),
+        "start-refused" => ("Could not start", "ork could not start this work."),
+        "request-gap" => (
+            "Request not met",
+            "Every criterion is met, but the request as a whole is not.",
+        ),
+        "not-for-a-loop" => (
+            "Not for ork",
+            "ork thinks that this is no work it can do alone.",
+        ),
+        "cannot-tell" => (
+            "Check cannot judge",
+            "The last check cannot judge whether the work does what was asked.",
+        ),
+        "git-tamper" => (
+            "Git was changed",
+            "A step changed something in git that it must not touch.",
+        ),
+        "secret-in-diff" => ("Secret in the change", "The change seems to hold a secret."),
+        "readonly-violation" => (
+            "Changed a locked file",
+            "A step changed files that it may only read.",
+        ),
+        "worktree-missing" => ("Folder is gone", "The folder of this work is gone."),
+        "no-sandbox" => (
+            "No sandbox",
+            "The sandbox for the agents does not work on this machine.",
+        ),
+        "policy" => ("Provider said no", "The AI provider refused this work."),
+        "loop-error" => ("Error in ork", "ork itself had an error with this work."),
+        "" => ("Stopped", "ork stopped and gave no reason."),
+        other => return (other.to_string(), format!("ork stopped: {other}.")),
+    };
+    (brief.into(), words.into())
+}
+
+/// A title without line breaks and without the marks that GitHub shows as code.
+fn title(text: &str) -> String {
+    text.replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::model::Group;
+
+    pub const DAY: &str = include_str!("../tests/fixtures/day.json");
+    pub const EMPTY: &str = include_str!("../tests/fixtures/empty.json");
+    pub const LOOP: &str = include_str!("../tests/fixtures/loop.json");
+
+    fn find(day: &Day, id: u32) -> &Work {
+        day.works
+            .iter()
+            .find(|w| w.id == id)
+            .expect("in the fixture")
+    }
+
+    #[test]
+    fn reads_a_day() {
+        let day = day(DAY).unwrap();
+        let count = |g| day.works.iter().filter(|w| w.group() == g).count();
+        assert_eq!(Group::ALL.map(count), [2, 2, 1, 1, 4]);
+        assert_eq!((day.parallel, day.daily_usd), (Some(3), None));
+        assert_eq!(day.spend.len(), 14);
+        assert!(day.health.runner);
+    }
+
+    #[test]
+    fn reads_a_question_as_plain_text() {
+        let day = day(DAY).unwrap();
+        let work = find(&day, 377);
+        let stop = work.stop.as_ref().unwrap();
+        assert!(stop.asks);
+        assert_eq!(stop.questions.len(), 3);
+        assert_eq!(work.since, Some(1798132329));
+        assert_eq!(work.last().unwrap().kind, Kind::You);
+        assert_eq!(work.last().unwrap().end, None);
+    }
+
+    #[test]
+    fn a_red_stop_is_told_from_a_question() {
+        let day = day(DAY).unwrap();
+        let red = find(&day, 380);
+        assert!(red.stopped_red());
+        assert_eq!(red.stop.as_ref().unwrap().brief, "Red CI");
+        assert!(!find(&day, 377).stopped_red());
+    }
+
+    #[test]
+    fn spans_touch_and_keep_their_rounds() {
+        let day = day(DAY).unwrap();
+        for w in &day.works {
+            for pair in w.spans.windows(2) {
+                assert_eq!(pair[0].end, Some(pair[1].start), "L{}", w.id);
+            }
+        }
+        assert!(find(&day, 369).rounds(Kind::Merge) >= 1);
+    }
+
+    #[test]
+    fn reads_a_day_without_any_work() {
+        let day = day(EMPTY).unwrap();
+        assert!(day.works.is_empty());
+        assert!(!day.health.runner);
+    }
+
+    #[test]
+    fn reads_one_work_in_detail() {
+        let detail = detail(LOOP).unwrap();
+        assert_eq!(detail.id, 380);
+        assert_eq!(detail.told.len(), 1);
+        assert!(!detail.request.is_empty());
+        let day = day(DAY).unwrap();
+        let red = find(&day, 380).spans.iter().find(|s| s.failed).unwrap();
+        assert!(detail.error_in(red).is_some());
+    }
+
+    #[test]
+    fn other_formats_and_broken_answers_are_told_apart() {
+        let other = |n: &str| DAY.replacen("\"format\":1", &format!("\"format\":{n}"), 1);
+        assert_eq!(day(&other("2")), Err(Trouble::NewFormat));
+        assert_eq!(day(&other("0")), Err(Trouble::OldOrk));
+        assert!(matches!(day(&DAY[..200]), Err(Trouble::Broken(_))));
+        assert!(matches!(day(""), Err(Trouble::Broken(_))));
+        assert!(matches!(day("{\"format\":1}"), Err(Trouble::Broken(_))));
+        assert_eq!(day("{\"format\":2}"), Err(Trouble::NewFormat));
+    }
+
+    #[test]
+    fn names_that_a_later_ork_adds_do_no_harm() {
+        let text = DAY
+            .replace("\"failed-ci\"", "\"brand-new\"")
+            .replace("\"kind\":\"ci\"", "\"kind\":\"moon\"")
+            .replacen("\"format\":1", "\"format\":1,\"more\":[1]", 1);
+        let day = day(&text).unwrap();
+        assert_eq!(find(&day, 380).stop.as_ref().unwrap().brief, "brand-new");
+        assert!(
+            day.works
+                .iter()
+                .flat_map(|w| &w.spans)
+                .any(|s| s.kind == Kind::Other)
+        );
+        assert_eq!(state("waiting:moon", false), State::Waiting);
+        assert_eq!(state("archived", true), State::Done);
+    }
+
+    #[test]
+    fn a_failed_read_says_why() {
+        let usage = "usage: ork [-h] ...\nork: error: argument cmd: invalid choice: 'snapshot'";
+        assert_eq!(trouble(2, usage), Trouble::OldOrk);
+        assert_eq!(
+            trouble(1, "there is no ork.db in /x; run ork issue <n>"),
+            Trouble::NoWorkYet
+        );
+        assert_eq!(
+            trouble(1, "ork.db is damaged; do this\n\n"),
+            Trouble::Said("ork.db is damaged; do this".into())
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_limit_is_told_in_local_time() {
+        let told = until_words("until 2026-12-23T21:30:00Z".into());
+        let clock = crate::format::clock(1798061400.);
+        assert_eq!(told, format!("until {clock}"));
+        assert_eq!(until_words("until later".into()), "until later");
+    }
+
+    #[test]
+    fn an_ork_without_spans_or_answer_is_too_old() {
+        let first = DAY.replace("\"spans\":", "\"later\":");
+        assert_eq!(day(&first), Err(Trouble::OldOrk));
+        let usage = "ork loop: error: argument loop_cmd: invalid choice: 'answer'";
+        assert_eq!(end_of_action(Some(2), usage), End::TooOld);
+        let usage = "ork: error: unrecognized arguments: --since 5";
+        assert_eq!(end_of_action(Some(2), usage), End::TooOld);
+    }
+
+    #[test]
+    fn one_odd_value_spoils_only_itself() {
+        let text = DAY
+            .replacen("\"version\":\"0.8.1\"", "\"version\":null", 1)
+            .replacen("\"issue\":1277", "\"issue\":99999999999", 1)
+            .replacen("\"round\":1", "\"round\":-4", 1)
+            .replacen("\"id\":388", "\"id\":4294967296", 1);
+        assert_ne!(text, DAY);
+        let (odd, usual) = (day(&text).unwrap(), day(DAY).unwrap());
+        assert_eq!(odd.version, None);
+        assert_eq!(usual.works[0].issue, Some(1277));
+        assert_eq!(odd.works[0].issue, None);
+        assert_eq!(odd.works.len(), usual.works.len() - 1);
+    }
+
+    #[test]
+    fn calls_are_what_ork_expects() {
+        let call = answer_call(377, 5, "--by \"me\"\nyes".into());
+        assert_eq!(call.args, ["loop", "answer", "L377", "--since", "5"]);
+        assert_eq!(call.stdin.as_deref(), Some("--by \"me\"\nyes"));
+        assert_eq!(
+            resume_call(1, 7).args,
+            ["loop", "resume", "L1", "--since", "7"]
+        );
+        assert_eq!(day_call(1).args, ["snapshot"]);
+        assert_eq!(day_call(7).args, ["snapshot", "--days", "7"]);
+    }
+}
