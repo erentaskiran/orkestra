@@ -308,7 +308,9 @@ def rounds_setup_due(c, loop):
 
 def _tidy(wt):
     """Remove what SETUP wrote beside ignored files, in a worktree that was clean before it ran. The tracked files come
-    first, because a changed .gitignore must not decide what stays."""
+    first, because a changed .gitignore must not decide what stays. Git cannot change or empty a folder without write
+    permission, such as one of Go's module cache, so the owner gets all rights on every folder before."""
+    start._unlock_folders(wt)
     steps.step_git(wt, "reset", "-q", "--hard")
     steps.step_git(wt, "clean", "-ffdq")
 

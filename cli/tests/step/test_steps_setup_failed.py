@@ -60,6 +60,14 @@ class FailedSetup(harness.Flow):
         names = harness.run("git", "-C", self.repo, "ls-tree", "-r", "--name-only", "main").splitlines()
         self.assertEqual((self.main("lock.txt"), "new.lock" in names), ("kept", False))
 
+    def test_what_setup_wrote_in_locked_folders_stops_no_loop(self):
+        """SETUP leaves a tracked folder and one that git does not ignore without write permission."""
+        self.run_loop("if test -e LATER && git symbolic-ref -q HEAD; then echo rewritten > api/requirements.txt; mkdir -p gomod/pkg; "
+                      "echo x > gomod/pkg/f; echo ran >> RAN; chmod 555 api gomod/pkg gomod; fi")
+        self.assertTrue(harness.read_file(self.ran))
+        names = harness.run("git", "-C", self.repo, "ls-tree", "-r", "--name-only", "main").splitlines()
+        self.assertEqual((self.main("api/requirements.txt"), "gomod/pkg/f" in names), ("api1", False))
+
     def test_what_two_dead_setup_steps_left_is_removed(self):
         """A fork of the test server has no command line of its own for SETUP to find, so ork starts cold here."""
         with unittest.mock.patch.dict(os.environ, ORK_TEST_SPAWN="1"):
