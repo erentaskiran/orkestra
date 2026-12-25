@@ -36,6 +36,9 @@ priv struct Tail {
     at: u64
     inode: u64
     mark: Option<u32>
+    /// Checksum of the first `head_len` bytes, to see a file that was written anew in its place.
+    head: u32
+    head_len: u64
     /// Resume: lines before this place only rebuild the open calls.
     upto: u64
     want: Option<u32>
@@ -72,9 +75,21 @@ priv fn Tail.gap(t: Tail, mut k: Desk, why: [u8], bytes: u64) {
 priv fn Tail.reset(mut t: Tail, mut k: Desk) {
     t.at = 0
     t.mark = .None
+    t.head_len = 0
     t.skipping = 0
     t.session = Session.new()
     t.gap(mut k, b"file changed", 0)
+}
+
+/// Whether the file still starts as it did and has the end of a line at `t.at`.
+priv fn Tail.is_same(t: Tail, raw: i32, mut buffer: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    if t.head_len > 0 {
+        buffer.clear()
+        if (buffer.read_at(raw, 0, t.head_len) ?? 0) != t.head_len || std.hash.crc32(buffer) != t.head { return false }
+    }
+    if t.at == 0 || t.skipping > 0 { return true }
+    buffer.clear()
+    (buffer.read_at(raw, t.at - 1, 1) ?? 0) == 1 && buffer.byte(0) == '\n'
 }
 
 priv fn flush(mut k: Desk, least: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -95,10 +110,12 @@ priv fn Tail.look(mut t: Tail, mut k: Desk, mut buffer: std.bytes.Bytes) needs {
     if (t.inode != 0 && t.inode != st.inode) || st.len < t.at { t.reset(mut k) }
     t.inode = st.inode
     if st.len <= t.at { return }
+    if !t.is_same(raw, mut buffer) { t.reset(mut k) }
     if t.mark is .None {
         buffer.clear()
-        let n: u64 = buffer.read_at(raw, 0, 256) ?? 0
-        t.mark = if n == 256 { .Some(std.hash.crc32(buffer)) } else { .None }
+        t.head_len = buffer.read_at(raw, 0, 256) ?? 0
+        t.head = std.hash.crc32(buffer)
+        t.mark = if t.head_len == 256 { .Some(t.head) } else { .None }
         if t.upto > 0 {
             let good: bool = st.len >= t.upto
             if t.want is .Some(w) { good = good && t.mark is .Some(m) && m == w }
@@ -109,8 +126,10 @@ priv fn Tail.look(mut t: Tail, mut k: Desk, mut buffer: std.bytes.Bytes) needs {
             if !good {
                 let mark = t.mark
                 t.upto = 0
+                let n: u64 = t.head_len
                 t.reset(mut k)
                 t.mark = mark
+                t.head_len = n
             }
         }
     }
@@ -195,8 +214,8 @@ priv fn words_of(d: [u8], o: Range, name: [u8]) -> Vec<Vec<u8>> fails { LineErro
 priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malformed, Stop } {
     if !is_text(d, field(d, o, b"v")?, b"1") { fail Stop { why: "the rules have another version" } }
     let w = walk(d, o)?
-    let known: Vec<str> = ["do", "v", "note", "exact", "prefix", "prefix_set", "keyword", "value_min", "mixed_run", "hex_exact",
-        "no_content_paths", "no_content_suffix", "no_content_dirs", "no_output_words", "no_output_code", "flag", "flag_min", "flag_p"]
+    let known: Vec<str> = ["do", "v", "note", "exact", "prefix", "prefix_set", "value_min", "mixed_run", "hex_exact",
+        "no_content_paths", "no_content_except", "no_content_dirs", "no_output_words", "no_output_code", "name", "name_part", "program_flag", "no_user"]
     while w.at != BAD {
         let m = w.next(d)?
         let found: bool = false
@@ -213,7 +232,8 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
         let least: u64 = whole_number(d, p.item(d)?)
         if !k.gate.add_prefix(text, least) { fail Stop { why: "a prefix in the rules can't be looked for" } }
     }
-    for x in texts_of(d, o, b"keyword")? { if !k.gate.add_keyword(x) { fail Stop { why: "a keyword in the rules can't be looked for" } } }
+    for x in words_of(d, o, b"name")? { if !k.gate.add_keyword(x, false) { fail Stop { why: "a name in the rules can't be looked for" } } }
+    for x in words_of(d, o, b"name_part")? { if !k.gate.add_keyword(x, true) { fail Stop { why: "a name in the rules can't be looked for" } } }
     let r = field(d, o, b"mixed_run")?
     let sets: bool = is_string(d, field(d, o, b"prefix_set")?, b"A-Za-z0-9_.-") && is_string(d, field(d, r, b"set")?, b"A-Za-z0-9_+/=-")
         && is_text(d, field(d, o, b"hex_exact")?, b"[32]")
@@ -226,17 +246,28 @@ priv fn take_rules(mut k: Desk, d: [u8], o: Range) fails { LineError, std.Malfor
     if k.gate.value_least == 0 || k.gate.run_least < 15 || k.gate.run_least > 32 || k.gate.part_least == 0 {
         fail Stop { why: "a number in the rules is out of range" }
     }
-    let p = field(d, o, b"flag_p")?
-    k.gate.flags = Flags {
-        names: words_of(d, o, b"flag")?, least: whole_number(d, field(d, o, b"flag_min")?)
-        apart: words_of(d, p, b"apart")?, attached: words_of(d, p, b"attached")?
+    let f = items(d, field(d, o, b"program_flag")?)?
+    while f.at != BAD {
+        let one = items(d, f.item(d)?)?
+        let program = text_of(d, one.item(d)?)?
+        if one.at == BAD { fail .Odd }
+        let flag = text_of(d, one.item(d)?)?
+        if one.at == BAD { fail .Odd }
+        let how = one.item(d)?
+        let apart: bool = is_string(d, how, b"apart") || is_string(d, how, b"both")
+        let attached: bool = is_string(d, how, b"attached") || is_string(d, how, b"both")
+        // `drop_program_flags` looks for these letters only.
+        if program == "" || !(flag == "p" || flag == "P" || flag == "a" || flag == "w") || !(apart || attached) { fail Stop { why: "a flag in the rules can't be looked for" } }
+        k.gate.program_flags.push(ProgramFlag { program: std.bytes.of_str(program), flag: flag.byte(0), apart, attached })
     }
-    if k.gate.flags.least == 0 { fail Stop { why: "a number in the rules is out of range" } }
-    k.closed = Closed {
-        names: words_of(d, o, b"no_content_paths")?, endings: words_of(d, o, b"no_content_suffix")?
-        folders: words_of(d, o, b"no_content_dirs")?, words: words_of(d, o, b"no_output_words")?
-        code: words_of(d, o, b"no_output_code")?
-    }
+    k.gate.no_user = words_of(d, o, b"no_user")?
+    k.closed = Closed.new()
+    k.closed.names = words_of(d, o, b"no_content_paths")?
+    k.closed.except = words_of(d, o, b"no_content_except")?
+    k.closed.folders = words_of(d, o, b"no_content_dirs")?
+    k.closed.words = words_of(d, o, b"no_output_words")?
+    k.closed.code = words_of(d, o, b"no_output_code")?
+    if !k.closed.prepare() { fail Stop { why: "a closed place in the rules can't be looked for" } }
 }
 
 /// Checksum of the order without the known secrets, so that it says nothing about them.
@@ -265,7 +296,7 @@ priv fn pass(mut k: Desk, d: [u8], e: Range) fails { LineError } {
         else {
             k.text.clear()
             read_string(d, Range { from: at, to: end }, mut k.text)?
-            k.gate.hide(mut k.text)
+            k.gate.hide(mut k.text, false)
             write_string(k.text, mut k.out)
         }
         at = end
@@ -283,7 +314,7 @@ priv fn open_order(d: [u8], o: Range) -> Tail fails { LineError, std.Malformed, 
     if is_number(d, mark) { want = .Some(whole_number(d, mark).to_u32()) }
     let unit: str = text_of(d, field(d, o, b"u")?)?
     Tail {
-        unit: std.bytes.of_str(unit), path: text_of(d, field(d, o, b"path")?)?, session: Session.new(), at: 0, inode: 0, mark: .None
+        unit: std.bytes.of_str(unit), path: text_of(d, field(d, o, b"path")?)?, session: Session.new(), at: 0, inode: 0, mark: .None, head: 0, head_len: 0
         upto: whole_number(d, field(d, o, b"from")?), want, skipping: 0
         start: signed_number(d, field(d, o, b"t0")?), step: std.num.max(signed_number(d, field(d, o, b"step")?), 1)
     }

@@ -19,11 +19,10 @@ priv struct Exact { text: Vec<u8>, solid: bool }
 priv const EXACT: u8 = 1
 priv const PREFIX: u8 = 2
 
-/// A name in small letters, and where in it the pair stands that `next_keyword` looks for.
-priv struct Keyword { text: Vec<u8>, pair: u64 }
-
 pub struct Gate {
-    pub flags: Flags
+    pub program_flags: Vec<ProgramFlag>
+    /// Programs whose `-u a:b` is no password.
+    pub no_user: Vec<Vec<u8>>
     priv exact: Vec<Exact>
     priv prefixes: Vec<Prefix>
     priv keywords: Vec<Keyword>
@@ -32,7 +31,7 @@ pub struct Gate {
     priv run_digits: u64
     priv part_least: u64
     priv line_least: u64
-    /// Whether a keyword starts with this byte, in either case.
+    /// Whether a keyword starts with this small letter.
     priv firsts: [bool; 256]
     /// For each two letters: whether a known secret (`EXACT`) or a prefix (`PREFIX`) starts with them.
     priv pairs: Vec<u8>
@@ -43,7 +42,7 @@ pub struct Gate {
 
 pub fn Gate.new() -> Gate {
     Gate {
-        flags: Flags { names: [], least: 1, apart: [], attached: [] }, exact: [], prefixes: [], keywords: [], value_least: 8, run_least: 24, run_digits: 3, part_least: 20, line_least: 60
+        program_flags: [], no_user: [], exact: [], prefixes: [], keywords: [], value_least: 8, run_least: 24, run_digits: 3, part_least: 20, line_least: 60
         firsts: [false; 256], pairs: Vec.filled(0x1_0000, 0u8), runs: [], spare: std.bytes.Bytes.new()
     }
 }
@@ -76,7 +75,7 @@ priv fn control_len(d: [u8], at: u64) -> u64 {
     if c == 0x1b && at + 1 < n {
         if d[at + 1] == '[' {
             let i: u64 = at + 2
-            while i < n && (is_digit8(d[i]) || d[i] == ';' || d[i] == '?') { i += 1 }
+            while i < n && d[i] >= '0' && d[i] <= '?' { i += 1 }
             while i < n && d[i] >= ' ' && d[i] <= '/' { i += 1 }
             if i < n && d[i] >= '@' && d[i] <= '~' { return i + 1 - at }
         }
@@ -86,6 +85,12 @@ priv fn control_len(d: [u8], at: u64) -> u64 {
             if i < n && d[i] == 7 { return i + 1 - at }
             if i + 1 < n && d[i + 1] == '\\' { return i + 2 - at }
         }
+        if d[at + 1] >= ' ' && d[at + 1] <= '/' {
+            // Another set of letters: `ESC ( B`.
+            let i: u64 = at + 1
+            while i < n && d[i] >= ' ' && d[i] <= '/' { i += 1 }
+            if i < n && d[i] >= '0' && d[i] <= '~' { return i + 1 - at }
+        }
         return 1
     }
     if c < 0x20 { return if c == '\t' || c == '\n' { 0 } else { 1 } }
@@ -93,7 +98,9 @@ priv fn control_len(d: [u8], at: u64) -> u64 {
     if c < 0x80 { return 0 }
     let l = letter_at(d, at)
     let bad: bool = l.c <= 0x9f || (l.c >= 0x200b && l.c <= 0x200f) || (l.c >= 0x202a && l.c <= 0x202e)
-        || (l.c >= 0x2060 && l.c <= 0x2069) || l.c == 0xfeff
+        || (l.c >= 0x2060 && l.c <= 0x206f) || l.c == 0xfeff || l.c == 0xad || l.c == 0x34f || l.c == 0x61c || l.c == 0x180e
+        // Behind a sign this one chooses its colours, behind a letter it is there to be missed.
+        || (l.c >= 0xfe00 && l.c <= 0xfe0f && at > 0 && d[at - 1] < 0x80)
     if bad { l.len } else { 0 }
 }
 
@@ -105,6 +112,7 @@ priv fn drop_controls(d: [u8], mut out: std.bytes.Bytes) -> bool {
         let x = load32(d, at)
         // The three first bytes of the letters above, and everything under a space but tab and newline.
         let odd = ((x < all(0x20)) & (x != all('\t')) & (x != all('\n'))) | (x == all(0x7f)) | (x == all(0xc2)) | (x == all(0xe2)) | (x == all(0xef))
+            | (x == all(0xcd)) | (x == all(0xd8)) | (x == all(0xe1))
         let m: u32 = odd.bitmask()
         while m != 0 {
             let i: u64 = at + m.trailing_zeros().to_u64()
@@ -136,7 +144,7 @@ priv fn drop_exact(d: [u8], secret: [u8], mut out: std.bytes.Bytes) -> bool {
 priv fn key_header(d: [u8], at: u64, whole: bool) -> u64 {
     let end: u64 = at
     while end < d.len() && (is_upper8(d[end]) || d[end] == ' ') { end += 1 }
-    if whole { return if ends(d[at..end], b"PRIVATE KEY") { end } else { 0 } }
+    if whole { return if ends(d[at..end], b"PRIVATE KEY") || ends(d[at..end], b"PRIVATE KEY BLOCK") { end } else { 0 } }
     let last: u64 = 0
     let i: u64 = std.bytes.find(d, at, end, b"PRIVATE KEY")
     while i < end {
@@ -148,7 +156,6 @@ priv fn key_header(d: [u8], at: u64, whole: bool) -> u64 {
 
 @overflow(wrap)
 priv fn drop_private_keys(d: [u8], mut out: std.bytes.Bytes) -> bool {
-    if !has(d, b"PRIVATE KEY") { return false }
     let p = Patch { done: 0, hit: false }
     let at: u64 = find(d, 0, b"-----BEGIN ")
     while at < d.len() {
@@ -163,6 +170,46 @@ priv fn drop_private_keys(d: [u8], mut out: std.bytes.Bytes) -> bool {
         }
         p.put(d, at, to, HIDDEN, mut out)
         at = find(d, to, b"-----BEGIN ")
+    }
+    p.end(d, mut out)
+}
+
+/// In front of the line break that ends at `at`, a real one or one written as `\\n`. `at` if there is none.
+@overflow(wrap)
+priv fn before_break(d: [u8], at: u64) -> u64 {
+    if at > 0 && d[at - 1] == '\n' { return at - 1 }
+    if at < 2 || d[at - 1] != 'n' || d[at - 2] != '\\' { return at }
+    let i: u64 = at - 2
+    while i > 0 && d[i - 1] == '\\' { i -= 1 }
+    i
+}
+
+@inline(always)
+priv fn is_base64(c: u8) -> bool { is_letter8(c) || is_digit8(c) || c == '+' || c == '/' || c == '=' }
+
+/// Hides the rest of a key whose first lines are missing: what looks like its lines, up to its last one.
+@overflow(wrap)
+priv fn drop_key_ends(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, b"-----END ")
+    while at < d.len() {
+        let tail: u64 = key_header(d, at + 9, true)
+        if tail == 0 || !starts(d, tail, b"-----") { at = find(d, at + 9, b"-----END "); continue }
+        let from: u64 = at
+        loop {
+            // The mark of a diff, the number of the line.
+            let line: u64 = from
+            while line > p.done && (d[line - 1] == ' ' || d[line - 1] == '\t' || d[line - 1] == '+' || is_digit8(d[line - 1])) { line -= 1 }
+            let e: u64 = before_break(d, line)
+            if e == line || e <= p.done { break }
+            let i: u64 = e
+            while i > p.done && is_base64(d[i - 1]) && !(d[i - 1] == 'n' && i > 1 && d[i - 2] == '\\') { i -= 1 }
+            // Only the last line of a key is short.
+            if i == e || (e - i < 16 && from != at) { break }
+            from = i
+        }
+        p.put(d, from, tail + 5, HIDDEN, mut out)
+        at = find(d, tail, b"-----END ")
     }
     p.end(d, mut out)
 }
@@ -300,7 +347,7 @@ priv fn drop_runs(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
     p.end(d, mut out)
 }
 
-// ---- values behind names like password ----
+// ---- values without a sign in front of them ----
 
 /// The small ASCII letter for `c`, also for the few others that Unicode takes for one when case
 /// is ignored. 0 if there is none.
@@ -320,67 +367,6 @@ priv fn behind_word(d: [u8], at: u64, word: [u8]) -> u64 {
         i += l.len
     }
     i
-}
-
-/// Longest keyword in bytes, when each of its letters is written in the longest way.
-priv const KEYWORD_BYTES: u64 = 48
-
-/// The first keyword that starts in `from..to`, with the place behind it. Empty if there is none.
-@overflow(wrap)
-priv fn keyword_from(d: [u8], g: Gate, from: u64, to: u64) -> Range {
-    for s in from..to {
-        if !g.firsts[d[s].to_u64()] { continue }
-        for w in g.keywords {
-            let e: u64 = behind_word(d, s, w.text)
-            if e != 0 { return Range { from: s, to: e } }
-        }
-    }
-    Range { from: d.len(), to: d.len() }
-}
-
-/// The first place from `from` on where a keyword starts, with the place behind it.
-///
-/// Each keyword holds one of six pairs of letters that are rare together. Only where one stands,
-/// or an odd letter that counts as i, s or k, can a keyword be.
-@overflow(wrap)
-priv fn next_keyword(d: [u8], g: Gate, from: u64) -> Range {
-    let at: u64 = from
-    while at < d.len() {
-        let x = load32(d, at) | all(0x20)
-        let y = load32(d, at + 1) | all(0x20)
-        let odd = (x == all(0xe4)) | (x == all(0xe5)) | ((x == all(0xe2)) & (y == all(0xa4)))
-        let pair = ((x == all('k')) & ((y == all('e')) | (y == all('i')))) | ((x == all('c')) & (y == all('r')))
-            | ((x == all('s')) & (y == all('w'))) | ((x == all('z')) & (y == all('a'))) | ((x == all('b')) & (y == all('e')))
-        let m: u32 = (pair | odd).bitmask()
-        while m != 0 {
-            let i: u64 = at + m.trailing_zeros().to_u64()
-            m &= m - 1
-            let low: u64 = if i - from > KEYWORD_BYTES { i - KEYWORD_BYTES } else { from }
-            if d[i] >= 0x80 {
-                let r = keyword_from(d, g, low, i + 1)
-                if r.from < d.len() { return r }
-                continue
-            }
-            for w in g.keywords {
-                if w.text[w.pair] != d[i] | 0x20 || i - from < w.pair { continue }
-                // One that starts even earlier can only hold its pair further on.
-                if behind_word(d, i - w.pair, w.text) != 0 { return keyword_from(d, g, low, i + 1) }
-            }
-        }
-        at += 32
-    }
-    Range { from: d.len(), to: d.len() }
-}
-
-/// Where a pair of `next_keyword` stands in `word`, or its length.
-@overflow(wrap)
-priv fn pair_in(word: [u8]) -> u64 {
-    for i in 1..word.len() {
-        let a: u8 = word[i - 1]
-        let b: u8 = word[i]
-        if (a == 'k' && (b == 'e' || b == 'i')) || (a == 'c' && b == 'r') || (a == 's' && b == 'w') || (a == 'z' && b == 'a') || (a == 'b' && b == 'e') { return i - 1 }
-    }
-    word.len()
 }
 
 /// `[^\s"'\\,;(){}\[\]$<>]`
@@ -413,61 +399,6 @@ priv fn value_at(d: [u8], at: u64, least: u64) -> Range {
     Range { from: at, to: at }
 }
 
-@inline(always) @overflow(wrap)
-priv fn skip_quote(d: [u8], at0: u64) -> u64 {
-    let at: u64 = at0
-    if at < d.len() && d[at] == '\\' { at += 1 }
-    if at < d.len() && (d[at] == '"' || d[at] == '\'') { at += 1 }
-    at
-}
-
-/// What stands between `:` or `=` and the value: space, a quote, `Bearer `.
-@overflow(wrap)
-priv fn value_behind(d: [u8], sign_end: u64, least: u64) -> Range {
-    let at: u64 = skip_quote(d, skip_blank(d, sign_end))
-    let word: u64 = behind_word(d, at, b"bearer")
-    if word == 0 { word = behind_word(d, at, b"token") }
-    if word == 0 { word = behind_word(d, at, b"basic") }
-    if word != 0 {
-        let v: u64 = skip_blank(d, word)
-        if v > word {
-            let r = value_at(d, v, least)
-            if r.to > r.from { return r }
-        }
-    }
-    value_at(d, at, least)
-}
-
-/// Whether what stands before the value makes it a secret, whatever it looks like.
-@overflow(wrap)
-priv fn head_says_secret(m: [u8]) -> bool {
-    let last: u8 = m[m.len() - 1]
-    if last == '"' || last == '\'' || ends(m, b": ") { return true }
-    // A name in large letters with `=`, perhaps with a newline behind it.
-    let e: u64 = if last == '\n' { m.len() - 1 } else { m.len() }
-    if e > 1 && m[e - 1] == '=' && is_upper8(m[0]) {
-        let good: bool = true
-        for c in m[1..e - 1] { if !(is_upper8(c) || is_digit8(c) || c == '_' || c == '-') { good = false; break } }
-        if good { return true }
-    }
-    // `bearer` or `basic` and white space at the end.
-    let b: u64 = m.len()
-    while b > 0 {
-        let i: u64 = before(m, b)
-        if !is_blank(letter_at(m, i).c) { break }
-        b = i
-    }
-    if b == m.len() { return false }
-    let s: u64 = b
-    for i in 0u64..6 {
-        if s == 0 { break }
-        s = before(m, s)
-        if i == 4 && behind_word(m, s, b"basic") == b { return true }
-        if i == 5 && behind_word(m, s, b"bearer") == b { return true }
-    }
-    false
-}
-
 /// Without digits a value may be a name in code or a path; those stay.
 priv fn value_is_secret(v: [u8]) -> bool {
     if has_digit(v) { return true }
@@ -483,57 +414,59 @@ priv fn value_is_secret(v: [u8]) -> bool {
     !mark
 }
 
-@overflow(wrap)
-priv fn drop_values(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
-    let p = Patch { done: 0, hit: false }
-    let k = next_keyword(d, g, 0)
-    while k.from < d.len() {
-        let name: u64 = k.to
-        loop {
-            let l = letter_at(d, name)
-            if l.len == 0 || !(is_word(l.c) || l.c == '-') { break }
-            name += l.len
-        }
-        let quoted: u64 = skip_quote(d, name)
-        let sign: u64 = skip_blank(d, quoted)
-        let v = Range { from: 0, to: 0 }
-        if sign < d.len() && (d[sign] == ':' || d[sign] == '=') {
-            v = value_behind(d, sign + 1, g.value_least)
-            if v.to == v.from && starts(d, sign, b"=>") { v = value_behind(d, sign + 2, g.value_least) }
-        }
-        // White space alone also stands between a name and its value.
-        if v.to == v.from && sign > quoted { v = value_behind(d, sign, g.value_least) }
-        if v.to == v.from {
-            // Any other keyword in the same name has the same thing behind it.
-            k = next_keyword(d, g, name)
-            continue
-        }
-        if head_says_secret(d[k.from..v.from]) || value_is_secret(d[v.from..v.to]) { p.put(d, v.from, v.to, HIDDEN, mut out) }
-        k = next_keyword(d, g, v.to)
-    }
-    p.end(d, mut out)
-}
-
 // ---- addresses ----
 
+/// Whether a password follows the `:` at `at` in an address, and not the port of a host.
+@overflow(wrap)
+priv fn is_password_colon(d: [u8], at: u64, to: u64) -> bool {
+    let i: u64 = at + 1
+    while i < to && is_digit8(d[i]) { i += 1 }
+    i == at + 1 || (i < to && d[i] != '/' && d[i] != '?' && d[i] != '#')
+}
+
+/// Hides who logs in: `https://name:x@host`, up to the last `@`, as a password can hold one.
 @overflow(wrap)
 priv fn drop_url_users(d: [u8], mut out: std.bytes.Bytes) -> bool {
     let p = Patch { done: 0, hit: false }
     let at: u64 = find(d, 0, b"://")
     while at < d.len() {
-        let i: u64 = at + 3
-        let n: u64 = 0
-        while n <= 300 {
-            let l = letter_at(d, i)
-            if l.len == 0 || l.c == '/' || l.c == '@' || l.c == '"' || l.c == '\'' || is_blank(l.c) { break }
-            i += l.len
-            n += 1
+        let from: u64 = at + 3
+        let to: u64 = from
+        let colon: u64 = 0
+        let last: u64 = 0
+        let host: bool = false
+        loop {
+            let l = letter_at(d, to)
+            if l.len == 0 || is_blank(l.c) || l.c == '"' || l.c == '\'' || l.c == '<' || l.c == '>' || l.c == '`' { break }
+            if l.c == ':' && colon == 0 && !host { colon = to }
+            if l.c == '@' && (!host || colon != 0) { last = to }
+            if l.c == '/' || l.c == '?' || l.c == '#' {
+                host = true
+                if colon == 0 { break }
+            }
+            to += l.len
         }
-        if n >= 1 && n <= 300 && i < d.len() && d[i] == '@' {
-            p.put(d, at + 3, i, HIDDEN, mut out)
-            i += 1
-        } else { i = at + 1 }
-        at = find(d, i, b"://")
+        if colon != 0 && !is_password_colon(d, colon, to) { last = 0 }
+        if last > from && last > p.done {
+            p.put(d, from, last, HIDDEN, mut out)
+            to = last + 1
+        }
+        at = find(d, std.num.max(from, to), b"://")
+    }
+    p.end(d, mut out)
+}
+
+/// `name:x@tcp(host:1)/base`, the address of a database without `://`.
+@overflow(wrap)
+priv fn drop_plain_users(d: [u8], word: [u8], mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let at: u64 = find(d, 0, word)
+    while at < d.len() {
+        let i: u64 = at
+        while i > p.done && at - i < 400 && !is_blank(d[i - 1].to_u32()) && !is_quote(d[i - 1]) { i -= 1 }
+        let colon: u64 = d.find_byte(i, at, ':')
+        if colon + 1 < at { p.put(d, colon + 1, at, HIDDEN, mut out) }
+        at = find(d, at + 1, word)
     }
     p.end(d, mut out)
 }
@@ -619,14 +552,31 @@ priv fn drop_homes(d: [u8], mut out: std.bytes.Bytes) -> bool {
     p.end(d, mut out)
 }
 
-/// Adds a secret that ork knows.
 @overflow(wrap)
-pub fn Gate.add_exact(mut g: Gate, secret: [u8]) {
-    if secret.len() == 0 { return }
+priv fn Gate.push_exact(mut g: Gate, secret: [u8]) {
     let solid: bool = secret.len() >= 15
     for c in secret { solid = solid && is_token8(c) }
     if solid { g.pairs[pair_number(secret[0], secret[1])] |= EXACT }
+    // The longest first: one can be the start of another.
     g.exact.push(Exact { text: secret.to_vec(), solid })
+    g.exact.sort_by { a, b => b.text.len().cmp(a.text.len()) }
+}
+
+/// Adds a secret that ork knows, also as it stands in a string of JSON and in a string in one.
+@overflow(wrap)
+pub fn Gate.add_exact(mut g: Gate, secret: [u8]) {
+    if secret.len() == 0 { return }
+    g.push_exact(secret)
+    let last = std.bytes.Bytes.new()
+    last.push_bytes(secret)
+    for _ in 0u64..2 {
+        let next = std.bytes.Bytes.new()
+        write_string(last, mut next)
+        if next.len() == last.len() + 2 { return }
+        last.clear()
+        last.push_bytes(next.view_range(1, next.len() - 1))
+        g.push_exact(last)
+    }
 }
 
 /// Adds a start of a token. False if these steps can't look for it.
@@ -640,24 +590,23 @@ pub fn Gate.add_prefix(mut g: Gate, text: [u8], least: u64) -> bool {
     true
 }
 
-/// Adds a name that stands before a secret. False if these steps can't look for it.
+/// Adds a keyword of names. False if these steps can't look for it.
 @overflow(wrap)
-pub fn Gate.add_keyword(mut g: Gate, text: [u8]) -> bool {
-    let pair: u64 = pair_in(text)
-    if pair == text.len() || text.len() * 3 > KEYWORD_BYTES { return false }
-    for c in text { if !(is_lower8(c) || c == '_' || c == '-') { return false } }
-    let c: u8 = text[0]
-    g.firsts[c.to_u64()] = true
-    g.firsts[(c & 0xdf).to_u64()] = true
-    if c == 'i' { g.firsts[0xc4] = true }
-    if c == 's' { g.firsts[0xc5] = true }
-    if c == 'k' { g.firsts[0xe2] = true }
-    g.keywords.push(Keyword { text: text.to_vec(), pair })
-    true
+pub fn Gate.add_keyword(mut g: Gate, text: [u8], part: bool) -> bool {
+    if text.len() * 3 > KEYWORD_BYTES { return false }
+    for c in text { if !(is_lower8(c) || c == '_') { return false } }
+    for i in 0..HOOKS.len() {
+        let at: u64 = find(text, 0, HOOKS[i])
+        if at == text.len() { continue }
+        g.firsts[text[0].to_u64()] = true
+        g.keywords.push(Keyword { text: text.to_vec(), hook: i, hook_at: at, part })
+        return true
+    }
+    false
 }
 
-/// Hides everything in `s` that the rules name.
-pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes) {
+/// Hides everything in `s` that the rules name. `shell` says that `s` is a command line.
+pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes, shell: bool) {
     if s.len() == 0 { return }
     let out = std.mem.replace(mut g.spare, std.bytes.Bytes.new())
     if drop_controls(s, mut out) { std.mem.swap(mut s, mut out) }
@@ -668,13 +617,18 @@ pub fn Gate.hide(mut g: Gate, mut s: std.bytes.Bytes) {
         if x.solid && starts & EXACT == 0 { continue }
         if drop_exact(s, x.text, mut out) { std.mem.swap(mut s, mut out); changed = true }
     }
-    if drop_private_keys(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if has(s, b"PRIVATE KEY") {
+        if drop_private_keys(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+        if drop_key_ends(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    }
     if changed { find_runs(s, mut g.runs); changed = false }
     if starts & PREFIX != 0 && drop_prefixes(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
-    if drop_flags(mut s, g.flags, mut out) { changed = true }
-    if drop_values(s, g, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if drop_program_flags(s, g, shell, mut out) { std.mem.swap(mut s, mut out); changed = true }
+    if drop_values(s, g, shell, mut out) { std.mem.swap(mut s, mut out); changed = true }
     if s.view_of().find_byte(0, s.len(), '@') < s.len() {
         if drop_url_users(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
+        if drop_plain_users(s, b"@tcp(", mut out) { std.mem.swap(mut s, mut out); changed = true }
+        if drop_plain_users(s, b"@unix(", mut out) { std.mem.swap(mut s, mut out); changed = true }
         if drop_mails(s, mut out) { std.mem.swap(mut s, mut out); changed = true }
     }
     if changed { find_runs(s, mut g.runs) }
@@ -690,20 +644,22 @@ priv const HIDE_PART: u64 = 0x1_0000
 /// Hides first and cuts after it, so that no half of a secret stays. Of `most` letters the last
 /// `tail` come from the end. Gives how many letters were left out.
 @overflow(wrap)
-pub fn Gate.cut(mut g: Gate, mut s: std.bytes.Bytes, most: u64, tail: u64) -> u64 {
+pub fn Gate.cut(mut g: Gate, mut s: std.bytes.Bytes, most: u64, tail: u64, shell: bool) -> u64 {
     if s.len() > HIDE_MOST && letters(s) > HIDE_MOST {
         let short = std.bytes.Bytes.with_capacity(2 * HIDE_PART + 1)
         let a: [u8] = first_letters(s, HIDE_PART)
         let b: [u8] = last_letters(s, HIDE_PART)
         let ae: u64 = a.len()
         while ae > 0 && a[ae - 1] != '\n' { ae -= 1 }
+        // The end starts at a line, or else behind a blank: before it can stand half a token.
         let bs: u64 = find(b, 0, b"\n")
+        if bs == b.len() { bs = find(b, 0, b" ") }
         short.push_bytes(a[0..ae])
         short.push_byte('\n')
-        short.push_bytes(if bs < b.len() { b[bs + 1..] } else { b })
+        if bs < b.len() { short.push_bytes(b[bs + 1..]) }
         std.mem.swap(mut s, mut short)
     }
-    g.hide(mut s)
+    g.hide(mut s, shell)
     if s.len() <= most { return 0 }
     let n: u64 = letters(s)
     if n <= most { return 0 }

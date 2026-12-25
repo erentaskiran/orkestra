@@ -2,7 +2,8 @@
 """Tests of the built reader. All content is made up. Run: ORK_READ=<program> python3 -I blood/tests/test_reader.py -v
 
 texts.json      texts and what has to come of them; `text` is a list of parts, so that no line here looks like a real secret
-commands.json   commands whose output is never shown, and ones whose output is
+                an answer that still shows its secret names the known limit in `limit`
+commands.json   commands whose output is never shown, ones whose output is, and known limits
 session.jsonl   a session, and in events.jsonl every event of it
 These files are the contract: change an answer only on purpose."""
 import json
@@ -47,12 +48,12 @@ def said(i, *blocks):
                  "message": {"id": f"m{i}", "usage": {"input_tokens": 1, "output_tokens": 2}, "content": list(blocks)}})
 
 
-def call(i, command="ls"):
-    return said(i, {"type": "tool_use", "id": f"toolu_{i:08}", "name": "Bash", "input": {"command": command}})
+def call(i, command="ls", tool="Bash", **more):
+    return said(i, {"type": "tool_use", "id": f"toolu_{i:08}", "name": tool, "input": {"command": command, **more} if tool == "Bash" else more})
 
 
-def answer(i, text="ok"):
-    return line({"type": "user", "timestamp": "2026-01-01T10:00:01.000Z",
+def answer(i, text="ok", **detail):
+    return line({"type": "user", "timestamp": "2026-01-01T10:00:01.000Z", **({"toolUseResult": detail} if detail else {}),
                  "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_{i:08}", "content": text}]}})
 
 
@@ -94,16 +95,40 @@ class Secrets(Reader):
             with self.subTest(case["name"]):
                 self.assertEqual(event["text"], case["want"])
 
+    def shown(self, *calls):
+        """For each call whether its output shows. A closed call must not show its command either."""
+        got = self.events(opened(self.file(b"".join(calls))))
+        for e in got:
+            if e["k"] == "call" and "closed" in e:
+                self.assertNotIn("cmd", e)
+        self.assertEqual([e for e in got if e["k"] == "done" and ("closed" in e) == ("out" in e)], [])
+        return ["out" in e for e in got if e["k"] == "done"]
+
     def test_commands(self):
         contract = json.loads(read("commands.json"))
-        for kind in ("closed", "open"):
-            commands = contract[kind]
-            got = self.events(opened(self.file(b"".join(call(i, c) + answer(i, "plain words") for i, c in enumerate(commands)))))
-            done = [e for e in got if e["k"] == "done"]
-            self.assertEqual(len(done), len(commands))
-            for command, event in zip(commands, done):
-                with self.subTest(command):
-                    self.assertEqual((event.get("closed"), event.get("out")), (1, None) if kind == "closed" else (None, "plain words"))
+        for kind, commands in (("closed", contract["closed"]), ("open", contract["open"]), ("limits", sum(contract["limits"].values(), []))):
+            shown = self.shown(*(call(i, c) + answer(i, "plain words") for i, c in enumerate(commands)))
+            self.assertEqual(len(shown), len(commands))
+            self.assertEqual([c for c, out in zip(commands, shown) if out == (kind == "closed")], [], kind)
+
+    def test_a_closed_place_in_any_tool(self):
+        closed = [("Grep", {"pattern": "=", "glob": ".env*"}), ("Grep", {"pattern": "=", "path": "/w/.ssh"}), ("Grep", {"pattern": "=", "glob": "**/*.{js,pem}"}),
+                  ("Glob", {"pattern": "**/.ssh/**"}), ("mcp__files__read", {"paths": [{"at": "/w/.netrc"}]}), ("mcp__shell__run", {"cmd": "cd x; env"}),
+                  ("BashOutput", {"bash_id": "nobody"})]
+        opened_ = [("Grep", {"pattern": "\\.env", "glob": "*.py"}), ("Grep", {"pattern": "=", "glob": "src/**/*.ts"}), ("Glob", {"pattern": "*.{js,ts}"}),
+                   ("mcp__files__read", {"paths": ["/w/a.py"], "content": "about .env"})]
+        for want, cases in ((False, closed), (True, opened_)):
+            shown = self.shown(*(call(i, tool=t, **given) + answer(i, "plain words") for i, (t, given) in enumerate(cases)))
+            self.assertEqual([c for c, out in zip(cases, shown) if out != want], [])
+
+    def test_a_background_job_is_as_closed_as_its_call(self):
+        for name, command, want in (("closed", "env", False), ("open", "make", True)):
+            for form, said_, detail in (("in the text", "running with ID: b7x", {}), ("in the result", "started", {"backgroundTaskId": "b7x"})):
+                with self.subTest(name, form=form):
+                    start = call(1, command, run_in_background=True) + answer(1, said_, **detail)
+                    later = [call(2, tool="BashOutput", bash_id="b7x"), call(2, tool="TaskOutput", task_id="b7x"), call(2, "cat /tmp/tasks/b7x.output")]
+                    self.assertEqual([self.shown(start, x, answer(2, "plain words"))[1] for x in later], [want] * 3)
+                    self.assertEqual(self.shown(start, call(2, "cat b7x9.txt"), answer(2, "plain words"))[1], True)
 
     def test_an_answer_to_an_unknown_call_shows_nothing(self):
         got = self.events(opened(self.file(answer(7, "plain words"))))
@@ -120,6 +145,29 @@ class Secrets(Reader):
                 secrets.append(secret)
             shown = json.dumps(self.events(opened(self.file(b"".join(lines)))))
             self.assertEqual([s for s in secrets if s[:8] in shown or s[-8:] in shown], [])
+
+    def test_no_half_of_a_secret_stays_in_one_long_line(self):
+        rnd = random.Random(9)
+        token = "ghp" + "_" + "".join(rnd.choice(LETTERS) for _ in range(36))
+        end = token[20:] + " " + "Ab1" * 21000
+        text = "q " * 300_000 + token[:20] + end + " " + "w" * ((64 << 10) - len(end) - 1)
+        got = self.events(opened(self.file(call(1) + answer(1, text))))
+        self.assertNotIn(token[20:30], got[-1]["out"])
+
+    def test_a_name_is_hidden_before_it_is_cut(self):
+        token = "ghp" + "_" + LETTERS[:36]
+        got = self.events(opened(self.file(line({"type": "x" * 30 + token}))))
+        self.assertEqual((got[0]["why"], got[0]["name"]), ("unknown", "x" * 30 + "[hidden]"))
+
+    def test_only_numbers_pass_as_numbers(self):
+        for value in (b"1e.e-secretword", b"1-secret", b"-"):
+            with self.subTest(value):
+                read_ = b'{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a","offset":%s}}]}}\n' % value
+                lines = answer(1, "x", file={"numLines": "N"}).replace(b'"N"', value)
+                diff = answer(2, "x", structuredPatch=[{"oldStart": "N", "newStart": 1, "lines": ["+a"]}]).replace(b'"N"', value)
+                p = self.run_reader(opened(self.file(read_ + call(1, tool="Read", file_path="a") + lines + call(2, tool="Edit", file_path="a") + diff)))
+                self.assertNotIn(value, p.stdout)
+                self.assertGreater(len([json.loads(x) for x in p.stdout.splitlines()]), 4)
 
     def test_a_private_key_goes_as_a_whole_and_in_parts(self):
         rnd = random.Random(8)
@@ -156,7 +204,8 @@ class Format(Reader):
     def test_refusals(self):
         path = opened(self.file(call(1)))
         for name, head, orders in (("no rules", b"", [path]), ("unknown rule", rules(new_rule=1), []), ("other version", rules(v=2), []),
-                                   ("empty word", rules(flag=[""]), []), ("no JSON", None, [b"xx\n"]), ("unknown order", None, [line({"do": "x"})]),
+                                   ("empty word", rules(name=[""]), []), ("a name without a hook", rules(name=["salt"]), []),
+                                   ("a flag nobody looks for", rules(program_flag=[["x", "z", "both"]]), []), ("a place nobody looks for", rules(no_content_paths=["*"]), []), ("no JSON", None, [b"xx\n"]), ("unknown order", None, [line({"do": "x"})]),
                                    ("no path", None, [line({"do": "open", "u": "x"})]), ("other CLI", None, [opened("x", cli="other")])):
             with self.subTest(name):
                 p = self.run_reader(*orders, head=head)
@@ -199,7 +248,9 @@ class Files(Reader):
 
     def test_no_text_is_slow(self):
         for part in ("token", "token ", "password='", "a@", "://", "-----BEGIN PRIVATE KEY", "-----END ", "\x1b]", "\u0131", "aB3", "ghp_", "--token ",
-                     "--", '"--token",', "sshpass -p ", "mysql ", "os.environ", 'sh -c "env '):
+                     "--", '"--token",', "sshpass -p ", "mysql ", "os.environ", 'sh -c "env ',
+                     "PASSWORD='\"'\"'", '\\"token\\": \\"', "password: |\n ", "Authorization: ", '["token", ', "password { ", "u:p@", "u:p@tcp(", "curl -u a ", "$(", "`", "(", "[a",
+                     "/.e*", "{a,", ".{a,b}", "echo $", "env ", "sudo -u ", "-----END PRIVATE KEY-----\n", "abcdefghijklmnopqrstuvwxyz\n", "\u017f"):
             text = (part * (480_000 // len(part)))
             path = self.file(call(1, text) + answer(1) + call(2) + answer(2, text))
             start = time.monotonic()
@@ -263,6 +314,19 @@ class Follow(Reader):
         keys = [{k: v for k, v in e.items() if k != "at"} for e in got[1:]]
         self.assertEqual(keys[:len(want)], [{k: v for k, v in e.items() if k != "at"} for e in want])
         self.assertEqual([e.get("why", e["k"]) for e in keys[len(want):]], ["file changed", "call", "use", "done"])
+
+    def test_a_file_that_is_written_anew_in_its_place(self):
+        for before, after in ((3, 8), (30, 40), (3, 3)):
+            with self.subTest(before=before, after=after):
+                path = self.file(b"".join(call(i, "old") for i in range(before)))
+                p = self.follow(opened(path))
+                seen = [json.loads(p.stdout.readline()) for _ in range(1 + 2 * before)]
+                self.assertEqual({e["cmd"] for e in seen if e["k"] == "call"}, {"old"})
+                self.file(b"".join(call(i, f"new{i}") for i in range(after)) + (b"" if after > before else call(99, "new99")))
+                got = [json.loads(p.stdout.readline()) for _ in range(1 + 2 * after)]
+                self.assertEqual((got[0]["k"], got[0]["why"]), ("gap", "file changed"))
+                self.assertEqual([e["cmd"] for e in got if e["k"] == "call"], [f"new{i}" for i in range(after)])
+                p.stdin.close()
 
     def test_ends_when_the_window_is_gone(self):
         p = self.follow(opened(self.file(call(1))))

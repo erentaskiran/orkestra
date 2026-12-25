@@ -1,0 +1,897 @@
+/// Values beside the name of a secret: `DB_PASSWORD=x`, `"apiKey": "x"`, `--token x`, `Cookie: x`.
+///
+/// The name decides, not the look of the value. A value in quotes ends at its closing quote, any other
+/// at white space; in a command the separators of the shell end it too. What stays is written down
+/// in `stays`: variables, placeholders, words of a language, and code that only fetches the value.
+namespace orkread
+
+/// A part of a name that marks a secret. `_` stands for one of `_-. ` or for nothing.
+priv struct Keyword { text: Vec<u8>, hook: u64, hook_at: u64, part: bool }
+
+/// Three letters of each keyword. They are rare in other text, and the search looks for them only.
+priv const HOOKS: [[u8]; 8] = [b"ass", b"pwd", b"cre", b"oke", b"key", b"ook", b"riz", b"rer"]
+
+/// Longest keyword in bytes, when each of its letters is written in the longest way.
+priv const KEYWORD_BYTES: u64 = 56
+/// Longest name that is looked at around a keyword.
+priv const NAME_MOST: u64 = 120
+
+priv const SCHEMES: [[u8]; 7] = [b"bearer", b"basic", b"token", b"digest", b"apikey", b"negotiate", b"aws4-hmac-sha256"]
+priv const LITERALS: [[u8]; 30] = [b"none", b"null", b"nil", b"true", b"false", b"undefined", b"str", b"string", b"int", b"integer", b"bool", b"boolean"
+    b"bytes", b"number", b"any", b"object", b"float", b"required", b"optional", b"yes", b"no", b"inherit", b"write", b"read", b"&str", b"void", b"unknown", b"missing", b"invalid", b"expired"]
+/// Starts of code that fetches a value or names a type.
+priv const FETCHES: [[u8]; 38] = [b"self.", b"this.", b"args.", b"process.env", b"os.environ", b"os.getenv(", b"config.", b"settings.", b"options.", b"request.", b"params."
+    b"secrets.", b"inputs.", b"getpass.", b"getpass(", b"getenv(", b"hashlib.", b"random.", b"base64.", b"json.", b"input(", b"open(", b"time.", b"await ", b"new ", b"lambda", b"function"
+    b"Option<", b"Optional[", b"Vec<", b"list[", b"List[", b"dict[", b"Dict[", b"&mut ", b"import.meta.", b"std::", b"crypto."]
+/// Calls that give back what they get, so a string in them is the value itself.
+priv const CONVERTS: [[u8]; 14] = [b"str(", b"int(", b"len(", b"sum(", b"min(", b"max(", b"set(", b"list(", b"dict(", b"tuple(", b"sorted(", b"next(", b"re.", b"shlex."]
+priv const PATHS: [[u8]; 10] = [b"./", b"../", b"~/", b"/run/", b"/etc/", b"/home/", b"/tmp/", b"/var/", b"/dev/", b"/proc/"]
+/// Last parts of names that speak about a secret and hold none.
+priv const HARMLESS_ENDS: [[u8]; 17] = [b"file", b"path", b"dir", b"stdin", b"count", b"limit", b"budget", b"length", b"size", b"min", b"max", b"ttl", b"type", b"url", b"usage", b"env", b"name"]
+
+/// A quote with the backslashes in front of it. `mark` is 0 if there is none.
+@derive(Copy)
+priv struct Quote { from: u64, to: u64, slashes: u64, mark: u8 }
+
+priv const NO_QUOTE: Quote = Quote { from: 0, to: 0, slashes: 0, mark: 0 }
+/// Stands in `slashes` for a quote that is written as `'"'"'` or `'\\''` within a string of the shell.
+priv const WRAPPED: u64 = 0xffff
+
+/// Length of such a quote at `at`, or 0.
+@overflow(wrap)
+priv fn wrapped_len(d: [u8], at: u64) -> u64 {
+    if byte_at(d, at) != '\'' { return 0 }
+    if starts(d, at + 1, b"\"'\"'") { 5 } else if starts(d, at + 1, b"\\''") { 4 } else { 0 }
+}
+
+/// The name around a keyword and what is known about it.
+@derive(Copy)
+priv struct Name {
+    from: u64
+    to: u64
+    /// Place of the keyword.
+    key: Range
+    /// A quote opens right before the name and is still open behind it.
+    open: Quote
+    /// `=` or `:`, 0 if none was found.
+    sign: u8
+    /// No white space between the name and the sign.
+    tight: bool
+    /// In single quotes of a command, where `$x` is no variable.
+    plain: bool
+    /// In no quotes of a command, where `;` ends a word.
+    bare: bool
+}
+
+/// Where a command stands in the grammar of the shell, as far as it was read.
+@derive(Copy)
+pub struct Shell { at: u64, quote: u8, here: bool, body: bool }
+
+pub fn Shell.new() -> Shell { Shell { at: 0, quote: 0, here: false, body: false } }
+
+/// Reads on to `to`. Behind `<<` the lines are the content of some file and no commands.
+@overflow(wrap)
+pub fn Shell.advance(mut s: Shell, d: [u8], to: u64) {
+    while s.at < to {
+        let c: u8 = d[s.at]
+        s.at += 1
+        if s.quote != 0 {
+            if c == s.quote { s.quote = 0 }
+            else if c == '\\' && s.quote == '"' { s.at += 1 }
+            else if c == '\n' && s.body { s.quote = 0 }
+            continue
+        }
+        if c == '\\' { s.at += 1 }
+        else if is_quote(c) { s.quote = c }
+        else if c == '<' && starts(d, s.at, b"<") {
+            if starts(d, s.at, b"<<") { s.at += 2 } else { s.at += 1; s.here = true }
+        }
+        else if c == '\n' && s.here { s.body = true }
+    }
+}
+
+// ---- finding names ----
+
+@inline(always)
+priv fn is_letter8(c: u8) -> bool { is_lower8(c | 0x20) }
+
+@inline(always) @overflow(wrap)
+priv fn byte_at(d: [u8], at: u64) -> u8 { if at < d.len() { d[at] } else { 0 } }
+
+/// Behind the keyword `word` at `at` in any case, or 0.
+@overflow(wrap)
+priv fn behind_keyword(d: [u8], at: u64, word: [u8]) -> u64 {
+    let i: u64 = at
+    for w in word {
+        if w == '_' {
+            let c: u8 = byte_at(d, i)
+            if c == '_' || c == '-' || c == '.' || c == ' ' { i += 1 }
+            continue
+        }
+        let l = letter_at(d, i)
+        if l.len == 0 || small(l.c) != w { return 0 }
+        i += l.len
+    }
+    i
+}
+
+/// Whether a new part of a name can start at `at`: `DB_PASS`, `dbPass`, and `\nPASS` with a written newline.
+@overflow(wrap)
+priv fn part_starts(d: [u8], at: u64) -> bool {
+    if at == 0 || !is_letter8(d[at - 1]) { return true }
+    (is_lower8(d[at - 1]) && is_upper8(d[at])) || (at > 1 && d[at - 2] == '\\')
+}
+
+/// Whether a part of a name can end at `at`, also one with an `s` for several.
+@overflow(wrap)
+priv fn part_ends(d: [u8], at: u64) -> bool {
+    let c: u8 = byte_at(d, at)
+    if !is_letter8(c) { return true }
+    let low: bool = is_lower8(d[at - 1])
+    if low && is_upper8(c) { return true }
+    if c | 0x20 != 's' { return false }
+    let next: u8 = byte_at(d, at + 1)
+    !is_letter8(next) || (is_lower8(c) && is_upper8(next))
+}
+
+@overflow(wrap)
+priv fn stands_as_name(d: [u8], from: u64, to: u64, w: Keyword) -> bool {
+    if w.part && !part_starts(d, from) { return false }
+    // `passwordhash` is one word for many; `tokenizer` is another word.
+    starts(w.text, 0, b"passw") || part_ends(d, to)
+}
+
+/// The keyword whose hook stands at `i`, not before `from`. `to` is 0 if there is none.
+@overflow(wrap)
+priv fn keyword_at_hook(d: [u8], g: Gate, from: u64, i: u64) -> Range {
+    for w in g.keywords {
+        let h: [u8] = HOOKS[w.hook]
+        if d[i] | 0x20 != h[0] || d[i + 1] | 0x20 != h[1] || d[i + 2] | 0x20 != h[2] { continue }
+        for less in 0u64..2 {
+            // Without the letter that joins two words the keyword starts one later.
+            if less == 1 && !has(w.text[0..w.hook_at], b"_") { break }
+            if i < from + w.hook_at - less { continue }
+            let s: u64 = i - w.hook_at + less
+            let e: u64 = behind_keyword(d, s, w.text)
+            if e > i && stands_as_name(d, s, e, w) { return Range { from: s, to: e } }
+        }
+    }
+    Range { from: 0, to: 0 }
+}
+
+/// The same around one of the odd letters that count as i, s or k.
+@overflow(wrap)
+priv fn keyword_around(d: [u8], g: Gate, from: u64, i: u64) -> Range {
+    let low: u64 = if i - from > KEYWORD_BYTES { i - KEYWORD_BYTES } else { from }
+    for s in low..i + 1 {
+        if d[s] & 0xc0 == 0x80 { continue }
+        let first: u8 = small(letter_at(d, s).c)
+        if !g.firsts[first.to_u64()] { continue }
+        for w in g.keywords {
+            if w.text[0] != first { continue }
+            let e: u64 = behind_keyword(d, s, w.text)
+            if e > i && stands_as_name(d, s, e, w) { return Range { from: s, to: e } }
+        }
+    }
+    Range { from: 0, to: 0 }
+}
+
+/// The first keyword from `from` on that stands as a part of a name.
+@overflow(wrap)
+priv fn next_keyword(d: [u8], g: Gate, from: u64) -> Range {
+    let at: u64 = from
+    while at < d.len() {
+        let x = load32(d, at) | all(0x20)
+        let y = load32(d, at + 1) | all(0x20)
+        let z = load32(d, at + 2) | all(0x20)
+        let hook = ((x == all('a')) & (y == all('s')) & (z == all('s'))) | ((x == all('p')) & (y == all('w')) & (z == all('d')))
+            | ((x == all('c')) & (y == all('r')) & (z == all('e'))) | ((x == all('o')) & (((y == all('k')) & (z == all('e'))) | ((y == all('o')) & (z == all('k')))))
+            | ((x == all('k')) & (y == all('e')) & (z == all('y'))) | ((x == all('r')) & (((y == all('i')) & (z == all('z'))) | ((y == all('e')) & (z == all('r')))))
+        let odd = (x == all(0xe4)) | (x == all(0xe5)) | ((x == all(0xe2)) & (y == all(0xa4)))
+        let m: u32 = (hook | odd).bitmask()
+        while m != 0 {
+            let i: u64 = at + m.trailing_zeros().to_u64()
+            m &= m - 1
+            if i >= d.len() { break }
+            let r = if d[i] >= 0x80 { keyword_around(d, g, from, i) } else { keyword_at_hook(d, g, from, i) }
+            if r.to != 0 { return r }
+        }
+        at += 32
+    }
+    Range { from: d.len(), to: d.len() }
+}
+
+/// Whether a name holds a keyword.
+priv fn names_secret(g: Gate, name: [u8]) -> bool { next_keyword(name, g, 0).from < name.len() }
+
+@inline(always)
+priv fn is_name8(c: u8) -> bool { is_word8(c) || c == '-' || c == '.' }
+
+/// The whole name around the keyword at `key`.
+@overflow(wrap)
+priv fn name_around(d: [u8], key: Range) -> Name {
+    let from: u64 = key.from
+    while from > 0 && key.from - from < NAME_MOST && is_name8(d[from - 1]) { from -= 1 }
+    let to: u64 = key.to
+    loop {
+        let l = letter_at(d, to)
+        if l.len == 0 || !(is_word(l.c) || l.c == '-') || to - key.to > NAME_MOST { break }
+        // The arrow `password->x` belongs to no name.
+        if l.c == '-' && byte_at(d, to + 1) == '>' { break }
+        to += l.len
+    }
+    // `password.value=x`, but not `token.py:12:`.
+    let e: u64 = to
+    while byte_at(d, e) == '.' && is_word8(byte_at(d, e + 1)) && e - to < NAME_MOST {
+        e += 1
+        while is_word8(byte_at(d, e)) || byte_at(d, e) == '-' { e += 1 }
+    }
+    if e > to && byte_at(d, skip_tabs(d, e)) == '=' { to = e }
+    let open: Quote = quote_before(d, from)
+    let close: Quote = quote_at(d, to)
+    if close.mark != 0 && close.mark == open.mark { open = NO_QUOTE }
+    Name { from, to, key, open, sign: 0, tight: false, plain: false, bare: false }
+}
+
+// ---- quotes ----
+
+@inline(always) @overflow(wrap)
+priv fn skip_tabs(d: [u8], at0: u64) -> u64 {
+    let at: u64 = at0
+    while at < d.len() && (d[at] == ' ' || d[at] == '\t' || (d[at] == 0xc2 && byte_at(d, at + 1) == 0xa0)) { at += if d[at] == 0xc2 { 2 } else { 1 } }
+    at
+}
+
+@overflow(wrap)
+priv fn quote_at(d: [u8], at: u64) -> Quote {
+    let w: u64 = wrapped_len(d, at)
+    if w != 0 { return Quote { from: at, to: at + w, slashes: WRAPPED, mark: '\'' } }
+    let i: u64 = at
+    while i < d.len() && d[i] == '\\' { i += 1 }
+    if i < d.len() && is_quote(d[i]) { Quote { from: at, to: i + 1, slashes: i - at, mark: d[i] } } else { NO_QUOTE }
+}
+
+@overflow(wrap)
+priv fn quote_before(d: [u8], at: u64) -> Quote {
+    if at == 0 || !is_quote(d[at - 1]) { return NO_QUOTE }
+    for w in 4u64..6 { if at >= w && wrapped_len(d, at - w) == w { return Quote { from: at - w, to: at, slashes: WRAPPED, mark: '\'' } } }
+    let i: u64 = at - 1
+    while i > 0 && d[i - 1] == '\\' { i -= 1 }
+    Quote { from: i, to: at, slashes: at - 1 - i, mark: d[at - 1] }
+}
+
+@overflow(wrap)
+priv fn line_end(d: [u8], at: u64) -> u64 { d.find_byte(std.num.min(at, d.len()), d.len(), '\n') }
+
+/// The quote that closes `q` in the line, searched from `at` on: `from` is behind the content.
+/// `to` is 0 if there is none.
+///
+/// Text in a string in a string has 1, 3, 7 backslashes before its quotes. In the same text one more level
+/// doubles them, so the rest of the number of backslashes tells the closing quote from one of the content.
+@overflow(wrap)
+priv fn close_quote(d: [u8], at: u64, q: Quote, plain: bool) -> Range {
+    let unit: u64 = 2 * (q.slashes + 1)
+    let run: u64 = 0
+    let i: u64 = at
+    while i < d.len() && d[i] != '\n' {
+        let w: u64 = wrapped_len(d, i)
+        if w != 0 && q.slashes == WRAPPED && (plain || run % 2 == 0) { return Range { from: i, to: i + w } }
+        // One such quote is a letter of the string around it.
+        if w != 0 { i += w; run = 0; continue }
+        if q.slashes == WRAPPED { run = if d[i] == '\\' { run + 1 } else { 0 }; i += 1; continue }
+        if d[i] == '\\' { run += 1 }
+        else {
+            if d[i] == q.mark {
+                let rest: u64 = if plain { 0 } else { run % unit }
+                if rest <= q.slashes { return Range { from: i - rest, to: i + 1 } }
+            }
+            run = 0
+        }
+        i += 1
+    }
+    Range { from: 0, to: 0 }
+}
+
+/// Closes `q` as the shell or as a language does it, whichever is found.
+priv fn close_any(d: [u8], at: u64, q: Quote, shell0: bool) -> Range {
+    let shell: bool = shell0
+    let single: bool = q.mark == '\'' && (q.slashes == 0 || q.slashes == WRAPPED)
+    if q.slashes == WRAPPED { shell = false }
+    let r = close_quote(d, at, q, single && shell)
+    if r.to == 0 && single && !shell { close_quote(d, at, q, true) } else { r }
+}
+
+/// Where the string ends that is open around `at` in a command, but not behind `most`.
+@overflow(wrap)
+priv fn string_rest(d: [u8], at: u64, mark: u8, most: u64) -> u64 {
+    let e = close_quote(d, at, Quote { from: at, to: at, slashes: 0, mark }, mark == '\'')
+    if e.to == 0 { most } else { std.num.min(most, e.from) }
+}
+
+/// Behind the word of the shell at `at`, with the quoted pieces in it. `cuts` says whether `;` and
+/// the like end it.
+@overflow(wrap)
+priv fn shell_word_end(d: [u8], at: u64, cuts: bool) -> u64 {
+    let i: u64 = at
+    while i < d.len() {
+        let l = letter_at(d, i)
+        if is_blank(l.c) { return i }
+        if l.c == '\\' { if byte_at(d, i + 1) == '\n' { return i }; i = std.num.min(i + 1 + std.num.max(letter_at(d, i + 1).len, 1), d.len()); continue }
+        if l.c == '"' || l.c == '\'' {
+            let e = close_any(d, i + 1, Quote { from: i, to: i + 1, slashes: 0, mark: d[i] }, true)
+            i = if e.to == 0 { line_end(d, i) } else { e.to }
+            continue
+        }
+        if cuts && (l.c == ';' || l.c == '|' || l.c == '&' || l.c == '(' || l.c == ')' || l.c == '<' || l.c == '>' || l.c == '`') { return i }
+        i += l.len
+    }
+    i
+}
+
+/// Whether the quote `q` ends the string that the name stands in, as in `"Password: "`.
+@overflow(wrap)
+priv fn closes_string(d: [u8], q: Quote) -> bool {
+    let c: u8 = byte_at(d, q.to)
+    if !(c == 0 || c == ' ' || c == '\n' || c == ')' || c == ',' || c == ';' || c == ']' || c == '}') { return false }
+    let odd: bool = false
+    let i: u64 = q.from
+    while i > 0 && d[i - 1] != '\n' && q.from - i < 300 {
+        i -= 1
+        if d[i] != q.mark { continue }
+        let b = quote_before(d, i + 1)
+        if b.slashes == q.slashes { odd = !odd }
+        i = b.from
+    }
+    odd
+}
+
+// ---- what is no secret ----
+
+@overflow(wrap)
+priv fn all_of(v: [u8], good: u8 -> bool) -> bool {
+    for c in v { if !good(c) { return false } }
+    v.len() > 0
+}
+
+@inline(always)
+priv fn is_tail(c: u8) -> bool {
+    c == ',' || c == ';' || c == ')' || c == ']' || c == '}' || c == '"' || c == '\'' || c == '`' || c == '.' || c == '\\' || c == '>' || c == '|' || c == ':'
+}
+
+/// Whether `v` equals the small word `word` in any case.
+@overflow(wrap)
+priv fn is_small_word(v: [u8], word: [u8]) -> bool {
+    if v.len() != word.len() { return false }
+    for i in 0..v.len() { if (if is_upper8(v[i]) { v[i] | 0x20 } else { v[i] }) != word[i] { return false } }
+    true
+}
+
+priv fn has_lower(v: [u8]) -> bool {
+    for c in v { if is_lower8(c) { return true } }
+    false
+}
+
+/// A variable, a placeholder, or something that was hidden already. `shell` says that `$x` is a variable.
+@overflow(wrap)
+priv fn stands_for_value(g: Gate, v: [u8], shell: bool) -> bool {
+    let n: u64 = v.len()
+    if n == 0 { return true }
+    if starts(v, 0, HIDDEN) { return n == HIDDEN.len() || all_of(v[HIDDEN.len()..], is_tail) }
+    let c: u8 = v[0]
+    let last: u8 = v[n - 1]
+    if c == '$' {
+        if n == 1 { return false }
+        if v[1] == '(' { return last == ')' && has(v, b" ") && !has(v, b"echo ") && !has(v, b"printf ") }
+        if v[1] == '{' { return last == '}' && n > 3 && all_of(v[2..n - 1], { x => is_word8(x) || x == '.' }) }
+        return all_of(v[1..], is_word8) && (shell || n < 4 || (n < 8 && !has_lower(v)) || names_secret(g, v[1..]))
+    }
+    if c == '<' && last == '>' && n > 2 { return all_of(v[1..n - 1], { x => is_lower8(x) || x == '-' || x == '_' || x == ' ' }) || all_of(v[1..n - 1], { x => is_upper8(x) || x == '-' || x == '_' }) }
+    if c == '{' && last == '}' && n > 2 {
+        return (starts(v, 0, b"{{") && ends(v, b"}}")) || all_of(v[1..n - 1], { x => is_lower8(x) || x == '_' || x == '.' })
+    }
+    if c == '%' { return n == 2 || (ends(v, b")s") && starts(v, 1, b"(") && all_of(v[2..n - 2], { x => is_lower8(x) || x == '_' })) }
+    all_of(v, { x => x == '*' || x == '.' }) || all_of(v, { x => x == 'x' || x == 'X' }) || v.eq("\u{2026}")
+}
+
+/// Whether the last part of a name says that the value is no secret, and the value looks so.
+@overflow(wrap)
+priv fn is_harmless_name(name: [u8], v: [u8]) -> bool {
+    let from: u64 = name.len()
+    while from > 0 && is_letter8(name[from - 1]) && !(from < name.len() && is_upper8(name[from]) && is_lower8(name[from - 1])) { from -= 1 }
+    let good: bool = false
+    for e in HARMLESS_ENDS { if is_small_word(name[from..], e) { good = true; break } }
+    if !good { return false }
+    if all_of(v, is_digit8) || has(v, b"/") { return true }
+    let digit: bool = false
+    for c in v { if is_digit8(c) { digit = true } else if !(is_name8(c) || is_tail(c)) { return false } }
+    !digit
+}
+
+@overflow(wrap)
+priv fn is_one_of(v: [u8], words: [[u8]]) -> bool {
+    for w in words { if is_small_word(v, w) { return true } }
+    false
+}
+
+@overflow(wrap)
+priv fn starts_as_one(d: [u8], at: u64, words: [[u8]]) -> bool {
+    for w in words { if starts(d, at, w) { return true } }
+    false
+}
+
+/// `read_token(x)`: a call of something that is named after the secret.
+@overflow(wrap)
+priv fn calls_secret(g: Gate, d: [u8], at: u64) -> bool {
+    let i: u64 = at
+    while i - at < NAME_MOST && (is_word8(byte_at(d, i)) || byte_at(d, i) == '.') { i += 1 }
+    i > at && byte_at(d, i) == '(' && !has_digit(d[at..i]) && names_secret(g, d[at..i])
+}
+
+/// Whether the value without quotes at `at` is none, or is code that holds no secret.
+@overflow(wrap)
+priv fn stays(g: Gate, d: [u8], n: Name, at: u64, shell: bool) -> bool {
+    let to: u64 = solid_end(d, at)
+    let v: [u8] = d[at..to]
+    if v.len() == 0 { return true }
+    let short: u64 = to
+    while short > at && is_tail(d[short - 1]) { short -= 1 }
+    let name: [u8] = d[n.from..n.to]
+    let key: [u8] = d[n.key.from..n.key.to]
+    if starts(v, 0, b"$(") || starts(v, 0, b"`") {
+        // A command gives the value: only its first word can be told from a secret.
+        let from: u64 = at + if v[0] == '$' { 2u64 } else { 1u64 }
+        if shell { return !starts(d, from, b"echo ") && !starts(d, from, b"printf ") }
+        return to < d.len() && d[to] == ' ' && to - from > 1 && all_of(d[from..to], { x => is_lower8(x) || x == '-' || x == '_' || x == '/' || x == '.' }) && !d[from..to].eq(b"echo")
+    }
+    if stands_for_value(g, v, shell) || (short > at && stands_for_value(g, d[at..short], shell)) { return true }
+    // `${X}` and `{x}` end in a letter that also ends a list.
+    if short < to && stands_for_value(g, d[at..short + 1], shell) { return true }
+    if (v.len() == 1 || short == at + 1) && !is_word8(v[0]) { return true }
+    let digits: u64 = at
+    while digits < to && (is_digit8(d[digits]) || d[digits] == '_' || d[digits] == ',' || d[digits] == '.') { digits += 1 }
+    if digits > at && digits >= short {
+        if starts(key, 0, b"tok") || starts(key, 0, b"Tok") || starts(key, 0, b"TOK") { return true }
+        if key.len() < 6 && digits - at <= 6 { return true }
+    }
+    if short > at {
+        let x: [u8] = d[at..short]
+        if is_one_of(x, LITERALS) || x.eq(name) || x.eq(key) { return true }
+        if is_harmless_name(name, x) { return true }
+        // A list or a map: `{}`, `[`, `{"a":`.
+        if (x[0] == '{' || x[0] == '[') && x.len() > 2 && is_quote(x[1]) && d[short - 1] == '"' { return true }
+    } else if v[0] == '{' || v[0] == '[' || v[0] == '(' || v[0] == ')' || v[0] == ']' || v[0] == '}' { return v.len() <= 3 }
+    // `{"a":` starts a map.
+    if starts(v, 0, b"{\"") || starts(v, 0, b"[{\"") {
+        let i: u64 = v.find_byte(0, v.len(), '"') + 1
+        let from: u64 = i
+        while is_name8(byte_at(v, i)) { i += 1 }
+        if i > from + 1 && starts(v, i, b"\":") { return true }
+    }
+    if starts_as_one(d, at, CONVERTS) {
+        let i: u64 = d.find_byte(at, to, '(')
+        if i > at && i + 1 < to && quote_at(d, i + 1).mark == 0 { return true }
+    }
+    starts_as_one(d, at, FETCHES) || (starts_as_one(d, at, PATHS) && all_of(d[at..short], { c => is_name8(c) || c == '/' || c == '~' })) || calls_secret(g, d, at)
+}
+
+/// Whether a small word and more words follow, as in `Password: the user types it`.
+@overflow(wrap)
+priv fn is_prose(d: [u8], at: u64, most: u64) -> bool {
+    let i: u64 = at
+    while is_lower8(byte_at(d, i)) { i += 1 }
+    if i == at || i - at > most { return false }
+    if byte_at(d, i) == ',' { i += 1 }
+    byte_at(d, i) == ' ' && is_letter8(byte_at(d, i + 1))
+}
+
+// ---- the value ----
+
+/// Behind `Bearer ` and the like at `at`, or `at`.
+@overflow(wrap)
+priv fn skip_scheme(d: [u8], at: u64) -> u64 {
+    for s in SCHEMES {
+        let e: u64 = behind_word(d, at, s)
+        if e != 0 && skip_tabs(d, e) > e { return skip_tabs(d, e) }
+    }
+    at
+}
+
+@overflow(wrap)
+priv fn is_key(d: [u8], n: Name, word: [u8]) -> bool { behind_word(d, n.key.from, word) >= n.key.to }
+
+/// The content of the string that `q` opens, with all that hangs on it.
+@overflow(wrap)
+priv fn quoted_value(g: Gate, d: [u8], n: Name, q: Quote, shell: bool) -> Range {
+    let e = close_any(d, q.to, q, shell)
+    if e.to == 0 {
+        let from: u64 = skip_scheme(d, q.to)
+        let to: u64 = line_end(d, from)
+        return if stands_for_value(g, d[from..to], false) { NOTHING } else { Range { from, to } }
+    }
+    let next: u8 = byte_at(d, e.to)
+    if e.from == q.to && next == q.mark && q.slashes == 0 {
+        // Three quotes, over several lines.
+        let end: u64 = d.find_byte(e.to + 1, d.len(), q.mark)
+        while end < d.len() && !(byte_at(d, end + 1) == q.mark && byte_at(d, end + 2) == q.mark) { end = d.find_byte(end + 1, d.len(), q.mark) }
+        if end == d.len() { end = line_end(d, e.to) }
+        return if skip_blank(d, e.to + 1) >= end { NOTHING } else { Range { from: e.to + 1, to: end } }
+    }
+    // `'a'"b"c` and `'it''s'`: more of the same word.
+    let goes_on: bool = is_word8(next) || (next == '$' && q.slashes == 0) || (next == q.mark && q.slashes == 0)
+        || (q.slashes == 0 && q.mark == '\'' && starts(d, e.to, b"\\''"))
+    if q.slashes == WRAPPED && next == '"' { return Range { from: q.to, to: solid_end(d, e.to) } }
+    if q.slashes == 0 {
+        // The value of a line that only looks like a string: `a'b'?c`.
+        goes_on = goes_on || next == '?' || next == '#' || next == '@' || next == '^' || next == '~' || next == '$' || next == '['
+        let front: u8 = byte_at(d, q.from - std.num.min(q.from, 1))
+        goes_on = goes_on || (is_letter8(front) && !(next == 0 || next == ' ' || next == '\n' || is_tail(next)))
+    }
+    let lettered: bool = q.slashes == 0 && is_letter8(byte_at(d, q.from - std.num.min(q.from, 1)))
+    if !goes_on && !shell && ((n.sign == '=' && n.tight) || lettered) && q.slashes != WRAPPED {
+        // `A="b",c`: more of a value that was never quoted, or another one. Nobody can tell, so all goes.
+        for c in d[e.to..solid_end(d, e.to)] { if is_word8(c) { goes_on = true; break } }
+    }
+    if !goes_on && !shell && q.slashes == 0 && starts_line(d, n.from) {
+        // The last quote of a line that holds nothing else.
+        let last: u64 = line_end(d, e.to)
+        while last > e.to && (d[last - 1] == ' ' || d[last - 1] == ',' || d[last - 1] == ';') { last -= 1 }
+        if last > e.to && d[last - 1] == q.mark { return Range { from: q.to, to: last - 1 } }
+    }
+    if !goes_on && is_quote(next) && q.slashes == 0 {
+        let after: u8 = byte_at(d, e.to + 1)
+        goes_on = !(after == 0 || after == ' ' || after == '\n' || is_tail(after))
+    }
+    if goes_on {
+        let to: u64 = shell_word_end(d, e.to, n.bare)
+        // The last quote of the word still closes it.
+        if to > e.to + 1 && d[to - 1] == q.mark { to -= 1 }
+        return Range { from: q.to, to }
+    }
+    let from: u64 = skip_scheme(d, q.to)
+    if from >= e.from || (q.to < e.from && is_one_of(d[q.to..skip_tabs_back(d, q.to, e.from)], SCHEMES)) { return NOTHING }
+    let v: [u8] = d[from..e.from]
+    if stands_for_value(g, v, shell && q.mark == '"' && !n.plain) || is_harmless_name(d[n.from..n.to], v) { NOTHING } else { Range { from, to: e.from } }
+}
+
+@overflow(wrap)
+priv fn skip_tabs_back(d: [u8], from: u64, to0: u64) -> u64 {
+    let to: u64 = to0
+    while to > from && (d[to - 1] == ' ' || d[to - 1] == '\t') { to -= 1 }
+    to
+}
+
+/// Whether the line holds only marks of a list, a diff or `export` before `at`.
+@overflow(wrap)
+priv fn starts_line(d: [u8], at: u64) -> bool {
+    let i: u64 = at
+    if i >= 7 && d[i - 7..i].eq(b"export ") { i -= 7 }
+    while i > 0 && at - i < 60 {
+        let c: u8 = d[i - 1]
+        if c == '\n' { return true }
+        if !(c == ' ' || c == '\t' || c == '-' || c == '+' || c == '>' || c == '|' || c == '#' || c == ':' || is_digit8(c)) { return false }
+        i -= 1
+    }
+    i == 0
+}
+
+/// Where the value without quotes at `at` ends.
+@overflow(wrap)
+priv fn bare_end(d: [u8], n: Name, at: u64, s: Shell, shell: bool) -> u64 {
+    let blank: u64 = solid_end(d, at)
+    if n.open.mark != 0 {
+        let e = close_any(d, at, n.open, shell)
+        // `"DB_PASSWORD=two words"`: the string is the whole assignment.
+        if e.to != 0 { return if n.sign == '=' && n.tight { e.from } else { std.num.min(blank, e.from) } }
+    }
+    if n.from > 0 && (d[n.from - 1] == '&' || d[n.from - 1] == '?') {
+        let i: u64 = at
+        while i < blank && d[i] != '&' && !is_quote(d[i]) { i += 1 }
+        return i
+    }
+    if shell {
+        if s.quote == 0 { return shell_word_end(d, at, true) }
+        return string_rest(d, at, s.quote, blank)
+    }
+    // A password of several words fills its line.
+    if (is_key(d, n, b"password") || is_key(d, n, b"passphrase") || is_key(d, n, b"passwd")) && d[n.from] != '-' && starts_line(d, n.from) {
+        let e: u64 = line_end(d, at)
+        let note: u64 = find(d[0..e], at, b" #")
+        return skip_tabs_back(d, at, std.num.min(e, note))
+    }
+    blank
+}
+
+/// The rest of a header, whose value can have several parts.
+@overflow(wrap)
+priv fn header_value(g: Gate, d: [u8], n: Name, at: u64, s: Shell, shell: bool) -> Range {
+    let from: u64 = skip_scheme(d, at)
+    let to: u64 = line_end(d, from)
+    if n.open.mark != 0 {
+        let e = close_any(d, from, n.open, shell)
+        if e.to != 0 { to = e.from }
+    } else if shell { to = if s.quote == 0 { shell_word_end(d, from, true) } else { string_rest(d, from, s.quote, to) } }
+    if from >= to || stands_for_value(g, d[from..to], shell && s.quote != '\'') { return NOTHING }
+    if from == at && is_prose(d, at, 7) && !has_digit(d[at..to]) && !has(d[at..to], b"=") { return NOTHING }
+    Range { from, to }
+}
+
+/// All strings of the list whose first one opens at `q`.
+@overflow(wrap)
+priv fn list_value(d: [u8], q: Quote, shell: bool) -> Range {
+    let r = NOTHING
+    let next: Quote = q
+    loop {
+        let e = close_any(d, next.to, next, shell)
+        if e.to == 0 { return if r.to == 0 { NOTHING } else { r } }
+        if r.to == 0 { r.from = q.to }
+        r.to = e.from
+        let i: u64 = skip_blank(d, e.to)
+        if byte_at(d, i) != ',' { return if byte_at(d, i) == ']' && r.to > r.from { r } else { NOTHING } }
+        next = quote_at(d, skip_blank(d, i + 1))
+        if next.mark == 0 { return r }
+    }
+}
+
+/// The lines below the key at `n` that stand further in, for `password: |`.
+@overflow(wrap)
+priv fn block_value(d: [u8], n: Name, line: u64) -> Range {
+    let head: u64 = n.from
+    while head > 0 && d[head - 1] != '\n' { head -= 1 }
+    let depth: u64 = skip_tabs(d, head) - head
+    let from: u64 = 0
+    let to: u64 = line
+    while to < d.len() {
+        let at: u64 = skip_tabs(d, to + 1)
+        let e: u64 = line_end(d, to + 1)
+        if at < e {
+            if at - to - 1 <= depth { break }
+            if from == 0 { from = at }
+        }
+        to = e
+    }
+    while to > from && is_blank(d[to - 1].to_u32()) { to -= 1 }
+    if from == 0 { NOTHING } else { Range { from, to } }
+}
+
+/// The value behind the sign that ends at `at`.
+@overflow(wrap)
+priv fn value_behind(g: Gate, d: [u8], n: Name, at0: u64, s: Shell, shell: bool) -> Range {
+    let at: u64 = skip_tabs(d, at0)
+    if at == d.len() { return NOTHING }
+    if d[at] == '\n' {
+        // One word alone in the next line, further in.
+        if shell { return NOTHING }
+        let r = block_value(d, n, at)
+        let e: u64 = line_end(d, r.from)
+        if r.to == 0 || r.to > e || solid_end(d, r.from) < r.to || d[r.to - 1] == ':' || has(d[r.from..r.to], b"=") { return NOTHING }
+        return if stays(g, d, n, r.from, false) || (all_of(d[r.from..r.to], is_word8) && !has_digit(d[r.from..r.to])) { NOTHING } else { r }
+    }
+    if (d[at] == '|' || d[at] == '>') && !shell {
+        let e: u64 = line_end(d, at)
+        if all_of(d[at..e], { c => c == '|' || c == '>' || c == '-' || c == '+' || is_digit8(c) }) && e < d.len() { return block_value(d, n, e) }
+    }
+    let q: Quote = quote_at(d, at)
+    if q.mark == 0 {
+        let i: u64 = at
+        while i - at < 2 && has(b"bBrRfFuU", d[i..std.num.min(i + 1, d.len())]) && i + 1 < d.len() {
+            i += 1
+            if is_quote(d[i]) { q = quote_at(d, i); break }
+        }
+    }
+    // `'PASSWORD=x'` is one string, and a quote in it a letter.
+    if q.mark != 0 && !(n.open.mark != 0 && n.sign == '=' && n.tight && (q.mark != n.open.mark || q.slashes != n.open.slashes)) {
+        if (q.mark == n.open.mark && q.slashes == n.open.slashes) || closes_string(d, q) { return NOTHING }
+        if shell && s.quote == q.mark && q.slashes == 0 { return NOTHING }
+        return quoted_value(g, d, n, q, shell)
+    }
+    if d[at] == '[' {
+        q = quote_at(d, skip_tabs(d, at + 1))
+        if q.mark != 0 {
+            let r = list_value(d, q, shell)
+            if r.to != 0 { return r }
+        }
+    }
+    if n.sign == ':' && (is_key(d, n, b"authorization") || is_key(d, n, b"cookie")) { return header_value(g, d, n, at, s, shell) }
+    let from: u64 = skip_scheme(d, at)
+    if stays(g, d, n, from, shell && s.quote != '\'') {
+        // `password: str = "x"`
+        let e: u64 = solid_end(d, from)
+        let sign: u64 = skip_tabs(d, e)
+        if n.sign != ':' || byte_at(d, sign) != '=' { return NOTHING }
+        let next: Quote = quote_at(d, skip_tabs(d, sign + 1))
+        return if next.mark == 0 { NOTHING } else { quoted_value(g, d, n, next, shell) }
+    }
+    let to: u64 = bare_end(d, n, from, s, shell)
+    let fills_line: bool = (to == d.len() || d[to] == '\n') && starts_line(d, n.from) && !is_key(d, n, b"token")
+    if n.sign == ':' && !shell && !fills_line && is_prose(d, from, 7) { return NOTHING }
+    if from >= to { NOTHING } else { Range { from, to } }
+}
+
+/// Behind the sign at `at`, or 0. `compares` is set for `==` and the like.
+@overflow(wrap)
+priv fn sign_end(d: [u8], n: Name, at: u64, mut sign: u8, mut compares: bool) -> u64 {
+    let c: u8 = byte_at(d, at)
+    let b: u8 = byte_at(d, at + 1)
+    let c3: u8 = byte_at(d, at + 2)
+    let apart: bool = c3 == 0 || c3 == ' ' || c3 == '\t' || quote_at(d, at + 2).mark != 0
+    if c == '=' {
+        sign = '='
+        let c4: u8 = byte_at(d, at + 3)
+        if (b == '=' || b == '~') && (apart || (c3 == '=' && (c4 == ' ' || is_quote(c4)))) { compares = true; return at + if c3 == '=' { 3u64 } else { 2u64 } }
+        if b == '>' && apart { return at + 2 }
+        return at + 1
+    }
+    if c == ':' {
+        sign = ':'
+        if b == ':' && !is_key(d, n, b"pass") { return 0 }
+        if b == '=' && apart { sign = '='; return at + 2 }
+        return at + 1
+    }
+    if (c == '+' || c == '?' || c == '!') && b == '=' {
+        sign = '='
+        compares = c == '!'
+        return at + if c == '!' && c3 == '=' { 3u64 } else { 2u64 }
+    }
+    if starts(d, at, "\u{ff1a}") { sign = ':'; return at + 3 }
+    if c == '?' && b == ':' { sign = ':'; return at + 2 }
+    0
+}
+
+/// Whether `-` at `at` starts another flag and no secret.
+@overflow(wrap)
+priv fn is_flag(d: [u8], at: u64) -> bool {
+    if byte_at(d, at) != '-' { return false }
+    let i: u64 = at + 1
+    if byte_at(d, i) == '-' { i += 1 }
+    let from: u64 = i
+    while is_letter8(byte_at(d, i)) || (i > from && byte_at(d, i) == '-') { i += 1 }
+    let c: u8 = byte_at(d, i)
+    let good: bool = c == 0 || c == '\n' || c == ' ' || c == '=' || is_tail(c)
+    if from - at == 2 { good } else { good && i - from <= 3 }
+}
+
+/// The value behind a flag, which starts at `at`. `wide` is more than one space in front of it.
+@overflow(wrap)
+priv fn flag_value(g: Gate, d: [u8], n: Name, at: u64, wide: bool, s: Shell, shell: bool) -> Range {
+    let q: Quote = quote_at(d, at)
+    if q.mark != 0 {
+        if is_flag(d, q.to) || (n.open.mark == q.mark && n.open.slashes == q.slashes) || (shell && s.quote == q.mark && q.slashes == 0) { return NOTHING }
+        return if closes_string(d, q) { NOTHING } else { quoted_value(g, d, n, q, shell) }
+    }
+    if is_flag(d, at) || stays(g, d, n, at, shell && s.quote != '\'') { return NOTHING }
+    let blank: u64 = solid_end(d, at)
+    // `--token API_TOKEN` in a usage text, or words of a help text.
+    let v: [u8] = d[at..blank]
+    if all_of(v, { c => is_upper8(c) || c == '_' || is_tail(c) }) && names_secret(g, v) { return NOTHING }
+    if !shell && is_prose(d, at, if wide { 20 } else { 5 }) { return NOTHING }
+    let to: u64 = bare_end(d, n, at, s, shell)
+    // `two\ words`
+    while !shell && to > at && to < d.len() && d[to] == ' ' && d[to - 1] == '\\' { to = solid_end(d, to + 1) }
+    if to > at { Range { from: at, to } } else { NOTHING }
+}
+
+/// `value` or `default` at `at` with its sign, for `name: DB_PASSWORD` and `value: x`. 0 if it isn't there.
+@overflow(wrap)
+priv fn behind_value_word(d: [u8], at: u64) -> u64 {
+    let q: Quote = quote_at(d, at)
+    let from: u64 = if q.mark != 0 { q.to } else { at }
+    let e: u64 = behind_word(d, from, b"value")
+    if e == 0 { e = behind_word(d, from, b"default") }
+    if e == 0 { return 0 }
+    let c: Quote = quote_at(d, e)
+    let i: u64 = skip_tabs(d, if c.mark != 0 && q.mark != 0 { c.to } else { e })
+    if byte_at(d, i) == '=' || byte_at(d, i) == ':' { i + 1 } else { 0 }
+}
+
+/// The value with only white space between it and the name: `machine h password x`, `Bearer x`.
+@overflow(wrap)
+priv fn value_after_blank(g: Gate, d: [u8], n: Name, at0: u64, s: Shell, shell: bool) -> Range {
+    let at: u64 = at0
+    if byte_at(d, at) == '|' && byte_at(d, at + 1) == ' ' && !shell { at = skip_tabs(d, at + 1) }
+    let q: Quote = quote_at(d, at)
+    if q.mark != 0 {
+        if closes_string(d, q) || (shell && s.quote == q.mark && q.slashes == 0) { return NOTHING }
+        let r = quoted_value(g, d, n, q, shell)
+        return if letters(d[r.from..r.to]) >= g.value_least { r } else { NOTHING }
+    }
+    if at >= d.len() || stays(g, d, n, at, shell) { return NOTHING }
+    let to: u64 = bare_end(d, n, at, s, shell)
+    if is_key(d, n, b"bearer") { return if letters(d[at..to]) >= g.value_least { Range { from: at, to } } else { NOTHING } }
+    let line: u64 = n.from
+    while line > 0 && d[line - 1] != '\n' && n.from - line < 200 { line -= 1 }
+    if has(d[line..n.from], b"login ") && (has(d[line..n.from], b"machine ") || starts(d, line, b"login ")) { return Range { from: at, to: solid_end(d, at) } }
+    // `password string = "x"`
+    let e: u64 = solid_end(d, at)
+    let sign: u64 = skip_tabs(d, e)
+    if e - at < 40 && byte_at(d, sign) == '=' {
+        let next: Quote = quote_at(d, skip_tabs(d, sign + 1))
+        if next.mark != 0 { return quoted_value(g, d, n, next, shell) }
+    }
+    let r = value_at(d, at, g.value_least)
+    if r.to > r.from && value_is_secret(d[r.from..r.to]) { Range { from: at, to: solid_end(d, at) } } else { NOTHING }
+}
+
+/// The value that belongs to the name `n`, empty if it has none or if it stays.
+@overflow(wrap)
+priv fn value_of(g: Gate, d: [u8], n0: Name, s: Shell, shell: bool) -> Range {
+    let n: Name = n0
+    n.plain = s.quote == '\''
+    n.bare = shell && s.quote == 0
+    let name: [u8] = d[n.from..n.to]
+    if name.eq(b"PWD") || name.eq(b"OLDPWD") { return NOTHING }
+    let q: Quote = quote_at(d, n.to)
+    let closed: bool = q.mark != 0 && n.open.mark == 0
+    let i: u64 = if closed { q.to } else { n.to }
+    if closed && byte_at(d, i) == ']' { i += 1 }
+    if starts(d, i, b"[]") { i += 2 }
+    let at: u64 = skip_tabs(d, i)
+    let compares: bool = false
+    let sign: u8 = 0
+    let v: u64 = sign_end(d, n, at, mut sign, mut compares)
+    if v != 0 {
+        n.sign = sign
+        n.tight = at == n.to
+        // `if token == other`
+        if compares && quote_at(d, skip_tabs(d, v)).mark == 0 { return NOTHING }
+        return value_behind(g, d, n, v, s, shell)
+    }
+    if name[0] == '-' {
+        if starts(name, 0, b"--no-") { return NOTHING }
+        if closed {
+            if byte_at(d, i) != ',' { return NOTHING }
+            let next: u64 = skip_blank(d, i + 1)
+            return if quote_at(d, next).mark == 0 { NOTHING } else { flag_value(g, d, n, next, false, s, shell) }
+        }
+        if at == i { return NOTHING }
+        if starts(d, at, b"\\\n") { return flag_value(g, d, n, skip_blank(d, at + 1), false, s, shell) }
+        return flag_value(g, d, n, at, at > i + 1, s, shell)
+    }
+    if closed && byte_at(d, i) == ',' {
+        let next: Quote = quote_at(d, skip_blank(d, i + 1))
+        let word: u64 = behind_value_word(d, skip_blank(d, i + 1))
+        if word != 0 { return value_behind(g, d, n, word, s, shell) }
+        // `("password", "x")`, but no list of words and no key of a map.
+        let front: u64 = skip_tabs_back(d, 0, quote_before(d, n.from).from)
+        if next.mark == 0 || front == 0 || !(d[front - 1] == '(' || d[front - 1] == '[') { return NOTHING }
+        let r = quoted_value(g, d, n, next, shell)
+        let e = close_any(d, next.to, next, shell)
+        return if e.to != 0 && byte_at(d, skip_tabs(d, e.to)) == ':' { NOTHING } else { r }
+    }
+    let more: u64 = skip_blank(d, at)
+    if byte_at(d, more) == ',' || byte_at(d, more) == '{' { more = skip_blank(d, more + 1) }
+    if more > i {
+        let word: u64 = behind_value_word(d, more)
+        if word != 0 { n.sign = ':'; return value_behind(g, d, n, word, s, shell) }
+    }
+    if n.from > 0 && (d[n.from - 1] == '<' || d[n.from - 1] == ':') && at < d.len() && (d[at] == '>' || at > i) {
+        // `<password>x</password>`
+        let head: u64 = d.find_byte(at, std.num.min(d.len(), at + 200), '>')
+        if byte_at(d, head) == '>' {
+            let to: u64 = d.find_byte(head + 1, d.len(), '<')
+            let from: u64 = skip_blank(d, head + 1)
+            if from < to && starts(d, to, b"</") && !stands_for_value(g, d[from..to], false) { return Range { from, to } }
+        }
+    }
+    if at == i && byte_at(d, at) == '(' && (n.key.from == n.from || starts(name, 0, b"set") || starts(name, 0, b"with")) {
+        let next: Quote = quote_at(d, at + 1)
+        return if next.mark == 0 { NOTHING } else { quoted_value(g, d, n, next, shell) }
+    }
+    if at > i { value_after_blank(g, d, n, at, s, shell) } else { NOTHING }
+}
+
+/// Hides the value of each name. `shell` says that the text is a command.
+@overflow(wrap)
+priv fn drop_values(d: [u8], g: Gate, shell: bool, mut out: std.bytes.Bytes) -> bool {
+    let p = Patch { done: 0, hit: false }
+    let s = Shell.new()
+    let k = next_keyword(d, g, 0)
+    while k.from < d.len() {
+        let n: Name = name_around(d, k)
+        if shell { s.advance(d, n.from) }
+        let v = value_of(g, d, n, s, shell && !s.body)
+        if v.to > v.from && v.from >= p.done { p.put(d, v.from, v.to, HIDDEN, mut out) }
+        // Another keyword of the same name has the same value.
+        k = next_keyword(d, g, std.num.max(n.to, v.to))
+    }
+    p.end(d, mut out)
+}

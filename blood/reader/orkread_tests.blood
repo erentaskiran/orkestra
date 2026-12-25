@@ -7,71 +7,95 @@ fn of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn gate() -> Gate {
     let g = Gate.new()
     assert g.add_prefix(b"ghp_", 20) && g.add_prefix(b"sk-", 20)
-    for k in ["token", "password", "api_key", "bearer", "cookie", "authorization"] { assert g.add_keyword(k) }
-    g.flags = Flags { names: [of("password"), of("token"), of("api-key")], least: 6, apart: [of("sshpass"), of("docker login")], attached: [of("sshpass"), of("mysql")] }
+    for k in ["token", "password", "api_key", "bearer", "cookie", "authorization", "secret"] { assert g.add_keyword(k, false) }
+    for k in ["pass", "pwd"] { assert g.add_keyword(k, true) }
+    g.program_flags = [ProgramFlag { program: of("sshpass"), flag: 'p', apart: true, attached: true }, ProgramFlag { program: of("docker login"), flag: 'p', apart: true, attached: true }
+        ProgramFlag { program: of("mysql"), flag: 'p', apart: false, attached: true }]
+    g.no_user = [of("docker")]
     g.add_exact(b"a word that ork knows")
     g.add_exact(b"Zq9known+Secret/x")
+    g.add_exact(b"a word that ork knows and more")
+    g.add_exact(b"two\"parts")
     g
 }
 
-fn hidden(s: str) -> str {
+fn hidden_as(s: str, shell: bool) -> str {
     let g = gate()
     let b = std.bytes.Bytes.from_vec(std.bytes.of_str(s))
-    g.hide(mut b)
+    g.hide(mut b, shell)
     b.to_str() ?? "not UTF-8"
 }
+
+fn hidden(s: str) -> str { hidden_as(s, false) }
+
+fn command(s: str) -> str { hidden_as(s, true) }
 
 fn same(s: str) -> bool { hidden(s) == s }
 
 test "known secrets and known starts of tokens" {
     assert hidden("x a word that ork knows, xZq9known+Secret/xy") == "x [hidden], x[hidden]y"
+    assert hidden("x a word that ork knows and more.") == "x [hidden]."
+    assert hidden(r#"two"parts two\"parts two\\\"parts"#) == "[hidden] [hidden] [hidden]"
     assert hidden("(ghp_abcdefghijklmnopqrst)") == "([hidden])"
     assert same("(ghp_abcdefghijklmnopqrs)")
     assert hidden("a.sk-abcdefghij.klmnopqrst/b") == "a.[hidden]/b"
 }
 
-test "values behind names" {
+test "values beside names" {
     assert hidden("password: hunter-blue") == "password: [hidden]"
-    assert hidden("MY_TOKEN=abcdefghij") == "MY_TOKEN=[hidden]"
-    assert hidden("{\"API_KEY\": \"abcdefgh\"}") == "{\"API_KEY\": \"[hidden]\"}"
-    assert hidden("authorization: Bearer abcdefgh") == "authorization: Bearer [hidden]"
-    assert hidden("--password abc4efgh") == "--password [hidden]"
-    assert hidden("pa\u{17f}sword=abc4efgh") == "pa\u{17f}sword=[hidden]"
-    assert hidden("coo\u{212a}\u{131}e=abc4efgh") == "coo\u{212a}\u{131}e=[hidden]"
-    // A name in code, a path, a call and a short value stay.
-    assert same("token = read_token")
-    assert same("password src/orkread/main.py")
-    assert same("token = next_token2(")
-    assert same("password=short")
+    assert hidden("MY_TOKEN=abc") == "MY_TOKEN=[hidden]"
+    assert hidden(r#"{"API_KEY": "a;b, (d"}"#) == r#"{"API_KEY": "[hidden]"}"#
+    assert hidden(r#"{"apiKey":"a\"b","x":1}"#) == r#"{"apiKey":"[hidden]","x":1}"#
+    assert hidden(r#"{\\\"token\\\": \\\"a b\\\"}"#) == r#"{\\\"token\\\": \\\"[hidden]\\\"}"#
+    assert hidden(r#"dbPass := "x y" Pwd=a;b MYSQL_PWD=c"#) == r#"dbPass := "[hidden]" Pwd=[hidden] MYSQL_PWD=[hidden]"#
+    assert hidden(r#"("password", "x y")"#) == r#"("password", "[hidden]")"#
+    assert hidden("<password>a b</password>") == "<password>[hidden]</password>"
+    assert hidden("- name: DB_PASSWORD\n  value: a;b") == "- name: DB_PASSWORD\n  value: [hidden]"
+    assert hidden("password: |\n  a\n  b\nport: 1") == "password: |\n  [hidden]\nport: 1"
+    assert hidden("authorization: Bearer a, b=\"c\"\nx") == "authorization: Bearer [hidden]\nx"
+    assert hidden("pa\u{17f}sword=abc") == "pa\u{17f}sword=[hidden]"
+    assert hidden("coo\u{212a}\u{131}e=abc") == "coo\u{212a}\u{131}e=[hidden]"
+    assert command("DB_PASSWORD='a;b'\"c d\"e; make") == "DB_PASSWORD='[hidden]; make"
+    assert command("export TOKEN=abc;make") == "export TOKEN=[hidden];make"
+    for s in [
+        "token = read_token(x)", "password src/orkread/main.py", "password = os.environ[\"X\"]", "max_tokens: 4096", "if token == other:", "token: str = None"
+        "PWD=/a/b", "tokenizer = x", "compass: north", "password: $${PASSWORD}", "TOKEN=$$TOKEN", "\"Password: \", x", "the password is wrong", "token::Kind", "token=[hidden]"
+    ] { assert same(s) }
 }
 
 test "flags that say a secret follows" {
     assert hidden("x --password correcthorse -v") == "x --password [hidden] -v"
-    assert hidden("--db-password=correcthorse;x") == "--db-password=[hidden];x"
-    assert hidden("--api-key 'two words'") == "--api-key '[hidden]'"
+    assert hidden("x --password \\\n  correcthorse") == "x --password \\\n  [hidden]"
+    assert command("--db-password=correcthorse;x") == "--db-password=[hidden];x"
+    assert hidden("--api-key 'two $$words'") == "--api-key '[hidden]'"
     assert hidden("[\"--token\", \"correcthorse\"]") == "[\"--token\", \"[hidden]\"]"
-    assert hidden("(see --token correcthorse).") == "(see --token [hidden])."
     assert hidden("sshpass -p blue ssh x") == "sshpass -p [hidden] ssh x"
     assert hidden("docker login -u me -p blue") == "docker login -u me -p [hidden]"
     assert hidden("mysql -u root -pblue shop") == "mysql -u root -p[hidden] shop"
+    assert hidden("curl -u me:blue http://x") == "curl -u me:[hidden] http://x"
     for s in [
         "--token $$TOKEN", "--token \"$$TOKEN\"", "--token <token>", "--token API_TOKEN", "--token -v", "--token  the token to use"
         "--token-file secretfile", "--tokens 500000", "\"--token=\" + word + \"x\"", "add(\"--token\", help=\"the token\")", "--password ./secretfile"
         "--no-ask-password restart", "docker run -p 8080:80 x", "docker login x; mkdir -p blue", "mysql -p shop", "mkdir -p blue", "claude -p blue"
+        "docker run -u a:b x", "-u 1000:1000 x"
     ] { assert same(s) }
 }
 
 test "keys, runs, addresses, home, controls" {
     assert hidden("a\n-----BEGIN RSA PRIVATE KEY-----\nxx\n-----END RSA PRIVATE KEY-----\nb") == "a\n[hidden]\nb"
     assert hidden("-----BEGIN PRIVATE KEY-----\ncut") == "[hidden]"
+    assert hidden("abcdefghijklmnopqr==\nxyz=\n-----END PRIVATE KEY-----\nb") == "[hidden]\nb"
     assert hidden("id aB3aB3aB3aB3aB3aB3aB3aB3 x") == "id [hidden] x"
     assert same("abcdefghijklmnopqrstuvwxyz0123456789")
     assert hidden("0123456789abcdef0123456789abcdef") == "[hidden]"
     assert same("0123456789abcdef0123456789abcdef01234567")
     assert hidden("https://me:pass@host/x") == "https://[hidden]@host/x"
+    assert hidden("x://me:p@s/s@host/x http://h:80/a@b") == "x://[hidden]@host/x http://h:80/a@b"
+    assert hidden("me:p(s@tcp(h:1)/x") == "me:[hidden]@tcp(h:1)/x"
     assert hidden("to anna.b+c@mail.example.com.") == "to [mail]."
     assert hidden("cd /home/anna/x") == "cd ~/x"
     assert hidden("\u{1b}[31mred\u{1b}[0m\r\u{200b}\ttab") == "red\ttab"
+    assert hidden("a\u{1b}[38:5:1mb\u{1b}(Bc\u{ad}d\u{fe0f}e") == "abcde"
 }
 
 test "hides first and cuts after" {
@@ -80,7 +104,7 @@ test "hides first and cuts after" {
         let b = std.bytes.Bytes.new()
         for _ in 0..n { b.push_byte('x') }
         b.push_str(" ghp_abcdefghijklmnopqrstuvwxyz and more that stands behind it, much more")
-        let left: u64 = g.cut(mut b, 40, 20)
+        let left: u64 = g.cut(mut b, 40, 20, false)
         assert left > 0 && !has(b, b"ghp_") && !has(b, b"abcd") && !has(b, b"wxyz")
     }
 }
@@ -138,22 +162,36 @@ test "counts of test runs" {
 fn desk() -> Desk {
     let k = Desk.new()
     k.gate = gate()
-    k.closed = Closed { names: [of(".netrc")], endings: [of(".pem")], folders: [of("/.ssh/")], words: [of("env"), of("gh auth")], code: [of("os.environ"), of("process.env"), of("printenv")] }
+    k.closed.names = [of(".env"), of(".env[!A-Za-z]*"), of(".netrc"), of("?*.pem")]
+    k.closed.except = [of(".env.example")]
+    k.closed.folders = [of(".ssh"), of("/proc")]
+    k.closed.words = [of("env"), of("printenv"), of("set"), of("export"), of("ps"), of("gh auth token")]
+    k.closed.code = [of("environ"), of("process.env")]
+    assert k.closed.prepare()
     k
 }
 
 test "closed places" {
     let c = desk()
-    for s in ["env", "x; env", "cat .env", "cat ~/.ssh/id", "(gh auth token)", "cat 'k.pem'", "cat <a/.netrc", "a\nenv\n"] { assert closed_command(c, s) }
     for s in [
-        "python3 -c 'import os;print(os.environ)'", "for k, v in os.environ.items():", "e = dict(os.environ)", "print(os.environ[\"X_TOKEN\"])"
-        "node -e 'console.log(process.env)'", "f(process.env.API_KEY)", "bash -c 'printenv'", "bash -c \"cd x; env\"", "os.system(\"env\")", "run([\"env\"])"
+        "cat .env", "cat ~/.ssh/id", "cat .ssh/x", "cd ~/.ssh && ls", "cat 'k.pem'", "cat k.pem|head", "cat <a/.netrc", "git show HEAD:.env", "F=.env; cat $$F", "cat .e*", "cat .en[v]"
+        "cat '.'env", "cat .{env,x}", "docker run -v /proc:/p x", "x=`cat .env`", "f(open('.env'))", "curl -d @.env x"
+    ] { assert closed_command(c, s) }
+    for s in ["cat env.txt", "cat .env.example", "cat src/proc/x", "ls .sshx", "grep -rn '\\.env' src", "sed 's/.*//' x", ""] { assert !closed_command(c, s) }
+}
+
+test "commands that print the environment" {
+    let c = desk()
+    for s in [
+        "env", "x; env", "a\nenv\n", "/usr/bin/env", "env>o", "env -u X", "A=1 env | sort", "bash -lc 'cd x; env'", "sh -c \"env\"", "ssh h 'env'", "sudo -u a env", "x=$$(env)"
+        "echo \"$$(env)\"", "if a; then env; fi", "set", "export -p", "ps auxe", "(gh auth token)", "gh  auth token", "os.system(\"env\")", "run([\"env\"])", "echo $$API_TOKEN"
+        "# don't\nenv", "python3 -c 'import os;print(os.environ)'", "for k, v in os.environ.items():", "print(os.environ[\"X_TOKEN\"])", "f(process.env.API_KEY)"
     ] { assert closed_command(c, s) }
     for s in [
-        "print(os.environ[\"HOME\"])", "os.environ.get('HOME')", "run(x, env=os.environ)", "run(x, env={**os.environ, 'A': '1'})", "os.environ.update(A='1')"
-        "spawn(x, {env: {...process.env, A: 1}})", "process.env.HOME", "grep -E 'os.environ|x' .", "grep 'os\\.environ' .", "grep 'x\\|os.environ' .", "patch.dict(os.environ, A='1')", "sh -c 'echo \"env\"; ls'", "x = {\"env\": 1}"
+        "env A=1 make", "env -u X python3 t.py", "set -e; make", "export A=1; make", "ls env", "git commit -m 'set; env'", "x = set(y)", "ps -ef", "my-env", "gh authx"
+        "sh -c 'echo \"env\"; ls'", "x = {\"env\": 1}", "print(os.environ[\"HOME\"])", "run(x, env=os.environ)", "run(x, env={**os.environ, 'A': '1'})", "os.environ.update(A='1')"
+        "process.env.HOME", "grep -E 'os.environ|x' .", "if 'A' in os.environ: x"
     ] { assert !closed_command(c, s) }
-    for s in ["environment", "my-env", "cat env.txt", "gh authx", ""] { assert !closed_command(c, s) }
 }
 
 const CALL: str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","cwd":"/w","message":{"id":"m","usage":{"input_tokens":3,"output_tokens":42},"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"toolu_12345678","name":"Bash","input":{"command":"ls"}}]}}"#
@@ -176,6 +214,11 @@ test "a call and its result" {
 
 test "a result without its call shows nothing" {
     assert events([ANSWER]) == "{\"k\":\"done\",\"t\":1767225602.5,\"id\":\"12345678\",\"do\":\"other\",\"ok\":true,\"s\":null,\"closed\":1}\n"
+}
+
+test "only a number passes as it stands" {
+    for s in ["1", "-1", "0", "10.5", "1e9", "1E-9"] { assert is_number(s, Range { from: 0, to: s.len() }) }
+    for s in ["", "-", "01", "1.", "1e", "1e.e-word", "word", "1-2"] { assert !is_number(s, Range { from: 0, to: s.len() }) }
 }
 
 test "every cut of a line is one gap" {
@@ -206,7 +249,7 @@ test "any text: well-formed, and hiding again changes no more secrets" (seed: u6
     let b = std.bytes.Bytes.new()
     for _ in 0..t.pick(40) { b.push_str(parts[t.pick(parts.len())]) }
     let g = gate()
-    g.hide(mut b)
+    g.hide(mut b, t.pick(2) == 0)
     assert std.bytes.is_valid_utf8(b)
     assert !has(b, b"\x1b") && !has(b, b"/home/a")
 }
