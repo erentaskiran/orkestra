@@ -22,7 +22,7 @@ from orkloop.state import core
 
 RUNNER, NOTIFY = "ork-loop-runner.service", "ork-notify@.service"
 BOTH = (RUNNER, NOTIFY)
-ON, INSTALL = ("service", "on"), ("install",)
+ON, INSTALL, BACK = ("service", "on"), ("install",), ("install", "--back")
 watchers = []
 
 
@@ -43,7 +43,8 @@ def variables(text):
 
 
 class Issue727UnitFiles(harness.Sim):
-    """0.9.0 is the installed version, which runs `ork service on`; `ork install` runs from a package of 0.9.1."""
+    """0.9.0 is the installed version, which runs `ork service on` and `ork install --back` to 0.8.0; `ork install` runs from
+    a package of 0.9.1. A process names 0.8.0 and 0.9.1, so neither is removed between two cases."""
     maxDiff = None
 
     def setUp(self):
@@ -54,8 +55,11 @@ class Issue727UnitFiles(harness.Sim):
         self.r = os.path.join(self.home, ".local", "share", "orkestra-cli")
         self.old, self.package = os.path.join(self.r, "0.9.0"), os.path.join(self.d, "package")
         root = os.path.dirname(os.path.dirname(harness.ORK))
-        shutil.copytree(os.path.join(root, "cli"), os.path.join(self.old, "cli"),
-                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        for version in ("0.8.0", "0.9.0"):
+            shutil.copytree(os.path.join(root, "cli"), os.path.join(self.r, version, "cli"),
+                            ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        fakelib.write_text(os.path.join(self.env["ORK_PROC_ROOT"], "1", "cmdline"),
+                           "\0".join(os.path.join(self.r, version, "cli", "ork.py") for version in ("0.8.0", "0.9.1")))
         fakelib.write_text(os.path.join(self.package, "VERSION"), "0.9.1\n")
         for name in ("LICENSE", "README.md", "install.sh", "scripts", "cli", "skills", "docs"):
             os.symlink(os.path.join(root, name), os.path.join(self.package, name))
@@ -75,13 +79,14 @@ class Issue727UnitFiles(harness.Sim):
             return service.unit_texts()
 
     def begin(self, texts, modes, state="inactive"):
-        """0.9.0 is current, the unit files have these texts and modes, and lingering is off."""
+        """0.9.0 is current and 0.8.0 the one before, the unit files have these texts and modes, and lingering is off."""
         for path in (self.units, os.path.join(self.fake, "log")):
             shutil.rmtree(path, ignore_errors=True)
         for name in ("current", "previous"):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(os.path.join(self.r, name))
         os.symlink("0.9.0", os.path.join(self.r, "current"))
+        os.symlink("0.8.0", os.path.join(self.r, "previous"))
         for name, mode in modes.items():
             fakelib.write_text(os.path.join(self.units, name), texts[name.removesuffix(".old")])
             os.chmod(os.path.join(self.units, name), mode)
@@ -112,7 +117,7 @@ class Issue727UnitFiles(harness.Sim):
 
         before = os.umask(umask)
         try:
-            with self.ork_of(self.package if command[0] == "install" else self.old, dict(shell)), \
+            with self.ork_of(self.package if command[0] == "install" and command != BACK else self.old, dict(shell)), \
                     mock.patch.object(check, "check", return_value=(True, [])), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 watchers.append(look)
@@ -127,11 +132,12 @@ class Issue727UnitFiles(harness.Sim):
 
     def test_no_file_is_open_to_more_users_than_before(self):
         edited = {name: text.replace("[Service]\n", "[Service]\nMemoryMax=1G\n") for name, text in self.texts(self.old).items()}
-        for modes in ({RUNNER: 0o600, NOTIFY: 0o600}, {RUNNER: 0o640, RUNNER + ".old": 0o644, NOTIFY: 0o644}, {RUNNER: 0o644}):
+        for modes, umask in (({RUNNER: 0o600, NOTIFY: 0o600}, 0), ({RUNNER: 0o640, RUNNER + ".old": 0o644, NOTIFY: 0o644}, 0o077),
+                             ({RUNNER: 0o644}, 0)):
             for command in (ON, INSTALL):
                 with self.subTest(modes=modes, command=command):
                     self.begin(edited, modes)
-                    code, out = self.run_ork(command, umask=0)
+                    code, out = self.run_ork(command, umask=umask)
                     self.assertEqual(code, 0, out)
                     after = self.modes()
                     self.assertEqual(set(after), {*BOTH, *(name.removesuffix(".old") + ".old" for name in modes)})
@@ -142,16 +148,16 @@ class Issue727UnitFiles(harness.Sim):
 
     def test_no_variable_is_lost_without_a_word(self):
         base = self.texts(self.old)
-        for case, lines, names, shell in (
-                ("not in the shell", '"ORK_WORKTREES=/kept/a b%%" ORK_BRIEFS=/kept/b', BOTH, {}),
-                ("another value in the shell", "ORK_BRIEFS=/kept/b", BOTH, {"ORK_BRIEFS": "/shell/b"}),
-                ("one that ork does not write", "ORK_GITEA_ENV=/kept/g", BOTH, {"ORK_GITEA_ENV": "/kept/g"}),
-                ("only in the notify unit", "ORK_BRIEFS=/kept/b", (NOTIFY,), {})):
-            texts = {name: text.replace("[Service]\n", f"[Service]\nEnvironment={lines}\n") if name in names else text
+        for case, lines, shell in (
+                ("not in the shell", dict.fromkeys(BOTH, '"ORK_WORKTREES=/kept/a b%%" ORK_BRIEFS=/kept/b'), {}),
+                ("another value in the shell", dict.fromkeys(BOTH, "ORK_BRIEFS=/kept/b"), {"ORK_BRIEFS": "/shell/b"}),
+                ("one that ork does not write", {NOTIFY: "ORK_GITEA_ENV=/kept/g"}, {"ORK_GITEA_ENV": "/kept/g"}),
+                ("another one in each unit", {RUNNER: "ORK_WORKTREES=/kept/w", NOTIFY: "ORK_BRIEFS=/kept/b"}, {})):
+            texts = {name: text.replace("[Service]\n", f"[Service]\nEnvironment={lines[name]}\n") if name in lines else text
                      for name, text in base.items()}
-            wanted = variables(f"Environment={lines}")
+            wanted = {name: variables(f"Environment={line}") for name, line in lines.items()}
             codes = set()
-            for command in (ON, INSTALL):
+            for command in (ON, INSTALL, BACK):
                 with self.subTest(case=case, command=command):
                     self.begin(texts, dict.fromkeys(BOTH, 0o644))
                     before = self.everything()
@@ -161,13 +167,13 @@ class Issue727UnitFiles(harness.Sim):
                     if code:
                         self.assertEqual(code, 3, out)
                         self.assertEqual(self.everything(), before, "a refused command changed something")
-                        for word in (*wanted, names[0]):
-                            self.assertIn(word, out)
+                        for name, kept in wanted.items():
+                            for word in (*kept, f"systemd/user/{name}"):
+                                self.assertIn(word, out)
                     else:
-                        got = {name: variables(self.files()[name][1]) for name in names}
-                        self.assertEqual({name: {k: got[name].get(k) for k in wanted} for name in names},
-                                         dict.fromkeys(names, wanted), out)
-            self.assertEqual(len(codes), 1, f"{case}: one command refuses and the other does not")
+                        got = {name: variables(self.files()[name][1]) for name in wanted}
+                        self.assertEqual({name: {k: got[name].get(k) for k in kept} for name, kept in wanted.items()}, wanted, out)
+            self.assertEqual(len(codes), 1, f"{case}: one command refuses and another does not")
 
     def test_the_same_value_is_no_difference(self):
         shell = {"ORK_WORKTREES": "/shell/a b%", "ORK_BRIEFS": "/shell/b"}
@@ -195,7 +201,7 @@ class Issue727UnitFiles(harness.Sim):
         self.put("fail-start", "")
         for case, notify, umask, line, on_disk in (
                 ("an ordinary file beside a private one", 0o644, 0o077, "Environment=A=1\n", "0.9.0"),
-                ("after a killed call", 0o600, 0, "", "0.9.1"),
+                ("after a killed call", 0o644, 0, "", "0.9.1"),
                 ("a variable after a killed call", 0o600, 0, "Environment=ORK_BRIEFS=/kept/b\n", "0.9.1")):
             with self.subTest(case=case):
                 old, there = ({name: text.replace("[Service]\n", "[Service]\n" + line) for name, text in self.texts(folder).items()}
