@@ -4,7 +4,8 @@ pub mod setup;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Unit, Work};
+use crate::lack::{Lack, Room};
+use crate::model::{Day, Detail, Health, Kind, Span, State, Step, Stop, Time, Unit, Work};
 use crate::ork::{Call, Trouble};
 use crate::secret::Secret;
 
@@ -263,6 +264,17 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
     let Some(spans) = l.spans else {
         return Some(Err(Trouble::OldOrk));
     };
+    let waits = l.wait.as_deref();
+    let open = spans
+        .last()
+        .filter(|s| s.end.is_none() && s.kind == "place");
+    let open = open.filter(|_| waits == Some("admission"));
+    let why = open.and_then(|s| s.why.as_deref()).unwrap_or_default();
+    let lack = lack(why, open.map_or(0., |s| s.start as f64));
+    let wait = match &lack {
+        Some(lack) => Some(lack.brief()),
+        None => waits.map(|w| wait_words(w, why)),
+    };
     Some(Ok(Work {
         id,
         repo: l.repo,
@@ -281,7 +293,8 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
         ended: l.ended.map(|t| t as f64),
         since: l.since,
         usd: l.usd,
-        wait: l.wait.as_deref().map(wait_words),
+        wait,
+        lack,
         stop: l.stop.map(stop),
         spans: spans.into_iter().map(span).collect(),
     }))
@@ -301,9 +314,33 @@ fn state(name: &str, ended: bool) -> State {
     }
 }
 
-fn wait_words(name: &str) -> String {
+/// ork writes "memory: 3.20 GB available - 0.00 GB reserved = 3.20 GB < min 6 GB" and
+/// "disk: 12.00 GB free < min 20 GB; ...".
+fn lack(why: &str, since: Time) -> Option<Lack> {
+    let (room, rest) = why.split_once(": ")?;
+    let room = match room {
+        "memory" => Room::Memory,
+        "disk" => Room::Disk,
+        _ => return None,
+    };
+    let (free, needs) = rest.split_once(" < min ")?;
+    let free = free.rsplit("= ").next()?;
+    let number = |s: &str| s.split_whitespace().next()?.parse::<f64>().ok();
+    Some(Lack {
+        room,
+        needs: number(needs)?,
+        free: number(free)?,
+        since,
+    })
+}
+
+fn wait_words(name: &str, why: &str) -> String {
     match name {
-        "admission" => "Waits for free memory".into(),
+        "admission" if why.starts_with("psi:") => "Waits until memory is less busy".into(),
+        "admission" if why.starts_with("starts:") || why.contains("waits for L") => {
+            "Waits for its turn".into()
+        }
+        "admission" => "Waits for room to run".into(),
         "budget" => "Waits for the daily budget".into(),
         "provider" => "Waits for the AI provider".into(),
         "merge" => "Waits for its pull request".into(),
@@ -329,6 +366,7 @@ fn span(s: WireSpan) -> Span {
     let why = s.why.map(|w| match kind {
         Kind::You => reason(&w).0,
         Kind::Provider => until_words(w),
+        Kind::Place => lack(&w, s.start as f64).map_or(w, |l| l.words()),
         _ => w,
     });
     Span {
@@ -472,6 +510,53 @@ pub mod tests {
             .iter()
             .find(|w| w.id == id)
             .expect("in the fixture")
+    }
+
+    #[test]
+    fn a_wait_for_memory_or_disk_says_how_much() {
+        let read = |why: &str| {
+            let mut day: serde_json::Value = serde_json::from_str(DAY).unwrap();
+            let work = &mut day["loops"][0];
+            work["state"] = "waiting:admission".into();
+            work["wait"] = "admission".into();
+            work["step"] = serde_json::Value::Null;
+            work["stop"] = serde_json::Value::Null;
+            work["spans"] = serde_json::json!([{"kind": "place", "round": null, "start": 1000,
+                "end": null, "usd": 0, "failed": false, "bad": null, "red": false, "why": why}]);
+            super::day(&day.to_string()).unwrap().works.remove(0)
+        };
+        let work = read("memory: 5.20 GB available - 1.50 GB reserved = 3.70 GB < min 6 GB");
+        let lack = work.lack.as_ref().unwrap();
+        assert_eq!((lack.room, lack.needs, lack.free), (Room::Memory, 6., 3.7));
+        assert_eq!(work.wait.as_deref(), Some("Waits for free memory"));
+        assert!(
+            work.spans[0]
+                .why
+                .as_ref()
+                .unwrap()
+                .contains("only with 6 GB")
+        );
+        assert!(!work.is_starved(1200.) && work.is_starved(1300.));
+        let work = read(
+            "disk: 12.00 GB free < min 20 GB; ork clean removes the worktrees of merged tasks",
+        );
+        assert_eq!(work.lack.unwrap().free, 12.);
+        assert_eq!(work.wait.as_deref(), Some("Waits for free disk space"));
+        for (why, words) in [
+            (
+                "psi: memory some avg10 22 > max 10",
+                "Waits until memory is less busy",
+            ),
+            ("verify: waits for L364 u7 verify", "Waits for its turn"),
+            (
+                "starts: 1 already started this tick (max 1)",
+                "Waits for its turn",
+            ),
+            ("memory: something new", "Waits for room to run"),
+        ] {
+            let work = read(why);
+            assert_eq!((work.wait.as_deref(), work.lack), (Some(words), None));
+        }
     }
 
     #[test]

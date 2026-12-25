@@ -18,6 +18,7 @@ impl Desk {
         let title = match (self.count(Group::You), self.count(Group::Running)) {
             _ if self.feed.works.is_empty() => "No work now",
             (0, 0) => "All quiet",
+            (0, _) if !self.short_of_room().is_empty() => "Work waits for room on this machine",
             (0, _) => "Nothing needs you",
             (1, _) => "1 waits for you",
             (n, _) => &format!("{n} wait for you"),
@@ -95,6 +96,12 @@ impl Desk {
             return String::new();
         };
         let mut story = vec![];
+        if let Some(lack) = self.short_of_room().first().and_then(|w| w.lack.as_ref()) {
+            story.push(format!(
+                "{} Choose the waiting work to see what you can do.",
+                lack.words()
+            ));
+        }
         let done = day.works.iter().filter(|w| w.state == State::Done);
         match done.map(|w| w.end(now)).reduce(f64::max) {
             Some(last) => story.push(format!(

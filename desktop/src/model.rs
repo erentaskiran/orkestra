@@ -1,5 +1,7 @@
 //! What the window shows, without a word about how ork writes it down. `wire` fills it.
 
+use crate::lack::{self, Lack};
+
 /// Seconds since 1970. A fraction only matters for drawing.
 pub type Time = f64;
 
@@ -156,6 +158,8 @@ pub struct Work {
     pub since: Option<i64>,
     pub usd: f64,
     pub wait: Option<String>,
+    /// What the machine is short of, when it waits for that.
+    pub lack: Option<Lack>,
     pub stop: Option<Stop>,
     pub spans: Vec<Span>,
 }
@@ -197,6 +201,13 @@ impl Work {
     pub fn at_it(&self, now: Time) -> Time {
         self.last()
             .map_or(self.length(now), |s| s.length(self.end(now)))
+    }
+
+    /// Whether it has waited so long for memory or disk that somebody should know.
+    pub fn is_starved(&self, now: Time) -> bool {
+        self.lack
+            .as_ref()
+            .is_some_and(|l| now - l.since >= lack::LONG)
     }
 
     /// Since when it stands still for the user. None while a step that began before still runs.

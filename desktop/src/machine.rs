@@ -12,6 +12,14 @@ pub struct Need {
     pub fix: Option<String>,
 }
 
+impl Need {
+    /// Short of memory or disk. That changes from hour to hour, and no package helps, so it holds up
+    /// no step of the setup.
+    pub fn is_room(&self) -> bool {
+        matches!(self.id.as_str(), "memory" | "disk")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Token {
     pub set: bool,
@@ -186,7 +194,11 @@ impl Machine {
         };
         let when = |bad: bool, how: Standing| if bad { how } else { Standing::Done };
         match step {
-            Step::System => when(!self.missing().is_empty(), wrong),
+            Step::System => match self.missing() {
+                missing if missing.is_empty() => Standing::Done,
+                missing if missing.iter().all(|n| n.is_room()) => Standing::Note,
+                _ => wrong,
+            },
             Step::Claude => when(self.lacks("claude"), wrong),
             Step::Token if self.token.refused => Standing::Open,
             Step::Token => when(!self.token.set, wrong),
@@ -251,6 +263,24 @@ pub mod tests {
 
     fn all(m: &Machine, known: Known) -> [Standing; 7] {
         Step::ALL.map(|s| m.standing(s, known))
+    }
+
+    #[test]
+    fn a_new_need_holds_up_the_setup_and_little_room_only_says_so() {
+        let mut m = done();
+        m.runner.on = false;
+        let short = |id: &str| Need {
+            id: id.into(),
+            ok: false,
+            text: "3 GB free".into(),
+            fix: None,
+        };
+        m.needs.push(short("memory"));
+        assert_eq!(m.standing(Step::System, NOTHING), Note);
+        assert_ne!(m.first_open(NOTHING), Some(Step::System));
+        m.needs.push(short("curl"));
+        assert_eq!(m.first_open(NOTHING), Some(Step::System));
+        assert_eq!(m.missing().len(), 2);
     }
 
     #[test]

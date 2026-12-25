@@ -8,6 +8,7 @@ mod format;
 mod guide;
 mod keep;
 mod keys;
+mod lack;
 mod list;
 mod machine;
 mod making;

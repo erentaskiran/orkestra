@@ -117,26 +117,31 @@ impl Desk {
             div()
                 .flex()
                 .gap_3()
-                .child(div().flex_none().child(name.to_string()))
+                .child(div().flex_none().max_w(px(240.)).child(name.to_string()))
                 .child(detail)
         });
-        let page = page
-            .child(words(
-                "ork lets Claude work in a sandbox, so that it cannot touch the rest of your files. Linux has the tools for this, but something is missing here:",
-            ))
-            .child(div().pt_2().max_w(px(MAIN_W)).line_height(px(20.)).children(lines));
+        let first = match missing.iter().all(|n| n.is_room()) {
+            true => {
+                "The packages are there. But work waits when the machine is short of room, and it is now:"
+            }
+            false => {
+                "ork lets Claude work in a sandbox, so that it cannot touch the rest of your files. Linux has the tools for this, but something is missing here:"
+            }
+        };
+        let page = page.child(words(first)).child(
+            div()
+                .pt_2()
+                .max_w(px(MAIN_W))
+                .line_height(px(20.))
+                .children(lines),
+        );
         let page = match fixes(&missing) {
             fixes if fixes.is_empty() => page,
             fixes => {
-                let page =
-                    page.child(words("Run this in a terminal. It asks for your password:").pt_4());
-                let ids = ["fix-0", "fix-1", "fix-2", "fix-3"];
-                let blocks = fixes.iter().zip(ids);
-                page.children(
-                    blocks
-                        .map(|(fix, id)| self.command(id, fix, cx))
-                        .collect::<Vec<_>>(),
-                )
+                let page = page.child(words(how_to_run(&fixes)).pt_4());
+                let blocks = fixes.iter().enumerate();
+                let blocks = blocks.map(|(i, fix)| self.command(("fix", i), fix, cx));
+                page.children(blocks.collect::<Vec<_>>())
             }
         };
         page.child(self.look_row(cx))
@@ -563,16 +568,25 @@ fn setup_token(machine: &Machine, home: &Path) -> String {
     format!("{claude} setup-token")
 }
 
-/// What is missing, for a person, and what ork says about it.
+/// What is missing, for a person, and what ork says about it. A row that this window does not know
+/// has only the name that ork gives it.
 fn need_words(need: &Need) -> (&str, &str) {
     let name = match need.id.as_str() {
         "userns" => "The right to make a sandbox",
         "bwrap" => "bubblewrap",
         "systemd" => "systemd for your user",
-        "git" | "socat" | "timeout" => &need.id,
-        _ => return (&need.text, ""),
+        "memory" => "Free memory",
+        "disk" => "Free disk space",
+        other => other,
     };
     (name, &need.text)
+}
+
+fn how_to_run(fixes: &[String]) -> &'static str {
+    match fixes.iter().any(|f| f.contains("sudo ")) {
+        true => "Run this in a terminal. It asks for your password:",
+        false => "Run this in a terminal:",
+    }
 }
 
 /// The commands for all that is missing, each once.
@@ -590,6 +604,10 @@ fn done_words(step: Step, machine: &Machine) -> String {
     match step {
         Step::System => match machine.missing().as_slice() {
             [] => "All there.".into(),
+            missing if missing.iter().all(|n| n.is_room()) => {
+                let texts: Vec<_> = missing.iter().map(|n| n.text.as_str()).collect();
+                format!("The packages are there, but: {}", texts.join("; "))
+            }
             missing => {
                 let texts: Vec<_> = missing.iter().map(|n| n.text.as_str()).collect();
                 format!("Work goes on here, but: {}", texts.join("; "))
@@ -672,7 +690,19 @@ fn runner_words(machine: &Machine) -> Vec<String> {
         "{} runner starts waiting work by itself, also while you are logged out, until you turn it off. {waits}",
         if check { "The" } else { "Then the" }
     );
-    vec![test, then, limits(&machine.budget)]
+    vec![test, then, limits(&machine.budget), room_words(machine)]
+}
+
+/// What the machine has to have free. ork gives the numbers only when something is short; else these
+/// are the ones that it begins with.
+fn room_words(machine: &Machine) -> String {
+    let rule = "ork begins each step only while the machine has 6 GB of memory and 20 GB of disk free, unless you set that otherwise. Until then the work waits, and this window says so.";
+    let short = machine.needs.iter().filter(|n| n.is_room() && !n.ok);
+    let short: Vec<_> = short.map(|n| n.text.trim_end_matches('.')).collect();
+    match short.is_empty() {
+        true => rule.into(),
+        false => format!("{rule} Now: {}.", short.join("; ")),
+    }
 }
 
 fn limits(budget: &Budget) -> String {
@@ -782,6 +812,37 @@ mod tests {
             "'/opt/my claude/claude' setup-token"
         );
         assert_eq!(at(false, "claude is not on /x"), "claude setup-token");
+    }
+
+    #[test]
+    fn a_row_that_the_window_does_not_know_has_its_name_text_and_command() {
+        let row = |id: &str, text: &str, fix: Option<&str>| Need {
+            id: id.into(),
+            ok: false,
+            text: text.into(),
+            fix: fix.map(Into::into),
+        };
+        let curl = row("curl", "curl is not on PATH", Some("sudo apt install curl"));
+        assert_eq!(need_words(&curl), ("curl", "curl is not on PATH"));
+        let mut m = done();
+        m.needs.push(curl);
+        assert_eq!(m.missing().len(), 1);
+        assert_eq!(fixes(&m.missing()), ["sudo apt install curl"]);
+        assert!(done_words(Step::System, &m).contains("curl is not on PATH"));
+        assert!(how_to_run(&fixes(&m.missing())).contains("password"));
+        assert!(!how_to_run(&["ork clean".into()]).contains("password"));
+
+        let mut m = done();
+        m.needs
+            .push(row("memory", "3.1 GB free, ork needs 6 GB", None));
+        m.needs
+            .push(row("disk", "9 GB free, ork needs 20 GB", None));
+        let words = done_words(Step::System, &m);
+        assert!(words.starts_with("The packages are there, but: 3.1 GB free"));
+        let said = runner_words(&m).pop().unwrap();
+        assert!(said.contains("6 GB of memory and 20 GB of disk"));
+        assert!(said.ends_with("Now: 3.1 GB free, ork needs 6 GB; 9 GB free, ork needs 20 GB."));
+        assert!(runner_words(&done()).pop().unwrap().ends_with("says so."));
     }
 
     #[test]

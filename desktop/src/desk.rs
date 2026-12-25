@@ -358,6 +358,13 @@ impl Desk {
         day.filter(|w| w.group() == group).count()
     }
 
+    /// The works that have waited long for memory or disk.
+    pub fn short_of_room(&self) -> Vec<&Work> {
+        let now = self.now();
+        let day = self.feed.day.iter().flat_map(|d| &d.works);
+        day.filter(|w| w.is_starved(now)).collect()
+    }
+
     pub fn count_today(&self, state: State) -> usize {
         let day = self.feed.day.iter().flat_map(|d| &d.works);
         day.filter(|w| w.state == state).count()
