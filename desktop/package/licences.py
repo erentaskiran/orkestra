@@ -34,7 +34,8 @@ NOT_NAMES = re.compile(r"gpl|\.(rs|svg|py)$", re.I)
 NOT_FOLDERS = re.compile(r"tests?$|.*-tests$|examples$|benches$|fuzz$|target$")
 NOTES = {
     "wayland-protocols-plasma": "The crate makes its code from the protocol files of KDE. The program uses blur.xml: copyright 2015 Martin "
-                                "Gräßlin, 2015 Marco Martin, LGPL-2.1-or-later. The crate has the file unchanged, at the source above.",
+                                "Gräßlin, 2015 Marco Martin, LGPL-2.1-or-later. It is open whether the code made from it falls under the LGPL too. The crate has the file "
+                                "unchanged, at the source above.",
 }
 
 
