@@ -229,6 +229,12 @@ fn is_script(program: &Path) -> bool {
     program.extension().is_some_and(|e| e == "py")
 }
 
+/// The systemd unit of the runner, None for a state folder of its own: that has a tag in the name.
+pub fn runner_unit(env: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
+    let own = env("ORK_STATE").or(env("ORK_UNIT_TAG"));
+    own.is_none().then_some("ork-loop-runner.service")
+}
+
 /// How somebody calls this ork in a terminal.
 pub fn in_terminal(program: &Path, env: impl Fn(&str) -> Option<OsString>) -> String {
     let path = env("PATH").unwrap_or_default();

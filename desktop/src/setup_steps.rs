@@ -9,8 +9,8 @@ use crate::desk::Desk;
 use crate::detail::MAIN_W;
 use crate::format;
 use crate::guide::Task;
-use crate::machine::{Budget, Machine, Need, Runner, Standing, Step};
-use crate::ork::in_terminal;
+use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
+use crate::ork::{self, in_terminal};
 use crate::setup_page::{main_button, side_button, small_words, still, words};
 use crate::theme::{BASE, READ, mono, text};
 use crate::wire::setup as wire;
@@ -278,7 +278,7 @@ impl Desk {
         }
         let gh = &machine.github;
         let page = page.child(words(
-            "With GitHub, ork hands in each change as a pull request in your name and merges it when its checks are green. Without GitHub, it merges on this machine, and you push when you want.",
+            "With GitHub, ork hands in each change as a pull request in your name and merges it when its checks are green. Without GitHub, it merges on this machine, and you push when you want; for a repository on Gitea, it makes the pull request there.",
         ));
         let without = (!guide.memory.no_github && machine.first_ready().is_none()).then(|| {
             side_button("no-github", "Go on without GitHub", &p)
@@ -412,10 +412,15 @@ impl Desk {
             return page
                 .child(words("The runner that is installed here belongs to another ork:"))
                 .child(self.ork_words(other))
-                .child(
-                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork. Or, if you do not need that one any more, run ork service off there and delete ~/.config/systemd/user/ork-loop-runner.service.")
+                                .child(
+                    words("Two runners must not work on the same loops, so this window does not touch it. Turn it on with that ork. Or, if you do not need that one any more, this stops its runner and then removes it:")
                         .pt_4(),
                 )
+                .child(self.command(
+                    "remove-runner",
+                    &remove_runner(ork::runner_unit(|k| std::env::var_os(k))),
+                    cx,
+                ))
                 .child(self.look_row(cx));
         }
         let failed =
@@ -454,22 +459,17 @@ impl Desk {
         let found = self.setup.found.clone().unwrap_or_default();
         let ork = in_terminal(&found, |k| std::env::var_os(k));
         let lines = wire::first_work(repo, &ork).join("\n");
-        let (first, then) = match repo.uses_github() {
-            true => (
-                format!(
-                    "All is ready. Choose a small open issue of {} that you wrote, and give ork its number in a terminal:",
-                    repo.job
-                ),
-                "ork writes the change and its test, opens a pull request, and merges it when your tests and its checks pass. It asks you here when something is unclear.",
+        let first = match repo.uses_github() {
+            true => format!(
+                "All is ready. Choose a small open issue of {} that you wrote, and give ork its number in a terminal:",
+                repo.job
             ),
-            false => (
-                format!(
-                    "All is ready. Say in a terminal what ork should change in {}, and name a command that succeeds only when it is done:",
-                    repo.job
-                ),
-                "ork writes the change, and merges it into your checkout when your tests and that command pass. It asks you here when something is unclear.",
+            false => format!(
+                "All is ready. Say in a terminal what ork should change in {}, and name a command that succeeds only when it is done:",
+                repo.job
             ),
         };
+        let then = what_ork_does(repo);
         let limit = match machine.budget.task {
             Some(usd) => format!(" It stops when this has cost {}.", format::limit(usd)),
             None => String::new(),
@@ -513,6 +513,36 @@ impl Desk {
             },
         ))
     }
+}
+
+/// What follows the first work, for each place where finished work can go.
+fn what_ork_does(repo: &Repo) -> &'static str {
+    match repo.landing.as_deref() {
+        Some("pr") => {
+            "ork writes the change and its test, opens a pull request, and merges it when your tests and its checks pass. It asks you here when something is unclear."
+        }
+        Some("gitea") => {
+            "ork writes the change, opens a pull request on Gitea, and merges it when your tests, that command and the checks there pass. It asks you here when something is unclear."
+        }
+        _ => {
+            "ork writes the change, and merges it into your checkout when your tests and that command pass. It asks you here when something is unclear."
+        }
+    }
+}
+
+/// Stops the runner of another ork before its file goes: without the file, the runner would go on and
+/// nothing could name it. Not with `ork service off`, which older orks do not have.
+fn remove_runner(unit: Option<&str>) -> String {
+    let (find, unit) = match unit {
+        Some(unit) => ("", unit),
+        None => (
+            "systemctl --user list-unit-files 'ork-*loop-runner.service'\n",
+            "NAME",
+        ),
+    };
+    format!(
+        "{find}systemctl --user disable --now {unit} && rm ~/.config/systemd/user/{unit} && systemctl --user daemon-reload"
+    )
 }
 
 /// What is missing, for a person, and what ork says about it.
@@ -585,7 +615,13 @@ fn git_words(machine: &Machine) -> String {
                 repo.job
             );
         }
-        (false, None) => "Without GitHub: finished work is merged on this machine.".into(),
+        (false, None) => {
+            let mut ready = machine.repos.iter().filter(|r| r.ready).peekable();
+            match ready.peek().is_some() && !ready.any(|r| r.landing.as_deref() == Some("gitea")) {
+                true => "Without GitHub: finished work is merged on this machine.".into(),
+                false => "Without GitHub.".into(),
+            }
+        }
     };
     match machine.need("identity") {
         Some(need) if need.ok => format!("{}. {github}", need.text),
@@ -690,5 +726,31 @@ mod tests {
         let told = done_words(Step::Git, &m);
         assert!(told.starts_with("The name is set in the repository. Without GitHub"));
         assert!(done_words(Step::Token, &m).starts_with("There since "));
+    }
+
+    #[test]
+    fn finished_work_of_a_gitea_job_is_not_said_to_be_merged_here() {
+        let mut m = done();
+        m.github.login = false;
+        m.repos[0].landing = Some("local".into());
+        assert!(what_ork_does(&m.repos[0]).contains("into your checkout"));
+        assert!(done_words(Step::Git, &m).ends_with("finished work is merged on this machine."));
+        m.repos[0].landing = Some("gitea".into());
+        let told = what_ork_does(&m.repos[0]);
+        assert!(told.contains("pull request on Gitea") && !told.contains("checkout"));
+        assert!(done_words(Step::Git, &m).ends_with(" Without GitHub."));
+        m.repos.clear();
+        assert!(
+            done_words(Step::Git, &m).ends_with(" Without GitHub."),
+            "not known yet"
+        );
+    }
+
+    #[test]
+    fn a_runner_is_stopped_before_its_file_goes() {
+        let line = remove_runner(ork::runner_unit(|_| None));
+        assert!(line.starts_with("systemctl --user disable --now ork-loop-runner.service && rm "));
+        let own = ork::runner_unit(|k| (k == "ORK_STATE").then(|| "/s".into()));
+        assert!(remove_runner(own).starts_with("systemctl --user list-unit-files"));
     }
 }
