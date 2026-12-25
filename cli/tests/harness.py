@@ -29,7 +29,7 @@ import unittest
 from unittest import mock
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [os.path.join(HERE, "bin"), os.path.dirname(HERE)]
 import fakelib
 import orkfork

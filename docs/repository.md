@@ -66,3 +66,4 @@ Installs from before this layout name other paths, and `git pull` does not chang
 | `scripts/ork.py` runs `cli/ork.py` | aliases, wrappers, hooks, systemd units, credential helpers for Gitea |
 | `SKILL.md`, `references`, `scripts/overlap.sh` (links) | a skill link that leads to the top of the checkout |
 | `orkestra-setup` (link) | the link of the setup skill |
+| `tests` (link) | proofs of promises in ork.db, which are commands such as `python3 -I tests/plan/test_recheck.py Issue432Recheck` |

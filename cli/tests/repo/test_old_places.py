@@ -43,6 +43,11 @@ class OldPlaces(unittest.TestCase):
                     self.assertRegex(p.stdout, rf"(?m)^ExecStart=\S+ {re.escape(harness.ORK)} loop runner$")
             self.assertEqual(self.ork(folder, "-B", "no-such-command").returncode, 2)
 
+    def test_a_proof_with_the_old_path_of_its_test_runs(self):
+        """ork.db keeps the proofs of promises as commands, such as `python3 -I tests/plan/test_recheck.py Issue432Recheck`."""
+        p = subprocess.run([sys.executable, "-I", "tests/repo/test_map.py"], cwd=harness.ROOT, capture_output=True, text=True, errors="replace")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_a_skill_finds_the_files_that_it_names(self):
         for name, (skill, setup) in self.links.items():
             line = harness.read_file(os.path.join(skill, "SKILL.md"))
