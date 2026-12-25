@@ -1,0 +1,47 @@
+name: desktop-package
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    steps:
+      - name: Git for the checkout
+        run: apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates git
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the program and its packages
+        run: desktop/package/ubuntu.sh packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orkestra-desktop
+          path: packages/
+          if-no-files-found: error
+
+  try:
+    needs: build
+    runs-on: ubuntu-latest
+    container: ${{ matrix.system }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12", "fedora:44"]
+        form: [package, archive]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: orkestra-desktop
+          path: packages
+      - name: Install, start and remove
+        run: desktop/package/try.sh packages ${{ matrix.form }}

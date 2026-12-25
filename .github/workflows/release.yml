@@ -50,8 +50,13 @@ jobs:
       - name: Tests
         run: python3 -I tools/junit_unittest.py --by class --jobs 4 --timeout 600 - cli/tests/*/test_*.py
 
+  desktop:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/desktop-package.yml
+
   release:
-    needs: [version, cli]
+    needs: [version, cli, desktop]
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -68,8 +73,18 @@ jobs:
       - name: Release notes from CHANGELOG.md
         run: python3 -I tools/version.py notes "${TAG#v}" > notes.md
       - name: Archive
-        run: git archive --format=tar.gz --prefix="orkestra-${TAG}/" -o "orkestra-${TAG}.tar.gz" HEAD
+        run: mkdir assets && git archive --format=tar.gz --prefix="orkestra-${TAG}/" -o "assets/orkestra-${TAG}.tar.gz" HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          name: orkestra-desktop
+          path: assets
+      - name: Checksums, which fail when a file is missing
+        working-directory: assets
+        run: |
+          v="${TAG#v}"
+          sha256sum "orkestra-${TAG}.tar.gz" "orkestra-desktop_${v}_amd64.deb" "orkestra-desktop-${v}-1.x86_64.rpm" \
+            "orkestra-desktop-${v}-linux-x86_64.tar.gz" > SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "orkestra $TAG" --notes-file notes.md "orkestra-${TAG}.tar.gz"
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "orkestra $TAG" --notes-file notes.md assets/*
