@@ -45,6 +45,15 @@ class SnapshotHeld(harness.Admit):
         self.tick()
         self.assertIsNone(self.held())
 
+    def test_held_with_no_queued_loop(self):
+        self.mem(4)
+        self.start(1)
+        self.tick()
+        want = {"since": harness.T0, "why": LOW_MEMORY}
+        self.assertEqual((self.loop_row(1)[1], self.held()), ("waiting:admission", want))
+        self.ork("loop", "pause", "L1")
+        self.assertEqual((self.loop_row(1)[1], self.held()), ("paused", want))
+
     def test_a_flag_that_is_no_flag_is_no_error(self):
         self.enqueue(2)
         for raw in (b"", b"\xff\xfe memory: low", b"9" * 5000):
