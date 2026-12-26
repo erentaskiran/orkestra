@@ -259,6 +259,9 @@ class Cases(harness.LoopJob):
                 p = self.start("watch", f"L{lid}")
                 self.wait_for(p, lambda got: (unit, HEAD) in got, "the running round")
                 self.set_state(lid, state)
+                self.sql("UPDATE config SET value=? WHERE key='notify.cmd'", f"notify-{state}")
+                self.until(lambda state=state: f"notify-{state}" in harness.read_file(self.log), "a look at the new state")
+                self.assertIn(f"notify-{state}", harness.read_file(self.log))
                 self.add(unit, *SOUND)
                 self.finish(unit)
                 self.wait_for(p, lambda got: end(unit) in got, "the end of the round")
@@ -268,6 +271,21 @@ class Cases(harness.LoopJob):
                 self.assertEqual(self.told(p), [*whole(unit, HEAD, *SOUND), *whole(later, HEAD)])
                 p.send_signal(signal.SIGTERM)
                 self.until(lambda p=p: p.poll() is not None, "the end after SIGTERM")
+
+    def test_two_stop_signals_at_once_leave_no_copy(self):
+        self.loop(1)
+        self.unit("L1/u1", [HEAD, *SOUND], running=True)
+        self.env["TMPDIR"] = tmp = os.path.join(self.d, "copies")
+        os.mkdir(tmp)
+        for first in (signal.SIGINT, signal.SIGHUP):
+            with self.subTest(first.name):
+                p = self.start("watch", "--past", f"L1/u1:{len(HEAD)}:-")
+                self.wait_for(p, lambda got: ("L1/u1", SOUND[1]) in got, "the copied session")
+                self.assertTrue(os.listdir(tmp))
+                for s in (signal.SIGSTOP, first, signal.SIGTERM, signal.SIGCONT):
+                    p.send_signal(s)
+                self.until(lambda p=p: p.poll() is not None, "the end after both signals")
+                self.assertEqual((p.returncode, self.err(), os.listdir(tmp)), (0, "", []))
 
     def test_a_changed_secret_repeats_nothing(self):
         self.loop(1)

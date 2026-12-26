@@ -118,18 +118,23 @@ class Stream:
 
     def run(self):
         signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        stopped = False
 
         def stop(*_):
-            raise Stopped
+            nonlocal stopped
+            if not stopped:
+                stopped = True
+                raise Stopped
 
         before = [signal.signal(s, stop) for s in signals]
         try:
-            self.stream()
+            try:
+                self.stream()
+            finally:
+                stopped = True
         except (Stopped, Gone):
             pass
         finally:
-            for s in signals:
-                signal.signal(s, signal.SIG_IGN)
             self.kill()
             if self.tmp:
                 shutil.rmtree(self.tmp, ignore_errors=True)
