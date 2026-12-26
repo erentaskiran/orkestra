@@ -80,29 +80,37 @@ class Choices(harness.Land):
                         self.assertEqual(got, expected)
         told = [c["prompt"] for c in self.calls("claude") if c["role"] == "contract"][1]
         self.assert_listed(told, "mk all fields?", FULL)
+        self.assert_listed(told, "mk only texts?", choice("mk-yes."))
+        for part in told.split("mk "):
+            if part.startswith("only texts?"):
+                self.assertNotRegex(part, r"\bNone\b|\bnull\b", "what the next round reads of an answer without a cost")
 
     def test_the_comment_lists_them_with_numbers(self):
-        long = [choice(*(f"mk-{q}{a} ".ljust(200, "y") for a in "abcd"), cost=f"mk-cost-{q} ".ljust(200, "z")) for q in "pq"]
+        long = [choice(*(f"mk-{q}{a} ".ljust(200, "y") for a in "abcd"), advised=3, why=f"mk-why-{q} ".ljust(200, "x"),
+                       cost=f"mk-cost-{q} ".ljust(200, "z")) for q in "pqr"]
         asked = [f"mk-{q}? ".ljust(700, "w") for q in "pqr"]
-        self.scenario("brief", [{"out": harness.result(asks("brief", asked, [long[0], choice(*"abcde", cost="mk-broken"), long[1]]))},
-                                {"out": harness.result(asks("brief", ["mk-last?"], [choice("Read /home/somebody/notes.")]))}])
+        free = {"answers": [{"text": "mk-stay."}, {"text": "mk-go.", "cost": None}]}
+        self.scenario("brief", [{"out": harness.result(asks("brief", questions, given))} for questions, given in (
+            (asked, long), (["mk-free?", "mk-broken?"], [free, choice(*"abcde", cost="mk-left-out")]),
+            (["mk-last?"], [choice("Read /home/somebody/notes.")]))])
         self.preflight()
         self.gh(issues={"7": {"title": TITLE, "body": BODY, "state": "OPEN", "comments": []}})
         self.sql("INSERT INTO issue_runs VALUES('j', 1, 'o/r', 7, ?, ?, 'now')", BODY, issues.digest(TITLE, BODY))
         self.start(1, "start")
-        for held_back in (0, 1):
+        for written, held_back in ((1, 0), (2, 0), (2, 1)):
             self.drive()
             self.posts()
             self.assert_asked("brief")
-            [body] = json.loads(harness.read_file(self.gh_state))["issues"]["7"]["comments"]
-            self.assertEqual(self.notifies().count("comment-private"), held_back)
+            bodies = json.loads(harness.read_file(self.gh_state))["issues"]["7"]["comments"]
+            self.assertEqual((len(bodies), self.notifies().count("comment-private")), (written, held_back), bodies)
             self.sql("DELETE FROM outbox WHERE kind='comment'")
             self.ork("loop", "resume", "L1")
-        end = self.assert_listed(body, asked[0], long[0])
-        self.assertLess(end, body.index(asked[1]))
-        self.assertLess(body.index(asked[1]), body.index(asked[2]))
-        self.assert_listed(body, asked[2], long[1])
-        self.assertNotRegex(body, r"mk-broken|\bNone\b|\bnull\b")
+        at = 0
+        for question, given in zip(asked, long):
+            self.assertIn(question, bodies[0][at:])
+            at = self.assert_listed(bodies[0], question, given)
+        self.assert_listed(bodies[1], "mk-free?", choice("mk-stay.", "mk-go."))
+        self.assertNotRegex(bodies[1], r"mk-left-out|\bNone\b|\bnull\b")
 
     def test_each_role_that_asks_can_give_them_and_the_reference_names_them(self):
         for role in ASKS:
@@ -112,7 +120,14 @@ class Choices(harness.Land):
                     self.assertEqual(prompt.validate_result(role, result, {"tdd": False, "open_blockers": []}), [])
                     if name in GOOD or name in TOO_BIG:
                         self.assertEqual(prompt.schema_errors(prompt.load_schema(role), result), [], "the schema that the agent gets")
-            self.assertIn("`choices", prompt.role_text(role), f"the rules of {role}")
+            rules = "\n".join(x for x in re.split(r"\n\d+\. ", prompt.role_text(role)) if "`choices" in x)
+            schema = json.dumps(prompt.load_schema(role)["properties"].get("choices"))
+            names, told = " ".join([*re.findall("`[^`]*`", rules), schema]), " ".join(f"{rules} {schema}".split())
+            missing = [x for x in ("answers", "text", "cost", "advised", "why") if not re.search(rf"\b{x}\b", names)]
+            missing += [x for x in ("200", "4|four", "0|zero", "one line") if not re.search(rf"\b({x})\b", told)]
+            with self.subTest(role=role):
+                self.assertIn("`choices", rules)
+                self.assertEqual(missing, [], f"not said in the rules about `choices` or in its schema: {told}")
         docs = harness.read_file(os.path.join(harness.ROOT, "docs", "cli.md")).partition("\n## For programs\n")[2].partition("\n## ")[0]
         for word in ("choices", "advised"):
             self.assertRegex(docs, rf"\b{word}\b", "docs/cli.md, For programs")
