@@ -140,13 +140,13 @@ def _git(env, *args):
 
 
 def _newest(env, data):
-    """The newest commit of the loop's work: the last that ork recorded, or the attempt's head when that one builds on it."""
+    """The newest commit of the loop's work: the last that ork recorded, or the attempt's head when that one builds on it.
+    A head that is the base itself is no work: record_tip writes it for a branch without a commit."""
     row, commits = data["row"], data["commits"]
-    head = row["head"]
+    head = row["head"] if row["head"] != row["base_sha"] else None
     if not commits:
         return head
-    if env and head and head not in commits and head != row["base_sha"] \
-            and _git(env, "merge-base", commits[-1], head) == commits[-1]:
+    if env and head and head not in commits and _git(env, "merge-base", commits[-1], head) == commits[-1]:
         return head
     return commits[-1]
 

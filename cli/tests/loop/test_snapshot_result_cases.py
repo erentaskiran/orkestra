@@ -141,15 +141,20 @@ class OneFile(unittest.TestCase):
 class NoCommit(Cases):
     def test_an_attempt_without_a_commit(self):
         base = self.started()[2]
-        for cancel in (False, True):
-            if cancel:
+        for step in ("running", "cancelled", "started again"):
+            if step == "cancelled":
                 self.ork("loop", "cancel", "L1")
-            out = self.ask("result", "L1")
-            self.assertEqual((out["base"], out["not_recorded"]), (base, FACTS[1:]))
-            for args in ((), ("--file", "src/x.py")):
-                diff = self.ask("diff", "L1", *args)
-                self.assertEqual([diff[k] for k in ("base", "head", "diff", "missing", "not_recorded")],
-                                 [base, None, None, None, ["head", "diff"]])
+            if step == "started again":
+                self.ork("loop", "enqueue", "j", "1")
+                self.tick(post=False)
+                self.until(lambda: self.sql("SELECT head FROM attempts WHERE a=1") == [(base,)], "the recorded tip")
+            with self.subTest(step):
+                out = self.ask("result", "L1")
+                self.assertEqual((out["base"], out["not_recorded"]), (base, FACTS[1:]))
+                for args in ((), ("--file", "src/x.py")):
+                    diff = self.ask("diff", "L1", *args)
+                    self.assertEqual([diff[k] for k in ("base", "head", "diff", "missing", "not_recorded")],
+                                     [base, None, None, None, ["head", "diff"]])
 
 
 class Errors(Cases):
