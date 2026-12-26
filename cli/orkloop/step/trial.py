@@ -19,7 +19,8 @@ def land_due(c, loop):
     in phase land (steps.step_retry); a trial step when the last unit is a land step with the verdict trial-due
     and the loop still has its merge wait (a park, a pause and a resume end the wait, so then the land step settles
     the attempt first, also after a failed trial step); else a land step."""
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
     if last is None or last["kind"] != "step" or (last["role"] == "trial" and loop["wait_kind"] != "merge"):
         return "land", None
     if steps.step_retry(loop, last):

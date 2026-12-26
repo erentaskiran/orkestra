@@ -18,6 +18,7 @@ from ..forge import gitea
 from ..round import collect, launch
 from ..sandbox import check
 from ..state import core, integrity
+from ..step import steps
 
 
 FORMAT = 1
@@ -101,7 +102,7 @@ def answer(path, lid, days):
     finally:
         c.close()
     hidden = secrets(prof)
-    return hide({"format": FORMAT, "now": now, "held": held(), **out}, hidden)
+    return hide({"format": FORMAT, "now": now, "held": held(), "paused": queue.held_all(), **out}, hidden)
 
 
 def held():
@@ -205,7 +206,8 @@ def loop_object(c, r, units, events, parked, link, now):
     step = None
     if opened and not ended_loop:
         u = opened[-1]
-        step = {"role": u["role"], "model": u["model"], "since": store.epoch(u["started"])}
+        step = {"role": u["role"], "model": u["model"], "since": store.epoch(u["started"]),
+                "can_end": steps.may_cut(u["kind"], u["role"])}
     issue, title = issue_of(r["issue"], r["title"])
     state = r["state"] if isinstance(r["state"], str) else ""
     repo = r["repo"] if isinstance(r["repo"], str) and r["repo"] else None

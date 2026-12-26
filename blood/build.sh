@@ -6,11 +6,16 @@ mkdir -p "${1:-$here/out}/licences" "${2:-$here/cache}"
 out=$(CDPATH= cd -- "${1:-$here/out}" && pwd -P)
 cache=$(CDPATH= cd -- "${2:-$here/cache}" && pwd -P)
 
+ours=https://github.com/erentaskiran/orkestra/releases/download/blood-files-1
+
 fetch() {
   file=$cache/${2##*/}
   echo "$1  $file" | sha256sum -c --status 2>/dev/null && return
-  curl -fsSL --proto '=https' --retry 3 -o "$file" "${BLOOD_FILES:-${2%/*}}/${2##*/}"
-  echo "$1  $file" | sha256sum -c -
+  for place in "${BLOOD_FILES:-$ours}" "${2%/*}"; do
+    if curl -fsSL --proto '=https' --retry 3 -o "$file" "$place/${2##*/}" && echo "$1  $file" | sha256sum -c -; then return; fi
+    echo "build.sh: $place does not give the pinned ${2##*/}" >&2
+  done
+  exit 1
 }
 
 work=$(mktemp -d "$cache/work.XXXXXX")
@@ -42,6 +47,7 @@ wait $reader
 cp "$work/tools/LICENSE" "$out/licences/blood.txt"
 cp "$work/tools/THIRD-PARTY-NOTICES.md" "$out/licences/blood-third-party.md"
 cp "$work/tools/UNICODE-LICENSE.txt" "$out/licences/unicode.txt"
+cp "$here/licences/musl.txt" "$out/licences/musl.txt"
 cp "$here/rules.json" "$out/"
 cd "$out"
 sha256sum ork-read liborkpaint.a rules.json > SHA256SUMS

@@ -126,25 +126,28 @@ In the setup, tab goes through the open step first, then to the buttons of the f
 
 | File | Does |
 | --- | --- |
-| `ubuntu.sh` | in a fresh container of ubuntu:22.04: fetches Rust and nfpm, checks their SHA-256, builds the program and calls `build.sh` |
-| `build.sh` | makes the three files from a finished program |
+| `ubuntu.sh` | in a fresh container of ubuntu:22.04: fetches Rust and nfpm, checks their SHA-256, builds the program with the painter of `blood/out` at hand and calls `build.sh` |
+| `build.sh` | makes the three files from a finished program and the results of `blood/build.sh` |
 | `nfpm.yaml` | name, contents and dependencies of the `.deb` and the `.rpm` |
-| `licences.py` | collects the licences of the crates in the program into `licenses/`; `licences/` has the texts of the few crates that are published without one |
+| `licences.py` | collects the licences of the crates in the program, and of the parts in Blood, into `licenses/`; `licences/` has the texts of the few crates that are published without one |
 | `install` | goes into the `.tar.gz`: installs into `~/.local`, updates, removes |
-| `try.sh` | in a fresh container of any of the systems: installs, starts and removes the `package` of that system or the `archive` |
+| `try.sh` | in a fresh container of any of the systems: installs, starts and removes the `package` of that system or the `archive`, and asks its `ork-read` for a `hello` |
 
-The same as in the release, from the top of the repository:
+The same as in the release, from the top of the repository. The first line needs a newer system than the container is, so it runs before:
 
+    blood/build.sh
     podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out ubuntu:22.04 /src/desktop/package/ubuntu.sh /out
     podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -v /var/tmp/out:/out:ro debian:12 /src/desktop/package/try.sh /out package
 
-The container is old on purpose: a program needs the glibc it was built with, or a newer one. `build.sh` reads that version from the program and writes it into the dependencies. A window also needs a Vulkan driver, which the program loads by itself, so `ldd` does not name it. The packages recommend that of Mesa, which can draw without a graphics card; a machine with a driver of its own can do without. All three forms have the same folder: the program, `ork/` with ork but without its tests, and `licenses/`. For a new Rust, change `rust-toolchain.toml` and the name and sum in `ubuntu.sh` together; a test compares them.
+The container is old on purpose: a program needs the glibc it was built with, or a newer one. `build.sh` reads that version from the program and writes it into the dependencies. A window also needs a Vulkan driver, which the program loads by itself, so `ldd` does not name it. The packages recommend that of Mesa, which can draw without a graphics card; a machine with a driver of its own can do without. All three forms have the same folder: the program, `ork/` with ork but without its tests and with the reader in `cli/bin`, and `licenses/`. For a new Rust, change `rust-toolchain.toml` and the name and sum in `ubuntu.sh` together; a test compares them.
 
 `package/orkestra.svg` is the icon: the double bar at the end of a piece, as the score shows it for finished work. The names `orkestra.svg` and `orkestra.desktop` follow from the app id in `main.rs`.
 
 A new crate whose licence is not on the list in `licences.py`, or that comes without its text, ends the build with its name; `desktop.yml` runs the same for each pull request. Before you add a licence to the list, see that it fits with the LICENSE of the repository: no GPL, no AGPL.
 
 ## Tests
+
+`package/licences.py` needs the texts in `blood/out/licences`, so run `blood/build.sh` before it.
 
 `cargo test` needs no ork and no screen: `tests/fake-ork.sh` plays ork. For the setup, `tests/fake-setup.sh` is an ork that remembers what it was told, and `src/walk.rs` goes with it from a bare machine to a runner that is on, and through the mixed states. One test holds the words of this fake ork against the ones in `cli/`. The files in `tests/fixtures` are real answers of `ork snapshot` with every text replaced, and two of `ork setup`: a new machine and one where all is done.
 

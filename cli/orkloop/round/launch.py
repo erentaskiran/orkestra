@@ -96,8 +96,8 @@ def loop_round_env(cfg, C, tmp, token):
 def resolve_text(c, loop):
     """The RESOLVE section of a green prompt: the files a sync step left in conflict, while the loop's last step is
     that sync step and no green round has completed since; "" otherwise."""
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' ORDER BY seq DESC LIMIT 1",
-                     (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' AND outcome IS NOT 'ended' ORDER BY seq"
+                     " DESC LIMIT 1", (loop["id"],)).fetchone()
     if last is None or last["role"] != "sync" or last["outcome"] != "ok":
         return ""
     out = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}
@@ -478,7 +478,7 @@ def loop_start_next(c, lid, prof):
         store.loop_apply(c, loop, loop_transition(store.loop_state(c, loop, cfg), park, cfg),
                          collect.loop_spent(loop, cfg))
         return
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
-                     (lid,)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NOT 'ended' ORDER BY seq"
+                     " DESC LIMIT 1", (lid,)).fetchone()
     retry = last if last and last["outcome"] in LOOP_RETRY and last["phase"] == loop["phase"] else None
     loop_launch(c, store.loop_state(c, loop, cfg), cfg, role, retry)

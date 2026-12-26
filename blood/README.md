@@ -5,7 +5,7 @@ Two parts of the desktop window have to be fast, so they are written in [Blood](
 - **`ork-read`**, a program. It reads the session files of the agents and writes events: what an agent says, calls and gets back. It hides secrets before anything leaves it.
 - **The painter**, a static library. It draws the time view of many loops into the pixels of the window.
 
-Neither is in a package yet.
+The packages of the window and the archive of a release bring `ork-read`; the window does not use the painter yet.
 
 | Folder or file | Holds |
 | --- | --- |
@@ -15,6 +15,8 @@ Neither is in a package yet.
 | `rules.json` | what counts as a secret; whoever starts `ork-read` sends it these rules |
 | `tests/` | tests of the finished `ork-read`, and the answers it has to give |
 | `pins`, `build.sh` | the compiler and the C library with their SHA-256, and the build |
+| `package.sh` | puts the finished `ork-read` into a package |
+| `licences/` | the licence text of the C library, whose package has none |
 
 ## Build
 
@@ -34,6 +36,14 @@ Needs Linux on x86-64, `curl`, `tar`, Clang 16 or newer, and Rust for the last l
 The results run on every x86-64 processor. `ork-read` is static and needs no library of the system.
 
 `.github/workflows/blood.yml` does the same on each change below `blood/` and keeps the results as the artifact `orkestra-blood`. A system with an older Clang, such as Ubuntu 22.04, can link that `liborkpaint.a`: give its folder as `ORK_PAINT_DIR`. An artifact does not keep file modes, so `ork-read` needs `chmod +x` again.
+
+## In a package
+
+`package.sh FOLDER` checks the results of the build and puts three files into the folder: `ork-read`, `ork-read.rules.json` (a copy of `rules.json`) and `ork-read.licences.txt`. In a package and in the archive of a release that folder is `cli/bin` of ork. A checkout has none: there ork takes `blood/out`. `python3 -I blood/tests/hello.py FOLDER` starts the packed reader and looks for its `hello`.
+
+`ork install` copies the files with the rest. When the version is there already, it compares them with the package and repairs what is missing or different.
+
+`blood.yml` builds once for each run of `desktop.yml`, `desktop-package.yml` and `release.yml`, and they take its artifact.
 
 ## `ork-read`
 
@@ -90,8 +100,19 @@ Blood changes often and keeps no old behaviour, so the compiler is pinned and a 
 
 Only the newest release of Blood gets security fixes, so look at its releases now and then.
 
-The addresses in `pins` are those of Blood and Alpine Linux, and Alpine deletes old packages. To load the same files from another place, put them there under the same names and set `BLOOD_FILES` to its https address, for the workflow as a variable of the repository. The SHA-256 is checked either way.
+## Where the pinned files are kept
+
+The addresses in `pins` are those of Blood and Alpine Linux, and Alpine deletes old packages. So a release of this repository, `blood-files-1`, keeps the same files under the same names. `build.sh` asks there first and then at the address in `pins`. The SHA-256 is that of `pins` at both, and a file with another one is not used.
+
+For a new pin, make a new release. Its tag has no version, so `release.yml` and `ork` do not take it for one:
+
+1. Load the files from the addresses in `pins` and check them: `sha256sum -c` with the sums there.
+2. See that their licences let us pass them on. Blood brings its texts in the archive. The packages of Alpine have none, so add `blood/licences/musl.txt` to the release.
+3. `gh release create blood-files-2 --latest=false --title "Files for the build of blood/" --notes "The pinned files of blood/pins, unchanged." <files>`. Never change the files of an older release: older commits need them.
+4. Put the new tag into `ours` in `build.sh`.
+
+`BLOOD_FILES` names another https address to ask instead of our release, in the workflow as a variable of the repository.
 
 ## Licences
 
-`blood/out/licences` holds the texts for the compiler's library, the C library and the Unicode tables. A package with one of the two parts needs them. `reader/unicode.blood` is made from Unicode data by `reader/unicode.py`.
+`blood/out/licences` holds the texts for the compiler's library, the C library and the Unicode tables. A package with one of the two parts needs them; `package.sh` and `desktop/package/licences.py` take them along. `reader/unicode.blood` is made from Unicode data by `reader/unicode.py`.

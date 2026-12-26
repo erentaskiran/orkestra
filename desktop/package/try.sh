@@ -3,6 +3,7 @@ set -eu
 fail() { echo "try.sh: $1" >&2; exit 1; }
 case $#:${2:-} in 2:package|2:archive) ;; *) fail "usage, as root in a fresh container: try.sh <folder with the packages> package|archive" ;; esac
 packages=$(CDPATH= cd -- "$1" && pwd -P)
+hello=$(CDPATH= cd -- "$(dirname -- "$0")/../../blood/tests" && pwd -P)/hello.py
 export HOME=/tmp/try-home XDG_STATE_HOME=/tmp/try-state DEBIAN_FRONTEND=noninteractive
 mkdir "$HOME"
 
@@ -17,7 +18,8 @@ look() {
   env -u DISPLAY -u WAYLAND_DISPLAY "$1/orkestra-desktop" --help > /dev/null
   said=$(env -u WAYLAND_DISPLAY DISPLAY=:77 "$1/orkestra-desktop" 2>&1) && fail "it runs on a display that is not there"
   case $said in "orkestra-desktop needs a display: "*) echo "$said" ;; *) fail "a dead display gives: $said" ;; esac
-  for text in LICENSE OFL-AtkinsonHyperlegibleMono.txt OFL-AtkinsonHyperlegibleNext.txt rust-library.html third-party.txt; do
+  for text in LICENSE OFL-AtkinsonHyperlegibleMono.txt OFL-AtkinsonHyperlegibleNext.txt rust-library.html third-party.txt \
+    blood.txt blood-third-party.md musl.txt unicode.txt; do
     [ -s "$1/licenses/$text" ] || fail "no licenses/$text"
   done
   grep -q '^gpui-kit [0-9]' "$1/licenses/third-party.txt" && grep -q '^Mozilla Public License Version 2.0' "$1/licenses/third-party.txt" ||
@@ -25,6 +27,11 @@ look() {
   [ -s "$1/ork/LICENSE" ] || fail "ork has no LICENSE"
   python3 "$1/ork/cli/ork.py" --help > /dev/null
   python3 "$1/ork/skills/orkestra/scripts/ork.py" --help > /dev/null
+  python3 -I "$hello" "$1/ork/cli/bin"
+  copies=$HOME/.local/share/orkestra-cli
+  python3 "$1/ork/cli/ork.py" install
+  python3 -I "$hello" "$copies/current/cli/bin"
+  rm -r "$copies" "$HOME/.local/bin/ork"
   [ ! -e "$1/ork/cli/tests" ] || fail "the tests of ork are in the package"
 }
 tools() {
