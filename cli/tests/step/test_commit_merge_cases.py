@@ -19,7 +19,7 @@ BASE_WROTE = f"import atexit\nKEY = '{HEADER}'\ny = 1  {QUIET}\natexit.register(
 CHANGED, T12 = "green changed protected or test file(s) (T5)", "tampered (T12)"
 
 
-class CommitOfAMergeCases(harness.SyncBase):
+class MergeBase(harness.SyncBase):
     def git(self, *args):
         p = subprocess.run(["git", "-C", self.wt, *args], env=self.env, check=True, capture_output=True, encoding="utf-8")
         return p.stdout.strip()
@@ -56,6 +56,8 @@ class CommitOfAMergeCases(harness.SyncBase):
         return [re.findall(r"(?m)^- (tripwire TW\d|suppression added|skip added|tampered \(T12\)|green changed .*\(T5\)): "
                            r"(.+?:\d+(?= )|.+)", t) for t in texts]
 
+
+class CommitOfAMergeCases(MergeBase):
     def check_t12(self, verifies):
         self.assertEqual(verifies[-2:], [[], [(T12, f"{FILE}: uses atexit.register")]])
         self.assertEqual(len(self.events("tampered")), 1)
@@ -135,6 +137,8 @@ class CommitOfAMergeCases(harness.SyncBase):
         self.assertEqual(self.judged(), [[], []])
         self.assertEqual(self.events("tampered"), [])
 
+
+class KeysOfAMerge(MergeBase):
     def test_a_renamed_file_is_the_same_file(self):
         self.diverge({"src/old.py": BODY, TEST: BODY}, {}, {"src/old.py": BASE_WROTE + BODY, TEST: BODY + "t = 1\n"},
                      moves=(("src/old.py", MOVED), (TEST, MOVED_TEST)))
@@ -147,6 +151,18 @@ class CommitOfAMergeCases(harness.SyncBase):
         self.drive(self.units()[-1][0] + 4)
         self.assertEqual(len(self.git("rev-list", "--parents", "-n1", "HEAD").split()), 3)
         self.assertEqual(self.judged(), [[]])
+
+    def test_a_key_in_a_file_whose_name_is_not_utf8(self):
+        kept, new, odd = "src/k\udcff.py", "src/n\udcff.py", "src/n\r\udcfe.py"
+        self.diverge({kept: BODY}, {}, {kept: f"KEY = '{HEADER}'\n" + BODY})
+        self.rounds({CONF: "x\n", new: HEADER + "\n", odd: HEADER + "\n"}, {new: "", odd: ""})
+        self.drive(7)
+        places = [f'private-key at line 1 of "{name}"' for name in (r"src/n\r\376.py", r"src/n\377.py")]
+        self.assertEqual(self.events("secret-in-diff"), ["u6 commit: " + "; ".join(places)])
+        self.ork("loop", "resume", "L1")
+        self.drive(self.units()[-1][0] + 3)
+        self.assertEqual(len(self.events("secret-in-diff")), 1)
+        self.assertEqual(len(self.git("rev-list", "--parents", "-n1", "HEAD").split()), 3)
 
     def test_a_key_of_the_branch_in_a_file_that_the_base_renamed(self):
         key = f"KEY = '{HEADER}'\n"

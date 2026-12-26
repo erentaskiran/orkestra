@@ -89,22 +89,39 @@ class MergedBase:
         return (Counter(texts) & by_base).total()
 
 
+QUOTED = ("-c", "core.quotePath=true")
+
+
+def _tree_blobs(wt, sha):
+    """The object id of each file of the commit sha, by its path as git quotes it."""
+    entries = (e.split("\t") for e in steps.step_git(wt, *QUOTED, "ls-tree", "-r", sha).split("\n") if e)
+    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
+
+
+def _staged_blobs(wt):
+    """The (path as git quotes it, object id) of each staged file that differs from HEAD, without submodules."""
+    raw = steps.step_git(wt, *QUOTED, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d")
+    entries = (e.split("\t") for e in raw.split("\n") if e)
+    return [(path, meta.split()[3]) for meta, path in entries if meta.split()[1] != "160000"]
+
+
 def merge_secret_hits(wt, theirs):
     """The known key formats in the staged lines that neither the branch nor the merged commit theirs has in the same
-    file, under its old name too when the other side renamed it."""
+    file, under its old name too when the other side renamed it. Files are read by object id and matched by their quoted
+    path, so that a name that is not UTF-8 hides nothing."""
     fork = steps.step_git(wt, "merge-base", "HEAD", theirs).strip()
-    ours_names, their_names = _since_paths(wt, fork, "HEAD"), _since_paths(wt, fork, theirs)
-    staged = steps.step_git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z")
+    sides = [(_tree_blobs(wt, sha), _since_paths(wt, fork, other, quoted=True))
+             for sha, other in (("HEAD", theirs), (theirs, "HEAD"))]
     hits = []
-    for path in filter(None, staged.split("\0")):
-        found = [(n, line, label) for n, line in enumerate(_blob(wt, ":0", path).split("\n"), 1)
+    for path, oid in _staged_blobs(wt):
+        found = [(n, line, label) for n, line in enumerate(_read_oid(wt, oid).split("\n"), 1)
                  for label, rx in SECRET_PATTERNS if rx.search(line)]
         if not found:
             continue
         held = set()
-        for sha, names in (("HEAD", their_names), (theirs, ours_names)):
-            for name in {path, names.get(path)} - {None}:
-                held.update(_blob(wt, sha, name).split("\n"))
+        for blobs, names in sides:
+            for name in {path, names.get(path)} & blobs.keys():
+                held.update(_read_oid(wt, blobs[name]).split("\n"))
         where = "a file" if any(rx.search(path) for _label, rx in SECRET_PATTERNS) else path
         hits += [f"{label} at line {n} of {where}" for n, line, label in found if line not in held]
     return hits
@@ -152,9 +169,12 @@ def _added_lines(diff):
     return added
 
 
-def _since_paths(wt, since, head):
-    """Each path of since..head as it is at head, mapped to its path at since (None when added)."""
-    parts = steps.step_git(wt, "diff", "--name-status", "-z", "-M", "--no-ext-diff", f"{since}..{head}").split("\0")
+def _since_paths(wt, since, head, quoted=False):
+    """Each path of since..head as it is at head, mapped to its path at since (None when added). quoted gives the paths
+    as git quotes them."""
+    git, form = (QUOTED, ()) if quoted else ((), ("-z",))
+    text = steps.step_git(wt, *git, "diff", "--name-status", *form, "-M", "--no-ext-diff", f"{since}..{head}")
+    parts = re.split(r"[\t\n]", text) if quoted else text.split("\0")
     out, i = {}, 0
     while i + 1 < len(parts):
         if parts[i].startswith("R") and i + 2 < len(parts):
@@ -164,6 +184,10 @@ def _since_paths(wt, since, head):
             out[parts[i + 1]] = None if parts[i] == "A" else parts[i + 1]
             i += 2
     return out
+
+
+def _read_oid(wt, oid):
+    return steps.step_git(wt, "cat-file", "blob", oid)
 
 
 def _blob(wt, sha, path):
