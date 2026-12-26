@@ -15,14 +15,17 @@ from ..plan import spec
 ANSI = re.compile(r"\x1b(?:\[[0-9;]*m|\(B)")
 UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n+(OK|FAILED|NO TESTS RAN)[ \t]*(?:\((.*)\))?", re.M)
 UNITTEST_SKIPPED = re.compile(r"(?:skipped|expected failures)=(\d+)")
+UNITTEST_FAILED = re.compile(r"(?<!expected )(?:failures|errors|unexpected successes)=(\d+)")
 PYTEST = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?: [a-z]+)?, )*\d+ [a-z]+(?: [a-z]+)?|no tests ran) in \d[\d.]*s\b", re.M)
-CARGO = re.compile(r"^test result: (\w+)\. (\d+) passed; \d+ failed; (\d+) ignored;", re.M)
+CARGO = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored;", re.M)
 CARGO_NO_TARGET = re.compile(r"^warning: target filter .* this is a no-op$", re.M)
 GO = re.compile(r"^(?:ok[ \t]+\S+[ \t]+(?:\d[\d.]*s|\(cached\)).*|\?[ \t]+\S+[ \t]+\[no test files\]|FAIL[ \t]+\S+.*)$",
                 re.M)
 GO_COVER_NO_FILES = re.compile(r"^[ \t]+\S+[ \t]+coverage: 0\.0% of statements$", re.M)
 GO_PASS = re.compile(r"--- PASS: [^/\s]+ \(")
 GO_SKIP = re.compile(r"--- SKIP: [^/\s]+ \(")
+GO_FAIL = re.compile(r"--- FAIL: [^/\s]+ \(")
+GO_VERBOSE = "=== RUN"
 PROOF_LINE = re.compile(r"^- [A-Z][A-Z0-9]*-\d+ .* PROOF: ")
 MERGE = " merge "
 OLD_FORM = re.compile(r"(?:[0-9a-f]{12})?")
@@ -48,12 +51,12 @@ def summaries_of_pytest(out):
                 skipped += int(number)
             elif word in ("failed", "error", "errors"):
                 failed += int(number)
-        found.append((passed, skipped, failed > 0))
+        found.append((passed, skipped, failed))
     return found
 
 
 def cargo_summaries(out):
-    found = [(int(m.group(2)), int(m.group(3)), m.group(1) != "ok") for m in CARGO.finditer(out)]
+    found = [(int(m.group(2)), int(m.group(4)), m.group(1) != "ok") for m in CARGO.finditer(out)]
     return found + [(0, 0, False) for _ in CARGO_NO_TARGET.finditer(out)]
 
 
@@ -67,10 +70,33 @@ def go_summaries(out):
     return found + [(0, 0, False) for _ in GO_COVER_NO_FILES.finditer(out)]
 
 
+def _plain(out):
+    return ANSI.sub("", out or "").replace("\r\n", "\n")
+
+
+def counts(out):
+    """(passed, failed, skipped), added up over every test summary in out; None without one, and when a summary says
+    that tests failed but not how many. An error counts as failed. Go gives counts only with -v."""
+    text = _plain(out)
+    found = []
+    for m in UNITTEST.finditer(text):
+        words = m.group(3) or ""
+        failed = sum(int(n) for n in UNITTEST_FAILED.findall(words))
+        skipped = sum(int(n) for n in UNITTEST_SKIPPED.findall(words))
+        if m.group(2) == "FAILED" and not failed:
+            return None
+        found.append((max(int(m.group(1)) - failed - skipped, 0), failed, skipped))
+    found += [(passed, failed, skipped) for passed, skipped, failed in summaries_of_pytest(text)]
+    found += [(int(m.group(2)), int(m.group(3)), int(m.group(4))) for m in CARGO.finditer(text)]
+    if GO_VERBOSE in text and GO.search(text):
+        found.append(tuple(len(rx.findall(text)) for rx in (GO_PASS, GO_FAIL, GO_SKIP)))
+    return tuple(map(sum, zip(*found))) if found else None
+
+
 def result(rc, out):
     """What a proof run with exit code `rc` and output `out` showed: passed, failed, skipped or no test. An
     output without a known test summary counts by its exit code."""
-    text = ANSI.sub("", out or "").replace("\r\n", "\n")
+    text = _plain(out)
     found = unittest_summaries(text) + summaries_of_pytest(text) + cargo_summaries(text) + go_summaries(text)
     if rc != 0 or any(failed for _, _, failed in found):
         return "failed"
