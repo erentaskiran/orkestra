@@ -33,7 +33,7 @@ SAY = '{"k":"say" ,"t":null, "text":%s,"u":"%s","at":"%s"}'
 SECRETS = "tok-9d1f-of-the-agent", "notify-me --key 77aa-of-the-owner"
 STARTED, ENDED = "2026-01-02T03:04:05Z", "2026-01-02T03:05:06Z"
 T = 1767323045
-READER = r'''import json, os, select, sys, zlib
+READER = r'''import datetime, json, os, select, sys, zlib
 SAY, LOG, V, ADD = @
 SILENT = tuple('{"type":"%s"' % x for x in ("attachment", "api-request-blob", "api-request-route", "atis-latch", "api-request",
     "last-prompt", "call-started", "tools-used", "queue-operation", "api-request-shape", "cost-state", "pr-link", "summary"))
@@ -86,7 +86,13 @@ class Tail:
                 continue
             at = "%s:%d:%s" % (self.u, self.at, mark)
             try:
-                out(SAY % (json.dumps(json.loads(line)["say"], ensure_ascii=False), self.u, at))
+                o = json.loads(line)
+                if "message" in o:
+                    t = datetime.datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).timestamp()
+                    e = {"k": "say", "t": t, "text": o["message"]["content"][0]["text"], "u": self.u, "at": at}
+                    out(json.dumps(e, separators=(",", ":")))
+                else:
+                    out(SAY % (json.dumps(o["say"], ensure_ascii=False), self.u, at))
             except (ValueError, KeyError):
                 out('{"k":"gap","why":"unreadable","u":"%s","at":"%s"}' % (self.u, at))
 
@@ -486,17 +492,18 @@ class Live(harness.LoopJob):
                 self.assertEqual((p.wait(harness.WAIT), p.got), (2, b""), self.err())
                 self.assertNotIn("invalid choice", self.err())
 
-    @unittest.skipUnless(os.path.isfile(REAL), "blood/build.sh has not made blood/out/ork-read here")
-    def test_the_real_reader(self):
-        path = os.path.join(self.top, SECOND)
-        shutil.copyfile(REAL, path)
-        os.chmod(path, 0o755)
-        shutil.copyfile(os.path.join(harness.ROOT, RULES), os.path.join(self.top, RULES))
+    def test_a_recorded_session_comes_as_the_reader_answers_it(self):
         self.loop(1)
         self.unit("L1/u2", [harness.read_file(os.path.join(SESSIONS, "time-order", "session.jsonl"))])
         want = harness.read_file(os.path.join(SESSIONS, "time-order", "events.jsonl")).splitlines()
-        code, got = self.run_live("replay", "L1")
-        self.assertEqual((code, got), (0, [start("L1/u2"), *(x for x in want if '"k":"say"' in x), end("L1/u2"), {"k": "end", "why": "done"}]), self.err())
+        for name in ("stand-in", "blood/out/ork-read")[:1 + os.path.isfile(REAL)]:
+            with self.subTest(reader=name):
+                if name != "stand-in":
+                    shutil.copyfile(REAL, os.path.join(self.top, SECOND))
+                    shutil.copyfile(os.path.join(harness.ROOT, RULES), os.path.join(self.top, RULES))
+                code, got = self.run_live("replay", "L1")
+                self.assertEqual((code, got), (0, [start("L1/u2"), *(x for x in want if '"k":"say"' in x), end("L1/u2"),
+                                                   {"k": "end", "why": "done"}]), self.err())
 
     def test_the_page_describes_the_events_of_ork(self):
         page = harness.read_file(os.path.join(harness.ROOT, "docs", "events.md"))
