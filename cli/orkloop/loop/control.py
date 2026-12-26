@@ -267,7 +267,7 @@ def cmd_loop_resume(a):
     with core.locked(), contextlib.closing(schema.db()) as c:
         loop = queue.get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
-        if a.since is not None and has_moved(c, loop, a.since):
+        if a.since is not None and store.has_moved(c, loop, a.since):
             raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
                           " answer or resume it")
         if a.allow_file is not None and loop["state"] not in ("paused", "parked"):
@@ -429,12 +429,6 @@ def cmd_loop_answer(a):
     cmd_loop_resume(a)
 
 
-def has_moved(c, loop, since):
-    """Whether since is no longer the `since` that ork snapshot gives for the loop."""
-    ends = [u["ended"] for u in c.execute("SELECT ended FROM loop_units WHERE loop=?", (loop["id"],))]
-    return since != store.since(loop["updated"], ends)
-
-
 def cmd_loop_cancel(a):
     """Q6: the loop is cancelled and its attempt kept (design §14) in one commit, so no tick retries the unit
     that is stopped next; the worktree and dossier stay. a.move is states.move (FLOW rules). --queued and --since
@@ -447,7 +441,7 @@ def cmd_loop_cancel(a):
             raise Refused(f"{ref} is {loop['state']}")
         if a.queued and c.execute("SELECT 1 FROM loop_units WHERE loop=?", (lid,)).fetchone():
             raise Refused(f"{ref} has started, so --queued does not cancel it")
-        if a.since is not None and has_moved(c, loop, a.since):
+        if a.since is not None and store.has_moved(c, loop, a.since):
             raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
                           " cancel it")
         c.execute("UPDATE loops SET state='cancelled', heavy_since=NULL, updated=? WHERE id=?", (core.now(), lid))
