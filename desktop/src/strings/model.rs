@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::ask::Ask;
 use super::change::Row;
 use super::event::Event;
-use super::more::{Ask, Ending};
 use super::past::{Past, cost};
 use super::source::{Line, LineId, NEVER, Origin, Source};
 use crate::model::{Finding, Kind, Record, Span};
@@ -193,6 +193,16 @@ pub struct Facts {
     pub ending: Option<Ending>,
     /// Where reviews found something: when, in which file and line.
     pub findings: Vec<Finding>,
+}
+
+/// Why a work ended without a merge.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Ending {
+    pub why: String,
+    /// The tests that failed at its end.
+    pub red: Vec<String>,
+    /// How many more of them have no name here.
+    pub red_more: u32,
 }
 
 /// Where the line stands in which a review found a bug: the place of that in the findings, and the line.

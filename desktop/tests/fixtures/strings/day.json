@@ -85,15 +85,29 @@
      "end": null,
      "usd": 0.0,
      "failed": false,
-     "why": "question"
+     "why": "max-rounds"
     }
    ],
    "stop": {
-    "reason": "question",
-    "detail": "",
-    "questions": [
-     "May films stand on the shelf for books?"
-    ]
+    "reason": "max-rounds",
+    "detail": "This list names every shelf, and this work may not change the list.",
+    "questions": [],
+    "wants": [
+     {
+      "limit": "files",
+      "wants": "shelves.py",
+      "claimed": false,
+      "answer": "allow",
+      "change": {
+       "before": [],
+       "after": [
+        "    \"films\": 1,"
+       ]
+      },
+      "change_command": "ork loop resume L3 --allow-change shelves.py:7"
+     }
+    ],
+    "command": "ork loop resume L3 --allow-file shelves.py"
    }
   },
   {
@@ -128,6 +142,54 @@
     }
    ],
    "stop": null
+  },
+  {
+   "id": 7,
+   "job": "library",
+   "repo": "library",
+   "title": "Send a reminder",
+   "issue": null,
+   "issue_url": null,
+   "state": "parked",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798201850,
+   "started": 1798201850,
+   "ended": null,
+   "since": 1798201900,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "plan",
+     "round": 1,
+     "start": 1798201850,
+     "end": 1798201900,
+     "usd": 0.5,
+     "failed": false,
+     "why": null
+    },
+    {
+     "kind": "person",
+     "round": null,
+     "start": 1798201900,
+     "end": null,
+     "usd": 0.0,
+     "failed": false,
+     "why": "question"
+    }
+   ],
+   "stop": {
+    "reason": "question",
+    "detail": "",
+    "questions": [
+     "After how many days should it remind?"
+    ]
+   }
   }
  ],
  "recent": [
@@ -207,7 +269,12 @@
      "why": null
     }
    ],
-   "stop": null
+   "stop": null,
+   "ended_why": "A test still failed when its money was spent.",
+   "failing": [
+    "test_a_book_comes_back"
+   ],
+   "failing_more": 0
   }
  ]
 }

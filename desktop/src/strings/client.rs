@@ -10,11 +10,9 @@ use super::brake::{Held, Notch};
 use super::feed::{Feed, News, facts};
 use super::hand::Can;
 use super::look::DAY;
-use super::more::More;
 use super::outbox::{Outbox, Reply};
 use super::past::Past;
 use super::records;
-use super::trouble::Sort;
 use super::watch::{Missing, Watch};
 use crate::model::{Day, Kind, Record, State, Work};
 use crate::ork::{self, READ_LIMIT, Trouble};
@@ -111,7 +109,7 @@ impl Client {
         news.events = seen.events;
         if seen.again {
             news.again = true;
-            news.facts = facts(day, &More::default(), |w| is_shown(w, day.now));
+            news.facts = facts(day, |w| is_shown(w, day.now));
             self.watch = Some(watch_of(day));
         } else if watch.missing != self.missing {
             self.missing = watch.missing.clone();
@@ -136,7 +134,7 @@ impl Feed for Client {
                 }
                 Told::Day(day, many) => {
                     news.trouble = Some(Vec::new());
-                    news.facts = facts(&day, &More::default(), |w| is_shown(w, day.now));
+                    news.facts = facts(&day, |w| is_shown(w, day.now));
                     news.past = many.then(|| Past::new(&day));
                     news.day = Some(day.clone());
                     self.day = Some(day);
@@ -225,11 +223,6 @@ fn what_it_can(program: &std::path::Path) -> Can {
         end_command: help(&["loop", "end-command"]).contains("--started"),
         again: true,
         sentence: help(&["issue"]).contains("--new"),
-        // ork has no command that goes on with the branch of a work that has ended, does not say what
-        // that branch is called, and cannot make room.
-        go_on: false,
-        branch: false,
-        repairs: &[Sort::Login, Sort::Net, Sort::Ork],
     }
 }
 

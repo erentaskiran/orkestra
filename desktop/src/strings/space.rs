@@ -1,7 +1,7 @@
 //! Where every work wants to be. Springs lead there from any other place, so there are no pages:
 //! a thin row becomes the opened work, and a merged one lies down on the ground or stands up.
+use super::ask::AskId;
 use super::look::*;
-use super::more::AskId;
 use super::row::{first_line, line_of_row};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

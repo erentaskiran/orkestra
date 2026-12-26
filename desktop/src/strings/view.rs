@@ -13,11 +13,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ScrollEvent, StyleRefinement, Subscription, Window, canvas,
-    div, px,
+    Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ScrollEvent, StyleRefinement, Subscription, Window, canvas, div, px,
 };
 
+use super::ask::AskId;
 use super::axis::{Axis, Fold};
 use super::band::Band;
 use super::caps::{Click, Places};
@@ -25,11 +25,10 @@ use super::client::{self, Client, Wire};
 use super::far::Far;
 use super::feed::{Feed, Folder, News};
 use super::frame;
-use super::hand::{Can, Effect, Field, Give, Hand, Order, Pick, Ready, TWICE, Way, World};
+use super::hand::{Can, Effect, Field, Give, Hand, Order, Pick, Ready, TWICE, World};
 use super::keys::{Key, Mode};
 use super::look::*;
 use super::model::{Model, Time, Work};
-use super::more::AskId;
 use super::motion::Spring;
 use super::new_work::{self, FIRST_NEW, Project};
 use super::outbox::{Refusal, Reply};
@@ -434,9 +433,6 @@ impl Strings {
         if let Some(can) = news.can {
             self.can = can;
         }
-        if let Some(troubles) = news.troubles {
-            self.with_hand(|hand, world| hand.learn(None, &troubles, world));
-        }
         if let Some(day) = news.day {
             self.day_of_ork = Some(day);
             self.look_for_trouble();
@@ -579,11 +575,8 @@ impl Strings {
         result
     }
 
-    fn send(&mut self, orders: Vec<Order>, cx: &mut Context<Self>) {
+    fn send(&mut self, orders: Vec<Order>) {
         for order in orders {
-            if let Order::Way(id, Way::Branch) = order {
-                cx.write_to_clipboard(ClipboardItem::new_string(format!("loop/L{id}")));
-            }
             if let (None, Order::AskCommand(id)) = (&self.wire, &order) {
                 self.answer_from_the_record(*id);
             }
@@ -614,10 +607,8 @@ impl Strings {
         let effects = self.with_hand(|hand, world| hand.press(key, world));
         for effect in effects {
             match effect {
-                Effect::Send(Order::Repair(sort)) if self.wire.is_some() => {
-                    self.repair(sort, window, cx);
-                }
-                Effect::Send(order) => self.send(vec![order], cx),
+                Effect::Repair(sort) => self.repair(sort, window, cx),
+                Effect::Send(order) => self.send(vec![order]),
                 Effect::Lines(by) => {
                     if let View::One(id) = self.hand.view
                         && let Some(band) = self.bands.get_mut(&id)

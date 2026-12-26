@@ -9,13 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::ask;
 use super::event::{Event, FORMAT, Kind};
 use super::hand::Can;
-use super::model::{Facts, Model};
-use super::more::{Ending, More};
+use super::model::{Ending, Facts, Model};
 use super::outbox::Reply;
 use super::past::Past;
-use super::trouble::Trouble;
 use super::watch::Missing;
 use crate::model::{Day, Record, State, Work};
 use crate::wire;
@@ -50,8 +49,6 @@ pub struct News {
     pub missing: Option<Option<Missing>>,
     pub can: Option<Can>,
     pub replies: Vec<Reply>,
-    /// What keeps the works from going on, the worst first. Only recorded works say it here.
-    pub troubles: Option<Vec<Trouble>>,
     /// What ork says now, for all that is about ork itself.
     pub day: Option<Arc<Day>>,
 }
@@ -66,7 +63,6 @@ impl News {
             && self.trouble.is_none()
             && self.missing.is_none()
             && self.can.is_none()
-            && self.troubles.is_none()
             && self.day.is_none()
             && self.replies.is_empty()
     }
@@ -125,11 +121,9 @@ impl Folder {
                     let file = self.path.join(format!("L{}.jsonl", w.id));
                     self.read.contains_key(&file)
                 };
-                let more = self.more();
-                news.facts = facts(&day, &more, has_events);
+                news.facts = facts(&day, has_events);
                 let ids = news.facts.iter().map(|f| f.0);
                 news.records = ids.filter_map(|id| Some((id, self.record(id)?))).collect();
-                news.troubles = Some(more.troubles());
                 news.past = Some(Past::new(&day));
             }
             Ok(None) => {}
@@ -186,12 +180,6 @@ impl Folder {
         wire::record::record(&read("result")?, diff.as_deref(), loose.as_deref()).ok()
     }
 
-    fn more(&self) -> More {
-        let text = std::fs::read(self.path.join("more.json"));
-        let more = text.ok().and_then(|t| serde_json::from_slice(&t).ok());
-        more.unwrap_or_default()
-    }
-
     fn day(&mut self) -> Result<Option<Day>> {
         let path = self.path.join("day.json");
         let changed = path.metadata()?.modified()?;
@@ -213,7 +201,7 @@ impl Feed for Folder {
 }
 
 /// What the snapshot says about the works that are shown.
-pub fn facts(day: &Day, more: &More, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
+pub fn facts(day: &Day, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
     let mut queue: Vec<&Work> = day.works.iter().collect();
     queue.retain(|w| w.state == State::Queued);
     queue.sort_by(|a, b| a.created.total_cmp(&b.created));
@@ -231,12 +219,11 @@ pub fn facts(day: &Day, more: &More, is_shown: impl Fn(&Work) -> bool) -> Vec<(u
         queued: queue.iter().position(|w| w.id == work.id).map(|i| i + 1),
         held: work.held.as_ref().map(crate::lack::Held::brief),
         spans: work.spans.clone(),
-        asks: more.asks(work.id, &work.spans, work.stop.as_ref()),
-        ending: more.ending(work.id).or_else(|| {
-            let why = work.ended_why.clone()?;
-            let red = work.failing.clone();
-            let red_more = work.failing_more;
-            Some(Ending { why, red, red_more })
+        asks: ask::asks(work.id, &work.spans, work.stop.as_ref()),
+        ending: work.ended_why.clone().map(|why| Ending {
+            why,
+            red: work.failing.clone(),
+            red_more: work.failing_more,
         }),
         findings: work.findings.clone(),
     };
@@ -271,15 +258,11 @@ mod tests {
         let mut news = Folder::new(&path).news();
         news.tell(&mut model);
         assert_eq!(news.trouble, None);
-        assert_eq!(model.works.len(), 5);
+        assert_eq!(model.works.len(), 6);
         assert!(model.works.iter().all(|w| !w.facts.title.is_empty()));
-        assert!(model.works.iter().all(|w| !w.lines.is_empty()));
         assert!(model.works[0].facts.merged);
-        assert_eq!(
-            model.works[2].facts.asks.len(),
-            2,
-            "one stop, two questions"
-        );
+        let asks: usize = model.works.iter().map(|w| w.facts.asks.len()).sum();
+        assert_eq!(asks, 2);
     }
 
     #[test]

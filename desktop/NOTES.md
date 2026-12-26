@@ -44,6 +44,7 @@ In `strings/`:
 | `look.rs` | every colour, size, weight, time and spring. A change of the design is a change here |
 | `event.rs`, `diff.rs`, `source.rs`, `model.rs` | events become works, units and lines with birth, death and proofs. Any time can be asked for |
 | `past.rs` | from the snapshot: what is usual, when a work may be done, the money of each day |
+| `ask.rs` | a question of a work, from what ork says about its stop |
 | `feed.rs` | the one trait for where works come from, and the recorded folder |
 | `client.rs`, `watch.rs` | the same for ork: its snapshot again and again, and its live events, started again after a fall behind the last event of each unit. A line on which the reader dies twice is passed, and only its work loses sight of what runs |
 | `keys.rs`, `hand.rs`, `brake.rs`, `find.rs`, `clock.rs` | what each key does in each state, as a table, and what comes of it. They draw nothing and send nothing |
@@ -126,13 +127,12 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 
 | Key | Does |
 | --- | --- |
-| `→` `x` `1` to `4` `w` | prepare yes, no, an answer to choose, your own words |
+| `→` `x` `w` | prepare yes, no, your own words |
+| `1` to `4` | choose a step of the pause, or what becomes of an ended work |
 | Enter | do what is prepared; else go in |
 | `←` | take back what is prepared, or what was done in the last 8 s |
 | Esc | back. It never changes what the agents do |
 | `↑` `↓` | choose; in a work: scroll |
-| `.` | who else met this |
-| Shift+`→` | allow it for all works |
 | `p`, Shift+`p` | pause or stop all, or only the chosen work |
 | `n` | new work |
 | `f` `d` `t` | find, the day and then two weeks, go to a time |

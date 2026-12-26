@@ -4,13 +4,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
+use super::ask::{Ask, AskId};
 use super::brake::Notch;
 use super::hand::{Can, Give, Order, Ready, Way};
 use super::model::{Model, Work};
-use super::more::{Ask, AskId};
 use super::new_work::Stands;
 use super::source::NEVER;
-use super::trouble::Sort;
 use crate::ork::{self, Call, Trouble};
 use crate::wire::{self, End, Waiting};
 
@@ -150,10 +149,10 @@ fn send(find: &impl Fn() -> Result<PathBuf, Trouble>, call: &Call) -> Result<Str
 
 fn work_of(order: &Order) -> Option<u32> {
     match order {
-        Order::HoldAll(_) | Order::Repair(_) | Order::WhereTo(_) => None,
+        Order::HoldAll(_) | Order::WhereTo(_) => None,
         Order::New(new) => Some(new.id),
-        Order::Answer(work, _)
-        | Order::Hold(work, _)
+        Order::Answer(ask, _) => Some(ask.work),
+        Order::Hold(work, _)
         | Order::End(work)
         | Order::Way(work, _)
         | Order::AskCommand(work)
@@ -164,7 +163,7 @@ fn work_of(order: &Order) -> Option<u32> {
 fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
     let find = |id: u32| model.find(id).ok_or(format!("L{id} is gone."));
     Ok(match order {
-        Order::Answer(id, gives) => answer(find(*id)?, gives)?,
+        Order::Answer(id, give) => vec![answer(find(id.work)?, *id, give)?],
         Order::HoldAll(None) if can.pause_all => {
             vec![wire::resume_all_call(), wire::drain_call(false)]
         }
@@ -180,8 +179,8 @@ fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
         Order::Hold(id, Some(Notch::Now)) => vec![wire::pause_now_call(*id)],
         Order::Hold(id, Some(_)) => vec![wire::pause_call(*id)],
         Order::End(id) => vec![wire::cancel_call(*id)],
-        // These two are done in this window alone.
-        Order::Way(_, Way::Branch | Way::Close) => Vec::new(),
+        // This is done in this window alone.
+        Order::Way(_, Way::Close) => Vec::new(),
         Order::Way(id, Way::Again) => {
             let facts = &find(*id)?.facts;
             let (Some(issue), Some(job)) = (facts.issue, &facts.job) else {
@@ -191,17 +190,12 @@ fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
             };
             vec![wire::issue_call(issue, job)]
         }
-        Order::Way(id, Way::GoOn) => {
-            return Err(format!("ork cannot go on with the branch of L{id}."));
-        }
         // Any text will do to learn where one would stand.
         Order::WhereTo(job) => vec![wire::new_issue_call("Where would this stand?", job, true)],
         Order::New(new) => vec![match new.issue() {
             Some(issue) => wire::issue_call(issue, &new.job),
             None => wire::new_issue_call(&new.text, &new.job, false),
         }],
-        Order::Repair(Sort::Ork) => vec![wire::setup::service_call(true)],
-        Order::Repair(_) => return Err("ork has no command for this.".into()),
         Order::AskCommand(id) => vec![wire::waiting_call(*id)],
         Order::EndCommand(id, started) => vec![wire::end_command_call(*id, started)],
     })
@@ -212,76 +206,52 @@ fn since(work: &Work) -> Result<i64, String> {
     since.ok_or(format!("ork did not say where L{} stands.", work.id))
 }
 
-/// One call for all answers of a work, because the first one lets it go on.
-fn answer(work: &Work, gives: &[(AskId, Give)]) -> Result<Vec<Call>, String> {
-    let open = |id: AskId| {
-        let ask = work.facts.asks.iter().find(|a| a.id == id);
-        let ask = ask.filter(|a| a.until == NEVER);
-        ask.ok_or(format!("L{} has gone on without this answer.", work.id))
-    };
-    let gives: Vec<(&Ask, &Give)> = gives
-        .iter()
-        .map(|(id, give)| Ok((open(*id)?, give)))
-        .collect::<Result<_, String>>()?;
+fn answer(work: &Work, id: AskId, give: &Give) -> Result<Call, String> {
+    let ask = work.facts.asks.iter().find(|a| a.id == id);
+    let ask: &Ask = ask
+        .filter(|a| a.until == NEVER)
+        .ok_or(format!("L{} has gone on without this answer.", work.id))?;
     let since = since(work)?;
-    if gives
-        .iter()
-        .any(|(ask, give)| ask.told.ends && **give == Give::Ready(Ready::No))
-    {
-        return Ok(vec![wire::cancel_call(work.id)]);
-    }
-    if let [(ask, Give::Ready(ready @ (Ready::Yes | Ready::Steps(_))))] = gives[..] {
-        let usd = match (ready, ask.told.money) {
-            (Ready::Steps(n), Some(money)) => Some(f64::from(money.spent + n * money.step)),
-            _ => None,
-        };
-        let call = wire::allow_call(work.id, since, &ask.told.command, usd);
-        return call
-            .map(|call| vec![call])
-            .ok_or(format!("ork gave no command that lets L{} go on.", work.id));
-    }
-    let words = |(ask, give): &(&Ask, &Give)| match give {
-        Give::Words(words) => words.trim().to_owned(),
-        Give::Ready(Ready::Choice(place)) => ask.told.choice[*place].0.clone(),
-        Give::Ready(Ready::No) => "No.".into(),
-        Give::Ready(_) => "Yes.".into(),
+    let usd = match (give, ask.told.money) {
+        (Give::Words(words), _) => {
+            return Ok(wire::answer_call(work.id, since, words.trim().into()));
+        }
+        (Give::Ready(Ready::No), _) => return Ok(wire::cancel_call(work.id)),
+        (Give::Ready(Ready::Steps(n)), Some(money)) => {
+            Some(f64::from(money.spent + n * money.step))
+        }
+        _ => None,
     };
-    let words: Vec<String> = gives.iter().map(words).collect();
-    Ok(vec![wire::answer_call(work.id, since, words.join("\n\n"))])
+    let call = wire::allow_call(work.id, since, &ask.told.command, usd);
+    call.ok_or(format!("ork gave no command that lets L{} go on.", work.id))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ork::tests::Fake;
+    use crate::strings::ask::{Money, Told};
     use crate::strings::model::Facts;
-    use crate::strings::more::{Money, Told};
     use crate::strings::new_work::New;
 
     const CAN: Can = Can::all_or_nothing(true);
 
-    fn asking(told: Vec<Told>) -> Model {
-        let ask = |(number, told): (usize, Told)| Ask {
-            id: AskId {
-                work: 5,
-                number: number as u32,
-            },
+    const ID: AskId = AskId { work: 5, number: 0 };
+
+    fn asking(told: Option<Told>) -> Model {
+        let ask = |told| Ask {
+            id: ID,
             from: 1.,
             until: NEVER,
-            rank: None,
             told,
         };
         let mut model = Model::default();
         model.work(5).facts = Facts {
             since: Some(77),
-            asks: told.into_iter().enumerate().map(ask).collect(),
+            asks: told.into_iter().map(ask).collect(),
             ..Facts::default()
         };
         model
-    }
-
-    fn give(number: u32, give: Give) -> (AskId, Give) {
-        (AskId { work: 5, number }, give)
     }
 
     fn lines(order: Order, model: &Model, can: Can) -> Vec<String> {
@@ -293,53 +263,41 @@ mod tests {
         Told {
             command: command.split_whitespace().map(Into::into).collect(),
             money,
-            ends: true,
             ..Told::default()
         }
     }
 
     #[test]
     fn a_yes_is_the_command_that_ork_gave() {
-        let yes = |ready| Order::Answer(5, vec![give(0, Give::Ready(ready))]);
-        let file = asking(vec![told("ork loop resume L5 --allow-file a.py", None)]);
+        let yes = |ready| Order::Answer(ID, Give::Ready(ready));
+        let file = asking(Some(told("ork loop resume L5 --allow-file a.py", None)));
         assert_eq!(
             lines(yes(Ready::Yes), &file, CAN),
             ["loop resume L5 --allow-file a.py --since 77"]
         );
         let money = Money { spent: 20, step: 4 };
         let line = "ork loop resume L5 --set budget.loop_usd=24";
-        let money = asking(vec![told(line, Some(money))]);
+        let money = asking(Some(told(line, Some(money))));
         assert_eq!(
             lines(yes(Ready::Steps(2)), &money, CAN),
             ["loop resume L5 --set budget.loop_usd=28 --since 77"]
         );
         assert_eq!(lines(yes(Ready::No), &money, CAN), ["loop cancel L5"]);
-        let other = asking(vec![told("ork loop resume L6 --allow-file a.py", None)]);
+        let other = asking(Some(told("ork loop resume L6 --allow-file a.py", None)));
         assert!(calls(&yes(Ready::Yes), &other, CAN).is_err());
     }
 
     #[test]
-    fn two_answers_go_out_as_one() {
-        let model = asking(vec![Told::default(), Told::default()]);
-        let words = |text: &str| Give::Words(text.into());
-        let gives = vec![give(0, words("Take (a). ")), give(1, words("Yes, 200."))];
-        let calls = calls(&Order::Answer(5, gives), &model, CAN).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].args, ["loop", "answer", "L5", "--since", "77"]);
-        assert_eq!(calls[0].stdin.as_deref(), Some("Take (a).\n\nYes, 200."));
-    }
-
-    #[test]
     fn an_answer_to_a_question_that_is_over_is_not_sent() {
-        let mut model = asking(vec![Told::default()]);
+        let mut model = asking(Some(Told::default()));
         model.work(5).facts.asks[0].until = 9.;
-        let order = Order::Answer(5, vec![give(0, Give::Words("yes".into()))]);
+        let order = Order::Answer(ID, Give::Words("yes".into()));
         assert!(calls(&order, &model, CAN).unwrap_err().contains("gone on"));
     }
 
     #[test]
     fn the_brake_uses_only_what_this_ork_has() {
-        let model = asking(Vec::new());
+        let model = asking(None);
         let old = Can {
             pause_all: false,
             ..CAN
@@ -376,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_number_and_a_sentence_become_work_in_their_own_way() {
-        let mut model = asking(Vec::new());
+        let mut model = asking(None);
         assert_eq!(lines(new("#738"), &model, CAN), ["issue 738 --job=web"]);
         let calls = calls(&new("Make it fast"), &model, CAN).unwrap();
         assert_eq!(calls[0].args, ["issue", "--new", "--job=web"]);
@@ -397,7 +355,7 @@ mod tests {
         let fake = Fake::new("outbox-new", script);
         let program = fake.program();
         let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
-        let model = asking(Vec::new());
+        let model = asking(None);
         let reply = |order: Order| {
             outbox.send(&order, &model, CAN).unwrap();
             replies.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -419,7 +377,7 @@ mod tests {
         let fake = Fake::new("outbox-no", script);
         let program = fake.program();
         let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
-        let model = asking(Vec::new());
+        let model = asking(None);
         outbox.send(&Order::End(5), &model, CAN).unwrap();
         let reply = replies.recv_timeout(Duration::from_secs(10)).unwrap();
         let why = "ork says no: L5 has moved since 77".into();
@@ -432,8 +390,8 @@ mod tests {
         let fake = Fake::new("outbox-words", script);
         let program = fake.program();
         let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
-        let model = asking(vec![Told::default()]);
-        let order = Order::Answer(5, vec![give(0, Give::Words("Take (b).".into()))]);
+        let model = asking(Some(Told::default()));
+        let order = Order::Answer(ID, Give::Words("Take (b). ".into()));
         outbox.send(&order, &model, CAN).unwrap();
         outbox.close();
         assert!(replies.try_recv().is_err());
@@ -454,7 +412,7 @@ mod tests {
         let fake = Fake::new("outbox-command", script);
         let program = fake.program();
         let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
-        let model = asking(Vec::new());
+        let model = asking(None);
         let reply = |order: Order| {
             outbox.send(&order, &model, CAN).unwrap();
             replies.recv_timeout(Duration::from_secs(10)).unwrap()

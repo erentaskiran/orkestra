@@ -13,12 +13,10 @@ pub enum Key {
     Space,
     P,
     ShiftP,
-    ShiftRight,
     X,
     /// 1 to 4.
     Digit(usize),
     W,
-    Dot,
     N,
     F,
     T,
@@ -30,7 +28,7 @@ pub enum Key {
 
 impl Key {
     #[cfg(any(test, feature = "measure"))]
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 19] = [
         Self::Right,
         Self::Left,
         Self::Enter,
@@ -40,11 +38,9 @@ impl Key {
         Self::Space,
         Self::P,
         Self::ShiftP,
-        Self::ShiftRight,
         Self::X,
         Self::Digit(1),
         Self::W,
-        Self::Dot,
         Self::N,
         Self::F,
         Self::T,
@@ -57,8 +53,7 @@ impl Key {
     /// The key by the name that the window system gives it.
     pub fn of(name: &str, letter: Option<&str>, shift: bool) -> Option<Self> {
         Some(match (name, shift) {
-            ("right", true) => Self::ShiftRight,
-            ("right", false) => Self::Right,
+            ("right", _) => Self::Right,
             ("left", _) => Self::Left,
             ("enter", _) => Self::Enter,
             ("escape", _) => Self::Escape,
@@ -80,7 +75,6 @@ impl Key {
             _ => match letter? {
                 "?" => Self::Help,
                 "/" => Self::F,
-                "." => Self::Dot,
                 digit @ ("1" | "2" | "3" | "4") => Self::Digit(digit.parse().ok()?),
                 _ => return None,
             },
@@ -99,11 +93,9 @@ impl Key {
             Self::Space => "Space",
             Self::P => "p",
             Self::ShiftP => "Shift p",
-            Self::ShiftRight => "Shift →",
             Self::X => "x",
             Self::Digit(digit) => ["1", "2", "3", "4"][digit - 1],
             Self::W => "w",
-            Self::Dot => ".",
             Self::N => "n",
             Self::F => "f",
             Self::T => "t",
@@ -150,9 +142,6 @@ pub enum Mode {
     Sheet,
     /// Everything stands still in the main view until something is repaired.
     Trouble,
-    /// Its repair cannot be taken back, so it has two steps like every other act.
-    TroubleGuarded,
-    TroubleReady,
     TroubleChosen,
     /// Something is to be repaired, and the works go on.
     TroubleBeside,
@@ -166,7 +155,7 @@ pub enum Mode {
     First,
     FirstRuns,
     FirstReady,
-    /// The page of ork itself, or what is told about a work. SPEC.md does not have them.
+    /// The page of ork itself, or what is told about a work.
     Itself,
     /// The works become their pictures.
     ComingBack,
@@ -182,14 +171,13 @@ impl Mode {
                 | Self::QuestionReady
                 | Self::QuestionPageReady
                 | Self::EndedReady
-                | Self::TroubleReady
                 | Self::QueuedReady
                 | Self::Brake
         )
     }
 
     #[cfg(test)]
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 37] = [
         Self::Rows,
         Self::Silent,
         Self::SilentReady,
@@ -216,8 +204,6 @@ impl Mode {
         Self::TypesWords,
         Self::Sheet,
         Self::Trouble,
-        Self::TroubleGuarded,
-        Self::TroubleReady,
         Self::TroubleChosen,
         Self::TroubleBeside,
         Self::Queued,
@@ -236,8 +222,6 @@ impl Mode {
 pub enum Do {
     /// Why the key does nothing here.
     Nothing(&'static str),
-    /// What the key will do one day, said in the window.
-    Later(&'static str),
     /// It is a letter of what the user types.
     Letter,
     Undo,
@@ -251,13 +235,11 @@ pub enum Do {
     Page,
     NextFile,
     Yes,
-    YesForAll,
     No,
     Choose,
     Unready,
     Commit,
     Words,
-    Others,
     WayUp,
     WayDown,
     Lift,
@@ -326,10 +308,8 @@ pub fn does(mode: Mode, key: Key) -> Do {
         Mode::Question => match key {
             Key::Right => Do::Yes,
             Key::X => Do::No,
-            Key::Digit(_) => Do::Choose,
+            Key::Digit(_) => Nothing("it has no numbered answers"),
             Key::W => Do::Words,
-            Key::Dot => Do::Others,
-            Key::ShiftRight => Do::YesForAll,
             _ => anywhere(key),
         },
         Mode::QuestionReady => match key {
@@ -421,15 +401,9 @@ pub fn does(mode: Mode, key: Key) -> Do {
             Key::D => Do::Day,
             Key::N => Do::New,
             Key::Help => Do::Sheet,
-            Key::Up
-            | Key::Down
-            | Key::Space
-            | Key::ShiftRight
-            | Key::X
-            | Key::W
-            | Key::Dot
-            | Key::PageUp
-            | Key::PageDown => Nothing("the brake is open"),
+            Key::Up | Key::Down | Key::Space | Key::X | Key::W | Key::PageUp | Key::PageDown => {
+                Nothing("the brake is open")
+            }
         },
         Mode::TypesFind => match key {
             Key::Up => Do::FoundUp,
@@ -478,25 +452,13 @@ pub fn does(mode: Mode, key: Key) -> Do {
             _ => does(Mode::First, key),
         },
         Mode::ComingBack => match key {
-            Key::Right | Key::ShiftRight | Key::X | Key::Digit(_) | Key::W | Key::Dot => {
-                Do::FilmAct
-            }
+            Key::Right | Key::X | Key::W => Do::FilmAct,
             _ => Do::FilmOut,
         },
         Mode::Sheet => Do::SheetOut,
         Mode::Trouble => match key {
             Key::P | Key::ShiftP => Nothing("all stands still"),
             _ => does(Mode::TroubleBeside, key),
-        },
-        Mode::TroubleGuarded => match key {
-            Key::Right => Do::Yes,
-            Key::Enter => Do::Later("→ first. What it deletes does not come back."),
-            _ => does(Mode::Trouble, key),
-        },
-        Mode::TroubleReady => match key {
-            Key::Right => Nothing("it is prepared"),
-            Key::Left | Key::Escape => Do::Unready,
-            _ => does(Mode::Trouble, key),
         },
         Mode::TroubleChosen => match key {
             Key::P | Key::ShiftP => Nothing("all stands still"),
@@ -528,9 +490,7 @@ fn anywhere(key: Key) -> Do {
         Key::Help => Do::Sheet,
         Key::Space => Nothing("time runs"),
         Key::PageDown => Nothing("this is now"),
-        Key::Right | Key::ShiftRight | Key::X | Key::Digit(_) | Key::W | Key::Dot => {
-            Nothing("nothing is asked here")
-        }
+        Key::Right | Key::X | Key::Digit(_) | Key::W => Nothing("nothing is asked here"),
     }
 }
 
@@ -539,20 +499,15 @@ fn typing(key: Key) -> Do {
         Key::Enter => Do::FieldEnter,
         Key::Escape => Do::FieldOut,
         // They move the cursor of the field.
-        Key::Right
-        | Key::Left
-        | Key::ShiftRight
-        | Key::Up
-        | Key::Down
-        | Key::PageUp
-        | Key::PageDown => Nothing("he types"),
+        Key::Right | Key::Left | Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+            Nothing("he types")
+        }
         Key::Space
         | Key::P
         | Key::ShiftP
         | Key::X
         | Key::Digit(_)
         | Key::W
-        | Key::Dot
         | Key::N
         | Key::F
         | Key::T
@@ -562,17 +517,18 @@ fn typing(key: Key) -> Do {
 }
 
 /// The sheet with the keys: what each does, in the fewest words.
-pub const SHEET: [(&str, &str); 20] = [
+pub const SHEET: [(&str, &str); 18] = [
     ("→", "yes, allow: prepares the answer"),
     ("Enter", "do it; or go in"),
     ("←", "take back: what is prepared, or your last act for 8 s"),
     ("Esc", "back; never changes what the agents do"),
     ("↑ ↓", "choose; in a work: scroll"),
     ("x", "no; in a merged work: without this piece"),
-    ("1 2 3 4", "choose an answer, or a step of the pause"),
+    (
+        "1 2 3 4",
+        "choose a step of the pause, or what becomes of an ended work",
+    ),
     ("w", "answer in your own words"),
-    (".", "who else met this"),
-    ("Shift →", "allow for all works"),
     ("p", "pause or stop all; Shift p: only the chosen work"),
     ("n", "new work"),
     ("f", "find"),
@@ -641,8 +597,8 @@ mod tests {
         }
     }
 
-    /// What SPEC.md says of the keys: its words for a state, and there only what differs from the rows.
-    const SPEC: [(Mode, &str); 39] = [
+    /// What each key is meant to do, as words for each state: only what differs from the rows.
+    const SPEC: [(Mode, &str); 37] = [
         (Mode::Rows, ""),
         (Mode::Silent, "→ yes"),
         (
@@ -657,21 +613,18 @@ mod tests {
             Mode::SilentPageReady,
             "→ none, ← unprepare, Enter commit, Esc unprepare, ↑ lensUp, ↓ lensDown, p pauseOne, Shiftp pauseOne",
         ),
-        (
-            Mode::Question,
-            "→ yes, x no, 1 opt, w words, . who, Shift→ yesAll",
-        ),
+        (Mode::Question, "→ yes, x no, w words"),
         (
             Mode::QuestionReady,
-            "→ yes, x no, 1 opt, w words, . who, Shift→ yesAll, ← unprepare, Enter commit, Esc unprepare",
+            "→ yes, x no, w words, ← unprepare, Enter commit, Esc unprepare",
         ),
         (
             Mode::QuestionPage,
-            "→ yes, x no, 1 opt, w words, . who, Shift→ yesAll, ↑ lensUp, ↓ lensDown, p none, Shiftp none",
+            "→ yes, x no, w words, ↑ lensUp, ↓ lensDown, p none, Shiftp none",
         ),
         (
             Mode::QuestionPageReady,
-            "→ yes, x no, 1 opt, w words, . who, Shift→ yesAll, ← unprepare, Enter commit, Esc unprepare, \
+            "→ yes, x no, w words, ← unprepare, Enter commit, Esc unprepare, \
              ↑ lensUp, ↓ lensDown, p none, Shiftp none",
         ),
         (
@@ -721,14 +674,6 @@ mod tests {
         (Mode::TypesWords, "types"),
         (Mode::Sheet, "closes"),
         (Mode::Trouble, "Enter repair, Esc none, p none, Shiftp none"),
-        (
-            Mode::TroubleGuarded,
-            "→ yes, Enter → first. What it deletes does not come back., Esc none, p none, Shiftp none",
-        ),
-        (
-            Mode::TroubleReady,
-            "→ none, ← unprepare, Enter repair, Esc unprepare, p none, Shiftp none",
-        ),
         (Mode::TroubleChosen, "p none, Shiftp none"),
         (Mode::TroubleBeside, "Enter repair, Esc none"),
         (Mode::Queued, "Enter none, x prepareOut"),
@@ -748,23 +693,19 @@ mod tests {
             Mode::Itself,
             "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown, Esc firstOut",
         ),
-        (
-            Mode::ComingBack,
-            "film, → filmAct, Shift→ filmAct, x filmAct, 1 filmAct, w filmAct, . filmAct",
-        ),
+        (Mode::ComingBack, "film, → filmAct, x filmAct, w filmAct"),
     ];
 
     const ROWS: &str = "→ none, ← undo, Enter enter, Esc out, ↑ up, ↓ down, Space none, p pause, \
-                        Shiftp pauseOne, Shift→ none, x none, 1 none, w none, . none, n new, f find, \
+                        Shiftp pauseOne, x none, 1 none, w none, n new, f find, \
                         t time, d day, PgUp before, PgDn none, ? sheet";
     const TYPES: &str = "→ none, ← none, Enter fieldEnter, Esc fieldOut, ↑ none, ↓ none, Space type, \
-                         p type, Shiftp type, Shift→ none, x type, 1 type, w type, . type, n type, \
+                         p type, Shiftp type, x type, 1 type, w type, n type, \
                          f type, t type, d type, PgUp none, PgDn none, ? type";
 
     fn in_spec(what: Do) -> &'static str {
         match what {
             Nothing(_) => "none",
-            Do::Later(words) => words,
             Do::Letter => "type",
             Do::Undo => "undo",
             Do::Enter => "enter",
@@ -777,13 +718,11 @@ mod tests {
             Do::Page => "page",
             Do::NextFile => "nextFile",
             Do::Yes => "yes",
-            Do::YesForAll => "yesAll",
             Do::No => "no",
             Do::Choose => "opt",
             Do::Unready => "unprepare",
             Do::Commit => "commit",
             Do::Words => "words",
-            Do::Others => "who",
             Do::WayUp => "wayUp",
             Do::WayDown => "wayDown",
             Do::Lift => "lift",

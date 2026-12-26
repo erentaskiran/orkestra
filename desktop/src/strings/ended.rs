@@ -48,33 +48,23 @@ pub fn ending(work: &Work, hand: &Hand, at: Time) -> (String, Vec<String>) {
     (why, red.map(Into::into).take(NAMED).collect())
 }
 
-fn words_of(way: Way, work: &Work) -> (&'static str, String) {
+fn words_of(way: Way) -> (&'static str, &'static str) {
     match way {
-        Way::GoOn => (
-            "Go on from here, with more money",
-            "A new agent gets the branch and what went wrong.".into(),
-        ),
         Way::Again => (
             "Start again from the beginning",
-            "The branch stays, but is not used.".into(),
-        ),
-        Way::Branch => (
-            "Take the branch yourself",
-            format!("ork leaves loop/L{} alone and copies its name.", work.id),
+            "The branch stays, but is not used.",
         ),
         Way::Close => (
-            "Close it",
-            "It moves out of this list. The branch stays.".into(),
+            "Put it away",
+            "It moves out of this list. The branch stays.",
         ),
     }
 }
 
 pub fn chosen(way: Way) -> &'static str {
     match way {
-        Way::GoOn => "Goes on from here.",
         Way::Again => "Starts again.",
-        Way::Branch => "The branch is yours.",
-        Way::Close => "Closed.",
+        Way::Close => "Put away.",
     }
 }
 
@@ -163,12 +153,12 @@ pub fn page(
             ..Type::code(text(17., k), ink)
         };
         pen.words(key.sign(), x, base, f32::INFINITY, kind);
-        let (what, effect) = words_of(*way, work);
+        let (what, effect) = words_of(*way);
         let next = x + 28. * k;
         let kind = Type::voice(title, ink).strong();
         pen.words(what, next, base, width - 90. * k, kind);
         let kind = Type::voice(small, mid);
-        pen.words(&effect, next, base + small * 1.35, width - 90. * k, kind);
+        pen.words(effect, next, base + small * 1.35, width - 90. * k, kind);
         if done.is_none() {
             pen.places
                 .add(line, top, moment.width - line, row, Click::Key(key));

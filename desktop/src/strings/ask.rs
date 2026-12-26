@@ -1,17 +1,10 @@
-//! What the window needs and ork does not say yet, from the file `more.json` beside recorded works:
-//! what exactly a question asks for and why a work ended. Without
-//! it the window says less, and never guesses.
-use std::collections::HashMap;
-
-use serde::Deserialize;
-
+//! A question of a work: what it asks for and what a yes gives it, from what ork says about its stop.
 use super::model::Time;
 use super::source::NEVER;
-use super::trouble::Trouble;
 use crate::format;
 use crate::model::{Kind, May, Span, Stop, Thing, Want};
 
-/// One question of a work. A work can have several at the same time.
+/// One question of a work: each of its stops is one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct AskId {
     pub work: u32,
@@ -23,135 +16,59 @@ pub struct Ask {
     pub id: AskId,
     pub from: Time,
     pub until: Time,
-    /// The place in the stack. None comes after all others, the oldest first.
-    pub rank: Option<u32>,
     pub told: Told,
 }
 
 /// The words of a question, and what it asks for.
-#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Told {
     /// As in "L399 wants one more file".
     pub wants: String,
     pub why: String,
-    /// Why it stands at this place of the stack.
-    pub first: Option<String>,
     pub file: Option<Extract>,
     pub money: Option<Money>,
-    /// Answers to choose from, each with what follows from it.
-    pub choice: Vec<(String, String)>,
-    /// What happens after a yes, after a no, and after a yes for all works.
+    /// What happens after a yes.
     pub yes: String,
-    pub no: String,
-    pub all: Option<String>,
-    /// A no ends the work.
-    pub ends: bool,
-    pub tries: Vec<Try>,
-    /// Other works that met the same: name, when, and what it cost them.
-    pub met: Vec<(String, String, String)>,
     /// The words of the command of ork that makes the yes true.
-    #[serde(skip)]
     pub command: Vec<String>,
 }
 
 /// The place in a file that the work wants to change.
-#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Extract {
     pub path: String,
-    /// Each with its sign: "+" for a line that it wants, "-" for one that goes, else a space. Empty
-    /// when it wants the whole file.
+    /// Each with its sign: "+" for a line that it wants, "-" for one that goes. Empty when it wants
+    /// the whole file.
     pub rows: Vec<(char, String)>,
 }
 
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Money {
     pub spent: u32,
     /// Dollars that one yes gives.
     pub step: u32,
 }
 
-#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct Try {
-    pub at: String,
-    pub what: String,
-    pub stopped: String,
-    pub usd: f64,
-}
+/// What happens after a no.
+pub const NO: &str = "The work ends. Its branch stays, nothing is merged.";
 
-#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct Ending {
-    pub why: String,
-    /// The tests that failed at its end.
-    #[serde(default)]
-    pub red: Vec<String>,
-    /// How many more of them have no name here.
-    #[serde(default)]
-    pub red_more: u32,
-}
-
-#[derive(Deserialize)]
-struct Asked {
-    #[serde(rename = "loop")]
-    work: u32,
-    /// The start of the stop that it belongs to.
-    from: Time,
-    #[serde(flatten)]
-    told: Told,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct More {
-    asks: Vec<Asked>,
-    ends: HashMap<u32, Ending>,
-    trouble: Vec<Trouble>,
-}
-
-impl More {
-    /// What stops the works, the worst first.
-    pub fn troubles(&self) -> Vec<Trouble> {
-        self.trouble.clone()
-    }
-
-    pub fn ending(&self, work: u32) -> Option<Ending> {
-        self.ends.get(&work).cloned()
-    }
-
-    /// The questions of a work: one for each stop, or as many as are told here.
-    pub fn asks(&self, work: u32, spans: &[Span], stop: Option<&Stop>) -> Vec<Ask> {
-        let spent: f64 = spans.iter().map(|s| s.usd).sum();
-        let mut asks = Vec::new();
-        for span in spans.iter().filter(|s| s.kind == Kind::You) {
-            let mut add = |rank, told| {
-                asks.push(Ask {
-                    id: AskId {
-                        work,
-                        number: asks.len() as u32,
-                    },
-                    from: span.start,
-                    until: span.end.unwrap_or(NEVER),
-                    rank,
-                    told,
-                });
-            };
-            let told = self.asks.iter().enumerate();
-            let mut told = told
-                .filter(|(_, a)| a.work == work && a.from == span.start)
-                .peekable();
-            if told.peek().is_none() {
-                let stop = stop.filter(|_| span.end.is_none());
-                add(
-                    None,
-                    stop.map_or_else(|| Told::plain(None), |s| Told::of(work, s, spent)),
-                );
-            }
-            for (rank, asked) in told {
-                add(Some(rank as u32), asked.told.clone());
-            }
+/// The questions of a work: one for each stop. Of the older ones ork does not keep the words.
+pub fn asks(work: u32, spans: &[Span], stop: Option<&Stop>) -> Vec<Ask> {
+    let spent: f64 = spans.iter().map(|s| s.usd).sum();
+    let stops = spans.iter().filter(|s| s.kind == Kind::You);
+    let ask = |(number, span): (usize, &Span)| {
+        let stop = stop.filter(|_| span.end.is_none());
+        Ask {
+            id: AskId {
+                work,
+                number: number as u32,
+            },
+            from: span.start,
+            until: span.end.unwrap_or(NEVER),
+            told: stop.map_or_else(|| Told::plain(None), |s| Told::of(work, s, spent)),
         }
-        asks
-    }
+    };
+    stops.enumerate().map(ask).collect()
 }
 
 impl Told {
@@ -166,8 +83,6 @@ impl Told {
         Self {
             wants: if asks { "an answer" } else { "help" }.into(),
             why: why.unwrap_or_else(|| "ork did not keep the words of this question.".into()),
-            no: "The work ends. Its branch stays, nothing is merged.".into(),
-            ends: true,
             ..Self::default()
         }
     }
@@ -266,25 +181,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn one_stop_can_have_two_questions() {
-        let more: More = serde_json::from_str(
-            r#"{"asks":[
-                {"loop":399,"from":50,"wants":"one more file","why":"w","file":{"path":"a.py","rows":[[" ","x"],["+","y"]]}},
-                {"loop":7,"from":50,"wants":"money","money":{"spent":20,"step":4}},
-                {"loop":399,"from":50,"wants":"a decision","choice":[["The settings","As today."]]}],
-              "ends":{"7":{"why":"No money."}}}"#,
-        )
-        .unwrap();
-        let asks = more.asks(399, &[stop_at(50., None)], None);
-        let ids: Vec<_> = asks.iter().map(|a| (a.id.number, a.rank)).collect();
-        assert_eq!(ids, [(0, Some(0)), (1, Some(2))]);
-        assert_eq!(asks[0].told.file.as_ref().unwrap().rows[1].0, '+');
-        assert_eq!(asks[1].until, NEVER);
-        assert_eq!(more.ending(7).unwrap().why, "No money.");
-        assert_eq!(more.ending(399), None);
-    }
-
     fn stop_that_wants(wants: Vec<Want>, command: Option<&str>) -> Stop {
         Stop {
             asks: false,
@@ -337,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn without_more_only_the_words_of_ork_are_shown() {
+    fn each_stop_is_a_question_in_the_words_of_ork() {
         let stop = Stop {
             asks: true,
             brief: String::new(),
@@ -348,10 +244,11 @@ mod tests {
             command: None,
         };
         let spans = [stop_at(5., Some(9.)), stop_at(50., None)];
-        let asks = More::default().asks(3, &spans, Some(&stop));
+        let asks = asks(3, &spans, Some(&stop));
         assert_eq!(asks.len(), 2);
         assert_eq!(asks[1].told.why, "May films stand here?");
         assert!(asks[0].told.why.contains("did not keep"));
-        assert!(asks[1].told.file.is_none() && asks[1].told.choice.is_empty());
+        assert_eq!((asks[1].id.number, asks[1].until), (1, NEVER));
+        assert!(asks[1].told.file.is_none());
     }
 }

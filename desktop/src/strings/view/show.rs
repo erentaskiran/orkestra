@@ -15,7 +15,6 @@ use super::super::question::Now;
 use super::super::river::Scene;
 use super::super::say::{Count, Tooth};
 use super::super::space::{Plan, Pose, View};
-use super::super::trouble::Repair;
 use super::super::{change, change_page, find_page, row, trouble, weeks};
 use super::*;
 use crate::model::Kind;
@@ -43,7 +42,7 @@ impl Strings {
         self.last_frame = now;
         let watched = !still && !self.jumped;
         let seconds = (!still).then_some(since);
-        let plan = self.step(seconds, now, cx);
+        let plan = self.step(seconds, now);
         let axis = Axis::new(
             self.line.at,
             MARGIN * plan.scale,
@@ -291,14 +290,9 @@ impl Strings {
             && let Some(trouble) = self.hand.trouble_here()
         {
             let place = (axis.line, top, height, width);
-            let can = match self.can.repairs.contains(&trouble.sort) {
-                false => Repair::None,
-                true if self.hand.repairs() => Repair::Ready,
-                true if self.hand.unread(self.clock()).is_some() => Repair::Unread,
-                true => Repair::Can,
-            };
+            let unread = self.hand.unread(self.clock()).is_some();
             let works = self.at_work().len();
-            trouble::paper(&mut pen, trouble, works, place, self.pick.is_some(), can);
+            trouble::paper(&mut pen, trouble, works, place, self.pick.is_some(), unread);
         }
         if self.hand.view == View::Page {
             self.draw_page(&mut pen, plan);
@@ -632,11 +626,8 @@ impl Strings {
             on: asked && self.hand.brake.is_none(),
             past: !self.hand.follows,
             ready: self.hand.ready(id),
-            others: self.hand.others && asked,
-            many: self.questions.len() > 1,
             writes,
             words: self.hand.words(id),
-            waited_for: self.hand.waits_for_this(id),
             error: self.hand.said(self.clock()),
         }
     }

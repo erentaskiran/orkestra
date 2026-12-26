@@ -1,9 +1,9 @@
 //! Moves everything on by one frame: where each work, paper and scale wants to be, and how far it is.
 use std::collections::BTreeSet;
 
+use super::super::ask::Ask;
 use super::super::brake::Notch;
 use super::super::hand::{Give, Ready};
-use super::super::more::Ask;
 use super::super::notes;
 use super::super::places::Stay;
 use super::super::question::Question;
@@ -190,7 +190,7 @@ impl Strings {
             .flat_map(|w| &w.facts.asks)
             .filter_map(|ask| {
                 let given = self.hand.given(ask.id)?;
-                let yes = matches!(given.give, Give::Ready(Ready::Yes | Ready::YesForAll));
+                let yes = matches!(given.give, Give::Ready(Ready::Yes));
                 let file = ask.told.file.as_ref().filter(|_| yes)?;
                 let line = file.rows.iter().find(|r| r.0 == '+')?;
                 Some((ask.id, file.path.clone(), line.1.clone()))
@@ -213,7 +213,7 @@ impl Strings {
     }
 
     /// Moves everything on. None for no motion: all is where it wants to be.
-    pub(super) fn step(&mut self, seconds: Option<f32>, now: f64, cx: &mut Context<Self>) -> Plan {
+    pub(super) fn step(&mut self, seconds: Option<f32>, now: f64) -> Plan {
         if self.hand.speed > 0. {
             let speed = self.hand.speed;
             let at = self.hand.at + f64::from(seconds.unwrap_or(0.033)) * speed;
@@ -226,7 +226,7 @@ impl Strings {
             hand.settle(world);
             hand.due(world)
         });
-        self.send(orders, cx);
+        self.send(orders);
         self.let_in();
         self.show_new_works();
 
@@ -414,7 +414,7 @@ impl Strings {
                 question.leave(given, onto);
             }
             let ready = self.hand.ready(*id);
-            question.step(seconds, ready, self.hand.others);
+            question.step(seconds, ready);
         }
         self.questions.retain(|_, q| !q.is_gone());
     }

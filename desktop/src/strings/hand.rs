@@ -2,12 +2,12 @@
 //! nothing and sends nothing: it says what has to be sent, once the time to take it back is over.
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ask::{Ask, AskId, Told};
 use super::brake::{Brake, Held, Holds, Notch};
 use super::find::{Found, Hit, search};
 use super::keys::{Do, Key, Mode, does};
 use super::look::{DAY, HOLD, REPLAY, STEPS_OF_MONEY};
 use super::model::{Act, Model, Piece, Time, Work};
-use super::more::{Ask, AskId, Told};
 use super::new_work::{self, FIRST_NEW, New, Project};
 use super::space::View;
 use super::start::Line;
@@ -23,18 +23,12 @@ pub struct Can {
     pub stop_now: bool,
     /// Stop all works at once, after their step or now.
     pub pause_all: bool,
-    /// Go on with the branch of a work that has ended.
-    pub go_on: bool,
-    /// Name that branch.
-    pub branch: bool,
     /// Start a work that has ended from its beginning.
     pub again: bool,
     /// Open an issue from a sentence, and start a work on it.
     pub sentence: bool,
     /// End a command and let its agent go on.
     pub end_command: bool,
-    /// What Enter can repair.
-    pub repairs: &'static [Sort],
 }
 
 impl Can {
@@ -42,12 +36,9 @@ impl Can {
         Self {
             stop_now: all,
             pause_all: all,
-            go_on: all,
-            branch: all,
             again: all,
             sentence: all,
             end_command: all,
-            repairs: if all { &Sort::ALL } else { &[] },
         }
     }
 }
@@ -90,11 +81,8 @@ enum Paper {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ready {
     Yes,
-    YesForAll,
     /// So many steps of money.
     Steps(u32),
-    /// One of the answers to choose from.
-    Choice(usize),
     No,
 }
 
@@ -116,8 +104,7 @@ pub struct Given {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Order {
-    /// All answers of a work go out together, because the first one lets it go on.
-    Answer(u32, Vec<(AskId, Give)>),
+    Answer(AskId, Give),
     HoldAll(Option<Notch>),
     Hold(u32, Option<Notch>),
     End(u32),
@@ -129,7 +116,6 @@ pub enum Order {
     AskCommand(u32),
     /// That command, by the start that ork named.
     EndCommand(u32, String),
-    Repair(Sort),
 }
 
 /// A command that is to end.
@@ -146,6 +132,7 @@ struct Command {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Effect {
     Send(Order),
+    Repair(Sort),
     /// Move the code of the opened work by so many lines.
     Lines(i32),
     /// Put a line of a work into the middle.
@@ -159,9 +146,7 @@ pub enum Effect {
 /// What can become of a work that has ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Way {
-    GoOn,
     Again,
-    Branch,
     Close,
 }
 
@@ -275,8 +260,6 @@ pub struct Hand {
     given_new: u32,
     /// The project of the last new work.
     last_project: Option<String>,
-    /// The other works that met the same are shown.
-    pub others: bool,
     piece: usize,
     pub lifted: bool,
     /// The first line in sight of the whole change.
@@ -295,7 +278,6 @@ pub struct Hand {
     paper: Option<(Paper, f64)>,
     /// What was found, and the time to which that led. It is shown as long as that stands on the line.
     hit: Option<(Hit, Time)>,
-    ready_repair: bool,
     /// What keeps the works from going on, until it is repaired, and a second such thing.
     pub trouble: Option<Trouble>,
     pub second: Option<Trouble>,
@@ -343,7 +325,6 @@ impl Default for Hand {
             news: Vec::new(),
             given_new: 0,
             last_project: None,
-            others: false,
             piece: 0,
             lifted: false,
             top_line: 0,
@@ -357,7 +338,6 @@ impl Default for Hand {
             committed: f64::NEG_INFINITY,
             paper: None,
             hit: None,
-            ready_repair: false,
             trouble: None,
             second: None,
             day_back: 0,
@@ -367,7 +347,7 @@ impl Default for Hand {
 
 // What stands.
 impl Hand {
-    /// The questions at the time on the line, in the order of their stack.
+    /// The questions at the time on the line, the oldest first.
     pub fn asks<'a>(&self, world: &World<'a>) -> Vec<&'a Ask> {
         let all = world.model.works.iter().flat_map(|w| &w.facts.asks);
         let given = |ask: &Ask| self.follows && self.given.iter().any(|g| g.ask == ask.id);
@@ -375,11 +355,7 @@ impl Hand {
         let mut asks: Vec<&Ask> = all
             .filter(|a| a.from <= self.at && self.at < a.until && !given(a) && !ended(a))
             .collect();
-        let rank = |a: &Ask| (a.rank.unwrap_or(u32::MAX), a.from);
-        asks.sort_by(|a, b| {
-            let (a, b) = (rank(a), rank(b));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
+        asks.sort_by(|a, b| a.from.total_cmp(&b.from));
         asks
     }
 
@@ -418,9 +394,6 @@ impl Hand {
     /// `led` says that he went there himself. To a trouble nobody goes.
     pub fn see_paper(&mut self, led: bool, world: &World) {
         let trouble = self.trouble_here().map(|t| t.sort);
-        if trouble.is_none() {
-            self.ready_repair = false;
-        }
         let paper = match (trouble, self.mode(world)) {
             (Some(sort), _) => Some(Paper::Trouble(sort)),
             (None, Mode::Sheet | Mode::Brake) => None,
@@ -509,16 +482,11 @@ impl Hand {
         self.say(world, words);
     }
 
-    /// The repair that cannot be taken back is prepared.
-    pub fn repairs(&self) -> bool {
-        self.ready_repair
-    }
-
     /// So many seconds until he can have read the paper that came. What he has prepared he has read.
     pub fn unread(&self, clock: f64) -> Option<f64> {
         let (paper, since) = self.paper?;
         let ready = match paper {
-            Paper::Trouble(_) => self.ready_repair,
+            Paper::Trouble(_) => false,
             Paper::Ask(id) => self.ready.contains_key(&id),
         };
         let left = since + UNREAD - clock;
@@ -597,12 +565,6 @@ impl Hand {
         self.trouble.as_ref().filter(|_| here)
     }
 
-    /// Its repair takes something away for good, and ork can do it.
-    fn is_guarded(&self, world: &World) -> bool {
-        let guarded = |t: &Trouble| t.sort.is_guarded() && world.can.repairs.contains(&t.sort);
-        self.trouble_here().is_some_and(guarded)
-    }
-
     /// Since when all works stand still, because something is to be repaired.
     pub fn all_stand(&self) -> Option<&Trouble> {
         let stops = |t: &&Trouble| self.follows && !t.sort.lets_work();
@@ -637,8 +599,6 @@ impl Hand {
         }
         if let Some(trouble) = self.trouble_here() {
             match (trouble.sort.lets_work(), self.pick(world)) {
-                (false, None) if self.ready_repair => return Mode::TroubleReady,
-                (false, None) if self.is_guarded(world) => return Mode::TroubleGuarded,
                 (false, None) => return Mode::Trouble,
                 (false, Some(_)) => return Mode::TroubleChosen,
                 (true, None) => return Mode::TroubleBeside,
@@ -795,11 +755,6 @@ impl Hand {
         self.given.iter().find(|g| g.ask == ask)
     }
 
-    /// Another question of the same work is answered and waits for this one.
-    pub fn waits_for_this(&self, ask: AskId) -> bool {
-        self.given.iter().any(|g| g.ask.work == ask.work && !g.sent)
-    }
-
     pub fn ready_way(&self, work: u32) -> Option<usize> {
         self.ready_way.get(&work).copied()
     }
@@ -852,13 +807,9 @@ impl Hand {
 
 /// The ways out of a work that has ended.
 pub fn ways(work: &Work, can: Can) -> Vec<Way> {
-    let wrote = !work.lines.is_empty();
-    let go_on = (wrote && can.go_on).then_some(Way::GoOn);
-    let branch = (wrote && can.branch).then_some(Way::Branch);
     let again = can.again && work.facts.issue.is_some() && work.facts.job.is_some();
     let again = again.then_some(Way::Again);
-    let all = [go_on, again, branch, Some(Way::Close)];
-    all.into_iter().flatten().collect()
+    again.into_iter().chain([Way::Close]).collect()
 }
 
 // What outlives the window.
@@ -920,7 +871,6 @@ impl Hand {
     fn act(&mut self, what: Do, key: Key, world: &World, effects: &mut Vec<Effect>) {
         match what {
             Do::Nothing(_) => {}
-            Do::Later(words) => self.say(world, words),
             Do::New => self.begin_new(world, effects),
             Do::ProjectUp => self.project_by(-1, world, effects),
             Do::ProjectDown => self.project_by(1, world, effects),
@@ -959,7 +909,6 @@ impl Hand {
             Do::Page => self.scroll_change(world.page.saturating_sub(2) as isize, world),
             Do::NextFile => self.next_file(world),
             Do::Yes => self.yes(world),
-            Do::YesForAll => self.yes_for_all(world),
             Do::No => self.no(world),
             Do::Choose => self.choose(key, world),
             Do::Unready => self.unready(world),
@@ -967,14 +916,9 @@ impl Hand {
             Do::Words => {
                 if let Some(ask) = self.asked(world) {
                     self.field = Some(Field::Words(ask.id));
-                    self.others = false;
                     effects.push(Effect::Write(self.words(ask.id).to_owned()));
                 }
             }
-            Do::Others => match self.asked(world) {
-                Some(ask) if !ask.told.met.is_empty() => self.others = !self.others,
-                _ => self.say(world, "No other work met this."),
-            },
             Do::WayUp => self.way_by(-1, world),
             Do::WayDown => self.way_by(1, world),
             Do::Lift => match self.page(world).is_some_and(|w| !w.pieces.is_empty()) {
@@ -1039,12 +983,12 @@ impl Hand {
             Do::Play => self.speed = if self.speed > 0. { 0. } else { REPLAY },
             Do::Repair => {
                 let sort = self.trouble.as_ref().map(|t| t.sort);
-                match sort.filter(|s| world.can.repairs.contains(s)) {
-                    Some(sort) => {
+                match sort.and_then(|sort| Some((sort, sort.repair()?.1))) {
+                    Some((sort, then)) => {
                         self.trouble = self.second.take();
                         self.committed = world.clock;
-                        self.say(world, sort.repairing());
-                        effects.push(Effect::Send(Order::Repair(sort)));
+                        self.say(world, then);
+                        effects.push(Effect::Repair(sort));
                     }
                     None => self.say(
                         world,
@@ -1088,13 +1032,11 @@ impl Hand {
         self.chosen = Some(Pick::Work(id));
         self.piece = 0;
         self.lifted = false;
-        self.others = false;
     }
 
     /// The hand goes to a question or a work, by the mouse.
     pub fn take(&mut self, pick: Pick) {
         self.chosen = Some(pick);
-        self.others = false;
         if let Pick::Ask(id) = pick {
             self.open = Some(id);
             match self.view {
@@ -1136,7 +1078,6 @@ impl Hand {
             }
             View::All => self.chosen = None,
         }
-        self.others = false;
     }
 
     /// The brake is drawn on the works, and the whole change covers them.
@@ -1320,10 +1261,6 @@ impl Hand {
     }
 
     fn yes(&mut self, world: &World) {
-        if self.is_guarded(world) && self.pick(world).is_none() {
-            self.ready_repair = true;
-            return;
-        }
         if self.failed_page(world).is_some() {
             return self.way_by(1, world);
         }
@@ -1339,17 +1276,12 @@ impl Hand {
         let Some(ask) = self.asked(world) else {
             return;
         };
-        self.others = false;
         let before = self.ready(ask.id);
         let ready = match (&ask.told, before) {
             (Told { money: Some(_), .. }, Some(Ready::Steps(n))) => {
                 Ready::Steps((n + 1).min(STEPS_OF_MONEY))
             }
             (Told { money: Some(_), .. }, _) => Ready::Steps(1),
-            (told, Some(Ready::Choice(n))) if !told.choice.is_empty() => {
-                Ready::Choice((n + 1) % told.choice.len())
-            }
-            (told, _) if !told.choice.is_empty() => Ready::Choice(0),
             (Told { file: Some(_), .. }, _) => Ready::Yes,
             (told, _) if told.can_go_on() => Ready::Yes,
             // Only words can answer it.
@@ -1361,14 +1293,6 @@ impl Hand {
     fn prepare(&mut self, ask: AskId, ready: Ready, world: &World) {
         if self.ready.insert(ask, ready) == Some(ready) {
             self.say(world, "It is prepared. Enter does it.");
-        }
-        self.others = false;
-    }
-
-    fn yes_for_all(&mut self, world: &World) {
-        match self.asked(world).filter(|a| a.told.all.is_some()) {
-            Some(ask) => self.prepare(ask.id, Ready::YesForAll, world),
-            None => self.say(world, "Only a file can be allowed for all works."),
         }
     }
 
@@ -1382,26 +1306,18 @@ impl Hand {
         let Key::Digit(digit) = key else {
             return;
         };
-        if let Some(work) = self.failed_page(world) {
-            let many = ways(work, world.can).len();
-            match digit <= many {
-                true => {
-                    let before = self.ready_way.insert(work.id, digit - 1);
-                    if before == Some(digit - 1) {
-                        self.say(world, "It is prepared. Enter does it.");
-                    }
-                }
-                false => self.say(world, format!("There are only {many} ways.")),
-            }
-            return;
-        }
-        let Some(ask) = self.asked(world) else {
+        let Some(work) = self.failed_page(world) else {
             return;
         };
-        match ask.told.choice.len() {
-            0 => self.say(world, "This question has no numbered answers."),
-            many if digit > many => self.say(world, format!("There are only {many} answers.")),
-            _ => self.prepare(ask.id, Ready::Choice(digit - 1), world),
+        let many = ways(work, world.can).len();
+        match digit <= many {
+            true => {
+                let before = self.ready_way.insert(work.id, digit - 1);
+                if before == Some(digit - 1) {
+                    self.say(world, "It is prepared. Enter does it.");
+                }
+            }
+            false => self.say(world, format!("There are only {many} ways.")),
         }
     }
 
@@ -1425,8 +1341,6 @@ impl Hand {
     fn unready(&mut self, world: &World) {
         if self.ready_out.is_some() {
             self.ready_out = None;
-        } else if self.ready_repair {
-            self.ready_repair = false;
         } else if let Some(work) = self.failed_page(world) {
             self.ready_way.remove(&work.id);
         } else if let Some(ask) = self.asked(world) {
@@ -1575,26 +1489,10 @@ impl Hand {
     pub fn due(&mut self, world: &World) -> Vec<Order> {
         let late = |at: f64| world.clock - at >= HOLD;
         let mut orders = Vec::new();
-        let open: Vec<u32> = self.asks(world).iter().map(|a| a.id.work).collect();
-        let mut works: Vec<u32> = self.given.iter().map(|g| g.ask.work).collect();
-        works.dedup();
-        for work in works {
-            let mine = |g: &&mut Given| g.ask.work == work && !g.sent;
-            let late = self
-                .given
-                .iter()
-                .filter(|g| g.ask.work == work && !g.sent)
-                .all(|g| late(g.at));
-            if !late || open.contains(&work) {
-                continue;
-            }
-            let mut gives = Vec::new();
-            for given in self.given.iter_mut().filter(mine) {
+        for given in &mut self.given {
+            if !given.sent && late(given.at) {
                 given.sent = true;
-                gives.push((given.ask, given.give.clone()));
-            }
-            if !gives.is_empty() {
-                orders.push(Order::Answer(work, gives));
+                orders.push(Order::Answer(given.ask, given.give.clone()));
             }
         }
         for (work, (way, at, sent)) in &mut self.ways {

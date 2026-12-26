@@ -33,8 +33,9 @@ static PROJECTS: LazyLock<Vec<Project>> = LazyLock::new(|| {
 });
 
 const CAN: Can = Can::all_or_nothing(true);
-const DECISION: AskId = AskId { work: 3, number: 0 };
-const FILE: AskId = AskId { work: 3, number: 1 };
+/// The older question, which a yes answers, and one that wants words.
+const FILE: AskId = AskId { work: 3, number: 0 };
+const DAYS: AskId = AskId { work: 7, number: 0 };
 
 fn world(clock: f64) -> World<'static> {
     World {
@@ -107,7 +108,7 @@ fn in_mode(mode: Mode) -> Hand {
             press(&mut hand, 0., &[Key::Up]);
         }
         Mode::QuestionReady => {
-            press(&mut hand, 0., &[Key::Up, Key::Right]);
+            press(&mut hand, 0., &[Key::Up, Key::X]);
         }
         Mode::SilentPage => page(&mut hand, 5),
         Mode::SilentPageReady => {
@@ -124,7 +125,7 @@ fn in_mode(mode: Mode) -> Hand {
         Mode::Ended => page(&mut hand, 4),
         Mode::EndedReady => {
             page(&mut hand, 4);
-            press(&mut hand, 0., &[Key::Digit(2)]);
+            press(&mut hand, 0., &[Key::Digit(1)]);
         }
         Mode::Merged => page(&mut hand, 1),
         Mode::PieceOut => {
@@ -173,15 +174,6 @@ fn in_mode(mode: Mode) -> Hand {
         Mode::Trouble => {
             hand.chosen = None;
             hand.trouble = trouble(Sort::Login);
-        }
-        Mode::TroubleGuarded => {
-            hand.chosen = None;
-            hand.trouble = trouble(Sort::Disk);
-        }
-        Mode::TroubleReady => {
-            hand.chosen = None;
-            hand.trouble = trouble(Sort::Disk);
-            press(&mut hand, 0., &[Key::Right]);
         }
         Mode::TroubleChosen => {
             hand.trouble = trouble(Sort::Disk);
@@ -264,8 +256,7 @@ fn escape_never_changes_what_the_agents_do() {
         }
         assert_eq!(hand.holds, holds, "{mode:?}");
         let last = match mode {
-            Mode::Trouble => Mode::Trouble,
-            Mode::TroubleGuarded | Mode::TroubleReady | Mode::TroubleChosen => Mode::TroubleGuarded,
+            Mode::Trouble | Mode::TroubleChosen => Mode::Trouble,
             Mode::TypesLine => Mode::First,
             Mode::TroubleBeside
             | Mode::First
@@ -281,39 +272,26 @@ fn escape_never_changes_what_the_agents_do() {
 #[test]
 fn an_answer_goes_out_after_its_time_and_can_be_taken_back_before() {
     let mut hand = hand();
-    press(&mut hand, 0., &[Key::Right, Key::Right]);
-    assert_eq!(hand.ready(DECISION), Some(Ready::Choice(1)));
+    press(&mut hand, 0., &[Key::Right]);
+    assert_eq!(hand.ready(FILE), Some(Ready::Yes));
     press(&mut hand, 0., &[Key::Enter]);
-    assert_eq!(hand.asked(&world(0.)).unwrap().id, FILE);
-    assert!(hand.waits_for_this(FILE));
-    assert_eq!(
-        hand.due(&world(9.)),
-        [],
-        "the work still asks something else"
-    );
-    press(&mut hand, 9., &[Key::Right, Key::Enter]);
-    assert_eq!(hand.due(&world(16.)), []);
-    let answer = Order::Answer(
-        3,
-        vec![
-            (DECISION, Give::Ready(Ready::Choice(1))),
-            (FILE, Give::Ready(Ready::Yes)),
-        ],
-    );
-    assert_eq!(hand.due(&world(17.)), [answer]);
+    assert_eq!(hand.asked(&world(0.)).unwrap().id, DAYS);
+    assert_eq!(hand.due(&world(7.)), []);
+    let answer = Order::Answer(FILE, Give::Ready(Ready::Yes));
+    assert_eq!(hand.due(&world(8.)), [answer]);
     assert_eq!(hand.due(&world(30.)), [], "only once");
 }
 
 #[test]
 fn enter_pressed_twice_by_accident_goes_nowhere() {
     let mut hand = hand();
-    press(&mut hand, 5., &[Key::Digit(1), Key::Enter]);
+    press(&mut hand, 5., &[Key::Right, Key::Enter]);
     press(&mut hand, 5.3, &[Key::Enter]);
     assert_eq!(hand.view, View::All);
     press(&mut hand, 5.7, &[Key::Enter]);
     assert_eq!(hand.view, View::All, "the next question has just come");
     press(&mut hand, 5.9, &[Key::Enter]);
-    assert_eq!(hand.view, View::One(3));
+    assert_eq!(hand.view, View::One(7));
 }
 
 #[test]
@@ -322,7 +300,7 @@ fn a_question_to_which_he_went_himself_is_read() {
     press(&mut hand, 5., &[Key::Up]);
     assert_eq!(hand.mode(&world(5.)), Mode::Question);
     press(&mut hand, 5.1, &[Key::Enter]);
-    assert_eq!(hand.view, View::One(3));
+    assert_eq!(hand.view, View::One(7));
 }
 
 #[test]
@@ -356,19 +334,19 @@ fn an_ended_work_waits_until_its_user_has_chosen() {
 #[test]
 fn each_answer_has_its_own_time() {
     let mut hand = hand();
-    press(&mut hand, 0., &[Key::Digit(1), Key::Enter]);
+    press(&mut hand, 0., &[Key::Right, Key::Enter]);
     press(&mut hand, 5., &[Key::X, Key::Enter]);
-    assert_eq!(hand.undoes(5.).unwrap().0, "the no to L3");
+    assert_eq!(hand.undoes(5.).unwrap().0, "the no to L7");
     press(&mut hand, 6., &[Key::Left]);
-    assert_eq!(hand.asked(&world(6.)).unwrap().id, FILE);
-    assert_eq!(hand.ready(FILE), Some(Ready::No), "it is prepared again");
+    assert_eq!(hand.asked(&world(6.)).unwrap().id, DAYS);
+    assert_eq!(hand.ready(DAYS), Some(Ready::No), "it is prepared again");
     press(&mut hand, 6., &[Key::Left, Key::Left]);
-    assert_eq!(hand.asked(&world(6.)).unwrap().id, DECISION);
-    assert_eq!(hand.ready(DECISION), Some(Ready::Choice(0)));
+    assert_eq!(hand.asked(&world(6.)).unwrap().id, FILE);
+    assert_eq!(hand.ready(FILE), Some(Ready::Yes));
 
     press(&mut hand, 10., &[Key::Enter]);
     press(&mut hand, 19., &[Key::Left]);
-    assert!(hand.given(DECISION).is_some(), "its time is over");
+    assert!(hand.given(FILE).is_some(), "its time is over");
     assert_eq!(hand.brake, None, "and it does not become a brake");
 }
 
@@ -377,38 +355,38 @@ fn a_begun_answer_stays_with_its_question() {
     let mut hand = hand();
     press(&mut hand, 0., &[Key::Down, Key::W]);
     write(&mut hand, "Ağaçlar için değil");
-    assert_eq!(hand.field, Some(Field::Words(FILE)));
-    hand.take(Pick::Ask(DECISION));
+    assert_eq!(hand.field, Some(Field::Words(DAYS)));
+    hand.take(Pick::Ask(FILE));
     press(&mut hand, 1., &[Key::Enter]);
-    let given = hand.given(FILE).unwrap();
+    let given = hand.given(DAYS).unwrap();
     assert_eq!(given.give, Give::Words("Ağaçlar için değil".into()));
-    assert_eq!(hand.given(DECISION), None);
+    assert_eq!(hand.given(FILE), None);
     press(&mut hand, 2., &[Key::Left]);
-    assert_eq!(hand.words(FILE), "Ağaçlar için değil");
+    assert_eq!(hand.words(DAYS), "Ağaçlar için değil");
 }
 
 #[test]
 fn a_new_question_does_not_take_the_paper_away() {
     let mut hand = hand();
     let mut early = world(0.);
-    hand.open = Some(FILE);
+    hand.open = Some(DAYS);
     hand.settle(&early);
-    assert_eq!(hand.asks(&early)[0].id, DECISION, "it stands first");
+    assert_eq!(hand.asks(&early)[0].id, FILE, "it stands first");
     assert_eq!(
         hand.asked(&early).unwrap().id,
-        FILE,
+        DAYS,
         "and the other stays open"
     );
     early.clock = 3.;
     hand.settle(&early);
-    assert_eq!(hand.open_ask(&early).unwrap().id, FILE);
+    assert_eq!(hand.open_ask(&early).unwrap().id, DAYS);
 }
 
 #[test]
 fn words_are_kept_when_the_question_goes_away() {
     let mut hand = in_mode(Mode::TypesWords);
     let ended = Brake {
-        one: Some(3),
+        one: Some(DAYS.work),
         notch: Notch::End,
     };
     let at = hand.at;
@@ -553,13 +531,13 @@ fn a_piece_is_taken_away_only_where_ork_has_tried() {
 #[test]
 fn what_can_become_of_an_ended_work_depends_on_what_is_there() {
     let work = MODEL.find(4).unwrap();
-    use Way::{Again, Branch, Close, GoOn};
-    assert_eq!(ways(work, CAN), [GoOn, Again, Branch, Close]);
+    use Way::{Again, Close};
+    assert_eq!(ways(work, CAN), [Again, Close]);
     let can = Can {
-        go_on: false,
+        again: false,
         ..CAN
     };
-    assert_eq!(ways(work, can), [Again, Branch, Close]);
+    assert_eq!(ways(work, can), [Close]);
 
     let mut hand = in_mode(Mode::EndedReady);
     press(&mut hand, 0., &[Key::Enter]);
@@ -616,12 +594,14 @@ fn a_page_opened_in_a_trouble_leads_back_to_it() {
     assert_eq!(hand.view, View::One(5));
     assert_eq!(does(hand.mode(&world(0.)), Key::Escape), Do::Out);
     press(&mut hand, 0., &[Key::Escape]);
-    assert_eq!(hand.mode(&world(0.)), Mode::TroubleGuarded);
-    press(&mut hand, 9., &[Key::Enter]);
-    assert_eq!(hand.mode(&world(9.)), Mode::TroubleGuarded, "→ comes first");
-    let sent = press(&mut hand, 9., &[Key::Right, Key::Enter]);
-    assert_eq!(sent, [Effect::Send(Order::Repair(Sort::Disk))]);
-    assert_eq!(hand.mode(&world(9.)), Mode::Question);
+    assert_eq!(hand.mode(&world(0.)), Mode::Trouble);
+    assert_eq!(press(&mut hand, 9., &[Key::Enter]), [], "ork cannot do it");
+    assert!(hand.said(9.).unwrap().starts_with("ork has no command"));
+    hand.trouble = trouble(Sort::Login);
+    press(&mut hand, 18., &[Key::Escape]);
+    let effects = press(&mut hand, 19., &[Key::Enter]);
+    assert_eq!(effects, [Effect::Repair(Sort::Login)]);
+    assert_eq!(hand.mode(&world(19.)), Mode::Question);
 }
 
 #[test]
@@ -698,9 +678,9 @@ fn whoever_comes_back_after_an_hour_sees_the_day() {
 #[test]
 fn a_refused_answer_stands_again() {
     let mut hand = hand();
-    press(&mut hand, 0., &[Key::Digit(2), Key::Enter]);
+    press(&mut hand, 0., &[Key::X, Key::Enter]);
     hand.refused(Some(3), "L3 has moved on.", &world(9.));
-    assert_eq!(hand.ready(DECISION), Some(Ready::Choice(1)));
+    assert_eq!(hand.ready(FILE), Some(Ready::No));
     assert_eq!(hand.said(9.), Some("L3 has moved on."));
 }
 
@@ -721,7 +701,7 @@ fn the_way_back_is_a_film_that_any_key_ends() {
     assert_eq!((late.film, late.view), (None, View::Day));
     press(&mut hand, 3.9, &[Key::Right]);
     assert_eq!(hand.film, None);
-    assert!(hand.ready(DECISION).is_some(), "the question was there");
+    assert!(hand.ready(FILE).is_some(), "the question was there");
 }
 
 #[test]

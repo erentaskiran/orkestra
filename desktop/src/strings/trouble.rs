@@ -1,7 +1,5 @@
 //! What stops the works although none of them did anything wrong: no login, no disk, no network, or
 //! ork itself. In the main view it lies on paper on top of all; elsewhere it is one line.
-use serde::Deserialize;
-
 use super::keys::Key;
 use super::look::*;
 use super::model::Time;
@@ -11,8 +9,7 @@ use crate::lack::{Cause, Held, Room, gb};
 use crate::machine::Machine;
 use crate::model::{Day, Kind, Span, State, Work};
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sort {
     Login,
     Disk,
@@ -23,7 +20,7 @@ pub enum Sort {
     Ork,
 }
 
-#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Trouble {
     pub sort: Sort,
     pub from: Time,
@@ -32,15 +29,6 @@ pub struct Trouble {
 }
 
 impl Sort {
-    pub const ALL: [Self; 6] = [
-        Self::Login,
-        Self::Disk,
-        Self::Memory,
-        Self::Claude,
-        Self::Net,
-        Self::Ork,
-    ];
-
     pub fn title(self) -> &'static str {
         match self {
             Self::Login => "Claude is logged out",
@@ -57,11 +45,6 @@ impl Sort {
         self == Self::Net
     }
 
-    /// What its repair takes away does not come back.
-    pub fn is_guarded(self) -> bool {
-        self.loses().is_some()
-    }
-
     pub fn row(self) -> &'static str {
         match self {
             Self::Login => "Waits for the login",
@@ -73,33 +56,13 @@ impl Sort {
         }
     }
 
-    /// What is lost by its repair. It stands there before it is done.
-    fn loses(self) -> Option<&'static str> {
+    /// What Enter does, where a command of ork helps, and what is said then.
+    pub fn repair(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Disk => {
-                Some("The old test folders of ork are deleted. This cannot be taken back.")
-            }
-            _ => None,
-        }
-    }
-
-    /// What Enter does.
-    fn repair(self) -> &'static str {
-        match self {
-            Self::Login => "log in again",
-            Self::Disk => "delete the old test folders of ork",
-            Self::Memory | Self::Claude => "try now",
-            Self::Net => "look at the login",
-            Self::Ork => "start ork again",
-        }
-    }
-
-    pub fn repairing(self) -> &'static str {
-        match self {
-            Self::Login => "After the login all go on.",
-            Self::Disk => "ork deletes them. Then all go on.",
-            Self::Memory | Self::Claude | Self::Net => "ork tries it again now.",
-            Self::Ork => "ork starts again.",
+            Self::Login => Some(("log in again", "After the login all go on.")),
+            Self::Net => Some(("look at the login", "ork tries it again now.")),
+            Self::Ork => Some(("start ork again", "ork starts again.")),
+            Self::Disk | Self::Memory | Self::Claude => None,
         }
     }
 }
@@ -237,25 +200,15 @@ impl Trouble {
     }
 }
 
-/// What stands ready on the paper of a trouble.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Repair {
-    /// ork has no command for it.
-    None,
-    /// It came just now, so its key does nothing yet and is not drawn.
-    Unread,
-    Can,
-    Ready,
-}
-
-/// `chosen` says that the user has a work under the hand, so that Enter goes into it.
+/// `chosen` says that the user has a work under the hand, so that Enter goes into it. While the paper is
+/// `unread` its key does nothing yet and is not drawn.
 pub fn paper(
     pen: &mut Pen,
     trouble: &Trouble,
     works: usize,
     (left, top, height, right): (f32, f32, f32, f32),
     chosen: bool,
-    can: Repair,
+    unread: bool,
 ) {
     let k = pen.scale;
     let look = pen.look;
@@ -266,33 +219,21 @@ pub fn paper(
     let y = top + large * 1.6;
     let title = Type::voice(large, ink).strong();
     pen.words(trouble.sort.title(), x, y, right - x, title);
-    let loses = trouble.sort.loses().filter(|_| can == Repair::Ready);
-    let (words, kind) = match loses {
-        Some(loses) => (loses.into(), Type::voice(size, ink).strong()),
-        None => (trouble.words(works), Type::voice(size, look.on_paper_mid)),
-    };
+    let kind = Type::voice(size, look.on_paper_mid);
     let room = (right - x).min(760. * k);
-    pen.paragraph(&words, x, y + size * 2., room, 4, kind);
-    if matches!(can, Repair::None | Repair::Unread) {
+    pen.paragraph(&trouble.words(works), x, y + size * 2., room, 4, kind);
+    let Some((repair, _)) = trouble.sort.repair().filter(|_| !unread) else {
         return;
-    }
+    };
     let inks = super::caps::CapInks {
         key: ink,
         words: look.on_paper_mid,
     };
     let base = top + height - small * 1.5;
-    let repair = trouble.sort.repair();
-    let guarded = trouble.sort.is_guarded();
-    let key = if guarded { Key::Right } else { Key::Enter };
-    let then = format!("leave the chosen work, then {}: {repair}", key.sign());
-    if can == Repair::Ready {
-        let keys = [(Key::Enter, "do it"), (Key::Left, "take it back")];
-        pen.caps(&keys, x, base, right, inks);
-        return;
-    }
+    let then = format!("leave the chosen work, then Enter: {repair}");
     let keys = match chosen {
         true => [(Key::Escape, &*then)],
-        false => [(key, repair)],
+        false => [(Key::Enter, repair)],
     };
     pen.caps(&keys, x, base, right, inks);
 }
