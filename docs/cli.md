@@ -37,6 +37,18 @@
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
 
+### Questions and their answers
+
+The `stop` of a parked loop has `questions`, a list of texts, and `choices`, a list of the same length and order with the answers that the round sees for each question. `questions` is empty when the stop has no question or the result of the round cannot be read, and `choices` is then empty too.
+
+An entry of `choices` is `null` for a question without answers: an open one, one whose answers break the limits below, or one of an older loop. Otherwise it is `{answers, advised, why}`:
+
+- `answers`: 1 to 4 of `{text, cost}`. `text` is the answer in one sentence; `cost` says what that way costs or loses, or is `null`.
+- `advised`: the number, counted from 0, of the answer that the round would take, or `null`.
+- `why`: why it would take that one, or `null`.
+
+`text`, `cost` and `why` have at most 200 letters on one line. The answer to a question is still a text, with `ork loop say` or `ork loop answer`.
+
 ### Limits of a loop and what a stop wants
 
 Every loop that has not ended has `limits`, rows `{limit, unit, used, allowed}`. `allowed` is `null` when the limit is off. The whole `limits` is `null` when the stored config of the loop cannot be read.

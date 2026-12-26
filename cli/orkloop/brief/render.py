@@ -69,7 +69,7 @@ def result_errors(result):
     asked = result.get("questions")
     if status == "question" and isinstance(asked, list) and len(asked) > MAX_QUESTIONS:
         errs.append(f"$.questions: has {len(asked)} questions, at most {MAX_QUESTIONS} are allowed")
-    for path, text in prompt._strings({k: v for k, v in result.items() if k not in ("claims", "short")}):
+    for path, text in prompt._strings({k: v for k, v in result.items() if k not in ("claims", "short", "choices")}):
         is_evidence = path == "$.evidence"
         problem = _text_problem(text, MAX_EVIDENCE if is_evidence else MAX_TEXT, spaced and is_evidence)
         if problem:
