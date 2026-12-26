@@ -17,7 +17,7 @@ It needs an ork that has `ork snapshot` with the `spans` of each loop, and `ork 
 
 `ORK_STATE` and the other variables of ork go on to ork as they are. To try actions, give it a copy of the state, never the real one.
 
-The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`, else below `~/.local/state`. It holds the colours, when you chose them, and, apart for each `ORK_STATE`, the words that you have not sent, the ended works that you have closed, and how far the setup is: whether it was open, whether ork was seen to be set up, whether you go on without GitHub, and the name of the job that the window made. Only you can read it. It is written whole or not at all, and a broken one counts as empty. Of two windows that are open at once, the last to write wins.
+The window keeps one file: `orkestra-desktop/window.json` below `XDG_STATE_HOME`, else below `~/.local/state`. It holds the colours, when you chose them, and, apart for each `ORK_STATE`, the words for a question that ork has not taken, the new work that you wrote or gave and that ork has not confirmed, the ended works that you have put away, and how far the setup is: whether it was open, whether ork was seen to be set up, whether you go on without GitHub, and the name of the job that the window made. Only you can read it. It is written whole or not at all, and a broken one counts as empty. Of two windows that are open at once, the last to write wins.
 
 `orkestra-desktop --play <folder>` shows recorded works instead, follows files that grow, sends nothing and keeps nothing. The folder has one `L<id>.jsonl` for each work, the live events of ork in format 1, and `day.json`, an answer of `ork snapshot`. `tests/fixtures/strings` is a small made-up one. Records of real work can hold secrets and stay out of the repository.
 
@@ -47,9 +47,10 @@ In `strings/`:
 | `ask.rs` | a question of a work, from what ork says about its stop |
 | `feed.rs` | the one trait for where works come from, and the recorded folder |
 | `client.rs`, `watch.rs` | the same for ork: its snapshot again and again, and its live events, started again after a fall behind the last event of each unit. A line on which the reader dies twice is passed, and only its work loses sight of what runs |
-| `keys.rs`, `hand.rs`, `brake.rs`, `find.rs`, `clock.rs` | what each key does in each state, as a table, and what comes of it. They draw nothing and send nothing |
+| `keys.rs`, `hand.rs`, `hand/`, `brake.rs`, `find.rs`, `clock.rs` | what each key does in each state, as a table, and what comes of it. They draw nothing and send nothing |
+| `hand/acts.rs` | the one way that each act goes: prepared, held for 8 s, sent, taken by ork. The other files of `hand/` have one subject each: questions, the queue, the brake, a command, ended works, fields, and going from scene to scene |
 | `new_work.rs` | the field for new work: a number for `ork issue <n>`, a sentence for `ork issue --new`, and where that will stand |
-| `outbox.rs` | what the user decided, as commands of ork |
+| `outbox.rs` | what the user decided, as commands of ork, on three ways beside each other: a stop never waits for GitHub |
 | `axis.rs`, `lens.rs`, `space.rs`, `motion.rs` | places: of a time, of a line, of a work, and the springs that lead there |
 | `band.rs` | one work on its way: its springs, and what just happened to its lines |
 | `places.rs` | which row each work has now, and which works stood there before |
@@ -63,12 +64,15 @@ In `strings/`:
 | `measure.rs` | only with the feature `measure`: runs a script and prints what frames cost |
 
 - **Not guessed.** Lines that an agent only saw have no string. A review counts as passed when the next step begins, because the feed does not have its verdict. Which line a finding means is not in the feed either, so no stroke is drawn for it. `held`, which says whether a test falls without some lines, is read but not in format 1 yet.
-- **A key without its command is not drawn.** ork says in the help of `loop pause` and `loop end-command` what it can. A yes to a stop is exactly the command that the snapshot gave for it, with `--since`, so that it reaches no later question.
-- **What is done goes out after 8 s.** Until then `←` takes it back. When the window closes, it goes out at once, and the window waits for ork at most 20 s. An answer carries the `since` that was read, so ork refuses it when the work moved on; then the question stands again with the answer in it.
-- **New work.** `ork issue --new --dry-run` says once for each project where an issue would stand and who can read it. A refused one stays as a red row, and `n` opens it again with its text.
+- **A key without its command is not drawn.** ork says in the help of `loop pause`, `loop cancel`, `loop end-command` and `issue` what it can, and is asked again when its version changes. A yes to a stop is exactly the command that the snapshot gave for it, with `--since`, so that it reaches no later question.
+- **What is done goes out after 8 s.** Until then `←` takes it back. When the window closes, it goes out at once, and the window waits for ork at most 20 s. An answer carries the `since` that was read, so ork refuses it when the work moved on; then the question stands again with the answer in it, and says so. A refusal stays until the next key. SIGTERM, SIGINT and SIGHUP close the window like a click does; against a kill, each word that was given is on the disk before it goes out, until ork has said yes.
+- **A question** is read whole: the page of its work scrolls. With `stop.choices` in the snapshot each question has numbered answers with their cost; a digit chooses, `→` takes the advised one, and your own words go beside them. Without that field there are only words. ork gets the chosen answers as text.
+- **Out of the queue** is `ork loop cancel --queued` where ork has it. An older one could end a work that has just started, so there the window lets go of it as soon as the snapshot shows the start.
+- **Ended without a merge.** Such a work stays until you start it again or put it away with `x`. Merged works leave the scene after 8 hours, and `f` still finds each of the snapshot by number or title. Lines and words of old works are dropped from memory and read again when one is opened.
+- **New work.** `ork issue --new --dry-run` says once for each project where an issue would stand and who can read it. A refused one stays as a red row, and `n` opens it again with its text. A text can have several lines; the first one is the title.
 - **Trouble** is only what ork says: a refused token, a runner that is off, memory or disk that has held work back for 5 minutes, a wait for the AI provider in each work, a missing login at GitHub. A key is drawn only where a command repairs it.
 - **What stands is kept.** The river is a view of its own (`Standing` in `river.rs`) that GPUI paints again as it is, until its key changes: a new event, a second of the running works, another size. Only the last 160 px before the line are drawn in each frame, and only while something trembles. At rest there are no frames.
-- **`ork watch` and `ork replay`.** The client is built and tested against a program that plays them. It takes the format of `docs/events.md`, `{"k":"end","why":…}` with `updated`, `missing`, `machine` or `version`, `--from` with the last `at` of each open unit, and `--past` with the places of bad lines: go on right behind them. With an ork without them the window shows stages, cost and questions, and says beside `main` why it does not show more.
+- **`ork watch` and `ork replay`.** The client is built and tested against a program that plays them. It takes the format of `docs/events.md`, `{"k":"end","why":…}` with `updated`, `missing`, `machine` or `version`, `--from` with the last `at` of each open unit, and `--past` with the places of bad lines: go on right behind them. Without them the strings of a running work have the colours of its stages from the snapshot: they show how far the work is, not single lines. An ork that is too old for them is named once; any other reason stands beside `main`. After `updated` the window starts the new one a second later.
 - **Less motion.** The library does not ask for this wish on Linux. `calm.rs` asks the settings portal and listens to changes.
 - **The painter** is written in Blood and comes from `blood/join` at the top of the repository, by the one path in `Cargo.toml`. It needs the Blood compiler, or `ORK_PAINT_DIR` with the library that is already built.
 - **Frames.** None at rest. While something moves the window asks for the next one. `on_next_frame` and `inactive_frame_interval: None`, else a window without the focus gets 30 a second. With reduced motion all is at its goal at once; so it is without a graphics card, where time that runs gets 30 frames a second.
@@ -83,6 +87,7 @@ Someone who has only this window gets from here to the first work. The pages ope
 - **Token.** It goes from a masked field to the stdin of `ork token` and nowhere else. The type `Secret` prints as `[hidden]`, and what ork says is searched for it before it is shown. While the field is there, the process is not dumpable: no other program of the user can read its memory, and a crash writes none to disk. Copies in freed memory can stay until the window closes, and the clipboard has the token too, which the row says.
 - **Closing the window.** `ork token`, `ork gh-login` and the making of a repository end with it, as a group, first as with ctrl-c. `ork install` and `ork service` go on: they write into a file without a name, not into a pipe that would break. After that the next start finds the true state.
 - **Repository.** `plan-new`, `plan-set`, `plan-move` and `preflight`, each harmless when it ran before. A job that a cut off try left is taken up again: by its folder, or by its name and title when it has no folder yet.
+- **First work.** With GitHub it is an issue. Without it, two fields take what to change and the command that proves it, and the page shows the two commands before Enter runs them: `task-add` and `loop start`.
 
 ### Mixed states
 
@@ -107,7 +112,27 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 
 `no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
 
-Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot. All four are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
+Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` knows local time, `rustix` ends a hanging ork together with what a wrapper started, which std cannot, and `async-signal` hears that the session ends. All five are in the tree of `gpui-kit` anyway, so they add nothing to the lock file.
+
+## What the window before this one had
+
+Until 0.8 the window was a list with a score. These things went with it:
+
+| It had | Now |
+| --- | --- |
+| “Go on without a word” for a question | Not there. A question gets an answer, or the work ends; `ork loop resume` still does it |
+| “Read ork again now” and “Look again” for the works | Not there. The snapshot is read every 2 s, also after a failure; only `ork setup` can be asked again |
+| The age of the last good data when ork does not answer | The trouble stands in the headline, without the age. The clock goes on, and the works stand as they were |
+| `ork clean` to copy when the disk is full | The words name the command, without a key that copies it. The line with a lower limit can still be copied, on the page of Ctrl+K |
+| The last 7 days as a list, and the money of yesterday and of the week | The bars of two weeks |
+| A filter of the list by repository | `f` finds numbers, titles, code, commands and words, not repositories |
+| How often a work went red, as a number | Only on the page of a work, step by step (Ctrl+I) |
+| How many places are taken, always in sight | Not said. Rows and the headline show what runs and what waits |
+| A line for `ork issue <number>` on an empty day | `n` |
+| A question before old words go to a new stop | The words are offered in the field, and only Enter sends them |
+| A list of commands under Ctrl+K | The page of ork itself. What acts on a work has its key beside the work |
+| Tab through the setup, the mouse over the score for a title | Arrows and the mouse in the setup; each row has its title |
+| Its own bar with buttons where the desktop leaves that to the window, as GNOME does | Not there: such a window has a frame, but no buttons. Ctrl+Q closes it, and the desktop moves it with its own keys |
 
 ## Visual language
 
@@ -127,8 +152,8 @@ Crates beside `gpui-kit`: `serde` and `serde_json` read the answers, `jiff` know
 
 | Key | Does |
 | --- | --- |
-| `→` `x` `w` | prepare yes, no, your own words |
-| `1` to `4` | choose a step of the pause, or what becomes of an ended work |
+| `→` `x` `w` | prepare yes, no, your own words. `x` also takes a work out of the queue, and puts an ended one away |
+| `1` to `9` | choose an answer, a step of the pause, or what becomes of an ended work |
 | Enter | do what is prepared; else go in |
 | `←` | take back what is prepared, or what was done in the last 8 s |
 | Esc | back. It never changes what the agents do |
