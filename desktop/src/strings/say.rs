@@ -147,6 +147,10 @@ pub fn waits_for(work: &Work, at: Time) -> Option<String> {
         .split_once("waits for ")
         .or(why.split_once("waiting for "))?;
     let what = what.1.trim();
+    let checks = what.strip_prefix("checks: ").map(|all| all.split(", "));
+    if let Some(many @ 2..) = checks.map(Iterator::count) {
+        return Some(format!("for {many} checks"));
+    }
     (!what.is_empty()).then(|| format!("for {what}"))
 }
 
@@ -553,6 +557,32 @@ pub fn length(seconds: Time) -> String {
 mod tests {
     use super::super::model::Model;
     use super::*;
+
+    #[test]
+    fn many_checks_are_counted_and_not_named() {
+        let mut model = Model::default();
+        let mut wait = |why: &str| {
+            model.work(1).facts.spans = vec![Span {
+                kind: Kind::Ci,
+                round: 1,
+                start: 1.,
+                end: None,
+                usd: 0.,
+                failed: false,
+                why: Some(why.into()),
+            }];
+            waits_for(&model.works[0], 5.).unwrap()
+        };
+        assert_eq!(
+            wait("ci: waiting for checks: cli (3.10) 1/6, lint, docs"),
+            "for 3 checks"
+        );
+        assert_eq!(wait("ci: waiting for checks: lint"), "for checks: lint");
+        assert_eq!(
+            wait("trial: waits for the merge of L401"),
+            "for the merge of L401"
+        );
+    }
 
     #[test]
     fn it_says_what_is_in_hand() {
