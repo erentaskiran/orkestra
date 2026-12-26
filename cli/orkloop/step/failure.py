@@ -7,7 +7,8 @@ PYTEST_FAILED = re.compile(r"FAILED (\S+::\S+)")
 UNITTEST_ID = re.compile(r"(?:FAIL|ERROR): (\S+ \([\w.<>]+\))(?: [\[(].*)?\s*$")
 UNITTEST_MARK = re.compile(r"(?:FAIL|ERROR): ")
 UNITTEST_COUNT = re.compile(r"FAILED \((.*)\)\s*$")
-PYTEST_NAMED = re.compile(r"(?:FAILED|ERROR) (\S+::\S+)|ERROR (\S+\.py)(?= - |\s*$)")
+PYTEST_NAMED = re.compile(r"(?:(?:FAILED|ERROR) ([^\s\[]+?::[^\s\[]+(?:\[.*?\])?)|ERROR (\S+\.py))(?= - |\s*$)")
+PYTEST_MARK = re.compile(r"(?:FAILED|ERROR) \S.*(?:::|\.py(?: - |\s*$))")
 PYTEST_COUNT = re.compile(r"(?:=+ )?(\d+ [a-z ]+(?:, \d+ [a-z ]+)*) in [\d.]+s")
 TEST_FAILED_CODES = (1, 2)
 RULE = re.compile(r"(?:={10,}|-{10,})\s*$")
@@ -77,11 +78,11 @@ def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
 def failing_names(rc, out):
     """The ids of every test that the output of a failed test command names, each once; None when the list could lack
     a failure: another exit code than that of failed tests, no name at all, a header or line in a form that is not
-    read here, or fewer names than the summary of unittest or pytest counts."""
+    read here, one pytest id with two messages in a run, or fewer names than the summary of unittest or pytest counts."""
     if rc not in TEST_FAILED_CODES:
         return None
     lines = ESCAPES.sub("", out or "").splitlines()
-    names, unittest_seen, unittest_due, pytest_seen, pytest_due = [], 0, 0, 0, 0
+    names, shown, unittest_seen, unittest_due, pytest_seen, pytest_due = [], {}, 0, 0, 0, 0
     for i, line in enumerate(lines):
         head, named = UNITTEST_ID.match(line), PYTEST_NAMED.match(line)
         count, total = UNITTEST_COUNT.match(line), PYTEST_COUNT.match(line)
@@ -89,15 +90,20 @@ def failing_names(rc, out):
             unittest_seen += 1
             names.append(head.group(1))
         elif named:
+            if shown.setdefault(named.group(), line) != line:
+                return None
             pytest_seen += 1
             names.append(named.group(1) or named.group(2))
-        elif line.startswith("SUBFAIL") or UNITTEST_MARK.match(line) and i and lines[i - 1].startswith("====="):
+        elif line.startswith("SUBFAIL") or PYTEST_MARK.match(line):
+            return None
+        elif UNITTEST_MARK.match(line) and i and lines[i - 1].startswith("====="):
             return None
         elif count:
             if "unexpected successes" in count.group(1):
                 return None
             unittest_due += sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", count.group(1)))
         elif total:
+            shown.clear()
             pytest_due += sum(int(n) for n, word in re.findall(r"(\d+) (\w+)", total.group(1))
                               if word in ("failed", "error", "errors"))
     if not names or unittest_seen < unittest_due or pytest_seen < pytest_due:

@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+from orkloop.step import failure
 
 
 LOG = "test (3.14)\tUNKNOWN STEP\t2026-12-23T01:47:04.4977909Z AssertionError: red"
@@ -58,12 +59,26 @@ class FailedProof(Seen, harness.Proofs, harness.Flow):
         self.sql("UPDATE jobs SET suite='true' WHERE id='j'")
         self.take_suite()
         self.scenario("green", [harness.green(1), {"hang": True}])
-        self.cover("printf 'FAILED tests/test_x.py::test_x - boom\\n1 failed in 0.1s\\n'; exit 1")
+        names = ["tests/test_x.py::test_p[a b]", "tests/test_x.py::test_p[a c]"]
+        self.cover(f"printf 'FAILED {names[0]} - boom\\nFAILED {names[1]} - boom\\n2 failed in 0.1s\\n'; exit 1")
         self.drive(7)
         loop = self.loop()
-        self.assertEqual((loop["failing"], loop["failing_more"]), (["tests/test_x.py::test_x"], 0), self.rounds()[-1:])
+        self.assertEqual((loop["failing"], loop["failing_more"]), (names, 0), self.rounds()[-1:])
 
     rounds = harness.Flow.rounds
+
+
+class PytestNames(unittest.TestCase):
+    def test_an_id_is_whole_or_there_is_no_list(self):
+        a, b, c = "tests/t.py::test_p[a b]", "tests/t.py::C::test_p[a - x::y c]", "tests/t.py::test_q"
+        for lines, wanted in (
+                ([f"FAILED {a} - assert [1] == [2]", f"FAILED {b} - boom", f"ERROR {a}", f"FAILED {c}", "4 failed in 0.10s"], [a, b, c]),
+                ([f"FAILED {c} - boom", "1 failed in 0.10s"] * 2, [c]),
+                ([f"FAILED {c} - boom", "FAILED tests/t.yaml::two words - boom"], None),
+                ([f"FAILED {c} - boom", "ERROR my tests/t.py - boom"], None),
+                (["FAILED tests/t.py::test_p[a] - b] - boom", "FAILED tests/t.py::test_p[a] - c] - boom", "2 failed in 0.10s"], None)):
+            with self.subTest(lines):
+                self.assertEqual(failure.failing_names(1, "\n".join(lines)), wanted)
 
 
 class Unchanged(Seen, harness.Land):
