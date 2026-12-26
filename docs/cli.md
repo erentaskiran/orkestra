@@ -155,6 +155,7 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to pause every loop | `ork loop pause --all` | Also with `--now`. No queued loop starts and no parked loop goes on by itself. |
 | to end that | `ork loop resume --all` | Resumes only the loops that `pause --all` has paused. A drain stays on. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
+| to cancel a loop only as you last saw it | `ork loop cancel L<id> [--queued] [--since <n>]` | With `--queued`, `ork loop cancel` cancels only a loop that has not started: no step or round of it ever began. `<n>` is `since` of the loop in `ork snapshot`; with `--since <n>` it cancels only a loop that has not moved since. With both, both must hold. A refusal ends with exit `3` and changes nothing. |
 | to end a command that hangs in a round | `ork loop end-command L<id> [--started <time>] [--yes]` | Ends only the command that the agent waits for, and the round goes on. Without `--yes`, `ork loop end-command` changes nothing and prints the command line, secrets hidden, with `started <time>`. With `--started <time>`, as printed, it ends nothing when another command runs by then. Exit `3` when no round or no command runs, or when ork cannot tell which processes belong to the command; `1` when a process still runs after the signals. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |
 | to start queued loops again | `ork loop drain --off` | Lifts the drain. |
