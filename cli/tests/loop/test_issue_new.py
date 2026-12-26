@@ -19,8 +19,8 @@ from orkloop.state import core, schema
 
 HERE, OTHER = "https://github.com/o/r.git", "https://github.com/o/other.git"
 TITLE = "The export loses the last line: \"a\" & 'b', Grüße"
-BODY = "It is *lost* when:\n\n    a | b  \n\n- `x` $(id)\n--- @nobody #5"
-TEXT = f"{TITLE}\n{BODY}\n"
+BODY = "    a | b  \n\nIt is *lost* then:\n- `x` $(id)\n--- @nobody #5  "
+TEXT = f"{TITLE}\n\n{BODY}\n"
 ADDRESS = "https://github.com/o/r/issues/"
 
 
@@ -85,9 +85,17 @@ class IssueNew(harness.Land):
         self.assertEqual((self.issues(), self.loops()), ({}, []))
         self.answers(self.new(TEXT, "--job=j"), 0, "#1", f"{ADDRESS}1", "L1")
         self.answers(self.new("Say hello\n"), 0, "#2", f"{ADDRESS}2", "L2")
+        self.answers(self.new("x" * 201 + "\nsecond line\n"), 0, "#3", f"{ADDRESS}3", "L3")
         sent = [(i["title"], i["body"].strip("\n"), i["labels"], i["repo"].removeprefix("github.com/")) for i in self.issues().values()]
-        self.assertEqual(sent, [(TITLE, BODY, [], "o/r"), ("Say hello", "Say hello", [], "o/r")])
-        self.assertEqual(self.loops(), [(1, "j", "queued", 1), (2, "j", "queued", 2)])
+        self.assertEqual(sent, [(TITLE, BODY, [], "o/r"), ("Say hello", "Say hello", [], "o/r"), ("x" * 201, "second line", [], "o/r")])
+        self.assertEqual(self.loops(), [(n, "j", "queued", n) for n in (1, 2, 3)])
+
+    def test_a_refusal_after_the_opening_names_the_way_on(self):
+        self.gh(prs={"12": {"state": "OPEN", "body": "Fixes #1", "head": "x", "base": "main"}})
+        got = self.new(TEXT, "--job=j")
+        self.answers(got, 3, "pull request #12 closes issue #1")
+        self.assertRegex(got[1] + got[2], r"ork issue 1 --job[= ]j\b")
+        self.assertEqual((list(self.issues()), self.loops()), (["1"], []))
 
     def test_the_same_text_goes_on_with_the_first_issue(self):
         with self.broken("pr-list"):
@@ -148,7 +156,8 @@ class IssueNew(harness.Land):
                 for secret in (own, shaped):
                     self.assertNotIn(secret, got[1] + got[2])
                 self.assertEqual(self.issues(), {})
-        for argv in (("issue", "7", "--new"), ("issue", "7", "--dry-run"), ("issue",)):
+        for argv in (("issue", "7", "--new"), ("issue", "7", "--dry-run"), ("issue", "take", "7", "--dry-run"),
+                     ("issue", "watch", "j", "on", "--dry-run"), ("issue",)):
             with self.subTest(argv=argv):
                 self.gh(issues={"7": {"title": "t", "body": "b", "state": "OPEN"}})
                 self.answers(self.new(TEXT, argv=argv), 2)
