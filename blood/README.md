@@ -39,7 +39,7 @@ The results run on every x86-64 processor. `ork-read` is static and needs no lib
 
 ## In a package
 
-`package.sh FOLDER` checks the results of the build and puts three files into the folder: `ork-read`, `ork-read.rules.json` (a copy of `rules.json`) and `ork-read.licences.txt`. In a package and in the archive of a release that folder is `cli/bin` of ork. A checkout has none; after a build, `./install.sh` puts links to `blood/out` there. `python3 -I blood/tests/hello.py FOLDER` starts the packed reader and looks for its `hello`.
+`package.sh FOLDER` checks the results of the build and puts three files into the folder: `ork-read`, `ork-read.rules.json` (a copy of `rules.json`) and `ork-read.licences.txt`. In a package and in the archive of a release that folder is `cli/bin` of ork. A checkout has none: there ork takes `blood/out`. `python3 -I blood/tests/hello.py FOLDER` starts the packed reader and looks for its `hello`.
 
 `ork install` copies the files with the rest. When the version is there already, it compares them with the package and repairs what is missing or different.
 

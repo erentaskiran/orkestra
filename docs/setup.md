@@ -45,7 +45,7 @@ fi
 
 ## Install, update, uninstall
 
-`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links into `skills/` of this checkout: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place. When you have built the reader of agent sessions with `blood/build.sh`, it also links it into `cli/bin`; ork works without it.
+`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links into `skills/` of this checkout: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
 
 Instead of the alias you can put a small wrapper into `~/.local/bin/ork`.
 

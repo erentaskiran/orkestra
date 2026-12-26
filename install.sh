@@ -12,7 +12,6 @@ Install orkestra as an agent skill by linking this checkout into skill directori
   ./install.sh --uninstall     remove the links this script made; print what stays and how to remove it
 
 A link, not a copy: `git pull` in this checkout updates the installed skill.
-When blood/build.sh has made the reader of agent sessions, links in cli/bin lead to it.
 An existing real directory named orkestra is never replaced.
 USAGE
 }
@@ -92,21 +91,6 @@ for d in "${dirs[@]}"; do
   if [ -e "$target" ] || [ -L "$target" ]; then echo "skip  $target exists; move it away first" >&2; continue; fi
   ln -s "$BASE/skills/orkestra-setup" "$target"
   echo "linked $target -> $BASE/skills/orkestra-setup"
-done
-bin=$SRC/cli/bin
-built=$SRC/blood/out
-for pair in ork-read:ork-read ork-read.rules.json:rules.json; do
-  link=$bin/${pair%:*}
-  to=../../blood/out/${pair#*:}
-  if [ -L "$link" ] && [ "$(readlink "$link")" = "$to" ]; then
-    [ "$mode" = uninstall ] || continue
-    rm "$link"
-    echo "removed $link"
-  elif [ "$mode" = install ] && [ -f "$built/ork-read" ] && [ -f "$built/rules.json" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; then
-    mkdir -p "$bin"
-    ln -s "$to" "$link"
-    echo "linked $link -> $to"
-  fi
 done
 if [ "$mode" = install ]; then
   echo "done. Next, for ork loop: the token, under \"Quick start\" in $BASE/README.md"
