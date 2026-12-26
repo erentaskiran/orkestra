@@ -18,6 +18,10 @@ const SKIPPED: &str = "skipped";
 const REST: Duration = Duration::from_secs(1);
 /// A work with more bad lines than this is not read any further.
 const BAD_LINES: usize = 50;
+/// The past of a work that is over is read at most so many times when it falls, wherever that is.
+const TRIES: usize = 5;
+/// A past that brings nothing for this long hangs. ork reads one from the disk in less than a second.
+const SILENCE: Duration = Duration::from_secs(30);
 
 /// Why nobody can see what the agents do. All the rest of the window goes on without it.
 #[derive(Clone, PartialEq, Debug)]
@@ -77,9 +81,31 @@ struct Replay {
     work: u32,
     run: Run,
     events: Vec<Event>,
+    /// When it started, or when the last event came.
+    heard: Instant,
+}
+
+/// How the past of a work fell.
+struct Fell {
+    times: usize,
+    /// The place of the last time.
+    place: String,
+    rests_until: Instant,
 }
 
 impl Replay {
+    fn read(&mut self, now: Instant) -> Step {
+        let before = self.events.len();
+        let step = self.run.read(&mut self.events);
+        if self.events.len() > before {
+            self.heard = now;
+        }
+        match step {
+            Step::Runs if now.saturating_duration_since(self.heard) > SILENCE => Step::Hangs,
+            step => step,
+        }
+    }
+
     /// The place behind the last event that came.
     fn place(&self) -> Option<&str> {
         let mut places = self.events.iter().rev().map(|e| &*e.cursor);
@@ -99,6 +125,7 @@ enum Step {
     Over,
     Gone(Missing),
     Fell(String),
+    Hangs,
 }
 
 impl Run {
@@ -156,8 +183,9 @@ pub struct Watch {
     trial: Option<Replay>,
     /// The places right before a line on which the program falls.
     bad: BTreeSet<String>,
-    /// Where the past of a work fell the last time, and how far all units were at the last fall.
-    past_fell: Option<(u32, String)>,
+    /// The pasts that fell and are not given up.
+    fell: BTreeMap<u32, Fell>,
+    /// How far all units were at the last fall of the live events.
     live_fell: BTreeMap<String, String>,
     /// How far each unit that runs has been read, and the newest one of each work also when it has
     /// ended: ork then sends all that began behind it.
@@ -190,6 +218,7 @@ impl Watch {
     /// The user has opened this work, which is over and of which no event is known.
     pub fn opens(&mut self, work: u32) {
         self.opened = Some(work);
+        self.fell.remove(&work);
     }
 
     /// The user wants it to be tried again.
@@ -214,39 +243,49 @@ impl Watch {
         seen
     }
 
-    fn replay(&self, program: &Path, work: u32) -> Result<Replay, Trouble> {
+    fn replay(&self, program: &Path, work: u32, now: Instant) -> Result<Replay, Trouble> {
         let mine = |place: &&String| Event::work(place) == Some(work);
         let bad: Vec<&str> = self.bad.iter().filter(mine).map(|b| &**b).collect();
         Ok(Replay {
             work,
             run: Run::start(program, &wire::replay_call(work, &bad))?,
             events: Vec::new(),
+            heard: now,
         })
+    }
+
+    /// The work whose past is read next: one that runs, the opened one, then the newest. While one
+    /// that is over rests after a fall, the others go on.
+    fn next_past(&self, now: Instant) -> Option<u32> {
+        let rests = |work: &u32| self.fell.get(work).is_some_and(|f| now < f.rests_until);
+        let mut over = self.opened.iter().chain(&self.later);
+        let first = self.first.front();
+        first.or_else(|| over.find(|work| !rests(work))).copied()
     }
 
     /// Reads the past of one work after the other. A work comes as a whole or not at all, so that a
     /// fall leaves no half of it.
     fn read_past(&mut self, program: &Path, now: Instant, seen: &mut Seen) {
         if self.past.is_none() {
-            let first = self.first.front().copied();
-            let Some(id) = first.or(self.opened).or(self.later.front().copied()) else {
+            let Some(id) = self.next_past(now) else {
                 return;
             };
-            match self.replay(program, id) {
+            let runs = self.first.contains(&id);
+            match self.replay(program, id, now) {
                 Ok(replay) => {
-                    if first.is_none() && self.opened != Some(id) {
+                    if !runs && self.opened != Some(id) {
                         replay.run.stream.gives_way();
                     }
                     self.past = Some(replay);
                 }
-                Err(why) if first.is_some() => return self.fall(why.title().into(), now),
+                Err(why) if runs => return self.fall(why.title().into(), now),
                 Err(_) => return self.done_with(id),
             }
         }
         let Some(mut replay) = self.past.take() else {
             return;
         };
-        match replay.run.read(&mut replay.events) {
+        match replay.read(now) {
             Step::Runs => self.past = Some(replay),
             Step::Over if self.first.contains(&replay.work) => {
                 self.done_with(replay.work);
@@ -259,23 +298,36 @@ impl Watch {
                 seen.pasts.push(past);
             }
             Step::Gone(missing) => self.missing = Some(missing),
-            Step::Fell(words) => {
-                let place = replay.place().unwrap_or_default().to_owned();
-                let fell = Some((replay.work, place.clone()));
-                if self.past_fell == fell || replay.is_at_a_bad_line() {
-                    // Without a place nobody knows what to leave out, so all of it is.
-                    if place.is_empty() || !self.leave_out(place) {
-                        self.done_with(replay.work);
-                    }
-                    self.falls.clear();
-                    return;
-                }
-                self.past_fell = fell;
-                // What works now goes on beside a past that cannot be read.
-                if self.first.contains(&replay.work) {
-                    self.fall(words, now);
-                }
-            }
+            Step::Hangs => self.done_with(replay.work),
+            Step::Fell(words) => self.past_fell(&replay, words, now),
+        }
+    }
+
+    fn past_fell(&mut self, replay: &Replay, words: String, now: Instant) {
+        let work = replay.work;
+        let runs = self.first.contains(&work);
+        let place = replay.place().unwrap_or_default().to_owned();
+        let last = self.fell.get(&work);
+        let times = last.map_or(0, |fell| fell.times) + 1;
+        let is_known = last.is_some_and(|fell| fell.place == place) || replay.is_at_a_bad_line();
+        // Without a place nobody knows what to leave out, so all of it is.
+        let gives_up = is_known && (place.is_empty() || !self.leave_out(place.clone()));
+        if gives_up || !runs && times >= TRIES {
+            self.done_with(work);
+        } else {
+            let rests_until = now + REST;
+            let fell = Fell {
+                times,
+                place,
+                rests_until,
+            };
+            self.fell.insert(work, fell);
+        }
+        // What works now goes on beside a past that cannot be read.
+        if is_known {
+            self.falls.clear();
+        } else if runs {
+            self.fall(words, now);
         }
     }
 
@@ -283,6 +335,7 @@ impl Watch {
         self.first.retain(|w| *w != work);
         self.opened.take_if(|w| *w == work);
         self.later.retain(|w| *w != work);
+        self.fell.remove(&work);
     }
 
     /// False when this work has too many bad lines.
@@ -321,7 +374,7 @@ impl Watch {
         events.iter().for_each(|event| self.mark(event));
         seen.events.append(&mut events);
         match step {
-            Step::Runs => return,
+            Step::Runs | Step::Hangs => return,
             Step::Over => self.rests_until = Some(now + REST),
             Step::Gone(missing) => self.missing = Some(missing),
             Step::Fell(words) => self.suspect(words, now),
@@ -352,7 +405,7 @@ impl Watch {
             let Some(work) = self.suspects.pop_front() else {
                 return;
             };
-            match self.replay(program, work) {
+            match self.replay(program, work, now) {
                 Ok(replay) => self.trial = Some(replay),
                 Err(why) => return self.fall(why.title().into(), now),
             }
@@ -360,7 +413,7 @@ impl Watch {
         let Some(mut trial) = self.trial.take() else {
             return;
         };
-        match trial.run.read(&mut trial.events) {
+        match trial.read(now) {
             Step::Runs => self.trial = Some(trial),
             Step::Fell(_) => {
                 let place = trial.place().unwrap_or_default().to_owned();
@@ -369,7 +422,7 @@ impl Watch {
                     self.falls.clear();
                 }
             }
-            Step::Over | Step::Gone(_) => {}
+            Step::Over | Step::Gone(_) | Step::Hangs => {}
         }
     }
 
@@ -514,12 +567,64 @@ mod tests {
             pasts.len() == 3
         });
         assert_eq!(pasts, [4, 1, 2]);
-        assert_eq!(asked(), "L4\nL1\nL3\nL3\nL2\n");
+        assert_eq!(asked(), "L4\nL1\nL3\nL2\n", "L3 rests");
+        look_until(&mut watch, &fake, REST, |w, _| w.later.is_empty());
+        assert_eq!(asked(), "L4\nL1\nL3\nL2\nL3\n");
         assert!(watch.falls.is_empty() && watch.live.is_some());
         watch.opens(4);
         look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
             seen.pasts.iter().any(|w| w.id == 4)
         });
+    }
+
+    #[test]
+    fn a_past_that_falls_elsewhere_each_time_is_given_up() {
+        let script = r#"
+            d="$(dirname "$0")"
+            case "$1 $2" in
+            "replay L1") echo L1 >> "$d/asked"; n=$(wc -l < "$d/asked")
+                echo '{"k":"say","u":"L1/u1","at":"L1/u1:'$n':1"}'; kill -9 $$;;
+            replay*) echo '{"k":"end"}';;
+            *) echo '{"k":"hello","v":1}'; exec sleep 60;;
+            esac"#;
+        let fake = Fake::new("watch-elsewhere", script);
+        let asked = || std::fs::read_to_string(fake.0.join("asked")).unwrap_or_default();
+        let mut watch = Watch::new(Vec::new(), vec![1, 2]);
+        look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
+            seen.pasts.iter().any(|w| w.id == 2)
+        });
+        assert_eq!(asked(), "L1\n", "it rests, and the others do not wait");
+        for time in 1..TRIES {
+            look_until(&mut watch, &fake, REST * 2 * time as u32, |w, _| {
+                w.fell.get(&1).is_none_or(|fell| fell.times > time)
+            });
+        }
+        assert!(watch.later.is_empty() && watch.fell.is_empty());
+        assert_eq!(asked(), "L1\n".repeat(TRIES));
+        assert_eq!((watch.missing, watch.falls.len()), (None, 0));
+    }
+
+    #[test]
+    fn a_past_that_hangs_does_not_hold_up_the_others() {
+        let script = r#"
+            case "$1 $2" in
+            "replay L1" | "replay L2") exec sleep 60;;
+            replay*) echo '{"k":"end"}';;
+            *) echo '{"k":"say","u":"L1/u1","text":"lives"}'; exec sleep 60;;
+            esac"#;
+        let fake = Fake::new("watch-hangs", script);
+        let mut watch = Watch::new(vec![1], vec![2, 3]);
+        watch.look(&fake.program(), Instant::now());
+        watch.look(&fake.program(), Instant::now() + SILENCE / 2);
+        assert!(watch.past.is_some(), "it may be slow");
+        let (once, twice) = (SILENCE + REST, SILENCE * 2 + REST * 2);
+        look_until(&mut watch, &fake, once, |_, seen| {
+            texts(&seen.events) == ["lives"]
+        });
+        look_until(&mut watch, &fake, twice, |_, seen| {
+            seen.pasts.iter().any(|w| w.id == 3)
+        });
+        assert!(watch.later.is_empty() && watch.live.is_some());
     }
 
     #[test]
