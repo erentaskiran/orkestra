@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "blood/join/**", "blood/build.sh", "blood/licences/**", ".github/workflows/desktop.yml", ".github/workflows/blood.yml"]
   pull_request:
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "blood/join/**", "blood/build.sh", "blood/licences/**", ".github/workflows/desktop.yml", ".github/workflows/blood.yml"]
 
 permissions:
   contents: read
@@ -15,14 +15,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  blood:
+    uses: ./.github/workflows/blood.yml
+
   desktop:
+    needs: blood
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ORK_PAINT_DIR: ${{ github.workspace }}/blood/out
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+      - name: download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: orkestra-blood
+          path: blood/out
+      - name: The parts in Blood are whole
+        working-directory: blood/out
+        run: sha256sum -c SHA256SUMS
       - name: Headers of the window system
         run: sudo apt-get update -q && sudo apt-get install -qy pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Rust as in rust-toolchain.toml

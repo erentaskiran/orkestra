@@ -30,7 +30,7 @@ UNREACHED = re.compile(
 
 def charging(collect):
     """collect(c, lid, prof) followed, in the same transaction, by the day's spend for the rounds it collected
-    (B1): the usage each one reported, or budget.round_usd for a lost or timed-out round without a report."""
+    (B1): the usage each one reported, or budget.round_usd for a lost, timed-out or ended round without a report."""
     def run(c, lid, prof):
         open_ = [r["id"] for r in c.execute("SELECT id FROM loop_units WHERE loop=? AND kind='round'"
                                             " AND outcome IS NULL", (lid,))]
@@ -39,7 +39,7 @@ def charging(collect):
             u = c.execute("SELECT * FROM loop_units WHERE id=?", (i,)).fetchone()
             if u["outcome"] is None:
                 continue
-            usage = None if u["outcome"] in ("lost", "timeout") and not u["usd"] and not u["tokens"] else \
+            usage = None if u["outcome"] in ("lost", "timeout", "ended") and not u["usd"] and not u["tokens"] else \
                 {"usd": u["usd"], "tokens": u["tokens"]}
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
             usd, tokens = admission.charge(usage, frozen(loop) or {})
@@ -111,7 +111,7 @@ def merge_steps(c, loop):
     there, and a wait without an end would hide it. The error of a step that ended ok is the detail of its verdict."""
     since = loop["wait_since"]
     for u in c.execute("SELECT started, outcome, error FROM loop_units WHERE loop=? AND kind='step' AND role IN"
-                       " ('land', 'trial') AND ended>=? ORDER BY seq DESC", (loop["id"], since)):
+                       " ('land', 'trial') AND ended>=? AND outcome IS NOT 'ended' ORDER BY seq DESC", (loop["id"], since)):
         yield (loop_epoch(max(u["started"], since)),
                u["outcome"] == "ok" and UNREACHED.match(u["error"] or "") is not None)
 
@@ -167,7 +167,7 @@ def merge_wait(c, loop, prof):
     for a person has no limit and no wait-long notification and is looked at as ready_look_due says."""
     lid, now = loop["id"], loop_clock()
     last = c.execute("SELECT ended FROM loop_units WHERE loop=? AND kind='step' AND role IN ('land', 'trial') AND"
-                     " ended IS NOT NULL ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
+                     " ended IS NOT NULL AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1", (lid,)).fetchone()
     ended = loop_epoch(last["ended"]) if last else now
     if loop["wait_kind"] != "merge":
         tick = int(float(loop_live(prof, "loop.tick_s")))
@@ -268,7 +268,7 @@ def provider_waiting(c):
     otherwise (a retry in flight still counts)."""
     marks = ",".join("?" * len(LIVE_STATES))
     return c.execute(f"SELECT 1 FROM loops l WHERE l.state IN ({marks}) AND (SELECT u.outcome FROM loop_units u"
-                     " WHERE u.loop=l.id AND u.kind='round' AND u.outcome IS NOT NULL ORDER BY u.seq DESC LIMIT 1)"
+                     " WHERE u.loop=l.id AND u.kind='round' AND u.outcome IS NOT NULL AND u.outcome<>'ended' ORDER BY u.seq DESC LIMIT 1)"
                      "='provider-limit'", LIVE_STATES).fetchone() is not None
 
 

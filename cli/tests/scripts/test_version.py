@@ -241,6 +241,7 @@ class WorkflowFiles(unittest.TestCase):
         self.assertEqual([n for n, text in jobs.items() if "permissions" in text], ["release"])
         self.assertIn("\n    permissions:\n      contents: write\n    env:\n", jobs["release"])
         self.assertNotIn("junit_unittest", jobs["release"])
+        self.assertIn('tools/archive.sh "$TAG" "assets/orkestra-${TAG}.tar.gz"\n', jobs["release"])
         self.assertIn("          fetch-depth: 0\n", jobs["version"])
         self.assertEqual(jobs.pop("desktop").strip(), "needs: version\n    if: needs.version.outputs.new == 'true'\n"
                          "    uses: ./.github/workflows/desktop-package.yml")
@@ -256,7 +257,13 @@ class WorkflowFiles(unittest.TestCase):
         head, jobs = self.jobs("desktop-package.yml")
         self.assertEqual(self.trigger(head), "  workflow_call:\n  workflow_dispatch:")
         self.assertIn("\npermissions:\n  contents: read\n", head)
-        self.assertEqual(sorted(jobs), ["build", "try"])
+        self.assertEqual(sorted(jobs), ["blood", "build", "try"])
+        self.assertEqual(jobs.pop("blood").strip(), "uses: ./.github/workflows/blood.yml")
+        self.assertIn("    needs: blood\n", jobs["build"])
+        head, called = self.jobs("blood.yml")
+        self.assertIn("\n  workflow_call:\n", head)
+        self.assertIn("\npermissions:\n  contents: read\n", head)
+        jobs.update(called)
         self.assertIn("    container: ubuntu:22.04@sha256:", jobs["build"])
         for name, text in jobs.items():
             with self.subTest(job=name):
@@ -265,7 +272,7 @@ class WorkflowFiles(unittest.TestCase):
                     self.assertNotIn(word, text)
 
     def test_what_makes_a_release_is_pinned(self):
-        for name in ("release.yml", "desktop-package.yml"):
+        for name in ("release.yml", "desktop-package.yml", "blood.yml"):
             text = self.text(".github", "workflows", name)
             uses = [u for u in re.findall(r"uses: (\S+)", text) if not u.startswith("./")]
             images = re.findall(r"\b(?:ubuntu|debian|fedora):\S+", text)

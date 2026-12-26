@@ -1,0 +1,134 @@
+namespace orkpaint
+
+const BLACK: u32 = 0xff00_0000
+const WHITE: u32 = 0xffff_ffff
+const HALF: u32 = 0x80ff_ffff
+
+fn view(width: u32, from: f64, scale: f64) -> View {
+    View { from, pixels_per_ms: scale, width, stride: width + 3, first_row: 0, background: BLACK, min_tick: 0.0, radius: 0.0 }
+}
+
+fn lane(top: f32, height: f32, ticks: u32, bars: u32) -> Lane {
+    Lane { first_tick: 0, ticks, first_bar: 0, bars, top, height, longest: 1000, unused: 0 }
+}
+
+fn paper(v: View, rows: u64) -> Vec<u8> { Vec.filled(v.stride.to_u64() * rows * 4, 7u8) }
+
+/// One channel; all of them are the same here.
+fn pixel(px: [u8], v: View, x: u64, y: u64) -> u32 {
+    let at: u64 = (y * v.stride.to_u64() + x) * 4
+    assert px[at] == px[at + 1] && px[at] == px[at + 2] && px[at + 3] == 255
+    px[at].to_u32()
+}
+
+test "a tick covers its pixels, half ones by half, and leaves the rest" {
+    let v = view(20, 0.0, 0.5)
+    let px = paper(v, 6)
+    let ticks: Vec<Tick> = [Tick { at: 7, length: 8, color: 0, tall: 255, unused: 0 }]
+    assert draw(mut px, v, [lane(1.5, 3.0, 1, 0)], [], ticks, [WHITE]) == DONE
+    // 3.5 to 7.5 across, 1.5 to 4.5 down.
+    assert pixel(px, v, 2, 2) == 0 && pixel(px, v, 3, 2) == 128 && pixel(px, v, 4, 2) == 255
+    assert pixel(px, v, 6, 2) == 255 && pixel(px, v, 7, 2) == 128 && pixel(px, v, 8, 2) == 0
+    assert pixel(px, v, 5, 0) == 0 && pixel(px, v, 5, 1) == 128 && pixel(px, v, 5, 3) == 255
+    assert pixel(px, v, 5, 4) == 128 && pixel(px, v, 5, 5) == 0
+    // Behind the width nothing is written.
+    for y in 0u64..6 { for x in 80u64..92 { assert px[y * 92 + x] == 7 } }
+}
+
+test "a wide tick is the same in every pixel" {
+    for n in 1u32..60 {
+        let v = view(61, 0.0, 1.0)
+        let px = paper(v, 3)
+        let ticks: Vec<Tick> = [Tick { at: 1, length: n, color: 0, tall: 255, unused: 0 }]
+        assert draw(mut px, v, [lane(0.0, 3.0, 1, 0)], [], ticks, [HALF]) == DONE
+        for x in 0u64..61 {
+            let want: u32 = if x >= 1 && x < 1 + n.to_u64() { 128 } else { 0 }
+            assert pixel(px, v, x, 1) == want
+        }
+    }
+}
+
+test "each channel gets its own colour" {
+    let v = view(16, 0.0, 1.0)
+    let px = paper(v, 1)
+    let ticks: Vec<Tick> = [Tick { at: 2, length: 9, color: 0, tall: 255, unused: 0 }]
+    assert draw(mut px, View { background: 0xff00_1020, ..v }, [lane(0.0, 1.0, 1, 0)], [], ticks, [0x80ff_9050]) == DONE
+    for x in 2u64..11 { assert px[x * 4] == 0x38 && px[x * 4 + 1] == 0x51 && px[x * 4 + 2] == 128 && px[x * 4 + 3] == 255 }
+    assert px[4] == 0x20 && px[5] == 0x10 && px[6] == 0
+}
+
+test "a bar has round corners and a full middle" {
+    let v = View { radius: 4.0, ..view(40, 0.0, 1.0) }
+    let px = paper(v, 12)
+    assert draw(mut px, v, [lane(1.0, 10.0, 0, 1)], [Bar { from: 4, to: 36, color: 0 }], [], [WHITE]) == DONE
+    assert pixel(px, v, 4, 1) < 40 && pixel(px, v, 5, 2) > 120 && pixel(px, v, 20, 1) == 255
+    for x in 4u64..36 { assert pixel(px, v, x, 6) == 255 }
+    // Left and right, top and bottom mirror each other.
+    for y in 1u64..11 { for x in 4u64..20 {
+        let a = pixel(px, v, x, y)
+        assert a == pixel(px, v, 39 - x, y)
+        let b = pixel(px, v, x, 11 - y)
+        assert (if a > b { a - b } else { b - a }) <= 2
+    } }
+}
+
+test "a quarter pixel further moves the picture by a quarter" {
+    let last: u32 = 256
+    for i in 0u64..5 {
+        let v = view(16, i.to_f64() * 0.25, 1.0)
+        let px = paper(v, 1)
+        let ticks: Vec<Tick> = [Tick { at: 4, length: 2, color: 0, tall: 255, unused: 0 }]
+        assert draw(mut px, v, [lane(0.0, 1.0, 1, 0)], [], ticks, [WHITE]) == DONE
+        let p = pixel(px, v, 5, 0)
+        assert p < last
+        last = p
+    }
+    assert last == 0
+}
+
+test "a lane half above the top is cut, not lost" {
+    let v = view(16, 0.0, 1.0)
+    let px = paper(v, 4)
+    assert draw(mut px, v, [lane(-2.0, 4.0, 0, 1)], [Bar { from: 0, to: 16, color: 0 }], [], [WHITE]) == DONE
+    assert pixel(px, v, 3, 1) == 255 && pixel(px, v, 3, 2) == 0
+}
+
+test "refuses what can't be true" {
+    let v = view(16, 0.0, 1.0)
+    let px = paper(v, 4)
+    assert draw(mut px, View { width: 7, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, View { stride: 15, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, View { stride: 17, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, View { pixels_per_ms: 0.0, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, View { from: std.f64.NAN, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, View { from: std.f64.INFINITY, ..v }, [], [], [], []) == BAD_VIEW
+    assert draw(mut px, v, [lane(0.0, 4.0, 1, 0)], [], [], []) == BAD_SCENE
+    assert px[0] == 7
+}
+
+test "any scene: ends, bands give the whole picture" (seed: u64, mut t: std.Tape) {
+    let ticks: Vec<Tick> = []
+    let bars: Vec<Bar> = []
+    let at: u64 = 0
+    for _ in 0..t.pick(40) {
+        at += t.pick(60)
+        ticks.push(Tick { at: at.to_u32(), length: t.pick(90).to_u32(), color: t.pick(4).to_u16(), tall: t.pick(256).to_u8(), unused: 0 })
+    }
+    for _ in 0..t.pick(5) { bars.push(Bar { from: t.pick(900).to_u32(), to: t.pick(900).to_u32(), color: t.pick(4).to_u32() }) }
+    let l = Lane { longest: 90, ..lane(t.pick(30).to_f32() * 0.37 - 5.0, 0.3 + t.pick(20).to_f32() * 0.7, ticks.len().to_u32(), bars.len().to_u32()) }
+    let v = View {
+        radius: t.pick(9).to_f32(), min_tick: t.pick(5).to_f32() * 0.6
+        ..view((8 + t.pick(60)).to_u32(), t.pick(900).to_f64() - 50.0, 0.01 + t.pick(300).to_f64() * 0.01)
+    }
+    let colors: Vec<u32> = [0xff00_80ff, 0x80ff_2010, 0x0112_3456]
+    let whole = paper(v, 24)
+    assert draw(mut whole, v, [l], bars, ticks, colors) == DONE
+    let cutrow: u64 = 1 + t.pick(22)
+    let top = paper(v, cutrow)
+    let low = paper(v, 24 - cutrow)
+    assert draw(mut top, v, [l], bars, ticks, colors) == DONE
+    assert draw(mut low, View { first_row: cutrow.to_u32(), ..v }, [l], bars, ticks, colors) == DONE
+    let n = top.len()
+    assert whole.view_of()[0..n].eq(top)
+    assert whole.view_of()[n..].eq(low)
+}

@@ -277,8 +277,8 @@ def setup_due(c, loop):
     round (red's own steps re-run it) and no setup step passed since that round."""
     if loop["phase"] != "red" or not loop["attempt"] or not loop_setup(store.loop_cfg(c, loop)):
         return False
-    rnd = c.execute("SELECT seq, role FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
-                    (loop["id"],)).fetchone()
+    rnd = c.execute("SELECT seq, role FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NOT 'ended' ORDER BY"
+                    " seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if rnd and rnd["role"] == "red":
         return False
     return not any((collect.loop_json(store.loop_read(s["dir"], "out.json") or "") or {}).get("event") == "pass"

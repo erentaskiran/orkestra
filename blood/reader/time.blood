@@ -1,0 +1,48 @@
+/// Times as claude writes them.
+namespace orkread
+
+/// The number at `at` of `n` digits, or a number over 99999 if one of them is none.
+@inline(always) @overflow(wrap)
+priv fn digits(d: [u8], at: u64, n: u64) -> i64 {
+    let x: i64 = 0
+    for i in 0..n {
+        let c: u8 = d[at + i] - '0'
+        if c > 9 { return 1_000_000 }
+        x = x * 10 + c.to_i64()
+    }
+    x
+}
+
+/// `"2026-12-25T18:00:00.123Z"` with its quotes to milliseconds, 0 if it isn't written like that.
+/// The part behind the seconds can be missing or have up to nine digits.
+@overflow(wrap)
+pub fn parse_time(d: [u8], from: u64, to: u64) -> i64 {
+    if to > d.len() || to < from || to - from < 22 || to - from > 32 { return 0 }
+    let s: [u8] = d[from + 1..to - 1]
+    if s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[s.len() - 1] != 'Z' { return 0 }
+    let year: i64 = digits(s, 0, 4)
+    let month: i64 = digits(s, 5, 2)
+    let day: i64 = digits(s, 8, 2)
+    let hour: i64 = digits(s, 11, 2)
+    let minute: i64 = digits(s, 14, 2)
+    let second: i64 = digits(s, 17, 2)
+    let milli: i64 = 0
+    if s.len() > 20 {
+        if s[19] != '.' || s.len() == 21 { return 0 }
+        for i in 20..23u64 {
+            let c: i64 = if i < s.len() - 1 { digits(s, i, 1) } else { 0 }
+            milli = milli * 10 + c
+        }
+        for i in 23..std.num.max(s.len() - 1, 23) { if digits(s, i, 1) > 9 { return 0 } }
+    }
+    if year > 9999 || year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 { return 0 }
+    if hour > 23 || minute > 59 || second > 60 || milli > 999 { return 0 }
+    // Days since 1970 in the Gregorian calendar, with the year starting in March.
+    let y: i64 = if month <= 2 { year - 1 } else { year }
+    let era: i64 = y / 400
+    let of_era: i64 = y - era * 400
+    let m: i64 = if month > 2 { month - 3 } else { month + 9 }
+    let of_year: i64 = (153 * m + 2) / 5 + day - 1
+    let days: i64 = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+    ((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + milli
+}

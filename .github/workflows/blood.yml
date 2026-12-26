@@ -1,0 +1,62 @@
+name: blood
+
+on:
+  push:
+    branches: [main]
+    paths: ["blood/**", "docs/events.md", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
+  pull_request:
+    paths: ["blood/**", "docs/events.md", "desktop/rust-toolchain.toml", ".github/workflows/blood.yml"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ORK_READ: ${{ github.workspace }}/blood/out/ork-read
+      ORK_PAINT_DIR: ${{ github.workspace }}/blood/out
+      BLOOD_FILES: ${{ vars.BLOOD_FILES }}
+    steps:
+      - name: checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Syntax of the build script
+        run: for f in blood/*.sh; do sh -n "$f"; done
+      - name: Test and build the reader and the painter
+        run: blood/build.sh blood/out "$RUNNER_TEMP/blood"
+      - name: Test the reader as a program
+        run: |
+          python3 -I blood/tests/test_reader.py -v
+          python3 -I blood/tests/test_forms.py -v
+          python3 -I blood/tests/test_passwords.py -v
+          python3 -I blood/tests/test_generated.py -v
+          python3 -I blood/tests/test_cut.py -v
+          python3 -I blood/tests/test_rules.py -v
+          python3 -I blood/tests/test_page.py -v
+      - name: Test the build script
+        run: python3 -I blood/tests/test_build.py -v
+      - name: Pack the reader and start it
+        run: |
+          blood/package.sh "$RUNNER_TEMP/bin"
+          python3 -I blood/tests/hello.py "$RUNNER_TEMP/bin"
+      - name: Rust as in rust-toolchain.toml
+        working-directory: blood/join
+        run: rustup toolchain install
+      - name: Test the Rust side of the painter
+        working-directory: blood/join
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+      - name: upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: orkestra-blood
+          path: blood/out/
+          if-no-files-found: error

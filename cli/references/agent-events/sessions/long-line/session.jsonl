@@ -1,3 +1,0 @@
-{"type":"assistant","timestamp":"2030-01-02T10:00:00Z","message":{"content":[{"type":"text","text":"Before the very long line."}]}}
-{"type":"assistant","timestamp":"2030-01-02T10:00:01Z","message":{"content":[{"type":"text","text":"{{x*1100000}}"}]}}
-{"type":"assistant","timestamp":"2030-01-02T10:00:02Z","message":{"content":[{"type":"text","text":"After the very long line."}]}}

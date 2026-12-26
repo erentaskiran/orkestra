@@ -78,8 +78,17 @@ jobs:
           python-version: "3.12"
       - name: Release notes from CHANGELOG.md
         run: python3 -I tools/version.py notes "${TAG#v}" > notes.md
+      - name: download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: orkestra-blood
+          path: blood/out
       - name: Archive
-        run: mkdir assets && git archive --format=tar.gz --prefix="orkestra-${TAG}/" -o "assets/orkestra-${TAG}.tar.gz" HEAD
+        run: |
+          mkdir assets
+          tools/archive.sh "$TAG" "assets/orkestra-${TAG}.tar.gz"
+          tar -xzf "assets/orkestra-${TAG}.tar.gz" -C "$RUNNER_TEMP"
+          python3 -I blood/tests/hello.py "$RUNNER_TEMP/orkestra-${TAG}/cli/bin"
       - name: download-artifact v4.3.0
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

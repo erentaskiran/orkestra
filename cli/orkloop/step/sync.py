@@ -13,7 +13,8 @@ from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
 def sync_due(c, loop):
     """steps.step_due in phase sync: a retry of a lost, timed-out or failed step, only when that step was started
     in phase sync (steps.step_retry), else a sync step."""
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
     if steps.step_retry(loop, last):
         return last["role"], last
     return "sync", None

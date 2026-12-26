@@ -42,7 +42,7 @@ class Issue722Skills(unittest.TestCase):
         for name in PACKAGE:
             source, target = os.path.join(harness.ROOT, name), os.path.join(self.package, name)
             if os.path.isdir(source):
-                shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+                shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "tests", "bin"))
             else:
                 shutil.copy2(source, target)
         subprocess.run(["chmod", "-R", "u+w", self.package], check=True)

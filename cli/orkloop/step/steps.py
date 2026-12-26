@@ -17,6 +17,14 @@ from ..sandbox.isolation import git_safe_args, step_bwrap_argv
 
 
 STEP_SLICE = "orksteps.slice"
+STEP_CUT = {"start": False, "commit": False, "collect": False, "setup": False, "redcheck": True, "verify": True,
+            "proofs": True, "land": False, "trial": True, "sync": False, "briefcheck": True, "wrong": True}
+
+
+def may_cut(kind, role):
+    """Whether `ork loop pause --now` ends a loop's unit: every round, and the steps of STEP_CUT that neither push nor
+    merge nor change the loop's worktree, branch or git state."""
+    return kind == "round" or STEP_CUT.get(role, False)
 
 
 def step_git(cwd, *args, check=True):
@@ -133,14 +141,16 @@ def step_due(c, loop):
     is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return trial_mod.land_due(c, loop)
     if loop["phase"] == "sync" and loop["attempt"]: return sync.sync_due(c, loop)
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
     if step_retry(loop, last) and not after.red_refused(last):
         return last["role"], last
-    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
-                    (loop["id"],)).fetchone()
+    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NOT 'ended' ORDER BY seq"
+                    " DESC LIMIT 1", (loop["id"],)).fetchone()
     marks = ",".join("?" * len(redphase.ROUND_SETUP_PHASES))
     before = c.execute(f"SELECT * FROM loop_units WHERE loop=? AND NOT (kind='step' AND role='setup' AND phase IN ({marks}))"
-                       " ORDER BY seq DESC LIMIT 1", (loop["id"], *redphase.ROUND_SETUP_PHASES)).fetchone()
+                       " AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                       (loop["id"], *redphase.ROUND_SETUP_PHASES)).fetchone()
     held = rnd and (before["id"] == rnd["id"]
                     or (collect.loop_json(store.loop_read(before["dir"], "out.json") or "") or {}).get("event") == "pass")
     kind = held and launch.round_step(c, loop, rnd)

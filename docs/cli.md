@@ -9,7 +9,7 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop end-command`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot`, `setup` |
+| For programs | `snapshot`, `result`, `diff`, `setup` |
 | Your own suites | `heavy` |
 | What no test holds | `loose` |
 | Agent token | `token` |
@@ -31,6 +31,8 @@
 - A damaged `ork.db` is exit `1` here, not `65`.
 - `format` in the answer is `1`. It goes up when a key goes away or changes its meaning, not when a key is added.
 - An older ork has no such command and answers exit `2` with "invalid choice".
+- `paused`, one key at the top of both answers, is `null`, or `{since, now}` while `ork loop pause --all` holds: `since` is the time in epoch seconds of the first such command, `now` is true when it was given with `--now`.
+- `step` of a loop with a running unit has `can_end`: true when `ork loop pause L<id> --now` would end the unit, false when the unit would finish first.
 - `short` of each loop is a short title beside the full `title`: what will be different when the work is done, in at most 60 letters. It is `null` when no round gave a good one, as for an older loop.
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
@@ -84,6 +86,41 @@ A `failed-twice` after any other kill for memory is `unknown`, and without one i
 
 `ork loop resume L<id> --allow-change <path>` lets a parked loop make the change that its present stop shows for this path, and nothing else in the file. It can be repeated and goes with the same options as `--allow-file`, with the same refused files. A later `ork verify` and the verify step accept the file when its difference to the base is made of the allowed changes, each at the place where it was shown; several changes of one file add up. It exits `3`, with nothing changed, when the stop has no `change` for one of the paths, when the loop is not parked, or when `--since` is given and the loop has moved.
 
+### What a loop changed and what proves it
+
+`ork result L<id>` says what one loop changed and what proves it. `ork diff L<id>` prints its diff, for all files or with `--file <path>` for one file, given as a path from the top of the repository. Both read `ork.db`, the files of the loop and the objects of its repository. They write nothing, take no lock, call no network and run no program that a git configuration names. They work for a running loop, for one that ended without a merge and for a merged one. A merged loop is answered from [the record of the merge](configuration.md), and without a usable record from git while git has the commit. Work that is not committed yet is in neither answer.
+
+- Success is exit `0` and exactly one line of JSON on stdout.
+- Any other exit has nothing on stdout: `2` with one line on stderr for an unknown loop, a `--file` that is not in the diff or a `--file` outside the repository, `1` for an `ork.db` that cannot be read, `3` when an agent round calls them.
+- `format` is `1` in both answers. It goes up when a key goes away or changes its meaning, not when a key is added.
+- `null` for a fact means that it was not recorded, and its key then stands in `not_recorded`. Nothing is guessed. An empty list says that there were none.
+- Every string goes through the same hiding of secrets as `ork snapshot`.
+
+The keys of `ork result`:
+
+| key | what it holds |
+|---|---|
+| `format`, `id` | the version of the format and the number of the loop |
+| `title`, `issue`, `pr`, `state`, `started`, `ended`, `usd` | as in `ork snapshot L<id>` |
+| `base`, `head` | the commit the work stands on and the newest commit of the work |
+| `files` | `{path, added, deleted}` for each changed file; both counts are `null` for a binary file |
+| `failed_before` | `{kind, name}` for what ork saw failing before the change and passing at `head`. `kind` is `test` (a visible test of the red round, by its id), `hidden` (one row for each hidden test, `name` is `null`), `accept` (the ACCEPT that the briefcheck saw failing, `name` is the command) or `proof` (the command of a promise proof). It is `null` while no verify step has passed `head` |
+| `tests` | `{unit, passed, failed, skipped}` of the newest complete test run of ork whose counts it can read, from a verify or trial step; `unit` is the number of the step and an error counts as failed. It is `null` when a newer red SUITE does not say how many tests failed |
+| `checks` | the checks of the pull request as stored at the merge, `null` before a merge or when they could not be read |
+| `claimed` | what agents say, apart from what ork checked. `claimed.reviews` has `{unit, findings, passed_later}` for each review that blocked, oldest first: `findings` are `{id, text}` of its blocking findings without those that ork dismissed, and `passed_later` says whether a later review passed |
+| `not_recorded` | the keys among `base`, `head`, `files`, `failed_before`, `tests` and `checks` that are `null` |
+
+The keys of `ork diff`:
+
+| key | what it holds |
+|---|---|
+| `format`, `id` | as above |
+| `base`, `head` | as above |
+| `file` | the path of `--file`, else `null` |
+| `diff` | the git patch, at most 1 MiB (1048576 bytes of UTF-8). A longer one ends at a line end, and a line that does not fit is left out whole. Bytes that are not UTF-8 become the replacement character |
+| `missing` | the number of bytes left out, `0` when nothing is. It is `null` when `diff` is `null`, and for the last file of a stored diff that was cut at the merge, as ork cannot tell whether that file is whole. It never stands in `not_recorded` |
+| `not_recorded` | the keys among `base`, `head` and `diff` that are `null` |
+
 ### Setup
 
 `ork setup` prints what this machine still lacks before the first loop. It repairs, downloads and starts nothing that is missing; it only names the command for a person.
@@ -115,6 +152,9 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to try again | `ork loop resume L<id> --since <n>` | Exit `3` when the loop has moved since, or when the resume would override a block. |
 | to leave a note | `ork loop say L<id> --by user -- <text>` | Keep this order. The loop stays as it is. |
 | to pause a loop | `ork loop pause L<id>` | The running unit finishes first. |
+| to stop a loop now and go on later | `ork loop pause L<id> --now` | Ends the running unit, unless it pushes, merges or changes the loop's git state; the resume runs it again. One line per loop says `ended` and the unit, or `finishes`. |
+| to pause every loop | `ork loop pause --all` | Also with `--now`. No queued loop starts and no parked loop goes on by itself. |
+| to end that | `ork loop resume --all` | Resumes only the loops that `pause --all` has paused. A drain stays on. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
 | to end a command that hangs in a round | `ork loop end-command L<id> [--started <time>] [--yes]` | Ends only the command that the agent waits for, and the round goes on. Without `--yes`, `ork loop end-command` changes nothing and prints the command line, secrets hidden, with `started <time>`. With `--started <time>`, as printed, it ends nothing when another command runs by then. Exit `3` when no round or no command runs, or when ork cannot tell which processes belong to the command; `1` when a process still runs after the signals. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |

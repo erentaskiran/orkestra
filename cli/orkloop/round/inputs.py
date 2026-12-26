@@ -198,7 +198,7 @@ def from_land(c, loop):
     head and with the approval still there: its pass leads back to land. After any other phase, such as a contract or a
     review a person resumed the loop in, an acceptance judges the head again."""
     last = c.execute("SELECT dir, role, outcome FROM loop_units WHERE loop=? AND role NOT IN ('review', 'collect',"
-                     " 'proofs') ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+                     " 'proofs') AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if not last or (last["role"], last["outcome"]) != ("land", "ok"):
         return False
     verdict = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}

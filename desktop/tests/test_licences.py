@@ -63,6 +63,24 @@ class Licences(unittest.TestCase):
         self.assertIn("under LICENSE:\n  ours 1\n", text)
         self.assertEqual((text.count("texts: 1\n"), text.count("Permission is hereby")), (2, 1))
 
+    def test_our_own_crates(self):
+        window, blood = os.path.join(self.top, "desktop"), os.path.join(self.top, "blood")
+        for folder, source, want in ((window, None, True), (os.path.join(window, "no-kde-blur"), None, True), (licences.JOIN, None, True),
+                                     (os.path.join(blood, "other"), None, False), (window + "-2", None, False), (licences.JOIN, licences.CRATES_IO, False)):
+            with self.subTest(folder, source=source):
+                self.assertEqual(licences.is_own({"folder": folder, "source": source}, window), want)
+        with open(os.path.join(licences.JOIN, "Cargo.toml"), encoding="utf-8") as f:
+            self.assertIn('name = "ork-hot"\n', f.read())
+
+    def test_the_parts_in_blood_bring_their_texts(self):
+        for name in licences.BLOOD_TEXTS:
+            self.assertIn(name, licences.document([], ["ours 1"], APACHE))
+        out = os.path.join(self.top, "out")
+        with self.assertRaises(SystemExit) as e:
+            licences.main([out, self.top])
+        self.assertIn("musl.txt", str(e.exception))
+        self.assertFalse(os.path.exists(out))
+
     def test_kept_texts_belong_to_crates_that_are_used(self):
         with open(os.path.join(DESKTOP, "Cargo.lock"), encoding="utf-8") as f:
             lock = f.read()

@@ -1,8 +1,10 @@
 """ork install: the ork of a package is copied into the user's folder, one folder per version, and the runner changes
 to it. R is core.versions_root(); R/current and R/previous are links to a version folder. A folder with the name of a
-version is complete: it gets that name by a rename, and loses it by one before it is removed."""
+version is complete: it gets that name by a rename, and loses it by one before it is removed. Only its reader of agent
+sessions, cli/bin, is compared with the package each time and repaired."""
 import contextlib
 import fcntl
+import filecmp
 import os
 import re
 import shlex
@@ -18,6 +20,7 @@ from ..state.core import Failed, Refused, Usage
 
 FILES = ("VERSION", "LICENSE", "README.md", "install.sh", "scripts/ork.py")
 FOLDERS = ("cli", "skills", "docs")
+READER = os.path.join("cli", "bin", "ork-read")
 VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 ON = (*service_switch.UP, "activating")
 UNITS_S = 60
@@ -168,9 +171,10 @@ def durable_copy(source, target):
 
 
 def copy_package(version):
-    """Make R/<version> from the ork that runs, unless it is there."""
+    """Make R/<version> from the ork that runs. When it is there, only its reader is repaired."""
     final = inside(version)
     if os.path.isdir(final):
+        repair_reader(version)
         return
     cli = os.path.join(core.CHECKOUT, "cli")
 
@@ -196,6 +200,38 @@ def copy_package(version):
     finally:
         if stage and os.path.lexists(stage):
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def same_file(a, b):
+    """Whether b is a plain file with the content and the rights of a."""
+    return (os.path.isfile(b) and not os.path.islink(b) and os.stat(a).st_mode & 0o777 == os.stat(b).st_mode & 0o777
+            and filecmp.cmp(a, b, shallow=False))
+
+
+def repair_reader(version):
+    """Bring cli/bin of R/<version> to that of this package, when the package has a reader. Each file is written beside
+    it and renamed, and the reader comes last: after a killed call it still differs, so the next one goes on."""
+    source, target = (os.path.dirname(os.path.join(top, READER)) for top in (core.CHECKOUT, inside(version)))
+    if not os.path.isfile(os.path.join(core.CHECKOUT, READER)):
+        return
+    names = sorted(os.listdir(source), key=lambda name: (name == os.path.basename(READER), name))
+    beside = inside(f".new-{os.urandom(8).hex()}")
+    try:
+        wrong = [name for name in names if not same_file(os.path.join(source, name), os.path.join(target, name))]
+        if not wrong:
+            return
+        os.makedirs(target, exist_ok=True)
+        for name in wrong:
+            durable_copy(os.path.join(source, name), beside)
+            os.replace(beside, os.path.join(target, name))
+        flush(target)
+        flush(os.path.dirname(target))
+    except OSError as e:
+        raise Failed(f"the reader of ork {version} could not be repaired in {target}: {reason(e)}.") from None
+    finally:
+        if os.path.lexists(beside):
+            os.unlink(beside)
+    service_switch.say(f"the reader of agent sessions in ork {version} is repaired")
 
 
 def write_wrapper():

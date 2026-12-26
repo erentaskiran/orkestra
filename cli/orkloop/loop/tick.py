@@ -87,6 +87,13 @@ def loop_collect_paused(c, lid, prof):
     c.execute(f"UPDATE loops SET state='paused' WHERE id=? AND state IN ({marks})", (lid, *LIVE_STATES))
 
 
+def loop_collect_current(c, lid, prof):
+    """loop_collect by the loop's state as it is now, under the lock: a pause or a resume may have come since the tick
+    began."""
+    paused = c.execute("SELECT state FROM loops WHERE id=?", (lid,)).fetchone()[0] == "paused"
+    (loop_collect_paused if paused else loop_collect)(c, lid, prof)
+
+
 def post_guard(c, fn, prof):
     """Run a post-step pass (post.post_collect, post.post_start) under locked(); an error is reported and the
     tick goes on (Q8: never the runner, except for a damaged ork.db)."""
@@ -274,10 +281,9 @@ def loop_tick():
         prof = loop_profile(c)
         alive.tick(c, prof)
         tick_guard(c, "backup", backup.daily_copy)
-        for r in c.execute("SELECT DISTINCT u.loop, l.state FROM loop_units u JOIN loops l ON l.id=u.loop"
+        for r in c.execute("SELECT DISTINCT u.loop FROM loop_units u JOIN loops l ON l.id=u.loop"
                            " WHERE u.outcome IS NULL ORDER BY u.loop").fetchall():
-            loop_guard(c, r[0], waits.charging(post.collect_recording(
-                loop_collect_paused if r[1] == "paused" else loop_collect)), prof)
+            loop_guard(c, r[0], waits.charging(post.collect_recording(loop_collect_current)), prof)
         post_guard(c, post.post_collect, prof)
         postfolders.prune(c)
         recheck.collect(c, prof)
@@ -369,7 +375,7 @@ def loop_tick():
                 out["refused"] = reason
                 break
             starts += bool(tick_guard(c, "claims", claimflow.verify_start, cid, prof, default=False))
-        for lid in [] if queue.draining() or stop_new or out.get("refused") else queued_loops(c):
+        for lid in [] if queue.holding() or stop_new or out.get("refused") else queued_loops(c):
             if full():
                 break
             if lid in skip:
