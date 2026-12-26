@@ -1,0 +1,4 @@
+{"k": "hello", "v": 1, "loop": 7}
+{"k": "unit", "t": 1798201850, "u": "L7/u1", "is": "start", "role": "brief", "stage": "brief"}
+{"k": "say", "t": 1798201860, "u": "L7/u1", "text": "Nothing says when a loan is late, so I ask."}
+{"k": "unit", "t": 1798201900, "u": "L7/u1", "is": "end", "role": "brief", "stage": "brief", "outcome": "ok", "usd": 0.5}

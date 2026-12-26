@@ -6,5 +6,8 @@ License: PolyForm Noncommercial License 1.0.0
  <https://polyformproject.org/licenses/noncommercial/1.0.0>.
 
 The program contains Rust crates, the library of Rust and two fonts by others.
-Their copyright notices and licences are in /usr/lib/orkestra-desktop/licenses:
-third-party.txt, rust-library.html and OFL-*.txt.
+The painter in it and the reader in ork/cli/bin are written in Blood, and contain
+parts of the library of Blood, the C library musl and tables of Unicode.
+The copyright notices and licences are in /usr/lib/orkestra-desktop/licenses:
+third-party.txt, rust-library.html, OFL-*.txt, blood.txt, blood-third-party.md,
+musl.txt and unicode.txt.

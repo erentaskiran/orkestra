@@ -1,11 +1,15 @@
 //! The only place that knows how ork writes its answers and how it wants to be called.
 
+pub mod record;
 pub mod setup;
 
 use serde::{Deserialize, Deserializer};
 
 use crate::lack::{Cause, Held, Lack, Room};
-use crate::model::{Day, Detail, Health, Kind, Least, Span, State, Step, Stop, Unit, Work};
+use crate::model::{
+    Answer, Change, Choice, Day, Detail, Health, Kind, Least, May, Pause, Span, State, Step, Stop,
+    Thing, Unit, Want, Work,
+};
 use crate::ork::{Call, Trouble};
 use crate::secret::Secret;
 
@@ -51,6 +55,176 @@ pub fn cancel_call(id: u32) -> Call {
     loop_call("cancel", id, None, None)
 }
 
+/// Ends it only when it has not started yet.
+pub fn cancel_queued_call(id: u32, since: Option<i64>) -> Call {
+    let mut call = loop_call("cancel", id, since, None);
+    call.args.insert(3, "--queued".into());
+    call
+}
+
+fn call(args: &[&str]) -> Call {
+    Call::new(args.iter().copied())
+}
+
+/// All events of one work, from its beginning until now. The lines right behind the places in `past`
+/// are left out: the reader has died on them.
+pub fn replay_call(id: u32, past: &[&str]) -> Call {
+    let mut args = vec!["replay".to_owned(), format!("L{id}")];
+    add_places(&mut args, "--past", past);
+    Call::new(args)
+}
+
+/// The events of all works from now on, or from behind these places on.
+pub fn watch_call(from: &[&str], past: &[&str]) -> Call {
+    let mut args = vec!["watch".to_owned()];
+    add_places(&mut args, "--from", from);
+    add_places(&mut args, "--past", past);
+    Call::new(args)
+}
+
+fn add_places(args: &mut Vec<String>, option: &str, places: &[&str]) {
+    if !places.is_empty() {
+        args.extend([option.to_owned(), places.join(",")]);
+    }
+}
+
+/// Makes a work of an issue that is open.
+pub fn issue_call(number: u32, job: &str) -> Call {
+    call(&["issue", &number.to_string(), &format!("--job={job}")])
+}
+
+/// Opens an issue with this text and makes a work of it. A dry one only says where it would stand.
+pub fn new_issue_call(text: &str, job: &str, dry: bool) -> Call {
+    let args = ["issue".to_owned(), "--new".into(), format!("--job={job}")];
+    let dry = dry.then(|| "--dry-run".to_owned());
+    Call {
+        stdin: Some(Secret::new(text)),
+        ..Call::new(args.into_iter().chain(dry))
+    }
+}
+
+/// The repository in which a new issue would stand, and whether everybody can read it there.
+pub fn stands(said: &str) -> Option<(String, Option<bool>)> {
+    #[derive(Deserialize)]
+    struct WireStands {
+        repo: String,
+        public: Option<bool>,
+    }
+    let line = said.lines().rfind(|l| l.starts_with('{'))?;
+    let stands: WireStands = serde_json::from_str(line).ok()?;
+    Some((stands.repo, stands.public))
+}
+
+/// The number of the work that ork has made, from its words.
+pub fn new_work(said: &str) -> Option<u32> {
+    let mut words = said.split_whitespace();
+    words.find_map(|word| {
+        let word = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+        word.strip_prefix('L')?.parse().ok()
+    })
+}
+
+pub fn drain_call(on: bool) -> Call {
+    match on {
+        true => call(&["loop", "drain"]),
+        false => call(&["loop", "drain", "--off"]),
+    }
+}
+
+pub fn pause_all_call(now: bool) -> Call {
+    match now {
+        true => call(&["loop", "pause", "--all", "--now"]),
+        false => call(&["loop", "pause", "--all"]),
+    }
+}
+
+pub fn resume_all_call() -> Call {
+    call(&["loop", "resume", "--all"])
+}
+
+pub fn pause_now_call(id: u32) -> Call {
+    call(&["loop", "pause", &format!("L{id}"), "--now"])
+}
+
+/// The command that the agent of a work waits for, as ork finds it among the processes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Waiting {
+    /// In the words of ork, which it wants back as they are.
+    pub started: String,
+    pub line: String,
+}
+
+/// Asks which command the agent waits for. Nothing is ended.
+pub fn waiting_call(id: u32) -> Call {
+    call(&["loop", "end-command", &format!("L{id}")])
+}
+
+/// What ork said to `waiting_call`.
+pub fn waiting(said: &str) -> Option<Waiting> {
+    let (head, rest) = said.split_once('\n')?;
+    let (_, started) = head.rsplit_once("started ")?;
+    let (line, _) = rest.rsplit_once("\nNothing is changed.")?;
+    Some(Waiting {
+        started: started.trim().into(),
+        line: line.into(),
+    })
+}
+
+/// The line of a pause about a step that went on although it was to end.
+pub fn could_not_stop(said: &str) -> Option<&str> {
+    said.lines()
+        .find(|line| line.contains("could not be stopped"))
+}
+
+/// Ends that command, and no other one that runs by then.
+pub fn end_command_call(id: u32, started: &str) -> Call {
+    let id = format!("L{id}");
+    call(&["loop", "end-command", &id, "--started", started, "--yes"])
+}
+
+/// The command that ork gave for letting something in, for this very stop. `usd` puts another sum in
+/// the place of the one that it names. None when it is no such command.
+pub fn allow_call(id: u32, since: i64, command: &[String], usd: Option<f64>) -> Option<Call> {
+    let begin = ["ork", "loop", "resume", &format!("L{id}")];
+    if command.len() < begin.len() || command.iter().zip(begin).any(|(word, b)| word != b) {
+        return None;
+    }
+    let word = |word: &String| match (word.strip_prefix(LOOP_USD), usd) {
+        (Some(_), Some(usd)) => format!("{LOOP_USD}{usd}"),
+        _ => word.clone(),
+    };
+    let mut args: Vec<String> = command[1..].iter().map(word).collect();
+    args.extend(["--since".into(), since.to_string()]);
+    Some(Call { args, stdin: None })
+}
+
+const LOOP_USD: &str = "budget.loop_usd=";
+
+/// How to ask ork which options one of its commands has.
+pub fn help_call(verb: &[&str]) -> Call {
+    call(&[verb, &["--help"]].concat())
+}
+
+/// The words of a line for a shell, where only quotes are special. None when a quote is open.
+fn shell_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for letter in line.chars() {
+        match (quote, letter) {
+            (Some(open), _) if letter == open => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(letter);
+                word.get_or_insert_default();
+            }
+            (None, ' ') => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(letter),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
 /// What the end of an action means.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
@@ -59,7 +233,6 @@ pub enum End {
     Refused,
     /// This ork does not know the command, so nothing was changed.
     TooOld,
-    NotStarted,
     /// It failed or was killed, perhaps after it had written.
     Unsure,
 }
@@ -91,7 +264,10 @@ pub fn trouble(code: i32, stderr: &str) -> Trouble {
 }
 
 fn last_line(text: &str) -> String {
-    let line = text.lines().rev().find(|l| !l.trim().is_empty());
+    // ork can show something below its reason, such as the command that runs now.
+    let mut lines = text.lines().rev().filter(|l| !l.trim().is_empty());
+    let line = lines.clone().find(|l| l.starts_with("ork: "));
+    let line = line.or_else(|| lines.next());
     let line = line.unwrap_or("").trim();
     let line = line.strip_prefix("ork: ").unwrap_or(line);
     line.chars().take(400).collect()
@@ -115,6 +291,8 @@ struct WireDay {
     /// Only a later ork than 0.9.0 says it.
     #[serde(default)]
     held: Option<WireHeld>,
+    #[serde(default)]
+    paused: Option<WirePaused>,
 }
 
 /// While the last look of the runner refused a start.
@@ -152,8 +330,12 @@ struct WireSpend {
 struct WireLoop {
     #[serde(default, deserialize_with = "small")]
     id: Option<u32>,
+    #[serde(default)]
+    job: Option<String>,
     repo: String,
     title: String,
+    #[serde(default)]
+    short: Option<String>,
     #[serde(default, deserialize_with = "small")]
     issue: Option<u32>,
     issue_url: Option<String>,
@@ -170,6 +352,14 @@ struct WireLoop {
     stop: Option<WireStop>,
     /// The first ork with a snapshot had none.
     spans: Option<Vec<WireSpan>>,
+    #[serde(default)]
+    ended_why: Option<String>,
+    #[serde(default)]
+    failing: Option<Vec<String>>,
+    #[serde(default)]
+    failing_more: Option<u32>,
+    #[serde(default)]
+    findings: Option<Vec<record::WireFinding>>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +367,16 @@ struct WireStep {
     role: String,
     model: Option<String>,
     since: i64,
+    #[serde(default)]
+    can_end: Option<bool>,
+}
+
+/// `ork loop pause --all` is in force.
+#[derive(Deserialize)]
+struct WirePaused {
+    since: Option<f64>,
+    #[serde(default)]
+    now: bool,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +384,44 @@ struct WireStop {
     reason: String,
     detail: String,
     questions: Vec<String>,
+    /// Only a newer ork has them. The question stands also without them.
+    #[serde(default)]
+    choices: serde_json::Value,
+    #[serde(default)]
+    wants: Vec<WireWant>,
+    command: Option<String>,
+}
+
+/// Answers to one question.
+#[derive(Deserialize)]
+struct WireChoice {
+    answers: Vec<WireAnswer>,
+    advised: Option<usize>,
+    why: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireAnswer {
+    text: String,
+    cost: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireWant {
+    limit: String,
+    /// A path for a file, else a number.
+    wants: serde_json::Value,
+    #[serde(default)]
+    claimed: bool,
+    answer: String,
+    change: Option<WireChange>,
+    change_command: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireChange {
+    before: Vec<String>,
+    after: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +513,10 @@ pub fn day(text: &str) -> Result<Day, Trouble> {
             runner: d.health.runner,
             failed_checks: d.health.check_failed,
             drain: d.health.drain,
+            paused: d.paused.map(|p| Pause {
+                since: p.since.unwrap_or(d.now as f64),
+                now: p.now,
+            }),
             notify_fails: d.health.notify == "failing",
         },
         parallel: d.limits.parallel.map(|n| n as u32),
@@ -329,8 +571,10 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
     };
     Some(Ok(Work {
         id,
+        job: l.job,
         repo: l.repo,
         title: title(&l.title, l.issue),
+        short: l.short,
         issue: l.issue,
         issue_url: l.issue_url,
         pull: l.pr,
@@ -340,6 +584,7 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
             role: s.role,
             model: s.model,
             since: s.since as f64,
+            can_end: s.can_end,
         }),
         created: l.created as f64,
         ended: l.ended.map(|t| t as f64),
@@ -349,6 +594,15 @@ fn work(l: WireLoop) -> Option<Result<Work, Trouble>> {
         held,
         stop: l.stop.map(stop),
         spans: spans.into_iter().map(span).collect(),
+        ended_why: l.ended_why,
+        failing: l.failing.unwrap_or_default(),
+        failing_more: l.failing_more.unwrap_or(0),
+        findings: l
+            .findings
+            .into_iter()
+            .flatten()
+            .map(record::finding)
+            .collect(),
     }))
 }
 
@@ -459,7 +713,49 @@ fn stop(s: WireStop) -> Stop {
         words,
         detail: s.detail,
         questions: s.questions,
+        choices: choices(s.choices),
+        wants: s.wants.into_iter().filter_map(want).collect(),
+        command: s.command.as_deref().and_then(shell_words),
     }
+}
+
+fn choices(value: serde_json::Value) -> Vec<Option<Choice>> {
+    let all: Vec<Option<WireChoice>> = serde_json::from_value(value).unwrap_or_default();
+    let choice = |c: WireChoice| Choice {
+        answers: c
+            .answers
+            .into_iter()
+            .map(|WireAnswer { text, cost }| Answer { text, cost })
+            .collect(),
+        advised: c.advised,
+        why: c.why,
+    };
+    all.into_iter().map(|c| c.map(choice)).collect()
+}
+
+/// None for a file without its name.
+fn want(w: WireWant) -> Option<Want> {
+    let thing = match (w.limit.as_str(), w.wants.as_f64()) {
+        ("files", _) => Thing::File(w.wants.as_str()?.into()),
+        ("budget.loop_usd", Some(usd)) => Thing::Usd(usd),
+        (_, value) => Thing::Limit(w.limit, value),
+    };
+    let command = w.change_command.as_deref().and_then(shell_words);
+    Some(Want {
+        thing,
+        may: match w.answer.as_str() {
+            "allow" => May::Allow,
+            "never" => May::Never,
+            "already" => May::Already,
+            _ => May::Unknown,
+        },
+        claimed: w.claimed,
+        change: w.change.zip(command).map(|(change, command)| Change {
+            before: change.before,
+            after: change.after,
+            command,
+        }),
+    })
 }
 
 /// The reasons of a stop, short for a list and as a sentence. One that is new here is shown as ork
@@ -556,7 +852,6 @@ fn title(text: &str, issue: Option<u32>) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::model::Group;
 
     pub const DAY: &str = include_str!("../tests/fixtures/day.json");
     pub const EMPTY: &str = include_str!("../tests/fixtures/empty.json");
@@ -662,6 +957,50 @@ pub mod tests {
     }
 
     #[test]
+    fn a_work_says_why_it_ended_and_what_a_review_found() {
+        let mut day: serde_json::Value = serde_json::from_str(DAY).unwrap();
+        let work = &mut day["loops"][0];
+        work["ended_why"] = "It used its 28 USD; 4 tests still fail.".into();
+        work["failing"] = serde_json::json!(["t.py::test_a"]);
+        work["failing_more"] = 3.into();
+        work["findings"] = serde_json::json!([
+            {"round": 5, "at": 90, "text": "It counts twice.", "file": "a.py", "line": 7, "repaired": 120},
+            {"round": 5, "at": 80, "text": "No place.", "file": null, "line": null, "repaired": null}]);
+        let day = super::day(&day.to_string()).unwrap();
+        let work = &day.works[0];
+        assert!(work.ended_why.as_ref().unwrap().starts_with("It used"));
+        assert_eq!((work.failing.len(), work.failing_more), (1, 3));
+        let found = &work.findings[0];
+        assert_eq!(found.place, Some(("a.py".into(), 7)));
+        assert_eq!(
+            (&*found.text, found.repaired),
+            ("It counts twice.", Some(120.))
+        );
+        assert_eq!(work.findings[1].place, None);
+        assert!(day.works[1].findings.is_empty(), "an older ork");
+    }
+
+    #[test]
+    fn a_pause_of_all_works_says_since_when() {
+        let mut day: serde_json::Value = serde_json::from_str(DAY).unwrap();
+        let read = |day: &serde_json::Value| super::day(&day.to_string()).unwrap();
+        assert_eq!(read(&day).health.paused, None, "an older ork");
+        day["paused"] = serde_json::json!({"since": 5000, "now": true});
+        let work = day["loops"].as_array().unwrap();
+        let place = work.iter().position(|w| w["step"].is_object()).unwrap();
+        day["loops"][place]["step"]["can_end"] = false.into();
+        let day = read(&day);
+        let (since, now) = (5000., true);
+        assert_eq!(day.health.paused, Some(Pause { since, now }));
+        let step = day.works[place].step.as_ref().unwrap();
+        assert_eq!(step.can_end, Some(false));
+        let said =
+            "L1 paused; no unit runs\nL2 paused; u3 (green) could not be stopped and still runs";
+        assert!(could_not_stop(said).unwrap().starts_with("L2"));
+        assert_eq!(could_not_stop("L1 paused; u2 (verify) finishes"), None);
+    }
+
+    #[test]
     fn the_last_look_of_the_runner_counts_more_than_an_old_note() {
         let look = serde_json::json!({"since": 5000, "why": MEMORY});
         let read = |look: &serde_json::Value, note: &str| {
@@ -705,8 +1044,9 @@ pub mod tests {
     #[test]
     fn reads_a_day() {
         let day = day(DAY).unwrap();
-        let count = |g| day.works.iter().filter(|w| w.group() == g).count();
-        assert_eq!(Group::ALL.map(count), [2, 2, 1, 1, 4]);
+        let count = |g| day.works.iter().filter(|w| w.state == g).count();
+        let states = [State::Parked, State::Queued, State::Paused, State::Done];
+        assert_eq!(states.map(count), [2, 1, 1, 3]);
         assert_eq!((day.parallel, day.daily_usd), (Some(3), None));
         assert_eq!(day.spend.len(), 14);
         assert!(day.health.runner);
@@ -720,17 +1060,49 @@ pub mod tests {
         assert!(stop.asks);
         assert_eq!(stop.questions.len(), 3);
         assert_eq!(work.since, Some(1798132329));
-        assert_eq!(work.last().unwrap().kind, Kind::You);
-        assert_eq!(work.last().unwrap().end, None);
+        let last = work.spans.last().unwrap();
+        assert_eq!(last.kind, Kind::You);
+        assert_eq!(last.end, None);
+    }
+
+    #[test]
+    fn reads_the_answers_beside_their_questions() {
+        let with = |choices: &str| {
+            let there = "allow only 200 from now on?\"]";
+            assert!(DAY.contains(there));
+            let text = DAY.replacen(there, &format!("{there},\"choices\":{choices}"), 1);
+            let day = day(&text).unwrap();
+            find(&day, 377).stop.as_ref().unwrap().choices.clone()
+        };
+        let one = r#"{"answers":[{"text":"The order.","cost":null},{"text":"Each gift.",
+            "cost":"A day."}],"advised":0,"why":"It is simple."}"#;
+        let choices = with(&format!("[{one},null,null]"));
+        assert_eq!(choices.len(), 3);
+        let first = choices[0].as_ref().unwrap();
+        assert_eq!(first.answers[1].cost.as_deref(), Some("A day."));
+        assert_eq!(
+            (first.advised, first.why.as_deref()),
+            (Some(0), Some("It is simple."))
+        );
+        assert!(
+            with("\"new\"").is_empty(),
+            "the question stands without them"
+        );
+        assert!(
+            find(&day(DAY).unwrap(), 377)
+                .stop
+                .as_ref()
+                .unwrap()
+                .choices
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_red_stop_is_told_from_a_question() {
         let day = day(DAY).unwrap();
         let red = find(&day, 380);
-        assert!(red.stopped_red());
         assert_eq!(red.stop.as_ref().unwrap().brief, "Red CI");
-        assert!(!find(&day, 377).stopped_red());
     }
 
     #[test]
@@ -741,7 +1113,11 @@ pub mod tests {
                 assert_eq!(pair[0].end, Some(pair[1].start), "L{}", w.id);
             }
         }
-        assert!(find(&day, 369).rounds(Kind::Merge) >= 1);
+        let merges = find(&day, 369)
+            .spans
+            .iter()
+            .filter(|s| s.kind == Kind::Merge);
+        assert!(merges.map(|s| s.round).max() >= Some(1));
     }
 
     #[test]
@@ -852,6 +1228,39 @@ pub mod tests {
     }
 
     #[test]
+    fn a_line_for_a_shell_comes_apart_as_ork_put_it_together() {
+        let words = shell_words(r#"ork loop resume L1 --allow-file 'a b'"'"'s.txt' ''"#).unwrap();
+        assert_eq!(words[4..], ["--allow-file", "a b's.txt", ""]);
+        assert_eq!(shell_words("ork 'open"), None);
+    }
+
+    #[test]
+    fn a_stop_says_what_it_wants() {
+        let stop: WireStop = serde_json::from_str(
+            r#"{"reason":"question","detail":"","questions":[],"about":"limit",
+            "command":"ork loop resume L1 --allow-file a.py --set budget.loop_usd=24.5",
+            "wants":[
+                {"limit":"files","unit":"file","wants":"a.py","claimed":true,"answer":"allow",
+                 "change":{"line":3,"before":[],"after":["x"]},
+                 "change_command":"ork loop resume L1 --allow-change a.py"},
+                {"limit":"files","unit":"file","wants":null,"claimed":true,"answer":"unknown"},
+                {"limit":"budget.loop_usd","unit":"usd","wants":24.5,"claimed":false,"answer":"allow"},
+                {"limit":"loop.max_rounds","unit":"rounds","wants":4,"claimed":false,"answer":"later"}]}"#,
+        )
+        .unwrap();
+        let stop = super::stop(stop);
+        let things: Vec<&Thing> = stop.wants.iter().map(|w| &w.thing).collect();
+        assert_eq!(things.len(), 3, "a file without a name is nothing to show");
+        assert_eq!(*things[0], Thing::File("a.py".into()));
+        assert_eq!(*things[1], Thing::Usd(24.5));
+        assert_eq!(stop.wants[2].may, May::Unknown);
+        let change = stop.wants[0].change.as_ref().unwrap();
+        assert_eq!(change.command[3..], ["L1", "--allow-change", "a.py"]);
+        let command = stop.command.unwrap();
+        assert_eq!(command.last().unwrap(), "budget.loop_usd=24.5");
+    }
+
+    #[test]
     fn calls_are_what_ork_expects() {
         let call = answer_call(377, 5, "--by \"me\"\nyes".into());
         assert_eq!(call.args, ["loop", "answer", "L377", "--since", "5"]);
@@ -859,6 +1268,11 @@ pub mod tests {
         assert_eq!(
             resume_call(1, 7).args,
             ["loop", "resume", "L1", "--since", "7"]
+        );
+        assert_eq!(watch_call(&[], &[]).args, ["watch"]);
+        assert_eq!(
+            watch_call(&["L1/u2:9:7", "L3/u1:0:-"], &[]).args,
+            ["watch", "--from", "L1/u2:9:7,L3/u1:0:-"]
         );
         assert_eq!(day_call(1).args, ["snapshot"]);
         assert_eq!(day_call(7).args, ["snapshot", "--days", "7"]);

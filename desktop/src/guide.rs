@@ -6,15 +6,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::act::NO_YES_BEFORE;
 use crate::machine::{Known, Machine, Standing, Step, is_newer};
 use crate::making::{Making, Next, Wish, same_folder};
 use crate::ork::{Call, Output, Trouble};
 use crate::secret::Secret;
 use crate::wire::setup as wire;
 
-/// `ork setup` asks GitHub, so it does not run often by itself.
+/// A second click this soon after a question is the end of a double click, not a yes.
+pub const NO_YES_BEFORE: Duration = Duration::from_millis(600);
+
+/// `ork setup` asks GitHub, so it does not run often by itself: while its page is open or something
+/// looks wrong, and else.
 const OPEN: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(300);
 const BACK_IN_WINDOW: Duration = Duration::from_secs(300);
 const AFTER_TROUBLE: Duration = Duration::from_secs(15);
 
@@ -43,6 +47,7 @@ pub enum Task {
     Token,
     Login,
     Repo,
+    First,
     TurnOn,
     TurnOff,
 }
@@ -59,6 +64,7 @@ impl Task {
             Task::Token => Some(Step::Token),
             Task::Login => Some(Step::Git),
             Task::Repo => Some(Step::Repo),
+            Task::First => Some(Step::Work),
             Task::TurnOn | Task::TurnOff => Some(Step::Runner),
         }
     }
@@ -73,6 +79,19 @@ pub struct Doing {
     pub code: Option<String>,
     pub stopping: bool,
     making: Option<Making>,
+    /// Follows when the one that runs has done it.
+    then: Option<Then>,
+}
+
+/// The steps of a new work after ork has said which numbers its job has.
+#[derive(Debug, PartialEq)]
+enum Then {
+    Add {
+        job: String,
+        change: String,
+        proof: String,
+    },
+    Start(Call),
 }
 
 impl Doing {
@@ -149,7 +168,8 @@ impl Guide {
     }
 
     /// Whether to start `ork setup` now. There is never a second one before `got` took the first.
-    pub fn is_due(&mut self, visible: bool, now: Instant) -> bool {
+    /// `points` says that something else looks wrong.
+    pub fn is_due(&mut self, points: bool, now: Instant) -> bool {
         let busy = self.doing.as_ref().is_some_and(|d| d.task != Task::Login);
         if self.reading.is_some() || busy {
             return false;
@@ -161,9 +181,10 @@ impl Guide {
         let again = match &self.trouble {
             Some(Trouble::OldOrk | Trouble::NewFormat) => false,
             Some(_) => long(AFTER_TROUBLE),
-            None => self.open && long(OPEN),
+            None if self.open || points => long(OPEN),
+            None => long(QUIET),
         };
-        if !self.at_once && self.read_at.is_some() && !(visible && again) {
+        if !self.at_once && self.read_at.is_some() && !again {
             return false;
         }
         self.at_once = false;
@@ -237,11 +258,8 @@ impl Guide {
         before != (self.open, self.decided)
     }
 
-    /// Whether the first look at this machine is not over, so that the window does not know yet what
-    /// to open on.
-    pub fn is_deciding(&self) -> bool {
-        let looks = self.machine.is_none() && self.trouble.is_none();
-        !self.decided && !self.memory.was_set_up && looks
+    pub fn opened_by_itself(&self) -> bool {
+        self.by_itself
     }
 
     /// The user opens the setup, perhaps at one step.
@@ -343,8 +361,41 @@ impl Guide {
             code: None,
             stopping: false,
             making,
+            then: None,
         });
         Some(call)
+    }
+
+    /// Gives ork a work where no issue can carry it: what to change, and the command that
+    /// succeeds only when that is done.
+    pub fn give_first(&mut self, change: &str, proof: &str) -> Option<Call> {
+        let job = self.machine.as_ref()?.first_ready()?.job.clone();
+        let text = match (change.trim(), proof.trim()) {
+            ("", _) => "Say what ork should change.",
+            (_, "") => "Name a command that succeeds only when it is done.",
+            (change, proof) => {
+                let call = self.begin(Task::First, wire::tasks_call(&job), None)?;
+                self.doing.as_mut()?.then = Some(Then::Add {
+                    job,
+                    change: change.into(),
+                    proof: proof.into(),
+                });
+                return Some(call);
+            }
+        };
+        self.refuse(Task::First, text);
+        None
+    }
+
+    /// Something is wrong before any command runs.
+    fn refuse(&mut self, task: Task, text: &'static str) {
+        let outcome = Outcome {
+            good: false,
+            text,
+            ork: String::new(),
+            refused: false,
+        };
+        self.outcomes.insert(task, outcome);
     }
 
     pub fn install(&mut self) -> Option<Call> {
@@ -413,15 +464,7 @@ impl Guide {
                 self.begin(Task::Repo, call, Some(making))
             }
             Err(text) => {
-                self.outcomes.insert(
-                    Task::Repo,
-                    Outcome {
-                        good: false,
-                        text,
-                        ork: String::new(),
-                        refused: false,
-                    },
-                );
+                self.refuse(Task::Repo, text);
                 None
             }
         }
@@ -444,7 +487,7 @@ impl Guide {
     }
 
     /// Takes the end of a command.
-    pub fn end(&mut self, got: Result<Output, Trouble>) -> After {
+    pub fn end(&mut self, mut got: Result<Output, Trouble>) -> After {
         let Some(mut doing) = self.doing.take() else {
             return After::Over(false);
         };
@@ -458,6 +501,25 @@ impl Guide {
                 self.doing = Some(doing);
                 return After::Run(call);
             }
+        }
+        let plan = got.as_ref().ok().filter(|out| out.code == Some(0));
+        let plan = plan.map(|out| out.stdout.clone());
+        match (plan, doing.then.take()) {
+            (Some(_), Some(Then::Start(call))) => {
+                self.doing = Some(doing);
+                return After::Run(call);
+            }
+            (Some(plan), Some(Then::Add { job, change, proof })) => {
+                if let Some(number) = wire::free_number(&plan, &job) {
+                    let [add, start] = wire::work_calls(&job, number, &change, &proof);
+                    doing.then = Some(Then::Start(start));
+                    self.doing = Some(doing);
+                    return After::Run(add);
+                }
+                let words = "It did not say which numbers are free, so nothing was added.";
+                got = Err(Trouble::Broken(words.into()));
+            }
+            _ => {}
         }
         let testing = doing.is_testing();
         let (code, ork) = match got {
@@ -491,6 +553,8 @@ impl Guide {
             (Task::Repo, Some(0)) => "The tests passed.",
             (Task::Repo, _) if testing => "ork cannot work here yet. This is what it found:",
             (Task::Repo, _) => "ork did not take this repository.",
+            (Task::First, Some(0)) => "ork has the work.",
+            (Task::First, _) => "ork did not take this work.",
             (Task::TurnOn, Some(0)) => "The runner is on.",
             (Task::TurnOn, _) => "The runner is not on.",
             (Task::TurnOff, Some(0)) => "ork has done this:",
@@ -599,26 +663,27 @@ mod tests {
     fn it_reads_seldom_by_itself_and_at_once_when_the_user_is_back() {
         let (mut guide, t) = (Guide::default(), Instant::now());
         assert!(guide.is_due(false, t), "the first read does not wait");
-        assert!(!guide.is_due(true, after(t, 500)));
+        assert!(!guide.is_due(true, after(t, 500)), "one runs already");
         guide.got(Ok(new()), t);
-        assert!(!guide.is_due(true, after(t, 500)), "it is closed");
+        assert!(!guide.is_due(false, after(t, 299)), "it is closed");
+        assert!(!guide.is_due(true, after(t, 59)));
+        assert!(guide.is_due(true, after(t, 61)), "something looks wrong");
+        guide.got(Ok(new()), t);
         guide.show(None);
         guide.at_once = false;
-        assert!(!guide.is_due(true, after(t, 59)));
-        assert!(!guide.is_due(false, after(t, 61)));
-        assert!(guide.is_due(true, after(t, 61)));
+        assert!(!guide.is_due(false, after(t, 59)));
+        assert!(guide.is_due(false, after(t, 61)));
         guide.got(Ok(new()), after(t, 61));
         guide.came_back(after(t, 62));
-        assert!(guide.is_due(true, after(t, 62)));
+        assert!(guide.is_due(false, after(t, 62)));
         guide.got(Ok(done()), after(t, 63));
         guide.close();
         guide.came_back(after(t, 70));
         assert!(
-            !guide.is_due(true, after(t, 70)),
+            !guide.is_due(false, after(t, 70)),
             "it asks GitHub each time"
         );
-        guide.came_back(after(t, 400));
-        assert!(guide.is_due(true, after(t, 400)));
+        assert!(guide.is_due(false, after(t, 400)));
     }
 
     #[test]
@@ -719,6 +784,55 @@ mod tests {
         guide.end(out(1, "PREFLIGHT FAILED\n- the suite fails"));
         let outcome = guide.outcome(Task::Repo).unwrap();
         assert!(!outcome.good && outcome.ork.contains("the suite fails"));
+    }
+
+    #[test]
+    fn the_first_work_is_added_and_then_started() {
+        let mut guide = with(done());
+        assert!(guide.give_first("A dark mode", " ").is_none());
+        assert!(!guide.outcome(Task::First).unwrap().good);
+        let job = guide.machine.as_ref().unwrap().first_ready().unwrap();
+        let plan = format!(
+            "# App  ({} \u{b7} open)\n## Tasks\n- T1 Old | sonnet\n",
+            job.job
+        );
+        let (ask, start) = (
+            format!("plan-show {} -n 0", job.job),
+            format!("loop start {} 2", job.job),
+        );
+        let call = guide.give_first("--help", "npm test").unwrap();
+        assert_eq!(call.args.join(" "), ask);
+        let said = |stdout: &str| {
+            Ok(Output {
+                code: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        };
+        let After::Run(call) = guide.end(said(&plan)) else {
+            panic!("ork has only said which tasks there are");
+        };
+        assert_eq!(call.args[2], "2", "the first task stays as it is");
+        assert!(
+            call.args.contains(&"--title=--help".into()),
+            "{:?}",
+            call.args
+        );
+        let After::Run(call) = guide.end(out(0, "")) else {
+            panic!("the work is only added");
+        };
+        assert_eq!(call.args.join(" "), start);
+        assert!(matches!(guide.end(out(0, "")), After::Over(false)));
+        assert!(guide.outcome(Task::First).unwrap().good);
+        guide.give_first("A dark mode", "npm test");
+        assert!(matches!(guide.end(out(1, "no")), After::Over(_)));
+        assert_eq!(guide.outcome(Task::First).unwrap().ork, "no");
+        guide.give_first("A dark mode", "npm test");
+        assert!(matches!(guide.end(said("?")), After::Over(_)));
+        assert!(
+            !guide.outcome(Task::First).unwrap().good,
+            "it guesses nothing"
+        );
     }
 
     #[test]

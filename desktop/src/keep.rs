@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
@@ -12,24 +12,67 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::act::Draft;
 use crate::guide::Memory;
+use crate::strings::{AskId, Unsent};
 
-type Drafts = BTreeMap<u32, Draft>;
+type Words = BTreeMap<AskId, String>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Kept {
-    pub dark: bool,
-    pub drafts: Drafts,
+    /// None follows the desktop.
+    pub dark: Option<bool>,
+    /// What was written for a question and is not at ork.
+    pub words: Words,
+    /// The same for new work.
+    pub new: Vec<Unsent>,
+    /// Works that ended without a merge, and that nobody wants to see any more.
+    pub closed: BTreeSet<u32>,
     pub setup: Memory,
 }
 
-/// Loops of two states of ork have the same numbers, so each state has drafts of its own. They are
+/// One entry of `drafts`. The windows before this one wrote more into it.
+#[derive(Serialize, Deserialize)]
+struct Draft {
+    text: String,
+}
+
+/// New work of one window. While that window lives, it takes care of it itself.
+#[derive(Serialize, Deserialize)]
+struct Mine {
+    /// Empty in the files of older windows.
+    #[serde(default)]
+    window: String,
+    #[serde(flatten)]
+    new: Unsent,
+}
+
+/// The window of a program as long as that runs. Another program can get the same number later, but it
+/// has begun at another time.
+fn window(program: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{program}/stat")).ok()?;
+    // The name of the program may have any letters, but ends with the last bracket.
+    let start = stat.rsplit(')').next()?.split_whitespace().nth(19)?;
+    Some(format!("{program}-{start}"))
+}
+
+fn lives(name: &str) -> bool {
+    let program = name.split('-').next().and_then(|n| n.parse().ok());
+    program.and_then(window).is_some_and(|there| there == name)
+}
+
+/// Loops of two states of ork have the same numbers, so each state has entries of its own. They are
 /// read one by one, so that an odd one costs no other.
 #[derive(Serialize, Deserialize)]
 struct File {
-    dark: bool,
+    /// Not `dark`: the windows before this one wrote that without being asked.
+    #[serde(default)]
+    colours: Option<String>,
+    #[serde(default)]
     drafts: BTreeMap<String, Value>,
+    #[serde(default)]
+    new: BTreeMap<String, Value>,
+    #[serde(default)]
+    closed: BTreeMap<String, BTreeSet<u32>>,
     /// How far the setup of each state is.
     #[serde(default)]
     setup: BTreeMap<String, Value>,
@@ -38,6 +81,9 @@ struct File {
 pub struct Keeper {
     path: Option<PathBuf>,
     state: String,
+    window: String,
+    /// The windows whose new work this one has taken over.
+    heir_of: Vec<String>,
     last: Kept,
     given: u64,
     written: Arc<Mutex<u64>>,
@@ -48,6 +94,8 @@ pub struct Keeper {
 pub struct Save {
     path: PathBuf,
     state: String,
+    window: String,
+    heir_of: Vec<String>,
     kept: Kept,
     number: u64,
     written: Arc<Mutex<u64>>,
@@ -58,14 +106,27 @@ fn read(path: &Path) -> Option<File> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn drafts_of(value: Value) -> Drafts {
+/// "399" is the first question of L399, and "399/1" the second.
+fn words_of(value: Value) -> Words {
     let Value::Object(entries) = value else {
-        return Drafts::new();
+        return Words::new();
     };
-    let read = |(id, draft): (String, Value)| {
-        Some((id.parse().ok()?, serde_json::from_value(draft).ok()?))
+    let read = |(name, draft): (String, Value)| {
+        let (work, number) = name.split_once('/').unwrap_or((&name, "0"));
+        let (work, number) = (work.parse().ok()?, number.parse().ok()?);
+        let draft: Draft = serde_json::from_value(draft).ok()?;
+        Some((AskId { work, number }, draft.text))
     };
     entries.into_iter().filter_map(read).collect()
+}
+
+fn as_drafts(words: &Words) -> serde_json::Result<Value> {
+    let name = |id: &AskId| match id.number {
+        0 => id.work.to_string(),
+        number => format!("{}/{number}", id.work),
+    };
+    let draft = |(id, text): (&AskId, &String)| (name(id), Draft { text: text.clone() });
+    serde_json::to_value(words.iter().map(draft).collect::<BTreeMap<_, _>>())
 }
 
 fn place(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -85,20 +146,37 @@ impl Keeper {
         let state = state.to_string_lossy().into_owned();
         let mut file = path.as_deref().and_then(read);
         let setup = file.as_mut().and_then(|f| f.setup.remove(&state));
+        let window = window(std::process::id()).unwrap_or_default();
+        let new = file.as_mut().and_then(|f| f.new.remove(&state));
+        let new: Vec<Mine> = new
+            .and_then(|n| serde_json::from_value(n).ok())
+            .unwrap_or_default();
+        let orphans = new.into_iter();
+        let orphans = orphans.filter(|m| m.window == window || !lives(&m.window));
+        let (heir_of, new) = orphans.map(|m| (m.window, m.new)).unzip();
         let last = Kept {
-            dark: file.as_ref().is_none_or(|f| f.dark),
+            dark: file
+                .as_ref()
+                .and_then(|f| Some(f.colours.as_deref()? == "dark")),
+            closed: file
+                .as_mut()
+                .and_then(|f| f.closed.remove(&state))
+                .unwrap_or_default(),
             setup: setup
                 .and_then(|s| serde_json::from_value(s).ok())
                 .unwrap_or_default(),
-            drafts: file
+            new,
+            words: file
                 .and_then(|mut f| f.drafts.remove(&state))
-                .map(drafts_of)
+                .map(words_of)
                 .unwrap_or_default(),
         };
         Self {
             failed: Arc::new(AtomicBool::new(path.is_none())),
             path,
             state,
+            window,
+            heir_of,
             last,
             given: 0,
             written: Arc::default(),
@@ -134,6 +212,8 @@ impl Keeper {
         Some(Save {
             path: self.path.clone()?,
             state: self.state.clone(),
+            window: self.window.clone(),
+            heir_of: self.heir_of.clone(),
             kept,
             number: self.given,
             written: self.written.clone(),
@@ -162,17 +242,38 @@ impl Save {
             .recursive(true)
             .mode(0o700)
             .create(folder)?;
-        let there = read(&self.path).map(|f| (f.drafts, f.setup));
-        let (mut drafts, mut setup) = there.unwrap_or_default();
-        match self.kept.drafts.is_empty() {
+        let there = read(&self.path).map(|f| (f.drafts, f.new, f.closed, f.setup));
+        let (mut drafts, mut new, mut closed, mut setup) = there.unwrap_or_default();
+        match self.kept.words.is_empty() {
             true => drafts.remove(&self.state),
-            false => drafts.insert(self.state.clone(), serde_json::to_value(&self.kept.drafts)?),
+            false => drafts.insert(self.state.clone(), as_drafts(&self.kept.words)?),
+        };
+        let there = new.remove(&self.state);
+        let mut all: Vec<Mine> = there
+            .and_then(|n| serde_json::from_value(n).ok())
+            .unwrap_or_default();
+        all.retain(|m| m.window != self.window && !self.heir_of.contains(&m.window));
+        all.extend(self.kept.new.iter().map(|new| Mine {
+            window: self.window.clone(),
+            new: new.clone(),
+        }));
+        if !all.is_empty() {
+            new.insert(self.state.clone(), serde_json::to_value(all)?);
+        }
+        match self.kept.closed.is_empty() {
+            true => closed.remove(&self.state),
+            false => closed.insert(self.state.clone(), self.kept.closed.clone()),
         };
         setup.insert(self.state.clone(), serde_json::to_value(&self.kept.setup)?);
-        let dark = self.kept.dark;
+        let colours = self
+            .kept
+            .dark
+            .map(|dark| if dark { "dark" } else { "light" });
         let text = serde_json::to_vec(&File {
-            dark,
+            colours: colours.map(Into::into),
             drafts,
+            new,
+            closed,
             setup,
         })?;
         let new = self
@@ -199,6 +300,7 @@ impl Save {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::strings::Stage;
     use std::os::unix::fs::PermissionsExt;
 
     struct Folder(PathBuf);
@@ -231,14 +333,16 @@ mod tests {
     }
 
     fn kept(dark: bool, text: &str) -> Kept {
-        let draft = Draft {
-            text: text.into(),
-            since: Some(5),
-            ..Draft::default()
-        };
+        let id = |work, number| AskId { work, number };
         Kept {
-            dark,
-            drafts: [(377, draft)].into(),
+            dark: Some(dark),
+            words: [(id(377, 0), text.into()), (id(377, 1), "two".into())].into(),
+            new: vec![Unsent {
+                text: "Make it fast".into(),
+                job: "web".into(),
+                stage: Stage::Given,
+            }],
+            closed: [7].into(),
             setup: Memory::default(),
         }
     }
@@ -253,12 +357,22 @@ mod tests {
         one.changed(new.clone()).unwrap().run();
         assert_eq!(folder.open("/a").kept(), &new);
         assert_eq!(folder.open("/b").kept().setup, Memory::default());
-        fs::write(folder.file(), r#"{"dark":false,"drafts":{}}"#).unwrap();
+        let old = r#"{"dark":true,"drafts":{"/a":{"399":{"text":"Yes.","since":5}}}}"#;
+        fs::write(folder.file(), old).unwrap();
         let old = folder.open("/a");
-        assert_eq!(
-            (old.kept().dark, &old.kept().setup),
-            (false, &Memory::default())
-        );
+        let words = [(
+            AskId {
+                work: 399,
+                number: 0,
+            },
+            "Yes.".to_owned(),
+        )]
+        .into();
+        let want = Kept {
+            words,
+            ..Kept::default()
+        };
+        assert_eq!(old.kept(), &want, "nobody chose its colours");
         fs::write(
             folder.file(),
             r#"{"dark":false,"drafts":{},"setup":{"/a":7}}"#,
@@ -271,7 +385,7 @@ mod tests {
     fn drafts_and_theme_are_there_again() {
         let folder = Folder::new("again");
         let mut keeper = folder.open("/a");
-        assert!(keeper.kept().dark && keeper.kept().drafts.is_empty());
+        assert_eq!(keeper.kept(), &Kept::default());
         let save = keeper.changed(kept(false, "ü\n\"x\"")).unwrap();
         save.run();
         assert!(keeper.changed(kept(false, "ü\n\"x\"")).is_none());
@@ -283,11 +397,33 @@ mod tests {
     }
 
     #[test]
+    fn new_work_of_a_window_that_lives_is_its_own() {
+        let folder = Folder::new("windows");
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut first = folder.open("/a");
+        first.window = window(other.id()).unwrap();
+        first.save(kept(true, "a")).unwrap().run();
+        let mut second = folder.open("/a");
+        assert!(second.kept().new.is_empty(), "the first one still sends it");
+        let mut mine = kept(true, "a");
+        mine.new[0].text = "Make it small".into();
+        second.save(mine).unwrap().run();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let third = folder.open("/a");
+        let texts: Vec<&str> = third.kept().new.iter().map(|n| &*n.text).collect();
+        assert_eq!(texts, ["Make it fast", "Make it small"], "nobody else does");
+    }
+
+    #[test]
     fn two_states_of_ork_do_not_share_drafts() {
         let folder = Folder::new("states");
         folder.open("/a").save(kept(true, "a")).unwrap().run();
         let mut other = folder.open("/b");
-        assert!(other.kept().drafts.is_empty());
+        assert!(other.kept().words.is_empty() && other.kept().closed.is_empty());
         other.save(kept(true, "b")).unwrap().run();
         assert_eq!(folder.open("/a").kept(), &kept(true, "a"));
     }
@@ -300,7 +436,7 @@ mod tests {
         for bad in ["", "{\"dark\":fal", "[1]", "\0\0"] {
             fs::write(folder.file(), bad).unwrap();
             let mut keeper = folder.open("");
-            assert!(keeper.kept().dark && keeper.kept().drafts.is_empty());
+            assert_eq!(keeper.kept(), &Kept::default());
             keeper.save(kept(false, "new")).unwrap().run();
             assert_eq!(folder.open("").kept(), &kept(false, "new"));
         }
