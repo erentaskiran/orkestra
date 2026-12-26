@@ -4,12 +4,11 @@ use gpui_kit::{Hsla, PathBuilder, point, px};
 
 use super::band::Band;
 use super::body::Body;
-use super::far::Far;
 use super::look::*;
 use super::model::{Proof, Work};
 use super::motion::{ease, mix};
 use super::paint::{Moment, blend};
-use super::pen::Pen;
+use super::pen::{Bar, Pen};
 use super::source::NEVER;
 use super::space::Pose;
 use crate::model::Kind;
@@ -466,10 +465,9 @@ fn failed_at_github(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, red
 
 /// The lines leave their strings one after the other and lie down as the picture of their text.
 pub fn picture(
-    far: &mut Far,
+    paint: &mut impl FnMut(Bar),
     look: Look,
     k: f32,
-    dots: f32,
     band: &Band,
     moment: Moment,
     flies: bool,
@@ -502,15 +500,14 @@ pub fn picture(
         let high = (count as f32 * DAY_BAR * k).clamp(2., DAY_HEIGHT * k);
         let right = left + (place.width * 0.78).max(1.);
         let color = look.string[Proof::Checked as usize].opacity(shown * stands);
-        let middle = (top + high / 2.) * dots;
         let part = ease(band.built);
-        far.bar(
-            mix(line - long / 2., left, part) * dots,
-            mix(line, right, part) * dots,
-            middle,
-            mix(k, high, part) * dots,
+        paint(Bar {
+            from: mix(line - long / 2., left, part),
+            to: mix(line, right, part),
+            middle: top + high / 2.,
+            thick: mix(k, high, part),
             color,
-        );
+        });
         shown *= 1. - stands;
         if shown < 0.02 {
             return;
@@ -546,25 +543,25 @@ pub fn picture(
             // In the film each comes out of the line at the height at which it will stand.
             let part = ease(band.built * 1.5 - n as f32 / count as f32 * 0.5);
             let begin = line - long * (0.25 + 0.6 * ((n * 37 % 97) as f32 / 97.));
-            far.bar(
-                mix(begin, from, part) * dots,
-                mix(line, to, part) * dots,
-                (y + thick / 2.) * dots,
-                mix(0.9 * k, thick, part) * dots,
-                look.string[proof].opacity(shown),
-            );
+            paint(Bar {
+                from: mix(begin, from, part),
+                to: mix(line, to, part),
+                middle: y + thick / 2.,
+                thick: mix(0.9 * k, thick, part),
+                color: look.string[proof].opacity(shown),
+            });
             continue;
         }
         let string = row.height.min(9. * k) * THICK[proof];
         let flies = if part < 1. { 0.9 * ease(part * 3.) } else { 0. };
         let color = blend(look.string[proof], look.hot, hot.max(flies)).opacity(shown);
-        far.bar(
-            mix(moment.axis.x(thread.climb[0]), from, part) * dots,
-            mix(line, to, part) * dots,
-            mix(row.middle(), y + thick / 2., part) * dots,
-            mix(string, thick, part) * dots,
+        paint(Bar {
+            from: mix(moment.axis.x(thread.climb[0]), from, part),
+            to: mix(line, to, part),
+            middle: mix(row.middle(), y + thick / 2., part),
+            thick: mix(string, thick, part),
             color,
-        );
+        });
     }
 }
 

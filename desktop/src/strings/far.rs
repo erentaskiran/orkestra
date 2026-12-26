@@ -1,4 +1,4 @@
-//! The code of merged works as thin bars, one for each line, some thousands in a day. The window only
+//! The code of the merged works in the day as thin bars, one for each line, some thousands. The window only
 //! knows whole pixels, so the painter, a library written in Blood, draws them as one picture with every
 //! edge at its exact place. As long as nothing changes, the picture stays the same.
 use std::sync::Arc;
@@ -6,6 +6,8 @@ use std::sync::Arc;
 use gpui_kit::{Bounds, Corners, Hsla, RenderImage, Rgba, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use ork_hot::paint::{Bar, Lane, Painter, Scene, View};
+
+use super::pen;
 
 /// The painter counts its places as times in whole numbers: so many for one pixel.
 const PARTS: f32 = 256.;
@@ -15,6 +17,7 @@ const THREADS: usize = 4;
 
 pub struct Far {
     painter: Painter,
+    dots: f32,
     /// What this frame wants, in pixels of the screen, and what the picture shows.
     scene: Scene,
     shown: Scene,
@@ -54,6 +57,7 @@ impl Far {
     pub fn new() -> Self {
         Self {
             painter: Painter::new().expect("the painter that this program was built with"),
+            dots: 1.,
             scene: Scene::default(),
             shown: Scene::default(),
             needs: Area::NONE,
@@ -63,7 +67,9 @@ impl Far {
         }
     }
 
-    pub fn begin(&mut self) {
+    /// `dots` is how many pixels of the screen one of the window has.
+    pub fn begin(&mut self, dots: f32) {
+        self.dots = dots;
         self.needs = Area::NONE;
         self.scene.lanes.clear();
         self.scene.bars.clear();
@@ -71,8 +77,10 @@ impl Far {
     }
 
     /// Bars left of the window or above it are not for the painter.
-    pub fn bar(&mut self, from: f32, to: f32, middle: f32, thick: f32, color: Hsla) {
-        let (from, top) = (from.max(0.), middle - thick / 2.);
+    pub fn bar(&mut self, bar: pen::Bar) {
+        let dots = self.dots;
+        let (from, to, thick) = (bar.from.max(0.) * dots, bar.to * dots, bar.thick * dots);
+        let top = bar.middle * dots - thick / 2.;
         if to <= from || top < 0. {
             return;
         }
@@ -81,7 +89,7 @@ impl Far {
         needs.top = needs.top.min(top.floor());
         needs.right = needs.right.max(to.ceil());
         needs.bottom = needs.bottom.max((top + thick).ceil());
-        let color = number(color);
+        let color = number(bar.color);
         let known = self.scene.colors.iter().rposition(|c| *c == color);
         let known = known.unwrap_or_else(|| {
             self.scene.colors.push(color);
@@ -204,9 +212,19 @@ mod tests {
 
     use super::*;
 
+    fn bar(from: f32, to: f32, middle: f32, thick: f32, color: u32) -> pen::Bar {
+        pen::Bar {
+            from,
+            to,
+            middle,
+            thick,
+            color: rgb(color).into(),
+        }
+    }
+
     fn far() -> Far {
         let mut far = Far::new();
-        far.begin();
+        far.begin(1.);
         far
     }
 
@@ -219,8 +237,8 @@ mod tests {
     #[test]
     fn a_thin_line_is_a_pale_one() {
         let mut far = far();
-        far.bar(10., 30., 5.5, 0.25, rgb(0xFFFFFF).into());
-        far.bar(12., 30., 9.5, 1., rgb(0xFFFFFF).into());
+        far.bar(bar(10., 30., 5.5, 0.25, 0xFFFFFF));
+        far.bar(bar(12., 30., 9.5, 1., 0xFFFFFF));
         assert!(far.paint());
         assert!((60..68).contains(&red(&far, 20, 5)), "{}", red(&far, 20, 5));
         assert_eq!(
@@ -232,7 +250,7 @@ mod tests {
     #[test]
     fn a_pale_line_keeps_its_colour() {
         let mut far = far();
-        far.bar(10., 30., 5.5, 0.25, rgb(0xFFD23C).into());
+        far.bar(bar(10., 30., 5.5, 0.25, 0xFFD23C));
         assert!(far.paint());
         let pixel = straight(far.pixels[10]);
         assert!((60..68).contains(&(pixel >> 24)), "{pixel:x}");
@@ -244,13 +262,7 @@ mod tests {
     fn many_lines_in_one_pixel_add_up() {
         let mut far = far();
         for i in 0..8 {
-            far.bar(
-                0.,
-                40.,
-                5. + (i as f32 + 0.5) / 8.,
-                0.06,
-                rgb(0xFFFFFF).into(),
-            );
+            far.bar(bar(0., 40., 5. + (i as f32 + 0.5) / 8., 0.06, 0xFFFFFF));
         }
         assert!(far.paint());
         assert!(
@@ -263,11 +275,11 @@ mod tests {
     #[test]
     fn the_picture_is_as_large_as_its_bars() {
         let mut far = far();
-        far.bar(-9., -1., 5., 1., rgb(0xFFFFFF).into());
-        far.bar(5., 9., -3., 1., rgb(0xFFFFFF).into());
+        far.bar(bar(-9., -1., 5., 1., 0xFFFFFF));
+        far.bar(bar(5., 9., -3., 1., 0xFFFFFF));
         assert_eq!(far.needs, Area::NONE);
-        far.bar(100.5, 140., 205., 3., rgb(0xFFFFFF).into());
-        far.bar(90., 120., 230., 1., rgb(0xFFFFFF).into());
+        far.bar(bar(100.5, 140., 205., 3., 0xFFFFFF));
+        far.bar(bar(90., 120., 230., 1., 0xFFFFFF));
         assert_eq!((far.needs.width(), far.needs.height()), (50, 28));
     }
 }

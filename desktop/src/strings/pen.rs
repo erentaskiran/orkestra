@@ -69,6 +69,16 @@ impl Type {
     }
 }
 
+/// One line of code in the picture of its work.
+#[derive(Clone, Copy, Debug)]
+pub struct Bar {
+    pub from: f32,
+    pub to: f32,
+    pub middle: f32,
+    pub thick: f32,
+    pub color: Hsla,
+}
+
 impl Pen<'_> {
     pub fn fill(&mut self, x: f32, y: f32, width: f32, height: f32, color: Hsla) {
         let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
@@ -85,6 +95,33 @@ impl Pen<'_> {
             _ if self.glides => middle,
             thick => (top + thick / 2.) / dots,
         }
+    }
+
+    /// A horizontal stroke with its edges at their exact places: a row of pixels that it covers in
+    /// part gets a paler one.
+    pub fn bar(&mut self, bar: Bar) {
+        let dots = self.window.scale_factor();
+        let top = (bar.middle - bar.thick / 2.) * dots;
+        let bottom = top + bar.thick * dots;
+        let mut paint = |from: f32, to: f32, part: f32| {
+            if to > from && part > 0.04 {
+                let color = bar.color.opacity(part);
+                self.fill(
+                    bar.from,
+                    from / dots,
+                    bar.to - bar.from,
+                    (to - from) / dots,
+                    color,
+                );
+            }
+        };
+        let (first, last) = (top.ceil(), bottom.floor());
+        if first > last {
+            return paint(last, first, bottom - top);
+        }
+        paint(first - 1., first, first - top);
+        paint(first, last, 1.);
+        paint(last, last + 1., bottom - last);
     }
 
     /// A horizontal stroke of any thickness. The window only knows whole pixels, so what is left of

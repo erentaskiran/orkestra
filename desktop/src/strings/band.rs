@@ -261,6 +261,11 @@ impl Band {
         self.centre.goal = head + (around + 1.3) * row;
     }
 
+    /// Lines of it are known, so that there is a picture of its text.
+    pub fn has_lines(&self) -> bool {
+        self.threads.iter().any(|t| t.stands)
+    }
+
     /// Its lines have come to the ground, so its row may go to another work.
     pub fn has_landed(&self) -> bool {
         self.merges.at > LANDED

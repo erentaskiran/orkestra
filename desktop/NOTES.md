@@ -57,7 +57,7 @@ In `strings/`:
 | `start.rs`, `start_page.rs`, `folders.rs`, `told.rs` | the way to the first work, ork itself, and what one work was told: pages of words and choices |
 | `question.rs`, `trouble.rs`, `silence.rs`, `ended.rs`, `change_page.rs`, `find_page.rs`, `day.rs`, `weeks.rs` | one scene each |
 | `pen.rs` | strokes thinner than a pixel, words, and letters while their size changes |
-| `far.rs` | the pictures of merged works, by the painter |
+| `far.rs` | the pictures of the merged works in the day, by the painter. On the ground of the river and in the film rectangles of `pen.rs` cost less |
 | `view.rs`, `view/` | the window: time, keys, mouse, when to draw again, and what `guide.rs` starts |
 | `measure.rs` | only with the feature `measure`: runs a script and prints what frames cost |
 

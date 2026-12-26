@@ -196,19 +196,32 @@ impl Strings {
         }
         // Those on their way to the ground fly above all others.
         let dots = pen.window.scale_factor();
-        tools.far.begin();
+        // In the day all of them stand still together, as one picture of the painter. Elsewhere they
+        // are few or move, and then rectangles cost less.
+        let standing = self.day.at > 0.01 && self.hand.film.is_none();
+        if standing {
+            tools.far.begin(dots);
+        }
         let river = self.hand.view == View::All;
         for (band, _, moment) in all.iter().filter(|(b, _, _)| b.merges.at > PICTURE) {
             let lies = band.stands.at < 0.05;
-            if lies && let Some(place) = band.picture.filter(|_| band.merges.at > 0.99) {
+            let ground = band
+                .picture
+                .filter(|_| band.merges.at > 0.99 && band.has_lines());
+            if lies && let Some(place) = ground {
                 let (left, top) = (band.left.at - 3. * k, band.floor.at - 2. * k);
                 let ground = look.ground.opacity(band.shown.at);
                 pen.fill(left, top, place.width + 6. * k, 48. * k, ground);
             }
             let flies = !(river && lies);
-            strokes::picture(&mut tools.far, look, k, dots, band, *moment, flies);
+            match standing {
+                true => strokes::picture(&mut |b| tools.far.bar(b), look, k, band, *moment, flies),
+                false => strokes::picture(&mut |b| pen.bar(b), look, k, band, *moment, flies),
+            }
         }
-        tools.far.end(pen.window);
+        if standing {
+            tools.far.end(pen.window);
+        }
         for (band, ..) in &all {
             self.pictures_click(&mut pen, band);
         }
@@ -516,6 +529,7 @@ impl Strings {
         let k = pen.scale;
         if let Some(picture) = band.picture.filter(|p| p.fits && band.merges.goal == 1.)
             && band.shown.at > 0.5
+            && (picture.stands || band.has_lines())
         {
             let high = if picture.stands {
                 DAY_HEIGHT * k
@@ -581,7 +595,7 @@ impl Strings {
         match self.pointed.and_then(|id| self.model.find(id)) {
             Some(work) => {
                 if let Some(band) = self.bands.get(&work.id)
-                    && let Some(picture) = band.picture
+                    && let Some(picture) = band.picture.filter(|_| band.has_lines())
                 {
                     let (left, top) = (band.left.at, plan.bottom + 8. * k);
                     pen.fill(left, top, picture.width, 2.4 * k, pen.look.ink);
