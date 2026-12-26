@@ -424,6 +424,16 @@ impl Strings {
         {
             self.setup.own_folder = true;
         }
+        if self
+            .setup
+            .guide
+            .outcome(Task::First)
+            .is_some_and(|o| o.good)
+        {
+            for field in &self.setup.work {
+                field.update(cx, |field, cx| field.set_value("", window, cx));
+            }
+        }
         self.setup.item = 0;
         self.setup.scrolled = 0.;
         self.pump_setup(window, cx);
@@ -442,7 +452,7 @@ impl Strings {
             self.with_hand(|hand, world| hand.say(world, "Not in a recording."));
             return cx.notify();
         }
-        for task in [Task::Token, Task::Login, Task::Repo] {
+        for task in [Task::Token, Task::Login, Task::Repo, Task::First] {
             self.setup.guide.forget(task);
         }
         self.hand.field = None;

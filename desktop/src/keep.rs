@@ -36,6 +36,30 @@ struct Draft {
     text: String,
 }
 
+/// New work of one window. While that window lives, it takes care of it itself.
+#[derive(Serialize, Deserialize)]
+struct Mine {
+    /// Empty in the files of older windows.
+    #[serde(default)]
+    window: String,
+    #[serde(flatten)]
+    new: Unsent,
+}
+
+/// The window of a program as long as that runs. Another program can get the same number later, but it
+/// has begun at another time.
+fn window(program: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{program}/stat")).ok()?;
+    // The name of the program may have any letters, but ends with the last bracket.
+    let start = stat.rsplit(')').next()?.split_whitespace().nth(19)?;
+    Some(format!("{program}-{start}"))
+}
+
+fn lives(name: &str) -> bool {
+    let program = name.split('-').next().and_then(|n| n.parse().ok());
+    program.and_then(window).is_some_and(|there| there == name)
+}
+
 /// Loops of two states of ork have the same numbers, so each state has entries of its own. They are
 /// read one by one, so that an odd one costs no other.
 #[derive(Serialize, Deserialize)]
@@ -57,6 +81,9 @@ struct File {
 pub struct Keeper {
     path: Option<PathBuf>,
     state: String,
+    window: String,
+    /// The windows whose new work this one has taken over.
+    heir_of: Vec<String>,
     last: Kept,
     given: u64,
     written: Arc<Mutex<u64>>,
@@ -67,6 +94,8 @@ pub struct Keeper {
 pub struct Save {
     path: PathBuf,
     state: String,
+    window: String,
+    heir_of: Vec<String>,
     kept: Kept,
     number: u64,
     written: Arc<Mutex<u64>>,
@@ -117,7 +146,14 @@ impl Keeper {
         let state = state.to_string_lossy().into_owned();
         let mut file = path.as_deref().and_then(read);
         let setup = file.as_mut().and_then(|f| f.setup.remove(&state));
+        let window = window(std::process::id()).unwrap_or_default();
         let new = file.as_mut().and_then(|f| f.new.remove(&state));
+        let new: Vec<Mine> = new
+            .and_then(|n| serde_json::from_value(n).ok())
+            .unwrap_or_default();
+        let orphans = new.into_iter();
+        let orphans = orphans.filter(|m| m.window == window || !lives(&m.window));
+        let (heir_of, new) = orphans.map(|m| (m.window, m.new)).unzip();
         let last = Kept {
             dark: file
                 .as_ref()
@@ -129,9 +165,7 @@ impl Keeper {
             setup: setup
                 .and_then(|s| serde_json::from_value(s).ok())
                 .unwrap_or_default(),
-            new: new
-                .and_then(|n| serde_json::from_value(n).ok())
-                .unwrap_or_default(),
+            new,
             words: file
                 .and_then(|mut f| f.drafts.remove(&state))
                 .map(words_of)
@@ -141,6 +175,8 @@ impl Keeper {
             failed: Arc::new(AtomicBool::new(path.is_none())),
             path,
             state,
+            window,
+            heir_of,
             last,
             given: 0,
             written: Arc::default(),
@@ -176,6 +212,8 @@ impl Keeper {
         Some(Save {
             path: self.path.clone()?,
             state: self.state.clone(),
+            window: self.window.clone(),
+            heir_of: self.heir_of.clone(),
             kept,
             number: self.given,
             written: self.written.clone(),
@@ -210,10 +248,18 @@ impl Save {
             true => drafts.remove(&self.state),
             false => drafts.insert(self.state.clone(), as_drafts(&self.kept.words)?),
         };
-        match self.kept.new.is_empty() {
-            true => new.remove(&self.state),
-            false => new.insert(self.state.clone(), serde_json::to_value(&self.kept.new)?),
-        };
+        let there = new.remove(&self.state);
+        let mut all: Vec<Mine> = there
+            .and_then(|n| serde_json::from_value(n).ok())
+            .unwrap_or_default();
+        all.retain(|m| m.window != self.window && !self.heir_of.contains(&m.window));
+        all.extend(self.kept.new.iter().map(|new| Mine {
+            window: self.window.clone(),
+            new: new.clone(),
+        }));
+        if !all.is_empty() {
+            new.insert(self.state.clone(), serde_json::to_value(all)?);
+        }
         match self.kept.closed.is_empty() {
             true => closed.remove(&self.state),
             false => closed.insert(self.state.clone(), self.kept.closed.clone()),
@@ -348,6 +394,28 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         let names = fs::read_dir(folder.file().parent().unwrap()).unwrap();
         assert_eq!(names.count(), 1, "no half file stays");
+    }
+
+    #[test]
+    fn new_work_of_a_window_that_lives_is_its_own() {
+        let folder = Folder::new("windows");
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut first = folder.open("/a");
+        first.window = window(other.id()).unwrap();
+        first.save(kept(true, "a")).unwrap().run();
+        let mut second = folder.open("/a");
+        assert!(second.kept().new.is_empty(), "the first one still sends it");
+        let mut mine = kept(true, "a");
+        mine.new[0].text = "Make it small".into();
+        second.save(mine).unwrap().run();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let third = folder.open("/a");
+        let texts: Vec<&str> = third.kept().new.iter().map(|n| &*n.text).collect();
+        assert_eq!(texts, ["Make it fast", "Make it small"], "nobody else does");
     }
 
     #[test]

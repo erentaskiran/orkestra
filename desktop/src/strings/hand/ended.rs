@@ -35,7 +35,8 @@ impl Hand {
         works
     }
 
-    fn waits_for_choice(&self, work: &Work) -> bool {
+    /// He has not decided what becomes of it.
+    pub fn waits_for_choice(&self, work: &Work) -> bool {
         let by_him = self.holds.ended_at(work.id).is_some();
         self.way(work.id).is_none() && !by_him && !work.facts.again
     }

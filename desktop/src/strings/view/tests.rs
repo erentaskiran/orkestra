@@ -246,6 +246,16 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
     });
     assert!(writes, "what he types now goes into the first line");
     assert_eq!(view(cx), View::Page);
+    press(cx, &strings, &[Key::Escape]);
+    strings.update(cx, |s, _| {
+        s.model.work(QUEUED).tell(super::super::model::Facts {
+            queued: Some(1),
+            ..Default::default()
+        });
+        assert!(!s.is_empty());
+    });
+    press(cx, &strings, &[Key::N]);
+    assert_eq!(view(cx), View::Page, "the next work begins there too");
 }
 
 /// A desktop like GNOME leaves the frame to the window.
@@ -282,4 +292,67 @@ fn only_a_window_without_a_frame_has_a_bar_and_its_page_lies_below(cx: &mut Test
         strings.read_with(cx, |s, _| s.closed),
         "the last things are done"
     );
+}
+
+fn wheel(cx: &mut VisualTestContext, x: f32, notches: f32) {
+    cx.simulate_event(ScrollEvent {
+        position: gpui_kit::point(px(x), px(500.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., notches * 3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_wheel_goes_through_time_on_the_left_and_through_the_list_on_the_right(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new("wheel");
+    let (strings, cx) = home.open(cx);
+    let follows = |cx: &mut VisualTestContext| strings.read_with(cx, |s, _| s.hand.follows);
+    wheel(cx, 300., -1.);
+    assert!(follows(cx), "one notch by accident does not leave now");
+    (0..6).for_each(|_| wheel(cx, 300., -1.));
+    assert!(!follows(cx));
+    (0..200).for_each(|_| wheel(cx, 300., 3.));
+    assert!(follows(cx));
+
+    strings.update(cx, |s, cx| {
+        let start = s.end() - 600.;
+        for id in 5000..5060 {
+            let step = r#"{"k":"unit","t":START,"u":"LID/u1","is":"start","role":"green"}"#;
+            let step = step.replace("START", &start.to_string());
+            let step = step.replace("ID", &id.to_string());
+            s.model.take(serde_json::from_str(&step).unwrap());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let first = |cx: &mut VisualTestContext| strings.read_with(cx, |s, _| s.first_row);
+    assert_eq!(first(cx), 0);
+    wheel(cx, 1200., -1.);
+    assert_eq!(first(cx), 3);
+    assert!(follows(cx), "time stays");
+    wheel(cx, 1200., 2.);
+    assert_eq!(first(cx), 0);
+}
+
+#[gpui_kit::test]
+fn an_undecided_work_of_three_days_ago_is_never_away(cx: &mut TestAppContext) {
+    let home = Home::new("undecided");
+    let (strings, cx) = home.open(cx);
+    strings.update(cx, |s, _| {
+        let ended = Some(s.end() - 3. * 86400.);
+        s.model.work(7).tell(super::super::model::Facts {
+            ended,
+            ..Default::default()
+        });
+        let there = |s: &Strings| s.hand.ended(&s.model).iter().any(|w| w.id == 7);
+        assert!(there(s));
+        for _ in 0..3 {
+            s.cleaned = -1000.;
+            s.forget_old_works();
+            assert!(there(s));
+        }
+    });
 }

@@ -455,8 +455,11 @@ impl Strings {
         }
         self.cleaned = now;
         let end = self.end();
-        self.model.forget_old(end, self.hand.opened());
-        let here = |id: &u32| self.model.find(*id).is_some();
+        let hand = &self.hand;
+        let waits = |w: &Work| hand.waits_for_choice(w);
+        self.model.forget_old(end, hand.opened(), waits);
+        // The past of one that only has its facts is read again when it is opened.
+        let here = |id: &u32| self.model.find(*id).is_some_and(|w| w.edition > 1);
         self.kept.retain(|id, _| here(id));
         self.lines_of_merged.get_mut().retain(|id, _| here(id));
     }
@@ -715,7 +718,7 @@ impl Strings {
     }
 
     fn press(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if key == Key::N && self.hand.view == View::All && self.is_empty() && self.lacks_issues() {
+        if key == Key::N && self.hand.view == View::All && self.lacks_issues() {
             return self.show_ork(Some(Step::Work), window, cx);
         }
         let (view, at) = (self.hand.view, self.hand.at);

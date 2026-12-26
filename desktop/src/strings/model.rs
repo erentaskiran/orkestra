@@ -283,10 +283,22 @@ impl Model {
         self.works.retain(|w| w.id != id);
     }
 
-    /// Lets go of the lines and words of works that are over since long. Only the opened one stays.
-    pub fn forget_old(&mut self, now: Time, opened: Option<u32>) {
+    /// Lets go of the works that are over since long. The opened one stays, and one that was not merged
+    /// keeps its facts while it `waits` for what the user chooses.
+    pub fn forget_old(&mut self, now: Time, opened: Option<u32>, waits: impl Fn(&Work) -> bool) {
         let old = |w: &Work| w.facts.ended.is_some_and(|end| end < now - KEPT);
-        self.works.retain(|w| !old(w) || opened == Some(w.id));
+        self.works.retain_mut(|work| {
+            if !old(work) || opened == Some(work.id) {
+                return true;
+            }
+            let stays = !work.facts.merged && waits(work);
+            if stays && !work.units.is_empty() {
+                let facts = std::mem::take(&mut work.facts);
+                *work = Work::new(work.id);
+                work.tell(facts);
+            }
+            stays
+        });
     }
 
     /// A work that was forgotten comes back as ork still knows it.

@@ -1136,3 +1136,44 @@ fn numbered_answers_go_out_when_each_question_has_one() {
         "until ork has it"
     );
 }
+
+#[test]
+fn a_command_that_ork_does_not_find_is_not_prepared_any_more() {
+    let mut hand = hand();
+    hand.take(Pick::Work(5));
+    press(&mut hand, 0., &[Key::Right]);
+    let orders = hand.due(&world(0.3));
+    assert_eq!(orders, [Order::AskCommand(5)]);
+    hand.refused(
+        &orders[0],
+        "ork says no: L5: no command runs",
+        true,
+        &world(1.),
+    );
+    assert_eq!(hand.said(1.), Some("ork says no: L5: no command runs."));
+    press(&mut hand, 5., &[Key::Enter]);
+    assert_ne!(
+        hand.said(5.),
+        Some("ork still looks which command this is.")
+    );
+    press(&mut hand, 6., &[Key::Right]);
+    assert_eq!(
+        hand.due(&world(6.3)),
+        [Order::AskCommand(5)],
+        "he can try again"
+    );
+}
+
+#[test]
+fn a_refused_end_does_not_come_back_with_another_undo() {
+    let mut hand = hand();
+    hand.take(Pick::Work(5));
+    press(&mut hand, 0., &[Key::ShiftP, Key::Digit(3), Key::Enter]);
+    assert!(hand.holds.ended_at(5).is_some());
+    press(&mut hand, 5., &[Key::P, Key::Digit(1), Key::Enter]);
+    let orders = hand.due(&world(8.1));
+    assert_eq!(orders, [Order::End(5)]);
+    hand.refused(&orders[0], "ork says no", true, &world(8.5));
+    press(&mut hand, 9., &[Key::Left]);
+    assert_eq!(hand.holds.ended_at(5), None);
+}

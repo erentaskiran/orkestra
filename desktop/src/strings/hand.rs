@@ -543,7 +543,17 @@ impl Hand {
         self.knows_better = world.clock;
         match order {
             Order::HoldAll(_) => self.holds.forget(None),
-            Order::Hold(work, _) | Order::End(work) => self.holds.forget(Some(*work)),
+            Order::Hold(work, _) | Order::End(work) => {
+                self.holds.forget(Some(*work));
+                // Taking back another stop must not bring this one again.
+                for deed in &mut self.deeds {
+                    if let Undo::Holds(before) = &mut deed.undo {
+                        before.forget(Some(*work));
+                    }
+                }
+            }
+            // Nobody knows what would be ended.
+            Order::AskCommand(work) => _ = self.acts.unprepare(On::Command(*work)),
             _ => {}
         }
         let refused = order.on().map(|on| (on, self.acts.refuse(on)));

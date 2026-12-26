@@ -80,7 +80,18 @@ pub struct Doing {
     pub stopping: bool,
     making: Option<Making>,
     /// Follows when the one that runs has done it.
-    then: Option<Call>,
+    then: Option<Then>,
+}
+
+/// The steps of a new work after ork has said which numbers its job has.
+#[derive(Debug, PartialEq)]
+enum Then {
+    Add {
+        job: String,
+        change: String,
+        proof: String,
+    },
+    Start(Call),
 }
 
 impl Doing {
@@ -355,7 +366,7 @@ impl Guide {
         Some(call)
     }
 
-    /// Gives ork its first work where no issue can carry it: what to change, and the command that
+    /// Gives ork a work where no issue can carry it: what to change, and the command that
     /// succeeds only when that is done.
     pub fn give_first(&mut self, change: &str, proof: &str) -> Option<Call> {
         let job = self.machine.as_ref()?.first_ready()?.job.clone();
@@ -363,10 +374,12 @@ impl Guide {
             ("", _) => "Say what ork should change.",
             (_, "") => "Name a command that succeeds only when it is done.",
             (change, proof) => {
-                let calls = wire::first_work_calls(&job, change, proof);
-                let [add, start] = calls;
-                let call = self.begin(Task::First, add, None)?;
-                self.doing.as_mut()?.then = Some(start);
+                let call = self.begin(Task::First, wire::tasks_call(&job), None)?;
+                self.doing.as_mut()?.then = Some(Then::Add {
+                    job,
+                    change: change.into(),
+                    proof: proof.into(),
+                });
                 return Some(call);
             }
         };
@@ -474,7 +487,7 @@ impl Guide {
     }
 
     /// Takes the end of a command.
-    pub fn end(&mut self, got: Result<Output, Trouble>) -> After {
+    pub fn end(&mut self, mut got: Result<Output, Trouble>) -> After {
         let Some(mut doing) = self.doing.take() else {
             return After::Over(false);
         };
@@ -489,10 +502,24 @@ impl Guide {
                 return After::Run(call);
             }
         }
-        let good = matches!(&got, Ok(out) if out.code == Some(0));
-        if let Some(call) = doing.then.take_if(|_| good) {
-            self.doing = Some(doing);
-            return After::Run(call);
+        let plan = got.as_ref().ok().filter(|out| out.code == Some(0));
+        let plan = plan.map(|out| out.stdout.clone());
+        match (plan, doing.then.take()) {
+            (Some(_), Some(Then::Start(call))) => {
+                self.doing = Some(doing);
+                return After::Run(call);
+            }
+            (Some(plan), Some(Then::Add { job, change, proof })) => {
+                if let Some(number) = wire::free_number(&plan, &job) {
+                    let [add, start] = wire::work_calls(&job, number, &change, &proof);
+                    doing.then = Some(Then::Start(start));
+                    self.doing = Some(doing);
+                    return After::Run(add);
+                }
+                let words = "It did not say which numbers are free, so nothing was added.";
+                got = Err(Trouble::Broken(words.into()));
+            }
+            _ => {}
         }
         let testing = doing.is_testing();
         let (code, ork) = match got {
@@ -765,8 +792,27 @@ mod tests {
         assert!(guide.give_first("A dark mode", " ").is_none());
         assert!(!guide.outcome(Task::First).unwrap().good);
         let job = guide.machine.as_ref().unwrap().first_ready().unwrap();
-        let start = format!("loop start {} 1", job.job);
+        let plan = format!(
+            "# App  ({} \u{b7} open)\n## Tasks\n- T1 Old | sonnet\n",
+            job.job
+        );
+        let (ask, start) = (
+            format!("plan-show {} -n 0", job.job),
+            format!("loop start {} 2", job.job),
+        );
         let call = guide.give_first("--help", "npm test").unwrap();
+        assert_eq!(call.args.join(" "), ask);
+        let said = |stdout: &str| {
+            Ok(Output {
+                code: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        };
+        let After::Run(call) = guide.end(said(&plan)) else {
+            panic!("ork has only said which tasks there are");
+        };
+        assert_eq!(call.args[2], "2", "the first task stays as it is");
         assert!(
             call.args.contains(&"--title=--help".into()),
             "{:?}",
@@ -781,6 +827,12 @@ mod tests {
         guide.give_first("A dark mode", "npm test");
         assert!(matches!(guide.end(out(1, "no")), After::Over(_)));
         assert_eq!(guide.outcome(Task::First).unwrap().ork, "no");
+        guide.give_first("A dark mode", "npm test");
+        assert!(matches!(guide.end(said("?")), After::Over(_)));
+        assert!(
+            !guide.outcome(Task::First).unwrap().good,
+            "it guesses nothing"
+        );
     }
 
     #[test]

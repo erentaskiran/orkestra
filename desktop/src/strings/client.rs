@@ -48,6 +48,8 @@ pub struct Client {
     /// None until the first snapshot has said which works there are.
     watch: Option<Watch>,
     day: Option<Arc<Day>>,
+    /// The last one with many days: only it has the older works that wait for a choice.
+    many: Option<Arc<Day>>,
     missing: Option<Missing>,
 }
 
@@ -109,6 +111,7 @@ impl Client {
             opened,
             watch: None,
             day: None,
+            many: None,
             missing: None,
         };
         let wire = Wire {
@@ -141,7 +144,8 @@ impl Client {
         news.pasts = seen.pasts;
         if seen.again {
             news.again = true;
-            news.facts = facts(day, |w| is_shown(day, w));
+            let days = self.many.iter().chain([day]);
+            news.facts = days.flat_map(|d| facts(d, |w| is_shown(d, w))).collect();
             self.watch = Some(watch_of(day));
         } else if watch.missing != self.missing {
             self.missing = watch.missing.clone();
@@ -175,6 +179,9 @@ impl Feed for Client {
                     news.facts = facts(&day, |w| is_shown(&day, w));
                     news.past = many.then(|| Past::new(&day));
                     news.day = Some(day.clone());
+                    if many {
+                        self.many = Some(day.clone());
+                    }
                     self.day = Some(day);
                 }
             }

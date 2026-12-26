@@ -318,9 +318,32 @@ fn a_work_that_is_over_since_long_goes_and_comes_back_when_somebody_looks() {
     }
     model.work(4).tell(Facts::default());
     model.past.over = [(1, over(now - 25. * 3600.))].into();
-    model.forget_old(now, Some(3));
+    let mut undecided = work(vec![unit(
+        1,
+        "green",
+        5,
+        30,
+        &edit(1, 10, "a.py", "@@ 0 1\n+x = 1"),
+    )]);
+    undecided.works[0].tell(Facts {
+        merged: false,
+        ..over(now - 80. * 3600.)
+    });
+    model.works.append(&mut undecided.works);
+    model.forget_old(now, Some(3), |w| w.id != 1);
     let ids: Vec<u32> = model.works.iter().map(|w| w.id).collect();
-    assert_eq!(ids, [2, 3, 4], "what runs and what is open stays");
+    assert_eq!(
+        ids,
+        [2, 3, 4, 7],
+        "what runs, is open or waits for a choice"
+    );
+    let waits = model.find(7).unwrap();
+    assert!(
+        waits.lines.is_empty() && waits.facts.title == "Old",
+        "only its facts"
+    );
+    model.forget_old(now, None, |_| false);
+    assert!(model.find(7).is_none(), "he has put it away");
     model.bring_back(1);
     model.bring_back(9);
     assert_eq!(model.find(1).unwrap().facts.title, "Old");

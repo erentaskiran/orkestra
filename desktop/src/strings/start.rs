@@ -527,7 +527,8 @@ fn runner(scene: &Scene, machine: &Machine) -> Page {
     page.small("Ctrl+K opens the page on which it can be turned off again.")
 }
 
-/// Works of GitHub are begun in the field for new work, which opens by itself on this page.
+/// Works of GitHub are begun in the field for new work, which opens by itself on this page. Those
+/// without it begin here, also the later ones.
 fn first_work(scene: &Scene, machine: &Machine) -> Page {
     let Some(repo) = machine.first_ready() else {
         return ork_itself(scene);
@@ -537,7 +538,24 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
         None => String::new(),
     };
     let then = format!("{}{limit}", what_ork_does(repo));
-    let page = Page::new("All is ready.").says("The tests pass. What should ork do first?");
+    let what = match scene.has_work {
+        true => "What should ork do next?",
+        false => "What should ork do first?",
+    };
+    let needs = [Step::System, Step::Claude, Step::Token, Step::Runner];
+    let lacks = |step: &Step| scene.guide.standing(*step, scene.has_work) != Standing::Done;
+    let lacks: Vec<String> = needs
+        .into_iter()
+        .filter(lacks)
+        .map(|step| step.name().to_lowercase())
+        .collect();
+    let page = match lacks.is_empty() {
+        true => Page::new("All is ready.").says(format!("The tests pass. {what}")),
+        false => Page::new(what).red(format!(
+            "It does not start before this is done too: {}. Ctrl+K shows it.",
+            lacks.join(", ")
+        )),
+    };
     if repo.uses_github() {
         return page.small(then);
     }
@@ -553,9 +571,9 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
         return page;
     }
     let (job, change, proof) = (&repo.job, change.trim(), proof.trim());
-    page.small("Then this window runs these two commands:")
+    page.small("Then this window runs these commands. N is the next free number of the project:")
         .quote(format!(
-            "ork task-add {job} 1 --title=\"{change}\" --accept=\"{proof}\"\nork loop start {job} 1"
+            "ork plan-show {job}\nork task-add {job} N --title=\"{change}\" --accept=\"{proof}\"\nork loop start {job} N"
         ))
 }
 
