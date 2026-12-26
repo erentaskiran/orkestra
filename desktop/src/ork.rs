@@ -187,9 +187,12 @@ pub fn origin(found: &Path, home: &Path) -> Origin {
             return Some(Origin::Package);
         }
         let top = script.parent()?.parent()?;
+        // A checkout can have both, and the unit names one of them.
+        let scripts = ["cli/ork.py", "scripts/ork.py"].map(|s| top.join(s));
+        let unit = |s: &PathBuf| unit_that_starts(&s.to_string_lossy(), home);
         top.join(".git").exists().then(|| Origin::Checkout {
             top: top.into(),
-            unit: unit_that_starts(&script.to_string_lossy(), home),
+            unit: scripts.iter().find_map(unit),
         })
     };
     let origin = match script(found) {
@@ -1046,6 +1049,8 @@ pub mod tests {
         );
         file(".config/systemd/user/ork-loop-runner.service", &unit);
         let known = checkout(Some("ork-loop-runner.service"));
+        assert_eq!(origin(&wrapper, &home), known);
+        file(".local/share/orkestra-src/cli/ork.py", "");
         assert_eq!(origin(&wrapper, &home), known);
         file(".local/share/orkestra-cli/0.9.0/cli/ork.py", "");
         let versions = home.join(INSTALLED);

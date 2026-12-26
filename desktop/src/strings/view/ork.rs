@@ -122,7 +122,11 @@ fn look() -> Look {
     let found = ork::here();
     let answer = found.clone().and_then(|program| {
         let text = ork::read_with(&program, &wire::setup::setup_call(), ork::SETUP_LIMIT)?;
-        wire::setup::machine(&text)
+        let mut machine = wire::setup::machine(&text)?;
+        for need in &mut machine.needs {
+            need.text = start::said_by_ork(&need.text, Some(&program));
+        }
+        Ok(machine)
     });
     let machine = answer.as_ref().ok();
     let other = machine.and_then(|m| m.runner.other.as_ref());

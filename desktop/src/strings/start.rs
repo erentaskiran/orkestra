@@ -255,23 +255,20 @@ impl Scene<'_> {
     }
 }
 
+/// How the ork in use is called in a terminal that is open already.
+fn called(found: Option<&Path>) -> String {
+    let name = |program| in_terminal(program, ork::env);
+    found.map_or("ork".into(), name)
+}
+
+/// A sentence of ork itself, with commands that work in such a terminal. Never for words that can
+/// have others in them, such as his own or what his tests print.
+pub fn said_by_ork(words: &str, found: Option<&Path>) -> String {
+    words.replace("`ork ", &format!("`{} ", called(found)))
+}
+
 /// The page of the step that is next, or of the one that he has opened.
 pub fn page(scene: &Scene) -> Page {
-    let mut page = page_with_words_of_ork(scene);
-    let called = format!("`{} ", called(scene));
-    for part in &mut page.parts {
-        part.words = part.words.replace("`ork ", &called);
-    }
-    page
-}
-
-/// How the ork in use is called in a terminal that is open already.
-fn called(scene: &Scene) -> String {
-    let name = |program| in_terminal(program, ork::env);
-    scene.found.map_or("ork".into(), name)
-}
-
-fn page_with_words_of_ork(scene: &Scene) -> Page {
     let guide = scene.guide;
     if guide.installs() || guide.outcome(Task::Install).is_some_and(|o| !o.good) {
         return install(scene);
@@ -298,7 +295,7 @@ fn install(scene: &Scene) -> Page {
     let Some(outcome) = guide.outcome(Task::Install).filter(|o| !o.good) else {
         return Page::new("ork comes to this machine").says("It is copied into your home folder.");
     };
-    let page = Page::new(outcome.text).quote(&outcome.ork);
+    let page = Page::new(outcome.text).quote(said_by_ork(&outcome.ork, scene.found));
     if !outcome.is_other_ork() {
         return page.row("Try again", "", Does::Install);
     }
@@ -406,7 +403,7 @@ fn token(scene: &Scene, machine: &Machine) -> Page {
         .code(&setup_token(machine, scene.home), scene)
         .line(Line::Token)
         .row("Try it and keep it", "", Does::TryToken);
-    let page = came_of(page, guide, Task::Token);
+    let page = came_of(page, scene, Task::Token);
     let page = if machine.token.set { leave(page) } else { page };
     page.small("ork asks Claude for one very short answer to see that the token works. Then it keeps it in a file that only you can read, and this window does not show it again. Your clipboard still has it: copy something else afterwards, and clear the history of the clipboard if your desktop keeps one.")
 }
@@ -445,7 +442,7 @@ fn git(scene: &Scene, machine: &Machine) -> Page {
             .code(&gh.fix.clone().unwrap_or_default(), scene);
         return without(look_again(page, scene));
     }
-    let page = came_of(page, guide, Task::Login);
+    let page = came_of(page, scene, Task::Login);
     without(page.row("Log in to GitHub", "", Does::LogIn)).small("The login also changes ~/.gitconfig: git then uses it for every https address of github.com, in place of what is set there for that now. Addresses with ssh stay as they are.")
 }
 
@@ -464,7 +461,7 @@ fn repo(scene: &Scene, machine: &Machine) -> Page {
         true => "Which other project?",
         false => "Which project first?",
     };
-    let page = came_of(Page::new(title), guide, Task::Repo);
+    let page = came_of(Page::new(title), scene, Task::Repo);
     let trust = "The tests run on this machine without a sandbox, as in a terminal. Choose a project whose code you trust.";
     if !scene.own_folder {
         let mut page = page;
@@ -527,7 +524,7 @@ fn runner(scene: &Scene, machine: &Machine) -> Page {
     if runner.on && !scene.is_open(Step::Runner) {
         let page = Page::new("The runner is on")
             .says("Off, it starts no new step. What runs goes on to its end, and all works wait until it is on again.");
-        let page = came_of(page, guide, Task::TurnOff);
+        let page = came_of(page, scene, Task::TurnOff);
         return leave(page.row("Turn the runner off", "", Does::TurnRunner(false)));
     }
     let mut page = Page::new("Let ork work")
@@ -543,7 +540,7 @@ fn runner(scene: &Scene, machine: &Machine) -> Page {
         true => "Turn it on",
         false => "Test the sandbox and turn it on",
     };
-    let page = came_of(page, guide, Task::TurnOn);
+    let page = came_of(page, scene, Task::TurnOn);
     let failed = guide.outcome(Task::TurnOn).filter(|o| !o.good);
     let page = match failed.is_some_and(|o| wire::asks_for_token(&o.ork)) {
         true => page.row("Give a new token", "", Does::Open(Step::Token)),
@@ -591,12 +588,12 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
     }
     let page = Line::OF_WORK.into_iter().fold(page, Page::line);
     let page = page.row("Give it to ork", "", Does::GiveFirst);
-    let page = came_of(page, guide, Task::First).small(then);
+    let page = came_of(page, scene, Task::First).small(then);
     let [change, proof] = &scene.first;
     if change.trim().is_empty() || proof.trim().is_empty() {
         return page;
     }
-    let ork = called(scene);
+    let ork = called(scene.found);
     let (job, change, proof) = (&repo.job, change.trim(), proof.trim());
     page.small("Then this window runs these commands. N is the next free number of the project:")
         .quote(format!(
@@ -682,12 +679,12 @@ fn today(mut page: Page, day: &Day, scene: &Scene) -> Page {
     let way_out = held.way_out(health.runner, queued);
     page = page.red(held.words(day.now)).says(way_out);
     if held.lack().is_some_and(|l| l.room == Room::Disk) {
-        page = page.code(&format!("{} clean", called(scene)), scene);
+        page = page.code(&format!("{} clean", called(scene.found)), scene);
     }
     let lower = held.lack().and_then(Lack::lower);
     page.if_some(lower, |page, lower| {
         page.says("Or let ork begin with less:")
-            .code(&format!("{} {lower}", called(scene)), scene)
+            .code(&format!("{} {lower}", called(scene.found)), scene)
     })
 }
 
@@ -716,7 +713,7 @@ fn notices(mut page: Page, scene: &Scene) -> Page {
                 .row("Yes, update", "", Does::GoBeside)
                 .row("No", "", Does::NotBeside);
         }
-        page = page.strong(notice_words(outcome, task));
+        page = page.strong(said_by_ork(&notice_words(outcome, task), scene.found));
         if outcome.is_other_ork() {
             page = page.row("Update all the same", "", Does::AskBeside(task));
         }
@@ -747,13 +744,19 @@ fn busy(what: &str, scene: &Scene) -> Page {
     Page::new(what).says(time)
 }
 
-fn came_of(page: Page, guide: &Guide, task: Task) -> Page {
-    let Some(outcome) = guide.outcome(task) else {
+fn came_of(page: Page, scene: &Scene, task: Task) -> Page {
+    let Some(outcome) = scene.guide.outcome(task) else {
         return page;
     };
     match outcome.good {
         true => page.strong(outcome.text),
-        false => page.red(outcome.text).quote(&outcome.ork),
+        false => {
+            let ork = match task {
+                Task::Repo | Task::First => outcome.ork.clone(),
+                _ => said_by_ork(&outcome.ork, scene.found),
+            };
+            page.red(outcome.text).quote(ork)
+        }
     }
 }
 

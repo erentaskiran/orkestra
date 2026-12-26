@@ -169,14 +169,15 @@ impl Feed for Client {
                 // ork answers, so the window can show that there is nothing.
                 Told::Trouble(Trouble::NoWorkYet) => {
                     news.trouble = Some(Vec::new());
-                    news.no_work_yet = true;
+                    (news.no_work_yet, news.old_ork) = (true, false);
                 }
                 Told::Trouble(trouble) => {
-                    news.old_ork = trouble == Trouble::OldOrk;
+                    (news.no_work_yet, news.old_ork) = (false, trouble == Trouble::OldOrk);
                     news.trouble = Some(vec![trouble.title().into(), trouble.what_to_do()]);
                 }
                 Told::Day(day, many) => {
                     news.trouble = Some(Vec::new());
+                    (news.no_work_yet, news.old_ork) = (false, false);
                     news.facts = facts(&day, |w| is_shown(&day, w));
                     news.past = many.then(|| Past::new(&day));
                     news.day = Some(day.clone());

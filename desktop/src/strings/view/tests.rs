@@ -324,10 +324,13 @@ fn an_ork_that_is_too_old_is_told_with_the_way_to_a_newer_one(cx: &mut TestAppCo
 fn a_command_of_ork_works_in_a_terminal_that_is_open(cx: &mut TestAppContext) {
     let home = Home::new("window-called");
     let (strings, cx) = home.open(cx);
+    let his = "explain `ork token` in README";
     strings.update_in(cx, |s, window, cx| {
         let mut machine = machine::tests::done();
         let need = &mut machine.needs[0];
-        (need.ok, need.text) = (false, "too little; `ork config-set x <GB>` helps".into());
+        let text = "too little; `ork config-set x <GB>` helps";
+        let found = std::path::Path::new("/home/ada/.local/bin/ork");
+        (need.ok, need.text) = (false, start::said_by_ork(text, Some(found)));
         machine.runner.on = false;
         s.setup.guide.got(Ok(machine), Instant::now());
         s.setup.found = Some("/home/ada/.local/bin/ork".into());
@@ -354,6 +357,15 @@ fn a_command_of_ork_works_in_a_terminal_that_is_open(cx: &mut TestAppContext) {
             opens && runner.contains("`/home/ada/.local/bin/ork token`"),
             "{runner}"
         );
+
+        s.setup.guide.got(Ok(without_github()), Instant::now());
+        for field in &s.setup.work {
+            field.update(cx, |field, cx| field.set_value(his, window, cx));
+        }
+        s.show_ork(Some(Step::Work), window, cx);
+        let page = start::page(&s.scene(cx));
+        let title = format!("--title=\"{his}\"");
+        assert!(page.parts.iter().any(|p| p.words.contains(&title)));
     });
 }
 
