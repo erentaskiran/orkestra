@@ -18,6 +18,7 @@ From 0.8.1: stop the runner (`systemctl --user stop ork-loop-runner.service`), u
 What you will notice:
 
 - **The code moved to `cli/`,** the tools to `tools/`. `scripts/ork.py` still starts ork, so aliases, wrappers and units go on working. New ones should name `cli/ork.py`. (#710)
+- **The live view needs `ork-read`.** The packages and the archive of this release bring it. In a git checkout run `blood/build.sh` once after the update; it needs Clang 16 or newer. (#751, #780)
 - **git 2.31 or newer** is needed. The documentation named 2.17, with which ork never worked. (#709)
 - **`loop.merge_by` counts for loops that are created after the update.** An older loop goes on merging by itself. (#721)
 - **Files in a folder `tests/` count as tests,** also when their name does not say so, for example `app/tests/factories.py`. With `loop.tdd` on, the round that writes the code may not change them. A loop that exists already keeps its own list. (#710)
@@ -25,7 +26,7 @@ What you will notice:
 
 ### Added
 
-- **The desktop window (x86-64),** as `.deb`, `.rpm` and `.tar.gz`; `SHA256SUMS` covers all files of the release. One line stands for now. Left of it each line of code is a string that leaves `main` and comes back when it is merged; right of it stand the works in words, first those that need you. You answer with a number, `Enter` or your own words, give a new work with one sentence, look into a work while it runs, go back in time, and stop one or all. Each act can be taken back for 8 seconds. See docs/desktop.md. (#713, #719, #772, #780)
+- **The desktop window (x86-64),** as `.deb`, `.rpm` and `.tar.gz`; `SHA256SUMS` covers all files of the release. One line stands for now. Left of it each line of code is a string that leaves `main` and comes back when it is merged; right of it stand the works in words, first those that need you. You answer with a number, `Enter` or your own words, give a new work with one sentence, look into a work while it runs, go back in time, and stop one or all. What you give can be taken back for 8 seconds; a stop goes out at once. See docs/desktop.md. (#713, #719, #772, #780)
 - **A setup** in it: system packages, Claude Code, the Claude token, Git and GitHub, the first repository, the runner and the first work. The package brings ork along, and the window installs it. (#723, #742, #772, #780)
 - **`ork watch` and `ork replay`** tell what the agents do, one JSON object per line: words, calls, changed lines, tests. Known secrets are hidden. They need `ork-read`, which the packages bring; it is written in Blood, and `blood/build.sh` makes it in a checkout. See docs/events.md. (#751, #752, #767, #775)
 - **`ork issue --new`** opens an issue from a text and starts the work. (#771)
