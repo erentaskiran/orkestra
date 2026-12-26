@@ -15,14 +15,21 @@ serde_json = "1"
 jiff = "1.1"
 # Ends a hanging ork together with what a wrapper started; std can only end the wrapper. In the tree already.
 rustix = { version = "1.1", features = ["process"] }
-
-[dev-dependencies]
-# A window without a screen, that says where its buttons are.
-gpui-kit = { version = "1.1", default-features = false, features = ["test-support"] }
+# Gives the outlines of letters, which the window draws as masks while they change their size. In the tree already.
+ttf-parser = "0.25"
+# Holds the picture that the painter hands to the window. In the tree already.
+image = { version = "0.25", default-features = false }
+# Asks the desktop whether the user wants less motion. In the tree already.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings"] }
+futures-core = "0.3"
+# The painter of the far lines, a library in Blood. Its build takes ORK_BLOOD, the compiler, or ORK_PAINT_DIR, a folder with the finished library.
+ork-hot = { path = "../blood/join" }
 
 [features]
 # Lets a script press keys in the window and take pictures of it. Not for normal use.
 drive = ["gpui-kit/driver-in-release"]
+# Goes through a script and says how long the frames took: src/strings/measure.rs. Not for normal use.
+measure = ["gpui-kit/profiler"]
 
 [patch.crates-io]
 wayland-protocols-plasma = { path = "no-kde-blur" }

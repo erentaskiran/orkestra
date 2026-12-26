@@ -111,7 +111,7 @@ impl Held {
             true if queued => format!("ork starts nothing before {enough}."),
             true => format!("It goes on by itself, but only when {enough}."),
             false => format!(
-                "The runner is off, so it does not go on by itself. Turn it on with Ctrl+K, “Turn the runner on…”; then it goes on when {enough}."
+                "The runner is off, so it does not go on by itself. Turn it on with Ctrl+K; then it goes on when {enough}."
             ),
         };
         format!("{goes_on} {act}").trim_end().to_string()

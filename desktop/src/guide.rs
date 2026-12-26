@@ -6,15 +6,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::act::NO_YES_BEFORE;
 use crate::machine::{Known, Machine, Standing, Step, is_newer};
 use crate::making::{Making, Next, Wish, same_folder};
 use crate::ork::{Call, Output, Trouble};
 use crate::secret::Secret;
 use crate::wire::setup as wire;
 
-/// `ork setup` asks GitHub, so it does not run often by itself.
+/// A second click this soon after a question is the end of a double click, not a yes.
+pub const NO_YES_BEFORE: Duration = Duration::from_millis(600);
+
+/// `ork setup` asks GitHub, so it does not run often by itself: while its page is open or something
+/// looks wrong, and else.
 const OPEN: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(300);
 const BACK_IN_WINDOW: Duration = Duration::from_secs(300);
 const AFTER_TROUBLE: Duration = Duration::from_secs(15);
 
@@ -149,7 +153,8 @@ impl Guide {
     }
 
     /// Whether to start `ork setup` now. There is never a second one before `got` took the first.
-    pub fn is_due(&mut self, visible: bool, now: Instant) -> bool {
+    /// `points` says that something else looks wrong.
+    pub fn is_due(&mut self, points: bool, now: Instant) -> bool {
         let busy = self.doing.as_ref().is_some_and(|d| d.task != Task::Login);
         if self.reading.is_some() || busy {
             return false;
@@ -161,9 +166,10 @@ impl Guide {
         let again = match &self.trouble {
             Some(Trouble::OldOrk | Trouble::NewFormat) => false,
             Some(_) => long(AFTER_TROUBLE),
-            None => self.open && long(OPEN),
+            None if self.open || points => long(OPEN),
+            None => long(QUIET),
         };
-        if !self.at_once && self.read_at.is_some() && !(visible && again) {
+        if !self.at_once && self.read_at.is_some() && !again {
             return false;
         }
         self.at_once = false;
@@ -237,11 +243,8 @@ impl Guide {
         before != (self.open, self.decided)
     }
 
-    /// Whether the first look at this machine is not over, so that the window does not know yet what
-    /// to open on.
-    pub fn is_deciding(&self) -> bool {
-        let looks = self.machine.is_none() && self.trouble.is_none();
-        !self.decided && !self.memory.was_set_up && looks
+    pub fn opened_by_itself(&self) -> bool {
+        self.by_itself
     }
 
     /// The user opens the setup, perhaps at one step.
@@ -599,26 +602,27 @@ mod tests {
     fn it_reads_seldom_by_itself_and_at_once_when_the_user_is_back() {
         let (mut guide, t) = (Guide::default(), Instant::now());
         assert!(guide.is_due(false, t), "the first read does not wait");
-        assert!(!guide.is_due(true, after(t, 500)));
+        assert!(!guide.is_due(true, after(t, 500)), "one runs already");
         guide.got(Ok(new()), t);
-        assert!(!guide.is_due(true, after(t, 500)), "it is closed");
+        assert!(!guide.is_due(false, after(t, 299)), "it is closed");
+        assert!(!guide.is_due(true, after(t, 59)));
+        assert!(guide.is_due(true, after(t, 61)), "something looks wrong");
+        guide.got(Ok(new()), t);
         guide.show(None);
         guide.at_once = false;
-        assert!(!guide.is_due(true, after(t, 59)));
-        assert!(!guide.is_due(false, after(t, 61)));
-        assert!(guide.is_due(true, after(t, 61)));
+        assert!(!guide.is_due(false, after(t, 59)));
+        assert!(guide.is_due(false, after(t, 61)));
         guide.got(Ok(new()), after(t, 61));
         guide.came_back(after(t, 62));
-        assert!(guide.is_due(true, after(t, 62)));
+        assert!(guide.is_due(false, after(t, 62)));
         guide.got(Ok(done()), after(t, 63));
         guide.close();
         guide.came_back(after(t, 70));
         assert!(
-            !guide.is_due(true, after(t, 70)),
+            !guide.is_due(false, after(t, 70)),
             "it asks GitHub each time"
         );
-        guide.came_back(after(t, 400));
-        assert!(guide.is_due(true, after(t, 400)));
+        assert!(guide.is_due(false, after(t, 400)));
     }
 
     #[test]
