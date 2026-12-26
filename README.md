@@ -38,7 +38,7 @@ Coding agents make you choose: watch every step, or take their word for it. orke
 
 **With a window.** Take the `.deb`, `.rpm` or `.tar.gz` from the [releases](https://github.com/erentaskiran/orkestra/releases). It brings ork along, and leads from an empty machine to the first task ([install and remove](docs/desktop.md)). Then you see live what every agent writes, answer with one key, and stop everything with three.
 
-**In a terminal.** Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
+**In a terminal.** Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git 2.31+, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
 
 ```bash
 git clone https://github.com/erentaskiran/orkestra ~/.local/share/orkestra-src

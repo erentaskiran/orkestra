@@ -13,16 +13,16 @@ section for the tagged version as the GitHub release notes.
 
 ### Upgrading
 
-From 0.8.1: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database stays as it is.
+From 0.8.1: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. You need to do nothing for the database: ork adds what it needs by itself, and 0.8.1 still works with it.
 
 What you will notice:
 
 - **The code moved to `cli/`,** the tools to `tools/`. `scripts/ork.py` still starts ork, so aliases, wrappers and units go on working. New ones should name `cli/ork.py`. (#710)
-- **The live view needs `ork-read`.** The packages and the archive of this release bring it. In a git checkout run `blood/build.sh` once after the update; it needs Clang 16 or newer. (#751, #780)
+- **The live view needs `ork-read`.** The packages and the archive of this release bring it. In a git checkout on x86-64 run `blood/build.sh` once after the update; it needs Clang 16 or newer and lld. (#751, #780)
 - **git 2.31 or newer** is needed. The documentation named 2.17, with which ork never worked. (#709)
 - **`loop.merge_by` counts for loops that are created after the update.** An older loop goes on merging by itself. (#721)
 - **Files in a folder `tests/` count as tests,** also when their name does not say so, for example `app/tests/factories.py`. With `loop.tdd` on, the round that writes the code may not change them. A loop that exists already keeps its own list. (#710)
-- **Before you go back to 0.8.1,** merge or close the pull requests that wait for you with `loop.merge_by=person`: 0.8.1 does not know the setting and merges them. Then write the systemd units anew with 0.8.1 (`ork loop runner --units`).
+- **Before you go back to 0.8.1,** merge or close the pull requests that wait for you with `loop.merge_by=person`: 0.8.1 does not know the setting and merges them. Then write the systemd units anew with 0.8.1 (`ork loop runner --units`). `ork loop pause --all` does not hold in 0.8.1 either: queued loops start there. Run `ork loop drain` before you go back.
 
 ### Added
 
@@ -30,7 +30,7 @@ What you will notice:
 - **A setup** in it: system packages, Claude Code, the Claude token, Git and GitHub, the first repository, the runner and the first work. The package brings ork along, and the window installs it. (#723, #742, #772, #780)
 - **`ork watch` and `ork replay`** tell what the agents do, one JSON object per line: words, calls, changed lines, tests. Known secrets are hidden. They need `ork-read`, which the packages bring; it is written in Blood, and `blood/build.sh` makes it in a checkout. See docs/events.md. (#751, #752, #767, #775)
 - **`ork issue --new`** opens an issue from a text and starts the work. (#771)
-- **`ork result` and `ork diff`** show after the merge what a loop changed and what proves it. ork keeps the commits of a loop, so git no longer deletes them. (#758, #764)
+- **`ork result` and `ork diff`** show what a loop changed and what proves it. When a loop merges its pull request, ork stores this record in its state folder (the diff up to 5 MiB), so it stays when git deletes the commits. Loops merged before the update, and jobs with a local merge, have no such record. (#758, #764)
 - **`ork loose`** undoes each changed piece of a merged work alone and names those that no test notices. `loop.loose_check=on` lets the runner do it when nothing else waits; the default is `off`. (#768)
 - **A question can have answers to choose from,** up to four, each with its cost, and the one that the agent would take. (#777)
 - **`loop.merge_by=person`** leaves the merge to you, for the machine, a job or a task. ork opens the pull request, tells you when it is ready, reminds you once after `notify.wait_hours`, and does not touch it while it waits. The default stays `ork`. (#721)
