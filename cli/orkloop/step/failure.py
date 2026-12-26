@@ -101,7 +101,7 @@ def failing_names(rc, out):
         elif count:
             if "unexpected successes" in count.group(1):
                 return None
-            unittest_due += sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", count.group(1)))
+            unittest_due += sum(int(n) for n in re.findall(r"\b(?<!expected )(?:failures|errors)=(\d+)", count.group(1)))
         elif total:
             shown.clear()
             pytest_due += sum(int(n) for n, word in re.findall(r"(\d+) (\w+)", total.group(1))

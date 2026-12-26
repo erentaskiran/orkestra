@@ -68,10 +68,15 @@ class FailedProof(Seen, harness.Proofs, harness.Flow):
     rounds = harness.Flow.rounds
 
 
-class PytestNames(unittest.TestCase):
+class OutputNames(unittest.TestCase):
     def test_an_id_is_whole_or_there_is_no_list(self):
         a, b, c = "tests/t.py::test_p[a b]", "tests/t.py::C::test_p[a - x::y c]", "tests/t.py::test_q"
+        u = "test_a (m.C.test_a)"
         for lines, wanted in (
+                ([f"FAIL: {u}", "FAILED (failures=1, expected failures=1)"], [u]),
+                ([f"ERROR: {u}", "FAILED (errors=1, skipped=2, expected failures=3)"], [u]),
+                ([f"FAIL: {u}", "FAILED (failures=2, expected failures=1)"], None),
+                ([f"FAIL: {u}", "FAILED (failures=1, errors=1, expected failures=1)"], None),
                 ([f"FAILED {a} - assert [1] == [2]", f"FAILED {b} - boom", f"ERROR {a}", f"FAILED {c}", "4 failed in 0.10s"], [a, b, c]),
                 ([f"FAILED {c} - boom", "1 failed in 0.10s"] * 2, [c]),
                 ([f"FAILED {c} - boom", "FAILED tests/t.yaml::two words - boom"], None),
