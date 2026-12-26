@@ -6,6 +6,7 @@ from . import briefing, redphase, start, steps
 from ..loop import store
 from ..round import collect, launch
 from ..state import core
+from ..guards import gaming
 from ..guards.guards import secret_hits
 
 
@@ -13,7 +14,8 @@ def step_commit(c, ctx):
     """L8, design §7.2: after brief, red and green, commit the loop worktree as ork (hooks off) with the repo's author,
     the task's title as subject and `L<id> u<seq> <role>` in the body (commit_text), record the sha in loop_commits
     and, for green, a dispatches row (role implement). The staged diff is scanned first for the agent token's value
-    and secret patterns: a hit commits nothing. After red only its test and contract deps files are staged
+    and secret patterns: a hit commits nothing. During a merge the patterns look only at lines that neither side has in that
+    file (gaming.merge_secret_hits), and a hit leaves the merge in progress. After red only its test and contract deps files are staged
     (redphase.red_stage) and the cleanup and marker scan follow (redphase.red_finish, design §6). After brief only its new
     tests are staged (briefing.stage), and once the commit is recorded everything else goes (briefing.finish). The token is read
     once, before anything changes: without one the step changes nothing and the loop waits (provider-limit)."""
@@ -50,11 +52,14 @@ def step_commit(c, ctx):
             else:
                 steps.step_git(wt, "add", "-A")
             diff = steps.step_git(wt, "diff", "--cached", "--no-color", "--text")
-            hits = secret_hits(diff, [token])
-            if hits:
-                steps.step_git(wt, "reset", "-q")
-                return {"event": "secret-in-diff", "detail": "; ".join(hits)}
             merging = steps.step_git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+            hits = secret_hits(diff, [token])
+            if merging:
+                hits = [h for h in hits if h.startswith("known secret")] + gaming.merge_secret_hits(wt, merging)
+            if hits:
+                if not merging:
+                    steps.step_git(wt, "reset", "-q")
+                return {"event": "secret-in-diff", "detail": "; ".join(hits)}
             if not diff.strip() and not merging:
                 sha = None
             else:

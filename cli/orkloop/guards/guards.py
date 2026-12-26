@@ -604,7 +604,7 @@ def _diff_lines(diff_text):
     return out
 
 
-def _net_marker_hits(diff_text, kinds, patterns):
+def _net_marker_hits(diff_text, kinds, patterns, merged):
     added, removed = {}, {}
     for sec, path, head, sign, text in _diff_lines(diff_text):
         if sign == " ":
@@ -614,23 +614,33 @@ def _net_marker_hits(diff_text, kinds, patterns):
                 continue
             key = (sec, path, kind)
             if sign == "+":
-                added.setdefault(key, []).append(head)
+                added.setdefault(key, []).append((head, text))
             else:
-                removed[key] = removed.get(key, 0) + 1
-    return sorted((key[1], head, key[2]) for key, heads in added.items() for head in heads[removed.get(key, 0):])
+                removed.setdefault(key, []).append(text)
+    out = []
+    for key, lines in added.items():
+        path, old = key[1], removed.get(key, [])
+        held = merged.lines(path) if merged else ()
+        mine = [head for head, text in lines if text not in held]
+        by_base = sum(1 for text in old if merged and merged.gone(path, text))
+        cancelled = max(0, len(old) - by_base - max(0, len(lines) - len(mine) - by_base))
+        out += [(path, head, key[2]) for head in mine[cancelled:]]
+    return sorted(out)
 
 
-def suppression_hits(diff_text):
+def suppression_hits(diff_text, merged=None):
     """The lint, type and coverage suppression markers (SUPPRESSION_KINDS) that a diff adds on net, as sorted
     (path, head_line, kind) tuples. Input: `git diff` text with `a/`/`b/` prefixes and no colour, best produced with
     `git -c core.quotePath=false diff`. Per file section and kind, removed marker lines cancel the earliest added
-    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind)."""
-    return _net_marker_hits(diff_text, SUPPRESSION_KINDS, _SUPPRESSION_RES)
+    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind). merged
+    (gaming.MergedBase) leaves out the lines of a merged base."""
+    return _net_marker_hits(diff_text, SUPPRESSION_KINDS, _SUPPRESSION_RES, merged)
 
 
-def skip_hits(diff_text):
+def skip_hits(diff_text, merged=None):
     """The test skip and expected-failure markers (SKIP_KINDS) that a diff adds on net, as sorted
     (path, head_line, kind) tuples. Input: `git diff` text with `a/`/`b/` prefixes and no colour, best produced with
     `git -c core.quotePath=false diff`. Per file section and kind, removed marker lines cancel the earliest added
-    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind)."""
-    return _net_marker_hits(diff_text, SKIP_KINDS, _SKIP_RES)
+    ones, so a marker moved or edited within one file is no hit; one marker counts per (line, kind). merged
+    (gaming.MergedBase) leaves out the lines of a merged base."""
+    return _net_marker_hits(diff_text, SKIP_KINDS, _SKIP_RES, merged)
