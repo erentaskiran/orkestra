@@ -18,7 +18,8 @@ from ..sandbox.isolation import git_safe_args, step_bwrap_argv
 
 STEP_SLICE = "orksteps.slice"
 STEP_CUT = {"start": False, "commit": False, "collect": False, "setup": False, "redcheck": True, "verify": True,
-            "proofs": True, "land": False, "trial": True, "sync": False, "briefcheck": True, "wrong": True}
+            "proofs": True, "land": False, "trial": True, "sync": False, "briefcheck": True, "wrong": True,
+            "loose": True}
 
 
 def may_cut(kind, role):
