@@ -45,7 +45,7 @@ forge/gh_login: ork gh-login: logs gh in to github.com without a terminal and se
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
 forge/issue_claim: the claim of an issue at origin, the ref refs/ork/issues/<n>: take, read, free
-forge/issues: GitHub issues through gh: one issue, all open ones of the login, the login of gh, the open pull requests that close it
+forge/issues: GitHub issues through gh: one issue, a new one, all open ones of the login, the login of gh, the open pull requests that close it, the visibility of the repository
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
 guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
@@ -63,8 +63,11 @@ loop/endcommand: ork loop end-command: ends only the command that the agent of t
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
+loop/issue_new: opens an issue with a text on stdin and takes it into the queue (ork issue --new)
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/live: the events of the rounds and steps of loops, through ork-read (ork watch, ork replay)
+loop/livereader: the ork-read of this checkout, its rules and start, and the session files that it gets
 loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure

@@ -9,7 +9,7 @@ The desktop window shows what an agent does while it does it. The program `ork-r
 | made-up sessions, texts and commands, each with the answer it has to give | [`blood/tests/`](../blood/tests/) |
 | the reader, how it is built and tested | [`blood/README.md`](../blood/README.md) |
 
-No part of the window exists yet.
+No part of the window exists yet. The stream that it will show comes from two commands: `ork watch` follows the loops that run, and `ork replay` tells one loop from its start. Both start one `ork-read`, give it the orders below and pass its lines on unchanged; [The `ork` CLI](cli.md#live-events) says how they are called.
 
 ## The stream
 
@@ -25,7 +25,7 @@ A limit counts letters. Secrets are hidden first and a text is cut after that, s
 
 ## Keys of every event
 
-`hello` and `end` have only `k` and what their tables say. Every other event of a session file has these:
+`hello` and `end` have only `k` and what their tables say. Every other event of a session file has these. An event of ork, `unit`, `test` with `by` `ork` and `gap` with `skipped`, comes from no line of a session file: the first two have no `at`, and the `gap` has no `t`.
 
 | Key | Type | Need | Limit | What it is |
 |---|---|---|---|---|
@@ -36,7 +36,9 @@ A limit counts letters. Secrets are hidden first and a text is cut after that, s
 
 `mark` is the CRC-32 of the first 256 bytes of the file, or `-` while the file is shorter. Give the last `at` to a new `open` order, and the events go on behind it. A line can give several events with the same `at`; the reader writes them together.
 
-`ork-read` sends `u` back as it got it, so its limit is a duty of the caller.
+`ork-read` sends `u` back as it got it, so its limit is a duty of the caller. In the streams of `ork watch` and `ork replay` it is `L<loop>/u<seq>`.
+
+Where a table says `word`, the value is one of a few words or a name that ork knows, not a text of a session.
 
 ## Kinds
 
@@ -52,7 +54,19 @@ The first event, the answer to the rules.
 
 ### `end`
 
-The last event of `once` and `sum`. `follow` ends without it. It has no keys.
+The last event of `once` and `sum`. `follow` ends without it. The `end` of `ork-read` has no keys.
+
+An `end` that comes from ork has `why`. It is the last line of `ork watch` and `ork replay` when ork ends by itself. A signal, a closed stdout and a reader that dies give none.
+
+| Key | Type | Need | Limit | What it is |
+|---|---|---|---|---|
+| `why` | word | optional | | why ork ended, see below |
+
+- `done`: `ork replay` has told all.
+- `missing`: there is no `ork-read`.
+- `machine`: `ork-read` cannot be started on this machine.
+- `version`: its `hello` has another format, or another checksum of the rules than the rules that were sent. Then no event of a session or of a unit comes.
+- `updated`: the version file of this ork changed while it ran. The caller starts the new one.
 
 ### `say`
 
@@ -110,13 +124,15 @@ A run of tests has its numbers. It comes behind the `done` of its command.
 
 | Key | Type | Need | Limit | What it is |
 |---|---|---|---|---|
-| `id` | text | required | 8 | the `id` of the call |
-| `by` | text | required | 10 | `agent`: the numbers stand in an output that the agent made, so they are a claim and no proof |
+| `id` | text | required | 8 | the `id` of the call. An event of ork has none |
+| `by` | text | required | 10 | `agent`: the numbers stand in an output that the agent made, so they are a claim and no proof. `ork`: ork recorded them |
 | `ran` | number | required | | tests that ran, without those that were skipped by pytest and cargo |
 | `bad` | number | required | | tests that failed |
 | `skip` | number | required | | tests that were skipped |
 | `names` | list | required | | names of tests that failed |
 | `names[]` | text | optional | 200 | one name |
+
+A `test` with `by` `ork` comes from ork, between the `start` and the `end` of a verify or trial step whose results per test ork recorded. It has no `id` and no `at`. `ran` does not count skipped tests, `bad` counts failed tests and errors, and `names` holds at most 20 of them. Without recorded results it does not come.
 
 ### `use`
 
@@ -158,6 +174,8 @@ Something of the session is missing here, or the file began again.
 | `too long` | a line longer than 4 MB (4 194 304 bytes). It is not read |
 | `file changed` | the file has other content now. Forget the events of this `u`: it is read from its start |
 
+ork has one more reason, `skipped`: the line was left out because `--past` named the place where it begins. `at` is the place behind it. `ork-read` itself never sends this reason.
+
 ### `sum`
 
 `ork-read sum` gives this one event for each file and no other. It has `u`, but no `at` and no `t`.
@@ -172,6 +190,18 @@ Something of the session is missing here, or the file began again.
 | `act` | list | required | | what happened when: steps since the entry before, letter, how often, and so on |
 
 The letters: `r` read or found, `e` edited, `c` ran a command, `s` said something, `t` tests passed, `T` tests failed, `x` a call failed.
+
+### `unit`
+
+A round or a step of a loop starts or ends. It comes from ork. `start` stands before the first event of the unit and comes as soon as the unit runs, `end` stands behind its last. A step has no session file, so it has only these two and perhaps a `test`. `t` is the recorded start or end.
+
+| Key | Type | Need | Limit | What it is |
+|---|---|---|---|---|
+| `is` | word | required | | `start` or `end` |
+| `role` | word | required | | the role of the round, or the kind of step |
+| `model` | word or null | optional | | with `start` the model, null for a step |
+| `outcome` | word | optional | | with `end` how it ended |
+| `usd` | number or null | optional | | with `end` its cost in USD |
 
 ### Events of the caller
 

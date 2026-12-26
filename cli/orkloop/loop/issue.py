@@ -40,15 +40,25 @@ def run_of(c, job, n):
 def args_issue(s):
     x = s.add_parser("issue", help=TRIAL, description=f"ork issue <n> is {TRIAL}. ork issue show <n> prints what became of it. "
                      "ork issue take <n> moves the claim of the issue from another ork to this one. ork issue watch <job> on|off "
-                     "takes new issues by itself, or ends that; ork issue watch shows what is on.")
-    x.add_argument("what", help="the number of the issue, or show, take or watch")
+                     "takes new issues by itself, or ends that; ork issue watch shows what is on. ork issue --new opens an issue with "
+                     "the text on stdin and takes it.")
+    x.add_argument("what", nargs="?", help="the number of the issue, or show, take or watch")
     x.add_argument("number", nargs="?", help="the number of the issue after show or take, the job after watch")
     x.add_argument("switch", nargs="?", help="on or off after watch <job>")
     x.add_argument("--job", help="default: the job in state next or open of the current folder's repository")
+    x.add_argument("--new", action="store_true", help="open an issue with the text on stdin, the first line as title, and take it")
+    x.add_argument("--dry-run", action="store_true", help="with --new: open nothing, print as JSON what would go out")
     x.set_defaults(f=cmd_issue)
 
 
 def cmd_issue(a):
+    new, dry_run = getattr(a, "new", False), getattr(a, "dry_run", False)
+    if (dry_run and not new) or (new and a.what is not None):
+        raise Usage("expected ork issue --new [--dry-run] without a number or another word; --dry-run goes only with --new")
+    if new:
+        from . import issue_new
+        issue_new.cmd(a.job, dry_run)
+        return
     if a.what == "watch" and not a.job:
         from . import issue_watch
         issue_watch.cmd(a.number, a.switch)
@@ -201,7 +211,11 @@ def _give_back(c, repo, names, number):
 
 def _start(job_id, number):
     c = schema.db()
-    line, others = start(c, job_id or _job_here(c), number)
+    report(*start(c, job_id or _job_here(c), number))
+
+
+def report(line, others):
+    """What a start by hand prints: the loop, then how many comments of other people are left out."""
     print(line, flush=True)
     if others:
         print(f"{others} comment{'s' if others > 1 else ''} of other people left out")

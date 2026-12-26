@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 
-from . import admission, service, service_switch, snapshot, start, store
+from . import admission, livereader, service, service_switch, snapshot, start, store
 from ..forge import pull
 from ..round import collect, launch
 from ..sandbox import check, isolation, probe
@@ -76,7 +76,7 @@ def answer(path):
            "runner": runner(cfg, runner_on),
            "budget": {name: snapshot.limit_value(cfg[f"budget.{name}"])
                       for name in ("round_usd", "loop_usd", "daily_usd")},
-           "queued": queued, "repos": repos}
+           "queued": queued, "repos": repos, "live": livereader.state(prof, LIMIT_S)}
     return snapshot.hide(out, snapshot.secrets(prof))
 
 
