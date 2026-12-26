@@ -96,13 +96,23 @@ def answer(path, lid, days):
     c = connect()
     try:
         c.execute("BEGIN")
-        prof = {k: str(v) for k, v in store.loop_profile(c).items() if v is not None}
+        prof = profile(c)
         now = store.loop_clock()
         out = overview(c, prof, now, days) if lid is None else detail(c, now, lid)
     finally:
         c.close()
     hidden = secrets(prof)
     return hide({"format": FORMAT, "now": now, "held": held(), "paused": queue.held_all(), **out}, hidden)
+
+
+def profile(c):
+    return {k: str(v) for k, v in store.loop_profile(c).items() if v is not None}
+
+
+def would_hide(c, *texts):
+    """Whether ork snapshot would hide anything in one of the texts."""
+    hidden = secrets(profile(c))
+    return any(hide_text(text, hidden) != text for text in texts)
 
 
 def held():

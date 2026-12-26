@@ -31,8 +31,8 @@ def _unread(what, why):
     return core.Failed(f"{what}: GitHub did not answer: {why}")
 
 
-def _ask(repo, what, *args):
-    """The JSON gh printed on stdout; what names the thing asked for in the Failed."""
+def _run(repo, what, *args):
+    """What gh printed on stdout; what names the thing asked for in the Failed."""
     try:
         p = subprocess.run([core.GH, *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
                            encoding="utf-8", errors="replace", timeout=SECONDS)
@@ -42,10 +42,16 @@ def _ask(repo, what, *args):
         raise _unread(what, str(e))
     if p.returncode:
         raise _unread(what, pull.first_line(p.stderr or p.stdout))
+    return p.stdout
+
+
+def _ask(repo, what, *args):
+    """The JSON gh printed on stdout."""
+    out = _run(repo, what, *args)
     try:
-        return json.loads(p.stdout)
+        return json.loads(out)
     except ValueError:
-        raise _unread(what, f"no JSON: {pull.first_line(p.stdout)}")
+        raise _unread(what, f"no JSON: {pull.first_line(out)}")
 
 
 def _field(what, row, key, kind):
@@ -127,6 +133,26 @@ def login(repo):
     if not name:
         raise _unread(what, "the login is empty")
     return name
+
+
+def create(repo, name, title, body):
+    """(number, address) of the issue that gh opens in name with exactly this title and body."""
+    what = "the new issue"
+    out = _run(repo, what, "issue", "create", "--repo", f"github.com/{name}", "--title", title, "--body", body)
+    address = re.search(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/([1-9][0-9]*)(?!\S)", out)
+    if not address:
+        raise _unread(what, f"no address of an issue: {pull.first_line(out)}")
+    return int(address[1]), address[0]
+
+
+def public(repo, name):
+    """True when name is a public repository, False when it is a private one, None when GitHub does not tell."""
+    what = f"the visibility of {name}"
+    try:
+        got = _ask(repo, what, "repo", "view", f"github.com/{name}", "--json", "visibility")
+        return {"PUBLIC": True, "PRIVATE": False}.get(_field(what, got, "visibility", str))
+    except core.Failed:
+        return None
 
 
 def mine(repo, name):
