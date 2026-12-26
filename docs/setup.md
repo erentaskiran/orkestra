@@ -30,17 +30,19 @@ Ubuntu 23.10 and newer restrict user namespaces with AppArmor. A round runs in a
 
 When this is the case, `ork setup` shows a text in the `fix` of its row `userns`. Paste it as a whole into a shell. It writes the profile `/etc/apparmor.d/bwrap`, turns `bwrap-userns-restrict` off when that file is there, and loads the new profile. `ork loop runner --check` fails until then. ork never runs `sudo` itself.
 
-**What it loosens:** `bwrap`, and with it every program that starts it, can make user namespaces, which Ubuntu restricts.
+**What it loosens:** `bwrap`, and with it every program that starts it, can make user namespaces, which Ubuntu restricts. On Ubuntu 26.04 the image loaders of GNOME also start `bwrap`: they keep that sandbox, but lose the second limit that `bwrap-userns-restrict` put on them.
 
 To take it back, paste this. It removes the profile and turns `bwrap-userns-restrict` on again when that file is there:
 
 ```bash
+{
 sudo apparmor_parser -R /etc/apparmor.d/bwrap
 sudo rm /etc/apparmor.d/bwrap
 if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
   sudo rm -f /etc/apparmor.d/disable/bwrap-userns-restrict
   sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 fi
+}
 ```
 
 ## Install, update, uninstall
