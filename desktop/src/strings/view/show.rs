@@ -97,8 +97,8 @@ impl Strings {
     }
 
     pub(super) fn paint(&mut self, frame: &Frame, window: &mut Window, cx: &mut Context<Self>) {
-        self.draw(&frame.plan, frame.slow, frame.now, window, cx);
-        if frame.again {
+        let has_learnt = self.draw(&frame.plan, frame.slow, frame.now, window, cx);
+        if frame.again || has_learnt {
             self.draw_again(frame.slow, window, cx);
         } else {
             self.wake(cx);
@@ -157,6 +157,8 @@ impl Strings {
         self.dark.unwrap_or(self.system_is_dark(window))
     }
 
+    /// True when it has found out about a size that the next frame needs: a `notify` while the window
+    /// is painted brings no frame.
     fn draw(
         &mut self,
         plan: &Plan,
@@ -164,16 +166,16 @@ impl Strings {
         now: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let look = Look::of(self.is_dark(window));
         let width = self.size.0;
         let k = plan.scale;
         let Some(axis) = self.axis else {
-            return;
+            return false;
         };
         let glides = !slow && self.moves(now);
         let Some(mut tools) = self.tools.take() else {
-            return;
+            return false;
         };
         tools.places.clear();
         let mut turns: Vec<Turn> = Vec::new();
@@ -346,12 +348,13 @@ impl Strings {
         self.questions = questions;
         self.tools = Some(tools);
         self.page = page;
+        let mut has_learnt = false;
         for (id, head) in heads {
             if let Some(band) = self.bands.get_mut(&id)
                 && band.words != Some(head)
             {
                 band.words = Some(head);
-                cx.notify();
+                has_learnt = true;
             }
         }
         let finds = matches!(self.hand.field, Some(Field::Find { .. }));
@@ -363,14 +366,12 @@ impl Strings {
         }));
         if self.field_place != field {
             self.field_place = field;
-            cx.notify();
+            has_learnt = true;
         }
-        if std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new
-            || self.questions.values().any(|q| q.wants_room())
-            || self.setup.drawn.height.is_nan()
-        {
-            cx.notify();
-        }
+        has_learnt
+            | (std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new)
+            | self.questions.values().any(|q| q.wants_room())
+            | (self.hand.view == View::Page && self.setup.drawn.height.is_nan())
     }
 
     /// Where the field goes, and how many lines it has now.

@@ -456,6 +456,29 @@ fn one_esc_leaves_the_page_for_new_work_and_keeps_the_words(cx: &mut TestAppCont
     assert_eq!(see(cx), (View::Page, true, "A shelf".into()));
 }
 
+#[gpui_kit::test]
+fn the_paper_grows_with_what_stands_below_a_prepared_answer(cx: &mut TestAppContext) {
+    let home = Home::new("window-paper");
+    let (strings, cx) = home.open(cx);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let has_room = |cx: &mut VisualTestContext| {
+        // The first frame learns the height, the second one has it, and then the window rests.
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        strings.read_with(cx, |s, _| {
+            assert!(!s.questions.is_empty());
+            s.questions.values().all(|q| !q.wants_room())
+        })
+    };
+    assert!(has_room(cx));
+    press(cx, &strings, &[Key::X]);
+    assert!(has_room(cx), "the keys below the answer are whole");
+    press(cx, &strings, &[Key::Left]);
+    assert!(has_room(cx));
+}
+
 fn wheel(cx: &mut VisualTestContext, x: f32, notches: f32) {
     cx.simulate_event(ScrollEvent {
         position: gpui_kit::point(px(x), px(500.)),
