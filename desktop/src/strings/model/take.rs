@@ -34,6 +34,11 @@ impl Work {
         if let Some(stage) = stage {
             self.enter(stage, at);
         }
+        // ork does not record each run of its tests. That it goes on to the review says that they passed.
+        let goes_on = matches!(&*event.role, "review" | "acceptance" | "land" | "trial");
+        if let Some((covers, end)) = self.in_check.take().filter(|_| goes_on) {
+            self.pass(covers, end);
+        }
         if event.role == "review" {
             self.in_review = Some(at);
         } else if matches!(event.role.as_str(), "acceptance" | "land" | "trial") {
@@ -85,11 +90,13 @@ impl Work {
         let ok = event.outcome.as_deref() == Some("ok");
         let checks = matches!(unit.role.as_str(), "verify" | "trial" | "proofs");
         let proves = ok && checks && unit.ran && !unit.red;
+        let unsaid = ok && unit.role == "verify" && !unit.ran;
         let failed_review = unit.role == "review" && !ok;
         let start = unit.start;
         if proves {
-            self.prove(Proof::Checked, start, at);
+            self.pass(start, at);
         }
+        self.in_check = unsaid.then_some((start, at));
         if failed_review {
             self.in_review = None;
         }
@@ -98,13 +105,25 @@ impl Work {
         }
     }
 
+    /// ork has run its tests on all that stood at `start`, and none failed.
+    fn pass(&mut self, start: Time, end: Time) {
+        self.prove(Proof::Checked, start, end);
+        let open = self.breaks.iter_mut();
+        let open = open.filter(|b| b.to == NEVER && b.from <= start);
+        open.for_each(|broken| broken.to = end);
+    }
+
     /// The lines born until `covers` have this proof from `at` on. A run that ended later but began
-    /// earlier than another one proves nothing new.
+    /// earlier than another one proves nothing new. They may come in any order: ork tells of a merge
+    /// before the events that led to it are read.
     pub(super) fn prove(&mut self, proof: Proof, covers: Time, at: Time) {
         for step in &mut self.passed[1..=proof as usize] {
-            if step.last().is_none_or(|last| last.covers < covers) {
-                step.push(Passed { covers, at });
+            let place = step.partition_point(|p| p.at <= at);
+            if step[..place].last().is_some_and(|p| p.covers >= covers) {
+                continue;
             }
+            let needless = step[place..].partition_point(|p| p.covers <= covers);
+            step.splice(place..place + needless, [Passed { covers, at }]);
         }
     }
 

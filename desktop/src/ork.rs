@@ -1,7 +1,9 @@
 //! Finds the `ork` program and runs it. Nothing else in this window starts a program, and nothing
 //! at all opens a file of ork.
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process_group, setpriority_process, waitid,
+};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -28,6 +30,9 @@ pub const SETUP_LIMIT: Duration = Duration::from_secs(130);
 
 /// How long a command has to clean up after the user ended it.
 const TIME_TO_END: Duration = Duration::from_secs(2);
+
+/// The niceness of a program that nobody waits for.
+const LEAST: i32 = 19;
 
 /// An answer above this is no answer of ork.
 const MOST_BYTES: u64 = 64 << 20;
@@ -521,6 +526,16 @@ impl Stream {
             errors,
             read: false,
         })
+    }
+
+    /// Everything else on the machine comes before it.
+    pub fn gives_way(&self) {
+        setpriority_process(Some(Pid::from_child(&self.child)), LEAST).ok();
+    }
+
+    #[cfg(test)]
+    pub fn niceness(&self) -> i32 {
+        rustix::process::getpriority_process(Some(Pid::from_child(&self.child))).unwrap()
     }
 
     /// The lines since the last time, at most as many as can wait.

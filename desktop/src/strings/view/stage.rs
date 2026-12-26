@@ -272,6 +272,7 @@ impl Strings {
         self.scales(&plan, seconds);
         self.jumped = false;
         self.bands_go(&plan, seconds, now, watched);
+        self.first_seen.clear();
         self.questions_go(&plan, seconds);
         plan
     }
@@ -365,6 +366,7 @@ impl Strings {
                 note.1 *= plan.scale;
             }
             band.let_in.goal = f32::from(u8::from(ready));
+            let watched = watched && !self.first_seen.contains(&id);
             band.look(work, &self.fold, reached, now, watched);
             if band.pose == Pose::Finished {
                 band.lift.goal = f32::from(u8::from(lifted));

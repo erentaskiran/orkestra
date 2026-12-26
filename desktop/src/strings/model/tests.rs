@@ -356,3 +356,109 @@ fn without_events_the_stages_say_how_far_the_code_has_come() {
     );
     assert_eq!(climb(60.).unwrap()[..4], [10., NEVER, 50., NEVER]);
 }
+
+#[test]
+fn a_past_that_comes_after_the_merge_is_told_has_every_proof() {
+    let mut first = whole_way();
+    let facts = first.works[0].facts.clone();
+    let mut model = Model::default();
+    model.work(7).tell(facts);
+    let edition = model.works[0].edition;
+    let mut past = first.works.remove(0);
+    past.facts = Facts::default();
+    past.passed[4].clear();
+    model.fill(past);
+    assert!(model.works[0].edition > edition, "its picture is old");
+    let line = |at| proof_of(&model, "def add(a, b):", at);
+    assert_eq!(line(50.), Some(Proof::Checked));
+    assert_eq!(line(130.), Some(Proof::Merged));
+
+    let mut early = Work::new(7);
+    early.prove(Proof::Merged, 130., 130.);
+    early.prove(Proof::Checked, 40., 50.);
+    early.prove(Proof::Checked, 81., 90.);
+    early.prove(Proof::Checked, 30., 95.);
+    let checked = early.passed[Proof::Checked as usize].iter();
+    let checked: Vec<_> = checked.map(|p| (p.covers, p.at)).collect();
+    assert_eq!(checked, [(40., 50.), (81., 90.), (130., 130.)]);
+}
+
+#[test]
+fn a_past_fills_only_a_work_that_is_there_and_without_events() {
+    let past = || whole_way().works.remove(0);
+    let mut model = Model::default();
+    model.fill(past());
+    assert!(model.works.is_empty(), "it was forgotten meanwhile");
+    model.work(7).tell(Facts::default());
+    model.fill(past());
+    let lines = model.works[0].lines.len();
+    assert!(lines > 0);
+    model.fill(past());
+    assert_eq!(model.works[0].lines.len(), lines);
+}
+
+/// ork tells of its own tests only where it has recorded them.
+#[test]
+fn a_check_without_results_has_passed_when_the_review_follows() {
+    let edits = edit(1, 10, "a.py", "@@ 0 1\n+x = 1");
+    let model = |next| {
+        work(vec![
+            unit(1, "green", 5, 30, &edits),
+            unit(2, "verify", 40, 50, &[]),
+            unit(3, next, 60, 70, &[]),
+        ])
+    };
+    let proof = |next, at| proof_of(&model(next), "x = 1", at);
+    assert_eq!(proof("review", 49.), Some(Proof::Written));
+    assert_eq!(proof("review", 50.), Some(Proof::Checked));
+    assert_eq!(proof("green", 70.), Some(Proof::Written), "it went back");
+}
+
+#[test]
+fn a_work_without_lines_keeps_the_colours_of_its_stages() {
+    let span = |kind, start, end| Span {
+        kind,
+        start,
+        end: Some(end),
+        round: 1,
+        usd: 0.,
+        failed: false,
+        why: None,
+    };
+    let mut model = work(vec![
+        unit(1, "green", 5, 30, &[]),
+        unit(2, "verify", 40, 50, &[]),
+    ]);
+    let facts = |ended| Facts {
+        spans: vec![span(Kind::Build, 5., 30.), span(Kind::Check, 40., 50.)],
+        ended,
+        merged: true,
+        ..Facts::default()
+    };
+    model.work(7).tell(facts(None));
+    assert_eq!(
+        model.works[0].climb_by_stage(60.),
+        None,
+        "a line may still come"
+    );
+    model.work(7).tell(facts(Some(60.)));
+    assert_eq!(
+        model.works[0].climb_by_stage(60.),
+        Some([5., NEVER, 50., NEVER, 60.])
+    );
+}
+
+#[test]
+fn what_ork_has_checked_is_not_red_any_more() {
+    let code = [
+        edit(1, 10, "test_a.py", "@@ 0 1\n+def test_a(self):"),
+        run(1, 20, 25, 1, r#""test_a""#),
+    ];
+    let model = work(vec![
+        unit(1, "green", 5, 30, &code.concat()),
+        unit(2, "verify", 40, 50, &[]),
+        unit(3, "review", 60, 70, &[]),
+    ]);
+    let red = |at| model.works[0].broken(at).count();
+    assert_eq!([red(24.), red(25.), red(49.), red(50.)], [0, 1, 1, 0]);
+}

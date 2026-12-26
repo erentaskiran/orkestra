@@ -250,6 +250,8 @@ pub struct Work {
     tests: HashMap<String, Vec<LineId>>,
     /// The start of the last review that nothing has answered yet.
     in_review: Option<Time>,
+    /// The start and the end of the last check, while nobody knows how it went.
+    in_check: Option<(Time, Time)>,
 }
 
 /// The lines of a work that stand at one time, from top to bottom.
@@ -296,6 +298,21 @@ impl Model {
         }
     }
 
+    /// Puts a whole past into a work of which only the facts are known.
+    pub fn fill(&mut self, past: Work) {
+        let Ok(place) = self.works.binary_search_by_key(&past.id, |w| w.id) else {
+            return;
+        };
+        let work = &mut self.works[place];
+        if !work.units.is_empty() || past.units.is_empty() {
+            return;
+        }
+        let before = std::mem::replace(work, past);
+        work.edition += before.edition + 1;
+        work.record = before.record;
+        work.tell(before.facts);
+    }
+
     pub fn find(&self, id: u32) -> Option<&Work> {
         let place = self.works.binary_search_by_key(&id, |w| w.id).ok()?;
         Some(&self.works[place])
@@ -327,15 +344,14 @@ fn work_of(unit: &str) -> Option<u32> {
 }
 
 impl Work {
-    /// Without live events: when the code was begun and came through each stage since the last repair,
-    /// from the stays of the snapshot. None while there is no code or the events tell more.
+    /// Without lines: when the code was begun and came through each stage since the last repair, from the
+    /// stays of the snapshot. None while there is no code or the events may still tell more.
     pub fn climb_by_stage(&self, at: Time) -> Option<[Time; 5]> {
         let spans = &self.facts.spans;
         let builds = |s: &Span| s.kind == Kind::Build && s.start <= at;
-        let first = spans
-            .iter()
-            .find(|s| builds(s))
-            .filter(|_| self.units.is_empty())?;
+        let over = self.facts.ended.is_some();
+        let has_lines = !self.lines.is_empty() || !over && !self.units.is_empty();
+        let first = spans.iter().find(|s| builds(s)).filter(|_| !has_lines)?;
         let last = spans.iter().rposition(builds)?;
         let mut climb = [first.start, NEVER, NEVER, NEVER, NEVER];
         for span in &spans[last + 1..] {
@@ -352,6 +368,13 @@ impl Work {
             climb[Proof::Merged as usize] = end;
         }
         Some(climb)
+    }
+
+    /// Its whole past from the events, without the facts.
+    pub fn of_events(id: u32, events: Vec<Event>) -> Self {
+        let mut work = Self::new(id);
+        events.into_iter().for_each(|event| work.take(event));
+        work
     }
 
     fn new(id: u32) -> Self {
@@ -377,6 +400,7 @@ impl Work {
             breaks: Vec::new(),
             tests: HashMap::new(),
             in_review: None,
+            in_check: None,
         }
     }
 

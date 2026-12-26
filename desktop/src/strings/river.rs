@@ -163,7 +163,7 @@ impl Render for Standing {
 
 /// A work that is over, as it was at its end.
 struct Past {
-    known: (u64, f64),
+    known: (u64, u64),
     threads: Vec<Thread>,
 }
 
@@ -325,6 +325,7 @@ impl River {
         for work in &scene.model.works {
             (work.id, work.edition).hash(&mut all);
         }
+        scene.fold.mark().hash(&mut all);
         all.finish()
     }
 
@@ -336,12 +337,13 @@ impl River {
                 self.staged.insert(band.id, threads);
             }
         }
+        let fold = scene.fold.mark();
         let over = scene.rows.stays().filter(|(_, s)| s.end <= scene.at);
         for (_, stay) in over {
             let Some(work) = scene.model.find(stay.work) else {
                 continue;
             };
-            let known = (work.edition, scene.fold.drawn(stay.end));
+            let known = (work.edition, fold);
             if self.past.get(&stay.work).is_none_or(|p| p.known != known) {
                 let mut threads = threads(work, scene.fold, stay.end);
                 if threads.is_empty() {
@@ -704,7 +706,7 @@ impl River {
             else {
                 continue;
             };
-            let end = past.known.1;
+            let end = scene.fold.drawn(stay.end);
             let landing = self.landings.get(&stay.work);
             let band = scene.bands.get(&stay.work);
             // While its lines go to `main`, the place beside the letters closes.

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,7 @@ pub struct Client {
     replies: Replies,
     retries: Receiver<()>,
     records: Receiver<(u32, Record)>,
+    opened: Receiver<u32>,
     /// None until the first snapshot has said which works there are.
     watch: Option<Watch>,
     day: Option<Arc<Day>>,
@@ -55,6 +56,7 @@ pub struct Wire {
     pub outbox: Outbox,
     retry: SyncSender<()>,
     open: Sender<u32>,
+    replay: Sender<u32>,
     unseen: Arc<AtomicBool>,
 }
 
@@ -71,6 +73,11 @@ impl Wire {
     /// Asks for what ork has kept of this work.
     pub fn open(&self, work: u32) {
         self.open.send(work).ok();
+    }
+
+    /// Asks for all events of this work, which is over.
+    pub fn replay(&self, work: u32) {
+        self.replay.send(work).ok();
     }
 }
 
@@ -92,12 +99,14 @@ impl Client {
         let (outbox, replies) = Outbox::open(move || sends());
         let (retry, retries) = sync_channel(1);
         let (open, records) = records::read(find.clone(), too_old);
+        let (replay, opened) = channel();
         let client = Self {
             find,
             told,
             replies,
             retries,
             records,
+            opened,
             watch: None,
             day: None,
             missing: None,
@@ -106,6 +115,7 @@ impl Client {
             outbox,
             retry,
             open,
+            replay,
             unseen,
         };
         (client, wire)
@@ -119,12 +129,16 @@ impl Client {
         if self.retries.try_recv().is_ok() {
             watch.retry();
         }
+        if let Some(work) = self.opened.try_iter().last() {
+            watch.opens(work);
+        }
         let Ok(program) = (self.find)() else {
             // The snapshot says so.
             return;
         };
         let seen = watch.look(&program, Instant::now());
         news.events = seen.events;
+        news.pasts = seen.pasts;
         if seen.again {
             news.again = true;
             news.facts = facts(day, |w| is_shown(day, w));

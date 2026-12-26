@@ -111,6 +111,8 @@ pub struct Band {
     at: Time,
     until: Time,
     edition: u64,
+    /// The scale of time on which its lines lie.
+    fold: u64,
     /// How often its lines were read again.
     reads: u64,
     /// What happened to a line while someone watched, and when, on the clock of the window.
@@ -171,6 +173,7 @@ impl Band {
             at: Time::NEG_INFINITY,
             until: Time::NEG_INFINITY,
             edition: 0,
+            fold: 0,
             reads: 0,
             births: HashMap::new(),
             deaths: HashMap::new(),
@@ -384,7 +387,8 @@ impl Band {
     /// has just happened.
     pub fn look(&mut self, work: &Work, fold: &Fold, at: Time, now: f64, watched: bool) {
         let watched = watched && self.at.is_finite() && self.at <= at;
-        if self.edition != work.edition || at < self.at || self.until <= at {
+        let moved = self.edition != work.edition || self.fold != fold.mark();
+        if moved || at < self.at || self.until <= at {
             self.read(work, fold, at, now, watched);
         }
         self.at = at;
@@ -413,6 +417,7 @@ impl Band {
         let held = before.get(middle).map(|t| t.id);
         self.until = work.next_change(at);
         self.edition = work.edition;
+        self.fold = fold.mark();
         self.reads += 1;
         self.threads = threads(work, fold, at);
         // New lines above the middle do not push it away.

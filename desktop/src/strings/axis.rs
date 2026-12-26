@@ -1,9 +1,12 @@
 //! Where a time lies in the window. One scale from eight hours to one edit: the nearer to the line,
 //! the wider, and hours in which nothing worked take no room.
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::look::{FOLDED, IDLE};
 use super::model::Time;
 
 /// Time without its idle parts. Between the knots it runs evenly.
+#[derive(Default, PartialEq)]
 pub struct Fold {
     knots: Vec<(Time, f64)>,
 }
@@ -16,7 +19,7 @@ impl Fold {
         let mut knots = Vec::new();
         let mut end = match busy.first() {
             Some(first) => first.0,
-            None => return Self { knots },
+            None => return Self::default(),
         };
         let mut drawn = 0.;
         let mut since = end;
@@ -32,6 +35,15 @@ impl Fold {
             end = end.max(to);
         }
         Self { knots }
+    }
+
+    /// Two scales with the same mark draw every time at the same place.
+    pub fn mark(&self) -> u64 {
+        let mut all = DefaultHasher::new();
+        for (time, drawn) in &self.knots {
+            (time.to_bits(), drawn.to_bits()).hash(&mut all);
+        }
+        all.finish()
     }
 
     /// Seconds on the drawn scale. Before the first and after the last knot time is not folded.

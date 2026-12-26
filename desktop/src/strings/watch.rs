@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::event::{Event, FORMAT, Kind};
+use super::model::Work;
 use crate::ork::{Call, Stream, Trouble};
 use crate::wire;
 
@@ -145,7 +146,8 @@ impl Run {
 pub struct Watch {
     /// Works whose past is not read yet, before anything is followed.
     first: VecDeque<u32>,
-    /// Works that are over. They are read beside the live events.
+    /// Works that are over. They are read beside the live events, before all others the opened one.
+    opened: Option<u32>,
     later: VecDeque<u32>,
     past: Option<Replay>,
     live: Option<Run>,
@@ -170,6 +172,8 @@ pub struct Watch {
 #[derive(Default)]
 pub struct Seen {
     pub events: Vec<Event>,
+    /// Works that are over, each as a whole.
+    pub pasts: Vec<Work>,
     /// A file has other content now: all that was read before is wrong.
     pub again: bool,
 }
@@ -181,6 +185,11 @@ impl Watch {
             later: over.into(),
             ..Self::default()
         }
+    }
+
+    /// The user has opened this work, which is over and of which no event is known.
+    pub fn opens(&mut self, work: u32) {
+        self.opened = Some(work);
     }
 
     /// The user wants it to be tried again.
@@ -195,7 +204,7 @@ impl Watch {
         if self.missing.is_some() || self.rests_until.is_some_and(|until| now < until) {
             return seen;
         }
-        self.read_past(program, now, &mut seen.events);
+        self.read_past(program, now, &mut seen);
         if self.first.is_empty() && self.missing.is_none() {
             match self.trial.is_none() && self.suspects.is_empty() {
                 true => self.follow(program, now, &mut seen),
@@ -217,14 +226,21 @@ impl Watch {
 
     /// Reads the past of one work after the other. A work comes as a whole or not at all, so that a
     /// fall leaves no half of it.
-    fn read_past(&mut self, program: &Path, now: Instant, events: &mut Vec<Event>) {
+    fn read_past(&mut self, program: &Path, now: Instant, seen: &mut Seen) {
         if self.past.is_none() {
-            let Some(id) = self.first.front().or(self.later.front()).copied() else {
+            let first = self.first.front().copied();
+            let Some(id) = first.or(self.opened).or(self.later.front().copied()) else {
                 return;
             };
             match self.replay(program, id) {
-                Ok(replay) => self.past = Some(replay),
-                Err(why) => return self.fall(why.title().into(), now),
+                Ok(replay) => {
+                    if first.is_none() && self.opened != Some(id) {
+                        replay.run.stream.gives_way();
+                    }
+                    self.past = Some(replay);
+                }
+                Err(why) if first.is_some() => return self.fall(why.title().into(), now),
+                Err(_) => return self.done_with(id),
             }
         }
         let Some(mut replay) = self.past.take() else {
@@ -232,10 +248,15 @@ impl Watch {
         };
         match replay.run.read(&mut replay.events) {
             Step::Runs => self.past = Some(replay),
-            Step::Over => {
+            Step::Over if self.first.contains(&replay.work) => {
                 self.done_with(replay.work);
                 replay.events.iter().for_each(|event| self.mark(event));
-                events.append(&mut replay.events);
+                seen.events.append(&mut replay.events);
+            }
+            Step::Over => {
+                self.done_with(replay.work);
+                let past = Work::of_events(replay.work, replay.events);
+                seen.pasts.push(past);
             }
             Step::Gone(missing) => self.missing = Some(missing),
             Step::Fell(words) => {
@@ -250,13 +271,17 @@ impl Watch {
                     return;
                 }
                 self.past_fell = fell;
-                self.fall(words, now);
+                // What works now goes on beside a past that cannot be read.
+                if self.first.contains(&replay.work) {
+                    self.fall(words, now);
+                }
             }
         }
     }
 
     fn done_with(&mut self, work: u32) {
         self.first.retain(|w| *w != work);
+        self.opened.take_if(|w| *w == work);
         self.later.retain(|w| *w != work);
     }
 
@@ -288,8 +313,8 @@ impl Watch {
         let changed = |e: &Event| e.kind == Kind::Gap && e.why == "file changed";
         if events.iter().any(changed) {
             *seen = Seen {
-                events: Vec::new(),
                 again: true,
+                ..Seen::default()
             };
             return;
         }
@@ -398,19 +423,20 @@ mod tests {
         watch: &mut Watch,
         fake: &Fake,
         later: Duration,
-        so: impl Fn(&Watch, &[Event], bool) -> bool,
+        mut so: impl FnMut(&Watch, &Seen) -> bool,
     ) -> Vec<Event> {
-        let (begin, mut events, mut again) = (Instant::now(), Vec::new(), false);
+        let (begin, mut all) = (Instant::now(), Seen::default());
         while begin.elapsed() < Duration::from_secs(10) {
             let seen = watch.look(&fake.program(), Instant::now() + later);
-            events.extend(seen.events);
-            again |= seen.again;
-            if so(watch, &events, again) {
-                return events;
+            all.events.extend(seen.events);
+            all.pasts = seen.pasts;
+            all.again |= seen.again;
+            if so(watch, &all) {
+                return all.events;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("it never came so far: {events:?} {:?}", watch.missing);
+        panic!("it never came so far: {:?} {:?}", all.events, watch.missing);
     }
 
     fn texts(events: &[Event]) -> Vec<&str> {
@@ -421,7 +447,7 @@ mod tests {
     fn missing(name: &str, script: &str) -> Missing {
         let fake = Fake::new(name, script);
         let mut watch = Watch::default();
-        look_until(&mut watch, &fake, Duration::ZERO, |w, _, _| {
+        look_until(&mut watch, &fake, Duration::ZERO, |w, _| {
             w.missing.is_some()
         });
         watch.missing.unwrap()
@@ -449,19 +475,67 @@ mod tests {
     fn it_goes_on_behind_what_was_read_of_the_past() {
         let fake = Fake::new("watch-two", TWO_WORKS);
         let mut watch = Watch::new(vec![1], vec![2]);
-        let events = look_until(&mut watch, &fake, Duration::ZERO, |_, e, _| {
-            texts(e).len() == 3
+        let mut pasts = Vec::new();
+        let events = look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
+            pasts.extend(seen.pasts.iter().map(|w| (w.id, w.said.len())));
+            texts(&seen.events).len() == 2 && !pasts.is_empty()
         });
         assert_eq!(texts(&events)[0], "past", "what runs comes first");
-        let from = |text: &&str| text.starts_with("L1/u2:90:7");
-        assert!(texts(&events).iter().any(from));
-        assert!(texts(&events).contains(&"over"));
+        assert!(texts(&events)[1].starts_with("L1/u2:90:7"));
+        assert_eq!(pasts, [(2, 1)]);
         let behind: Vec<&String> = watch.behind.values().collect();
-        assert_eq!(
-            behind,
-            ["L1/u2:120:7", "L2/u1:50:9"],
-            "the newest of each work"
-        );
+        assert_eq!(behind, ["L1/u2:120:7"], "nothing follows on what is over");
+    }
+
+    /// The replays of the works that are over, in the order in which they were asked for.
+    const MANY_PASTS: &str = r#"
+        d="$(dirname "$0")"
+        case "$1 $2" in
+        "replay L3") echo L3 >> "$d/asked"; echo 'orkread: bad file' >&2; exit 101;;
+        replay*)
+            echo "$2" >> "$d/asked"
+            [ "$2" = L4 ] && until [ -e "$d/go" ]; do sleep 0.01; done
+            echo '{"k":"unit","u":"'$2'/u1","is":"start","t":1}'
+            echo '{"k":"end"}';;
+        *) echo '{"k":"hello","v":1}'; exec sleep 60;;
+        esac"#;
+
+    #[test]
+    fn the_opened_work_comes_first_and_a_bad_past_stops_nothing() {
+        let fake = Fake::new("watch-pasts", MANY_PASTS);
+        let asked = || std::fs::read_to_string(fake.0.join("asked")).unwrap_or_default();
+        let mut watch = Watch::new(Vec::new(), vec![4, 3, 2, 1]);
+        look_until(&mut watch, &fake, Duration::ZERO, |_, _| asked() == "L4\n");
+        watch.opens(1);
+        std::fs::write(fake.0.join("go"), "").unwrap();
+        let mut pasts = Vec::new();
+        look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
+            pasts.extend(seen.pasts.iter().map(|w| w.id));
+            pasts.len() == 3
+        });
+        assert_eq!(pasts, [4, 1, 2]);
+        assert_eq!(asked(), "L4\nL1\nL3\nL3\nL2\n");
+        assert!(watch.falls.is_empty() && watch.live.is_some());
+        watch.opens(4);
+        look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
+            seen.pasts.iter().any(|w| w.id == 4)
+        });
+    }
+
+    #[test]
+    fn a_past_that_nobody_waits_for_gives_way() {
+        let fake = Fake::new("watch-nice", r#"[ "$1" = replay ] && exec sleep 60"#);
+        let mut watch = Watch::new(Vec::new(), vec![1]);
+        look_until(&mut watch, &fake, Duration::ZERO, |w, _| w.past.is_some());
+        let nice = |watch: &Watch| {
+            let run = &watch.past.as_ref().unwrap().run;
+            run.stream.niceness()
+        };
+        assert_eq!(nice(&watch), 19);
+        let mut watch = Watch::default();
+        watch.opens(1);
+        look_until(&mut watch, &fake, Duration::ZERO, |w, _| w.past.is_some());
+        assert!(nice(&watch) < 19, "he waits for this one");
     }
 
     #[test]
@@ -477,8 +551,8 @@ mod tests {
             exit 1"#;
         let fake = Fake::new("watch-fall", script);
         let mut watch = Watch::default();
-        look_until(&mut watch, &fake, Duration::ZERO, |_, e, _| {
-            texts(e) == ["first"]
+        look_until(&mut watch, &fake, Duration::ZERO, |_, seen| {
+            texts(&seen.events) == ["first"]
         });
         while watch.live.is_some() {
             watch.look(&fake.program(), Instant::now());
@@ -490,8 +564,8 @@ mod tests {
                 .is_empty()
         );
         assert!(watch.live.is_none(), "it rests before it starts again");
-        look_until(&mut watch, &fake, REST, |_, e, _| {
-            texts(e) == ["from L1/u1:10:5"]
+        look_until(&mut watch, &fake, REST, |_, seen| {
+            texts(&seen.events) == ["from L1/u1:10:5"]
         });
         assert_eq!(watch.missing, None);
     }
@@ -501,7 +575,7 @@ mod tests {
         let fake = Fake::new("watch-falls", "echo 'ork: no more files' >&2; exit 1");
         let mut watch = Watch::default();
         for fall in 1..=FALLS as u32 {
-            look_until(&mut watch, &fake, REST * 2 * fall, |w, _, _| {
+            look_until(&mut watch, &fake, REST * 2 * fall, |w, _| {
                 w.falls.len() == fall as usize
             });
         }
@@ -549,9 +623,9 @@ mod tests {
         let mut later = Duration::ZERO;
         let mut events = Vec::new();
         for _ in 0..3 {
-            events.extend(look_until(&mut watch, &fake, later, |w, e, _| {
+            events.extend(look_until(&mut watch, &fake, later, |w, seen| {
                 let resting = w.rests_until.is_some_and(|u| u > Instant::now() + later);
-                resting || texts(e).contains(&"lives")
+                resting || texts(&seen.events).contains(&"lives")
             }));
             later += REST * 2;
         }
@@ -566,11 +640,9 @@ mod tests {
         let fake = Fake::new("watch-bad-past", BAD_LINE);
         std::fs::write(fake.program().with_file_name("spoilt"), "").unwrap();
         let mut watch = Watch::new(vec![1, 2], Vec::new());
-        look_until(&mut watch, &fake, Duration::ZERO, |w, _, _| {
-            w.falls.len() == 1
-        });
-        let events = look_until(&mut watch, &fake, REST * 2, |_, e, _| {
-            texts(e).contains(&"lives")
+        look_until(&mut watch, &fake, Duration::ZERO, |w, _| w.falls.len() == 1);
+        let events = look_until(&mut watch, &fake, REST * 2, |_, seen| {
+            texts(&seen.events).contains(&"lives")
         });
         let kinds: Vec<Kind> = events.iter().map(|e| e.kind).collect();
         assert_eq!(kinds[..3], [Kind::Unit, Kind::Call, Kind::Gap]);
@@ -583,12 +655,8 @@ mod tests {
         let fake = Fake::new("watch-update", script);
         let mut watch = Watch::default();
         for _ in 0..FALLS + 1 {
-            look_until(&mut watch, &fake, Duration::ZERO, |w, _, _| {
-                w.live.is_some()
-            });
-            look_until(&mut watch, &fake, Duration::ZERO, |w, _, _| {
-                w.live.is_none()
-            });
+            look_until(&mut watch, &fake, Duration::ZERO, |w, _| w.live.is_some());
+            look_until(&mut watch, &fake, Duration::ZERO, |w, _| w.live.is_none());
         }
         assert_eq!((watch.missing, watch.falls.len()), (None, 0));
     }
@@ -601,7 +669,7 @@ mod tests {
             exec sleep 60"#;
         let fake = Fake::new("watch-changed", script);
         let mut watch = Watch::default();
-        look_until(&mut watch, &fake, Duration::ZERO, |_, _, again| again);
+        look_until(&mut watch, &fake, Duration::ZERO, |_, seen| seen.again);
     }
 
     #[test]

@@ -176,6 +176,8 @@ pub struct Strings {
     sleeps: bool,
     /// Time has jumped since the last frame, so nothing "just happened".
     jumped: bool,
+    /// The same for single works, of which the events came only now.
+    first_seen: Vec<u32>,
 }
 
 impl Strings {
@@ -284,7 +286,7 @@ impl Strings {
         let mut this = Self {
             focus,
             model: Model::default(),
-            fold: Fold::new([].into_iter()),
+            fold: Fold::default(),
             // The recorded works show everything. What ork can do is known from its first news.
             can: Can::all_or_nothing(wire.is_none()),
             wire,
@@ -352,6 +354,7 @@ impl Strings {
             waits: false,
             sleeps: false,
             jumped: true,
+            first_seen: Vec::new(),
         };
         this.dress(window, cx);
         this.pump_setup(window, cx);
@@ -408,8 +411,10 @@ impl Strings {
             self.bands.clear();
             self.river.forget();
             self.lent.clear();
-            self.jumped = true;
+            self.kept.clear();
         }
+        self.jumped |= news.again || self.model.works.is_empty();
+        self.first_seen.append(&mut news.first_seen(&self.model));
         news.tell(&mut self.model);
         self.learn(news);
         self.follow();
@@ -460,6 +465,9 @@ impl Strings {
         let come = (over, work.facts.spans.len());
         if (over || work.lines.is_empty()) && self.kept.insert(id, come) != Some(come) {
             wire.open(id);
+            if over && work.units.is_empty() {
+                wire.replay(id);
+            }
         }
     }
 
@@ -596,7 +604,12 @@ impl Strings {
             };
             (unit.start, end)
         });
-        self.fold = Fold::new(busy);
+        let fold = Fold::new(busy);
+        if self.fold != fold {
+            // The same moment stays on the line.
+            self.drawn = fold.drawn(self.fold.time(self.drawn));
+            self.fold = fold;
+        }
         if self.hand.follows {
             self.hand.at = self.end();
         }

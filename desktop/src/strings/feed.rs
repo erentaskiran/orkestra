@@ -37,6 +37,8 @@ pub struct News {
     /// All that was told before is wrong.
     pub again: bool,
     pub events: Vec<Event>,
+    /// Works that are over, each with all that its events tell.
+    pub pasts: Vec<super::model::Work>,
     pub facts: Vec<(u32, Facts)>,
     pub past: Option<Past>,
     /// What ork has kept of a work that somebody has opened.
@@ -57,6 +59,7 @@ impl News {
     pub fn is_empty(&self) -> bool {
         !self.again
             && self.events.is_empty()
+            && self.pasts.is_empty()
             && self.facts.is_empty()
             && self.past.is_none()
             && self.records.is_empty()
@@ -65,6 +68,15 @@ impl News {
             && self.can.is_none()
             && self.day.is_none()
             && self.replies.is_empty()
+    }
+
+    /// The works of which the model learns the first events now: all of that is long ago.
+    pub fn first_seen(&self, model: &Model) -> Vec<u32> {
+        let events = self.events.iter().filter_map(|e| Event::work(&e.unit));
+        let mut works: Vec<u32> = events.chain(self.pasts.iter().map(|w| w.id)).collect();
+        works.dedup();
+        works.retain(|id| model.find(*id).is_none_or(|w| w.units.is_empty()));
+        works
     }
 
     /// Puts what it says about the works into the model.
@@ -77,6 +89,9 @@ impl News {
         }
         for (id, facts) in self.facts.drain(..) {
             model.work(id).tell(facts);
+        }
+        for past in self.pasts.drain(..) {
+            model.fill(past);
         }
         if let Some(past) = self.past.take() {
             model.past = past;
@@ -220,16 +235,26 @@ pub fn facts(day: &Day, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
         held: work.held.as_ref().map(crate::lack::Held::brief),
         spans: work.spans.clone(),
         asks: ask::asks(work.id, &work.spans, work.stop.as_ref()),
-        ending: work.ended_why.clone().map(|why| Ending {
-            why,
-            red: work.failing.clone(),
-            red_more: work.failing_more,
-        }),
+        ending: ending(work),
         again: begins_again(day, work),
         findings: work.findings.clone(),
     };
     let shown = day.works.iter().filter(|w| is_shown(w));
     shown.map(|w| (w.id, of(w))).collect()
+}
+
+/// What ork says about its end. It may name the tests that failed without a sentence of its own.
+fn ending(work: &Work) -> Option<Ending> {
+    let failed = || match work.failing.len() as u32 + work.failing_more {
+        0 => None,
+        1 => Some("One test failed at its end.".into()),
+        n => Some(format!("{n} tests failed at its end.")),
+    };
+    Some(Ending {
+        why: work.ended_why.clone().or_else(failed)?,
+        red: work.failing.clone(),
+        red_more: work.failing_more,
+    })
 }
 
 /// Whether a later work took up the issue of this one, wherever he told ork so.
@@ -270,6 +295,19 @@ mod tests {
         assert!(model.works[0].facts.merged);
         let asks: usize = model.works.iter().map(|w| w.facts.asks.len()).sum();
         assert_eq!(asks, 2);
+    }
+
+    #[test]
+    fn tests_that_failed_are_a_reason_also_without_a_sentence() {
+        let text = include_str!("../../tests/fixtures/strings/day.json");
+        let mut work = wire::day(text).unwrap().works.remove(0);
+        (work.ended_why, work.failing, work.failing_more) = (None, Vec::new(), 0);
+        assert_eq!(ending(&work), None);
+        (work.failing, work.failing_more) = (vec!["a.py::test_a".into()], 2);
+        let why = |work: &Work| ending(work).unwrap().why;
+        assert_eq!(why(&work), "3 tests failed at its end.");
+        work.ended_why = Some("It used its 28 USD.".into());
+        assert_eq!(why(&work), "It used its 28 USD.");
     }
 
     #[test]
