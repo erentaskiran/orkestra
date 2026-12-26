@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes the licences of the Rust crates that are in the program, made from Cargo.lock and the sources of the crates.
 
-  licences.py FOLDER   third-party.txt: every crate with its licence, then each text once; and rust-library.html
+  licences.py FOLDER [BLOOD]   third-party.txt: every crate with its licence, then each text once; rust-library.html; and the texts
+                               for the parts written in Blood, from the folder BLOOD, else from blood/out/licences
 
 Needs cargo and rustc of the build. A crate whose licence is not in KNOWN, or whose licence text cannot be found, ends this with
 its name. A text is looked for in the crate, then, for Apache-2.0, in the one that comes with Rust, then in crates of the same
@@ -9,12 +10,16 @@ repository, then in licences/<crate>.txt beside this file: the text of its repos
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 TARGET = "x86_64-unknown-linux-gnu"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 HERE = os.path.dirname(os.path.abspath(__file__))
+BLOOD = os.path.join(os.path.dirname(os.path.dirname(HERE)), "blood")
+JOIN = os.path.join(BLOOD, "join")
+BLOOD_TEXTS = ("blood.txt", "blood-third-party.md", "musl.txt", "unicode.txt")
 KNOWN = {
     "0BSD": "Permission to use, copy, modify, and/or distribute this software",
     "Apache-2.0": "Apache License Version 2.0",
@@ -89,6 +94,12 @@ def run(*command):
     return subprocess.run(command, cwd=os.path.dirname(HERE), check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace").stdout
 
 
+def is_own(crate, window):
+    """Whether a crate is of this repository: below the window, or the one that joins the painter to it."""
+    folder = os.path.realpath(crate["folder"])
+    return crate["source"] is None and ((folder + os.sep).startswith(os.path.realpath(window) + os.sep) or folder == os.path.realpath(JOIN))
+
+
 def linked():
     """(crates of others, names of our own) in the program: not what only builds it, tests it or belongs to another system."""
     tree = run("cargo", "tree", "--locked", "--target", TARGET, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
@@ -98,7 +109,7 @@ def linked():
               if (p["name"], "v" + p["version"]) in names]
     if len(crates) != len(names):
         raise SystemExit(f"licences.py: cargo tree names {len(names)} crates and cargo metadata {len(crates)} of them")
-    own = [c for c in crates if c["source"] is None and (c["folder"] + "/").startswith(data["workspace_root"] + "/")]
+    own = [c for c in crates if is_own(c, data["workspace_root"])]
     crates = [c for c in crates if c not in own]
     for crate in crates:
         if crate["source"] != CRATES_IO:
@@ -123,13 +134,19 @@ def document(crates, own, apache):
     head = (f"The program orkestra-desktop contains these {len(rows)} Rust crates, unchanged. Where a licence offers a choice with OR,\n"
             "it is used under the licences whose texts are named. The texts follow after the list, each once.\n"
             "Of orkestra itself, under LICENSE:\n  " + "\n  ".join(own) + "\n"
-            "The library of Rust itself is in rust-library.html, the fonts in OFL-*.txt.")
+            "The library of Rust itself is in rust-library.html, the fonts in OFL-*.txt.\n"
+            "ork-read, and the painter where ork-hot stands above, are written in Blood. What comes with them from others, the library\n"
+            "of Blood, the C library musl and tables of Unicode, is in " + ", ".join(BLOOD_TEXTS) + ".")
     return "\n\n".join([head, *rows, *(f"{line}\nText {n}\n{line}\n\n{t}" for n, t in enumerate(texts, 1))]) + "\n"
 
 
 def main(argv):
-    if len(argv) != 1:
+    if len(argv) not in (1, 2):
         raise SystemExit(__doc__)
+    blood = argv[1] if len(argv) == 2 else os.path.join(BLOOD, "out", "licences")
+    missing = [name for name in BLOOD_TEXTS if not os.path.isfile(os.path.join(blood, name))]
+    if missing:
+        raise SystemExit(f"licences.py: no {', '.join(missing)} in {blood}: run blood/build.sh first")
     rust = os.path.join(run("rustc", "--print", "sysroot").strip(), "share", "doc", "rust")
     text = document(*linked(), read(os.path.join(rust, "licenses", "Apache-2.0.txt")))
     library = read(os.path.join(rust, "COPYRIGHT-library.html"))
@@ -137,6 +154,8 @@ def main(argv):
     for name, content in (("third-party.txt", text), ("rust-library.html", library)):
         with open(os.path.join(argv[0], name), "w", encoding="utf-8") as f:
             f.write(content)
+    for name in BLOOD_TEXTS:
+        shutil.copyfile(os.path.join(blood, name), os.path.join(argv[0], name))
 
 
 if __name__ == "__main__":

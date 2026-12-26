@@ -53,7 +53,8 @@ orkestra/
 │   ├── ratchet.py            runs ruff at a base commit and now, names what got worse
 │   ├── check_comments.py     fails on comment lines in the code
 │   ├── check_code.py         checks of our own for the Python code, each for a defect we had
-│   └── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
+│   ├── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
+│   └── archive.sh            the .tar.gz of a release: the commit and the reader of blood/
 ├── docs/                     the manual
 ├── install.sh                requirement checker and symlink installer
 ├── ruff.toml                 lint rules for ruff

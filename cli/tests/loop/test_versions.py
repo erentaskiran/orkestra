@@ -86,7 +86,7 @@ class Install(harness.Sim):
             return top
         for name in ("cli", "skills", "docs"):
             shutil.copytree(os.path.join(REPO, name), os.path.join(top, name), symlinks=True,
-                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+                            ignore=shutil.ignore_patterns("__pycache__", "tests", "bin"))
         os.makedirs(os.path.join(top, "scripts"))
         for name in ("LICENSE", "README.md", "install.sh", "scripts/ork.py"):
             shutil.copy2(os.path.join(REPO, name), os.path.join(top, name))
@@ -230,6 +230,73 @@ class InstallNew(Install):
         os.unlink(path)
         os.makedirs(path)
         self.assertIsNone(json.loads(self.run_in(self.version("0.9.1"), "setup"))["runner"]["other"])
+
+
+class InstallReader(Install):
+    """cli/bin/ork-read of the package and of the installed version; its content here is a word."""
+    FILES = {"ork-read": "reader", "ork-read.rules.json": "rules", "ork-read.licences.txt": "licences"}
+
+    def with_reader(self, version):
+        for name, text in self.FILES.items():
+            self.script(os.path.join(self.package(version), "cli", "bin", name), text)
+            os.chmod(os.path.join(self.package(version), "cli", "bin", name), 0o755 if name == "ork-read" else 0o644)
+
+    def reader(self, version):
+        """{file: (rights, text)} in cli/bin of the installed version."""
+        folder = os.path.join(self.version(version), "cli", "bin")
+        return {n: (os.stat(os.path.join(folder, n)).st_mode & 0o777, harness.read_file(os.path.join(folder, n)))
+                for n in (os.listdir(folder) if os.path.isdir(folder) else ())}
+
+    def whole(self):
+        return {name: (0o755 if name == "ork-read" else 0o644, text) for name, text in self.FILES.items()}
+
+    def test_a_missing_or_broken_reader_of_the_same_version_is_repaired(self):
+        self.assertNotIn("reader", self.install("0.9.0"))
+        self.assertEqual(self.reader("0.9.0"), {})
+        self.with_reader("0.9.0")
+        self.assertIn("reader of agent sessions in ork 0.9.0 is repaired", self.install("0.9.0"))
+        self.assertEqual(self.reader("0.9.0"), self.whole())
+        folder = os.path.join(self.version("0.9.0"), "cli", "bin")
+        marker = os.path.join(self.version("0.9.0"), "marker")
+        fakelib.write_text(marker, "x")
+        with open(os.path.join(folder, "ork-read"), encoding="utf-8") as running:
+            for break_it in (lambda path: fakelib.write_text(path, "half"), os.unlink, lambda path: os.chmod(path, 0o644)):
+                for name in ("ork-read", "ork-read.rules.json"):
+                    if name in self.reader("0.9.0"):
+                        os.chmod(os.path.join(folder, name), 0o755)
+                        break_it(os.path.join(folder, name))
+                self.assertIn("is repaired", self.install("0.9.0"))
+                self.assertEqual(self.reader("0.9.0"), self.whole())
+            running.read()
+        os.unlink(os.path.join(folder, "ork-read"))
+        os.symlink("/nowhere", os.path.join(folder, "ork-read"))
+        self.install("0.9.0")
+        self.assertEqual(self.reader("0.9.0"), self.whole())
+        self.assertNotIn("reader", self.install("0.9.0"))
+        self.assertTrue(os.path.exists(marker))
+        self.assertEqual(self.folders(), ["0.9.0"])
+
+    def test_an_update_brings_the_reader(self):
+        self.install("0.9.0")
+        self.with_reader("0.9.1")
+        self.assertNotIn("reader", self.install("0.9.1"))
+        self.assertEqual((self.reader("0.9.1"), self.reader("0.9.0")), (self.whole(), {}))
+
+    def test_a_package_without_a_reader_leaves_that_of_the_version(self):
+        self.with_reader("0.9.0")
+        self.install("0.9.0")
+        shutil.rmtree(os.path.join(self.package("0.9.0"), "cli", "bin"))
+        self.assertNotIn("reader", self.install("0.9.0"))
+        self.assertEqual(self.reader("0.9.0"), self.whole())
+
+    def test_a_repair_that_fails_leaves_nothing_beside(self):
+        self.install("0.9.0")
+        self.with_reader("0.9.0")
+        fakelib.write_text(os.path.join(self.version("0.9.0"), "cli", "bin"), "in the way")
+        out = self.install("0.9.0", code=1)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertIn("could not be repaired", out)
+        self.assertEqual([n for n in os.listdir(self.r) if n.startswith(".new-")], [])
 
 
 class InstallUpdate(Install):

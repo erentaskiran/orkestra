@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of build.sh with a made-up compiler, so nothing is loaded. Run: python3 -I blood/tests/test_build.py -v"""
+"""Tests of build.sh and package.sh with a made-up compiler and a made-up curl, so nothing is loaded. Run: python3 -I blood/tests/test_build.py -v"""
 import hashlib
 import io
 import os
@@ -20,6 +20,14 @@ done
 """
 
 
+CURL = """#!/bin/sh
+for url; do last=$url; done
+while [ "$1" != -o ]; do shift; done
+echo "$last" >> "$CALLED"
+cp "$PLACES/$(echo "$last" | cut -d/ -f3)/${last##*/}" "$2" 2> /dev/null || exit 22
+"""
+
+
 def archive(path, files):
     with tarfile.open(path, "w:gz") as t:
         for name, text in files.items():
@@ -36,8 +44,15 @@ class Build(unittest.TestCase):
         self.cache, self.source = os.path.join(self.top, "cache"), os.path.join(self.top, "blood")
         os.mkdir(self.cache)
         os.mkdir(self.source)
-        shutil.copy(os.path.join(HERE, "build.sh"), self.source)
-        for name, text in (("rules.json", "{}"), ("workspace.blood", 'Workspace {\n    toolchain: "9.9.9"\n}\n')):
+        os.mkdir(os.path.join(self.source, "licences"))
+        self.places, self.called = os.path.join(self.top, "places"), os.path.join(self.top, "called")
+        os.mkdir(os.path.join(self.top, "bin"))
+        with open(os.path.join(self.top, "bin", "curl"), "w", encoding="utf-8") as f:
+            f.write(CURL)
+        os.chmod(f.name, 0o755)
+        for name in ("build.sh", "package.sh"):
+            shutil.copy(os.path.join(HERE, name), self.source)
+        for name, text in (("rules.json", "{}"), ("licences/musl.txt", "d"), ("workspace.blood", 'Workspace {\n    toolchain: "9.9.9"\n}\n')):
             with open(os.path.join(self.source, name), "w", encoding="utf-8") as f:
                 f.write(text)
         archive(self.cached("blood-9.tar.gz"), {"blood": COMPILER, "LICENSE": "a", "THIRD-PARTY-NOTICES.md": "b", "UNICODE-LICENSE.txt": "c"})
@@ -58,7 +73,7 @@ class Build(unittest.TestCase):
         """(exit code, stderr, what the compiler saw in each call)"""
         seen = os.path.join(self.top, "seen")
         p = subprocess.run([os.path.join(self.source, "build.sh"), os.path.join(self.top, "out"), self.cache], capture_output=True, text=True, timeout=60,
-                           env={"PATH": os.environ["PATH"], "SEEN": seen, **env})
+                           env={"PATH": os.path.join(self.top, "bin") + os.pathsep + os.environ["PATH"], "SEEN": seen, "CALLED": self.called, "PLACES": self.places, **env})
         calls = []
         if os.path.exists(seen):
             with open(seen, encoding="utf-8") as f:
@@ -85,6 +100,69 @@ class Build(unittest.TestCase):
         archive(self.cached("musl-1.apk"), {"usr/lib/crt1.o": "changed"})
         code, _, calls = self.build()
         self.assertEqual((code != 0, calls), (True, []))
+
+    def load(self, places, **env):
+        """Build with no musl-1.apk in the cache but in these places: {host: whether it is the pinned one}. (exit code, places asked)"""
+        kept = self.cached("musl-1.apk")
+        for host, right in places.items():
+            os.makedirs(os.path.join(self.places, host))
+            path = os.path.join(self.places, host, "musl-1.apk")
+            shutil.copy(kept, path)
+            if not right:
+                archive(path, {"usr/lib/crt1.o": "changed"})
+        os.unlink(kept)
+        code, _, calls = self.build(**env)
+        self.assertEqual(calls, [] if code else ["generic none crt1.o libc.a"])
+        with open(self.called, encoding="utf-8") as f:
+            return code, [url.split("/")[2] for url in f.read().split()]
+
+    def test_our_own_release_comes_first(self):
+        self.assertEqual(self.load({"github.com": True, "127.0.0.1:9": True}), (0, ["github.com"]))
+
+    def test_the_first_address_is_the_way_out(self):
+        self.assertEqual(self.load({"127.0.0.1:9": True}), (0, ["github.com", "127.0.0.1:9"]))
+
+    def test_a_changed_file_of_ours_is_not_taken(self):
+        self.assertEqual(self.load({"github.com": False, "127.0.0.1:9": True}), (0, ["github.com", "127.0.0.1:9"]))
+
+    def test_no_place_with_the_pinned_file(self):
+        self.assertEqual(self.load({"github.com": False, "127.0.0.1:9": False}), (1, ["github.com", "127.0.0.1:9"]))
+
+    def test_another_place_can_be_named(self):
+        self.assertEqual(self.load({"mirror.example": True}, BLOOD_FILES="https://mirror.example/x"), (0, ["mirror.example"]))
+
+    def pack(self):
+        """(exit code, stderr, {file: (mode, text)}) of package.sh"""
+        folder = os.path.join(self.top, "packed")
+        p = subprocess.run([os.path.join(self.source, "package.sh"), folder, os.path.join(self.top, "out")], capture_output=True, text=True, timeout=60)
+        files = {}
+        for name in os.listdir(folder) if os.path.isdir(folder) else ():
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                files[name] = (os.stat(f.name).st_mode & 0o777, f.read())
+        return p.returncode, p.stderr, files
+
+    def test_the_reader_is_packed_with_its_rules_and_licences(self):
+        self.build()
+        os.chmod(os.path.join(self.top, "out", "ork-read"), 0o600)
+        code, err, files = self.pack()
+        self.assertEqual((code, err), (0, ""))
+        licences = files.pop("ork-read.licences.txt")
+        self.assertEqual(files, {"ork-read": (0o755, "built\n"), "ork-read.rules.json": (0o644, "{}")})
+        self.assertEqual((licences[0], [x for x in "abcd" if f"\n\n{x}" in licences[1]]), (0o644, list("abcd")))
+
+    def test_what_is_missing_damaged_or_old_is_not_packed(self):
+        self.assertIn("run blood/build.sh first", self.pack()[1])
+        for path, word in ((os.path.join(self.top, "out", "ork-read"), "damaged"), (os.path.join(self.source, "rules.json"), "other rules"),
+                           (os.path.join(self.top, "out", "licences", "musl.txt"), "no licences/musl.txt")):
+            with self.subTest(path):
+                with open(os.path.join(self.source, "rules.json"), "w", encoding="utf-8") as f:
+                    f.write("{}")
+                self.assertEqual(self.build()[0], 0)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("" if "musl" in path else "changed")
+                code, err, files = self.pack()
+                self.assertEqual((code, files), (1, {}))
+                self.assertIn(word, err)
 
     def test_a_pin_without_a_use_stops_the_build(self):
         archive(self.cached("other.zip"), {"x": "x"})
