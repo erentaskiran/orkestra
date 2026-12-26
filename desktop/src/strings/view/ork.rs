@@ -581,6 +581,13 @@ impl Strings {
 
     /// The part of the page under the mouse.
     pub(super) fn click_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A click into the line that he writes leaves what he has marked in it.
+        if let (Some(Does::Write(line)), Some(Field::Line(open))) =
+            (self.does_of(place, cx), &self.hand.field)
+            && line == *open
+        {
+            return;
+        }
         self.leave_line(window, cx);
         let choices = self.page_now(cx).choices();
         if let Some(item) = choices.iter().position(|p| *p == place) {
@@ -609,14 +616,14 @@ impl Strings {
     }
 
     fn do_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let does = self
-            .page_now(cx)
-            .parts
-            .get(place)
-            .and_then(|p| p.does.clone());
-        if let Some(does) = does {
+        if let Some(does) = self.does_of(place, cx) {
             self.do_it(does, window, cx);
         }
+    }
+
+    /// What this part of the page does.
+    pub(super) fn does_of(&self, place: usize, cx: &App) -> Option<Does> {
+        self.page_now(cx).parts.get(place)?.does.clone()
     }
 
     /// Whether a click now may still be the second half of the one that opened the step.
@@ -628,7 +635,11 @@ impl Strings {
         let now = Instant::now();
         let costs = matches!(
             does,
-            Does::LogIn | Does::MakeRepo | Does::TurnRunner(true) | Does::Folder(_)
+            Does::LogIn
+                | Does::MakeRepo
+                | Does::TurnRunner(true)
+                | Does::Folder(_)
+                | Does::GiveFirst
         );
         if costs && self.is_step_new() {
             return;

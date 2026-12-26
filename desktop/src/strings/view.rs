@@ -16,9 +16,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ScrollEvent, StyleRefinement, Subscription, Window, canvas,
-    div, px,
+    App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, StyleRefinement, Subscription,
+    Window, canvas, div, px,
 };
 
 use super::ask::AskId;
@@ -44,6 +44,7 @@ use super::river::River;
 use super::say;
 use super::source::NEVER;
 use super::space::View;
+use super::start;
 use super::strokes;
 use super::trouble::{self, Trouble};
 use super::watch::Missing;
@@ -77,6 +78,16 @@ struct Tools {
     masks: Masks,
     far: Far,
     places: Places,
+}
+
+/// What the mouse button went down on, and all that decides what a click there does.
+#[derive(PartialEq)]
+struct Pressed {
+    click: Click,
+    part: Option<start::Does>,
+    mode: Mode,
+    pick: Option<Pick>,
+    asked: Option<AskId>,
 }
 
 pub struct Strings {
@@ -164,6 +175,10 @@ pub struct Strings {
     corner: (f32, f32),
     /// The bar of the window is held, so the next move takes the window along.
     carries: bool,
+    /// What the mouse button went down on, until it comes up.
+    pressed: Option<Pressed>,
+    /// The button went down on the river, so time follows the pointer.
+    pulls: bool,
     axis: Option<Axis>,
     /// Lent to the pen while it draws.
     tools: Option<Tools>,
@@ -347,6 +362,8 @@ impl Strings {
             size: (0., 0.),
             corner: (0., 0.),
             carries: false,
+            pressed: None,
+            pulls: false,
             axis: None,
             tools: Some(Tools {
                 masks: Masks::new(),
@@ -885,7 +902,24 @@ impl Strings {
         cx.notify();
     }
 
-    fn click(&mut self, x: f32, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn pressed_at(&mut self, x: f32, y: f32, cx: &App) -> Option<Pressed> {
+        let click = self.tools.as_ref().and_then(|t| t.places.at(x, y))?;
+        let part = match click {
+            Click::Part(place) => self.does_of(place, cx),
+            _ => None,
+        };
+        let mode = self.with_hand(|hand, world| hand.mode(world));
+        Some(Pressed {
+            click,
+            part,
+            mode,
+            pick: self.pick,
+            asked: self.asked,
+        })
+    }
+
+    fn mouse_down(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        (self.pressed, self.pulls) = (None, false);
         // The second click of two would press what has just come under it.
         if self.clock() - self.prepared < TWICE {
             return;
@@ -894,10 +928,36 @@ impl Strings {
         if !self.hand.end_film(x > line) {
             return cx.notify();
         }
-        let place = self.tools.as_ref().and_then(|t| t.places.at(x, y));
+        self.pressed = self.pressed_at(x, y, cx);
+        if self.pressed.is_none() {
+            self.pulls = true;
+            let view = self.hand.view;
+            self.pull(x, y);
+            self.see_paper(view, cx);
+        }
+    }
+
+    /// Only a button that comes up where it went down does something, and only what stood there.
+    fn mouse_up(&mut self, x: f32, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.pulls = false;
+        let Some(pressed) = self.pressed.take() else {
+            return;
+        };
+        if self.pressed_at(x, y, cx).as_ref() == Some(&pressed) {
+            self.click(pressed.click, window, cx);
+        }
+    }
+
+    fn see_paper(&mut self, view: View, cx: &mut Context<Self>) {
+        self.with_hand(|hand, world| hand.see_paper(true, world));
+        self.after(view, self.hand.at);
+        cx.notify();
+    }
+
+    fn click(&mut self, click: Click, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.hand.view;
-        match place {
-            Some(Click::Key(key)) => {
+        match click {
+            Click::Key(key) => {
                 let state = |hand: &mut Hand, world: &World| (hand.mode(world), hand.has_done());
                 let before = self.with_hand(state);
                 self.press(key, window, cx);
@@ -908,28 +968,25 @@ impl Strings {
                 return;
             }
             // A click into the page does not end what he writes.
-            Some(_) if self.hand.brake.is_some() => {}
-            Some(Click::Part(place)) => return self.click_part(place, window, cx),
-            Some(Click::Retry) => {
+            _ if self.hand.brake.is_some() => {}
+            Click::Part(place) => return self.click_part(place, window, cx),
+            Click::Retry => {
                 if let Some(wire) = &self.wire {
                     wire.retry();
                 }
             }
-            Some(Click::Open(id)) => self.hand.open(id),
-            Some(Click::Pick(Pick::Work(id))) if self.pick == Some(Pick::Work(id)) => {
+            Click::Open(id) => self.hand.open(id),
+            Click::Pick(Pick::Work(id)) if self.pick == Some(Pick::Work(id)) => {
                 self.hand.open(id);
             }
-            Some(Click::Pick(pick)) => self.hand.take(pick),
-            Some(Click::DayBack(back)) => self.hand.day_back = back,
-            Some(Click::Found(place)) => {
+            Click::Pick(pick) => self.hand.take(pick),
+            Click::DayBack(back) => self.hand.day_back = back,
+            Click::Found(place) => {
                 self.hand.point_at_found(place);
                 return self.press(Key::Enter, window, cx);
             }
-            None => self.pull(x, y),
         }
-        self.with_hand(|hand, world| hand.see_paper(true, world));
-        self.after(view, self.hand.at);
-        cx.notify();
+        self.see_paper(view, cx);
     }
 
     /// Takes the time under the pointer to the line.
@@ -957,8 +1014,12 @@ impl Strings {
 
     fn point(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let (x, y) = self.on_page(event.position);
+        // The desktop may keep for itself that the button came up.
+        if event.pressed_button != Some(MouseButton::Left) {
+            (self.pressed, self.pulls) = (None, false);
+        }
         let place = self.tools.as_ref().and_then(|t| t.places.at(x, y));
-        if event.pressed_button == Some(MouseButton::Left) && place.is_none() {
+        if self.pulls && place.is_none() {
             self.pull(x, y);
             return cx.notify();
         }
@@ -1118,7 +1179,8 @@ impl Strings {
     }
 
     pub fn click_at(&mut self, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
-        self.click(at.0, at.1, window, cx);
+        self.mouse_down(at.0, at.1, cx);
+        self.mouse_up(at.0, at.1, window, cx);
     }
 
     /// The hand goes to the next work, and after the last one to the first.
@@ -1159,8 +1221,20 @@ impl Render for Strings {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // There the desktop makes the window wider.
+                    if bar::is_on_edge(event.position, window) {
+                        (this.pressed, this.pulls) = (None, false);
+                        return;
+                    }
                     let (x, y) = this.on_page(event.position);
-                    this.click(x, y, window, cx);
+                    this.mouse_down(x, y, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    let (x, y) = this.on_page(event.position);
+                    this.mouse_up(x, y, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event, _, cx| this.point(event, cx)))

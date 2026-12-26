@@ -2,7 +2,7 @@
 //! the desktop draws its own, there is none. Edge and shadow come from gpui-kit, around the page.
 use gpui_kit::component::window_paddings;
 use gpui_kit::{
-    Bounds, Decorations, Div, PathBuilder, Pixels, Role, Stateful, WindowButton,
+    Bounds, Decorations, Div, PathBuilder, Pixels, Point, Role, Stateful, WindowButton,
     WindowButtonLayout, WindowControls, point, size,
 };
 
@@ -12,6 +12,23 @@ pub const HEIGHT: f32 = 24.;
 const BUTTON: f32 = 34.;
 /// The line around the window that gpui-kit draws.
 const EDGE: f32 = 1.;
+
+/// So far on both sides of the edge gpui-kit takes a press for a new size of the window. It hands the
+/// press to the page all the same.
+const GRIP: f32 = 4.;
+
+/// Whether a press there is one on the edge.
+pub fn is_on_edge(at: Point<Pixels>, window: &Window) -> bool {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return false;
+    };
+    let (pad, all) = (window_paddings(window), window.viewport_size());
+    let near = |tiled: bool, away: Pixels| !tiled && away <= px(GRIP);
+    near(tiling.left, at.x - pad.left)
+        || near(tiling.top, at.y - pad.top)
+        || near(tiling.right, all.width - pad.right - at.x)
+        || near(tiling.bottom, all.height - pad.bottom - at.y)
+}
 
 /// Where the window has room for its page, without shadow, edge and bar.
 pub fn room(window: &Window) -> Bounds<Pixels> {
@@ -166,7 +183,7 @@ impl Strings {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
                 // The second one of a double click would undo the first.
-                if event.click_count() > 1 {
+                if event.click_count() > 1 || is_on_edge(event.position(), window) {
                     return;
                 }
                 match button {

@@ -2,7 +2,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use gpui_kit::{Focusable, TestAppContext, VisualTestContext, size};
+use gpui_kit::component::window_paddings;
+use gpui_kit::{Focusable, Modifiers, TestAppContext, VisualTestContext, size};
 
 use super::*;
 use crate::guide::{NO_YES_BEFORE, Task};
@@ -173,7 +174,8 @@ fn the_second_of_two_clicks_does_not_do_what_the_first_has_prepared(cx: &mut Tes
         strings.update_in(cx, |s, window, cx| {
             let place = s.tools.as_ref().and_then(|tools| tools.places.of(key));
             let (x, y) = place.unwrap_or_else(|| panic!("{key:?} is not drawn"));
-            s.click(x, y, window, cx);
+            s.mouse_down(x, y, cx);
+            s.mouse_up(x, y, window, cx);
         });
         cx.run_until_parked();
     };
@@ -231,14 +233,8 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
     assert_eq!(view(cx), View::All, "an issue carries it");
     press(cx, &strings, &[Key::Escape]);
     strings.update(cx, |s, _| {
-        let mut machine = machine::tests::done();
-        machine
-            .repos
-            .iter_mut()
-            .for_each(|r| r.landing = Some("local".into()));
-        s.setup.guide.got(Ok(machine), Instant::now());
+        stands_on(s, without_github());
     });
-    // At once: the next look at this machine finds no ork.
     let writes = strings.update_in(cx, |s, window, cx| {
         s.press(Key::N, window, cx);
         let field = &s.setup.work[0];
@@ -324,6 +320,110 @@ fn only_a_window_without_a_frame_has_a_bar_and_its_page_lies_below(cx: &mut Test
         strings.read_with(cx, |s, _| s.closed),
         "the last things are done"
     );
+}
+
+/// A machine with one ready folder whose finished work stays on this machine.
+fn without_github() -> machine::Machine {
+    let mut machine = machine::tests::done();
+    for repo in &mut machine.repos {
+        repo.landing = Some("local".into());
+    }
+    machine
+}
+
+/// The window knows this machine, and does not look at the real one meanwhile.
+fn stands_on(s: &mut Strings, machine: machine::Machine) {
+    s.setup.guide.got(Ok(machine), Instant::now());
+    s.setup.guide.hurry();
+    assert!(s.setup.guide.is_due(true, Instant::now()));
+}
+
+/// The page of the first work with both lines written, and the middle of the row that gives it.
+fn ready_to_give(
+    cx: &mut VisualTestContext,
+    strings: &Entity<Strings>,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    strings.update_in(cx, |s, window, cx| {
+        stands_on(s, without_github());
+        s.show_ork(Some(Step::Work), window, cx);
+        for field in &s.setup.work {
+            field.update(cx, |field, cx| field.set_value("true", window, cx));
+        }
+        s.setup.wide_since -= NO_YES_BEFORE;
+    });
+    cx.run_until_parked();
+    strings.read_with(cx, |s, cx| {
+        let page = start::page(&s.scene(cx));
+        let give = |p: &start::Part| p.does == Some(Does::GiveFirst);
+        let row = page.parts.iter().position(give).unwrap();
+        let (x, y) = s
+            .tools
+            .as_ref()
+            .unwrap()
+            .places
+            .middle(Click::Part(row))
+            .unwrap();
+        gpui_kit::point(px(x + s.corner.0), px(y + s.corner.1))
+    })
+}
+
+fn gives(cx: &mut VisualTestContext, strings: &Entity<Strings>) -> bool {
+    cx.run_until_parked();
+    strings.read_with(cx, |s, _| s.setup.guide.is_doing(Task::First).is_some())
+}
+
+#[gpui_kit::test]
+fn a_drag_on_the_edge_or_the_bar_presses_nothing_below_it(cx: &mut TestAppContext) {
+    let home = Home::showing("window-edge", "empty.json");
+    let (strings, cx) = home.open(cx);
+    let window = cx.update(|window, _| window.window_handle());
+    let tiling = gpui_kit::Tiling::default();
+    let own = gpui_kit::Decorations::Client { tiling };
+    cx.simulate_window_decorations_change(window, own);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let row = ready_to_give(cx, &strings);
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let right = 1280. - f32::from(cx.update(|window, _| window_paddings(window).right));
+    for x in [right - 4., right - 1., right + 1.] {
+        let edge = gpui_kit::point(px(x), row.y);
+        cx.simulate_click(edge, none);
+        assert!(!gives(cx, &strings), "{x} of {right}");
+    }
+    let bar = gpui_kit::point(px(700.), px(32.));
+    cx.simulate_mouse_down(bar, left, none);
+    cx.simulate_mouse_up(row, left, none);
+    assert!(!gives(cx, &strings), "the bar was dragged down here");
+}
+
+#[gpui_kit::test]
+fn a_press_that_ends_elsewhere_does_nothing(cx: &mut TestAppContext) {
+    let home = Home::showing("window-press", "empty.json");
+    let (strings, cx) = home.open(cx);
+    let row = ready_to_give(cx, &strings);
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let beside = gpui_kit::point(row.x, px(120.));
+    for (down, up) in [(row, beside), (beside, row)] {
+        cx.simulate_mouse_down(down, left, none);
+        assert!(!gives(cx, &strings), "a press alone does nothing");
+        cx.simulate_mouse_move(up, left, none);
+        cx.simulate_mouse_up(up, left, none);
+        assert!(!gives(cx, &strings));
+    }
+    // The desktop kept the end of this press for itself.
+    cx.simulate_mouse_down(row, left, none);
+    cx.simulate_mouse_move(row, None, none);
+    cx.simulate_mouse_up(row, left, none);
+    assert!(!gives(cx, &strings));
+    // While the button was down, the row became another one.
+    cx.simulate_mouse_down(row, left, none);
+    strings.update_in(cx, |s, window, cx| s.show_ork(Some(Step::Git), window, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(row, left, none);
+    assert!(strings.read_with(cx, |s, _| s.setup.guide.doing.is_none()));
+
+    let row = ready_to_give(cx, &strings);
+    cx.simulate_click(row, none);
+    assert!(gives(cx, &strings), "down and up on the same row");
 }
 
 fn wheel(cx: &mut VisualTestContext, x: f32, notches: f32) {

@@ -59,7 +59,12 @@ impl Places {
 
     #[cfg(any(test, feature = "measure"))]
     pub fn of(&self, key: Key) -> Option<(f32, f32)> {
-        let place = self.0.iter().rfind(|p| p.click == Click::Key(key))?;
+        self.middle(Click::Key(key))
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub fn middle(&self, click: Click) -> Option<(f32, f32)> {
+        let place = self.0.iter().rfind(|p| p.click == click)?;
         Some((place.left + place.width / 2., place.top + place.height / 2.))
     }
 }
