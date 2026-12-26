@@ -16,10 +16,16 @@ use crate::format;
 /// So many failing tests have their name in the page.
 const NAMED: usize = 4;
 
-/// Why it ended and the tests that were red, as far as anybody said it.
+/// Why it ended and the tests that were red.
 pub fn ending(work: &Work, hand: &Hand, at: Time) -> (String, Vec<String>) {
+    let unknown = || ("ork does not say why.".into(), Vec::new());
+    reason(work, hand, at).unwrap_or_else(unknown)
+}
+
+/// The same, or None when nobody has said it.
+pub fn reason(work: &Work, hand: &Hand, at: Time) -> Option<(String, Vec<String>)> {
     if hand.holds.ended(work.id, at) {
-        return ("You ended it.".into(), Vec::new());
+        return Some(("You ended it.".into(), Vec::new()));
     }
     if let Some(ending) = &work.facts.ending {
         let mut red = ending.red.clone();
@@ -28,7 +34,7 @@ pub fn ending(work: &Work, hand: &Hand, at: Time) -> (String, Vec<String>) {
         if more > 0 {
             red.push(format!("and {more} more"));
         }
-        return (ending.why.clone(), red);
+        return Some((ending.why.clone(), red));
     }
     let last = work.hits.iter().rfind(|h| h.at <= at);
     let why = work.facts.spans.last().and_then(|s| s.why.as_deref());
@@ -39,13 +45,13 @@ pub fn ending(work: &Work, hand: &Hand, at: Time) -> (String, Vec<String>) {
         (Some(Blow::Tests { bad, ran }), _) => {
             format!("When tests ran last, {bad} of {ran} failed. ork does not say more.")
         }
-        _ => "ork does not say why.".into(),
+        _ => return None,
     };
     let names = |id: &u32| super::model::test_name(&work.lines[*id as usize].text);
     let red = last
         .into_iter()
         .flat_map(|h| h.lines.iter().filter_map(names));
-    (why, red.map(Into::into).take(NAMED).collect())
+    Some((why, red.map(Into::into).take(NAMED).collect()))
 }
 
 fn words_of(way: Way) -> (&'static str, &'static str) {

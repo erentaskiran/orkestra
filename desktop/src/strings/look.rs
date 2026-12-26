@@ -313,7 +313,7 @@ pub const MANY_OF_DAY: usize = 40;
 pub const DAY_BAR: f32 = 0.55;
 /// The ground gets thicker with each work of the day.
 pub const GROUND: f32 = 9.;
-pub const GROUND_FOR_EACH: f32 = 1.;
+pub const GROUND_FOR_FIRST: f32 = 1.;
 pub const GROUND_MOST: f32 = 22.;
 /// From the lower end of the rows to it, and to the pictures on it.
 pub const GROUND_AT: f32 = 54.;

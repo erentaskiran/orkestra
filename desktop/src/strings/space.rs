@@ -116,8 +116,8 @@ pub struct Picture {
     /// Lines in one column of a standing one, and the width of the column.
     pub rows: usize,
     pub column: f32,
-    /// Of very many each is only a bar, as high as its lines.
-    pub bar: bool,
+    /// Of very many each is only a bar. So high is that for each of its lines.
+    pub bar: Option<f32>,
     /// False for one that has no room left.
     pub fits: bool,
 }
@@ -422,7 +422,7 @@ impl Plan {
                 stands: false,
                 rows: work.lines.max(1),
                 column: width,
-                bar: false,
+                bar: None,
                 fits: left >= (MARGIN - 6.) * k,
             };
             self.spots.push((work.id, Spot::Picture(picture)));
@@ -445,6 +445,8 @@ impl Plan {
             _ => 1.,
         };
         let gaps = gap * many;
+        let most = works.iter().map(|w| w.lines).max().unwrap_or(0).max(1);
+        let for_each_line = DAY_BAR.min(DAY_HEIGHT / most as f32);
         let all: f32 = works.iter().map(|w| columns(w)).sum();
         let column = ((right - left - gaps) / all.max(1.)).clamp(0.1, 46. * k);
         let least = if works.len() < 14 { 116. * k } else { 0. };
@@ -461,7 +463,7 @@ impl Plan {
                 stands: true,
                 rows,
                 column: column.min(width / columns(work)),
-                bar: works.len() > MANY_OF_DAY,
+                bar: (works.len() > MANY_OF_DAY).then_some(for_each_line),
                 fits: true,
             };
             self.spots.push((work.id, Spot::Picture(picture)));

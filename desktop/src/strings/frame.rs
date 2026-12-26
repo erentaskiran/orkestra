@@ -276,16 +276,22 @@ pub fn stages(pen: &mut Pen, axis: Axis, fold: &Fold, work: &Work, at: Time, par
     }
 }
 
+/// How thick the ground is after so many works: each adds something, and the first ones most.
+fn ground_after(works: usize) -> f32 {
+    let room = GROUND_MOST - GROUND;
+    let works = works as f32;
+    GROUND + room * works / (works + room / GROUND_FOR_FIRST)
+}
+
 /// The ground: it gets thicker with each work that was merged today.
 pub fn ground(pen: &mut Pen, x: f32, top: f32, ends: &[f32], part: f32) {
     let k = pen.scale;
     let color = pen.look.string[4].opacity(part);
-    let (mut from, mut thick) = (MARGIN * k, GROUND * k);
-    for end in ends.iter().copied().chain([x]) {
+    let mut from = MARGIN * k;
+    for (works, end) in ends.iter().copied().chain([x]).enumerate() {
         let to = end.clamp(from, x);
-        pen.fill(from, top, to - from, thick.min(GROUND_MOST * k), color);
+        pen.fill(from, top, to - from, ground_after(works) * k, color);
         from = to;
-        thick += GROUND_FOR_EACH * k;
     }
 }
 

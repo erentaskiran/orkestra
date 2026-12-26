@@ -43,12 +43,13 @@ pub fn day_beside(days: &[DayOf], back: usize, by: i32) -> Option<usize> {
 
 /// The money of its works on this day. A step counts for the days on which it ran.
 fn of_works(day: &DayOf) -> f64 {
-    day.stripes.iter().map(|stripe| stripe.1).sum()
+    day.stripes.iter().fold(0., |sum, stripe| sum + stripe.1)
 }
 
-/// What its bar shows at the most: the sum of ork, or the works when they are more.
-fn tallest(day: &DayOf) -> f64 {
-    day.usd.max(of_works(day))
+/// How much of the bar each dollar of a stripe has. The bar is as high as the money of the day, also
+/// when its works come to more.
+fn share(day: &DayOf) -> f64 {
+    (day.usd / of_works(day)).min(1.)
 }
 
 /// `chosen` counts the days back from today.
@@ -76,7 +77,7 @@ pub fn draw(
     let step = (line - 44. * k + 14. * k - left - gaps) / there.len().max(1) as f32;
     let wide = step - 14. * k;
     let ground = bottom - 46. * k;
-    let most = days.iter().map(tallest).fold(1., f64::max);
+    let most = days.iter().map(|day| day.usd).fold(1., f64::max);
     let high = ground - TOP_OF_DAYS * k;
     let high = |usd: f64| (usd / most) as f32 * high;
     let small = text(14., k);
@@ -99,8 +100,7 @@ pub fn draw(
         stripes(pen, day, x, wide, (top, ground), high, inks, part);
         let kind = Type::voice(text(16., k), inks.ink).strong();
         let money = format!("${:.0}", day.usd);
-        let above = ground - high(tallest(day)) - 10. * k;
-        pen.words(&money, x, above, f32::INFINITY, kind);
+        pen.words(&money, x, top - 10. * k, f32::INFINITY, kind);
         let (y, all) = (
             TOP_OF_DAYS * k - 30. * k,
             ground - TOP_OF_DAYS * k + 70. * k,
@@ -142,6 +142,7 @@ fn stripes(
     part: f32,
 ) {
     let k = pen.scale;
+    let share = share(day);
     let mut y = ground;
     for (fate, usd) in &day.stripes {
         let color = match fate {
@@ -149,12 +150,12 @@ fn stripes(
             Fate::Ended => pen.look.string[0],
             Fate::GoesOn => continue,
         };
-        let height = high(*usd);
+        let height = high(*usd * share);
         y -= height;
         let gap = if height > 2.4 { 1.2 } else { 0. };
         pen.fill(x, y, wide, (height - gap).max(0.6), color.opacity(part));
     }
-    let on = high(day.sum(Fate::GoesOn).1);
+    let on = high(day.sum(Fate::GoesOn).1 * share);
     if on > 3. {
         y -= on;
         dashed(pen, x, y, wide, on - 2., k, inks);
@@ -234,25 +235,27 @@ fn beside(
             },
         ),
     ];
+    let known = of_works(day);
+    let more = known - day.usd >= 1.;
+    let of_it = if more { "" } else { " of it" };
     for (fate, one, many) in sums {
         let (count, usd) = day.sum(fate);
         let words = match count {
             0 => continue,
-            1 => format!("${usd:.0} of it for one work {one}"),
-            n => format!("${usd:.0} of it for {n} works {many}"),
+            1 => format!("${usd:.0}{of_it} for one work {one}"),
+            n => format!("${usd:.0}{of_it} for {n} works {many}"),
         };
         column.say(pen, &words, mid, size * 0.35);
     }
-    let known = of_works(day);
     if day.stripes.is_empty() {
         column.say(pen, "ork kept only the sum of this day.", mid, size * 0.35);
     } else if day.usd - known >= 1. {
         let words = format!("Of ${:.0} ork kept only the sum.", day.usd - known);
         column.say(pen, &words, mid, size * 0.35);
-    } else if known - day.usd >= 1. {
+    } else if more {
         let words = format!(
-            "The stripes come to ${known:.0}: they count a step while it runs, ork counts it on the \
-             day on which it ends."
+            "The works come to ${known:.0}: they count a step while it runs, ork counts it on the day \
+             on which it ends."
         );
         column.say(pen, &words, mid, size * 0.35);
     }
@@ -277,4 +280,31 @@ fn beside(
          Dashed: {dashed}."
     );
     column.say(pen, &words, dim, 0.);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stripes_of_a_day_fill_no_more_than_its_money() {
+        let day = |usd, stripes: &[f64]| DayOf {
+            start: 0.,
+            usd,
+            stripes: stripes.iter().map(|usd| (Fate::Merged, *usd)).collect(),
+            half: None,
+        };
+        let high = |day: &DayOf| of_works(day) * share(day);
+        assert_eq!(
+            high(&day(282., &[200., 120.])),
+            282.,
+            "the works come to more"
+        );
+        assert_eq!(
+            high(&day(309., &[200., 100.])),
+            300.,
+            "a part is only a sum"
+        );
+        assert_eq!(share(&day(20., &[])), 1.);
+    }
 }

@@ -53,12 +53,12 @@ pub fn picture(pen: &mut Pen, band: &Band, work: &Work, day: &Day) {
     for hit in &hits {
         found(pen, band, hit, x, top, inks);
     }
-    if wide > 44. * k || chosen && !day.named {
+    let left = if hits.is_empty() { 0. } else { 10. * k };
+    if wide > 44. * k + left {
         let kind = Type {
             weight: if chosen { 900. } else { 600. },
             ..Type::code(text(14., k), if chosen { inks.ink } else { inks.dim })
         };
-        let left = if hits.is_empty() { 0. } else { 10. * k };
         let clock = format::clock(end);
         pen.words(&clock, x + left, top - 20. * k, f32::INFINITY, kind);
     }
@@ -149,13 +149,35 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
             pen.caps(keys, next, y, right, inks.caps());
         }
         y += size * 1.8;
-        let row = size * 3.4;
-        let fit = (((day.bottom - 40. * k - y) / row).ceil() as usize).max(1);
+        let silent = |work: &Work| {
+            let way = day.hand.way(work.id);
+            way.is_none() && ended::reason(work, day.hand, day.at).is_none()
+        };
+        let silent: Vec<bool> = ended.iter().map(|w| silent(w)).collect();
+        let unsaid = silent.iter().filter(|silent| **silent).count();
+        // Said once for all of them, and not below each.
+        let once = unsaid > 1;
+        if once {
+            let words = match unsaid == ended.len() {
+                true => "ork does not say why they ended.".to_owned(),
+                false => format!(
+                    "ork does not say why {} of them ended.",
+                    say::number(unsaid).to_lowercase()
+                ),
+            };
+            pen.words(&words, x, y, room, Type::voice(size, inks.mid));
+            y += size * 1.9;
+        }
+        let heights = silent.iter().map(|silent| match once && *silent {
+            true => size * 1.9,
+            false => size * 3.4,
+        });
+        let heights: Vec<f32> = heights.collect();
         let place = ended.iter().position(|w| day.chosen == Some(w.id));
-        let above = place.map_or(0, |place| (place + 1).saturating_sub(fit));
-        for work in ended.iter().skip(above).take(fit) {
-            one_ended(pen, work, day, x, y, inks);
-            y += row;
+        let (above, fit) = in_sight(&heights, place, day.bottom - 40. * k - y);
+        for i in above..above + fit {
+            one_ended(pen, ended[i], day, x, y, heights[i], inks);
+            y += heights[i];
         }
         let below = ended.len().saturating_sub(above + fit);
         if above + below > 0 {
@@ -200,13 +222,40 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
     }
 }
 
-fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, inks: Inks) {
+/// Which rows have room, so that the chosen one is among them: how many are above, and how many fit.
+fn in_sight(heights: &[f32], chosen: Option<usize>, room: f32) -> (usize, usize) {
+    // The last one may lose the space below it.
+    let fits = |rows: &[f32]| rows.iter().rev().skip(1).sum::<f32>() < room;
+    let last = chosen.unwrap_or(0);
+    let above = (0..last).find(|above| fits(&heights[*above..=last]));
+    let above = above.unwrap_or(last);
+    let fit = (above + 1..=heights.len())
+        .rev()
+        .find(|end| fits(&heights[above..*end]));
+    (above, fit.map_or(0, |end| end - above))
+}
+
+fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, row: f32, inks: Inks) {
     let k = pen.scale;
     let size = text(16., k);
     let room = day.right - x;
     if day.chosen == Some(work.id) {
-        pen.fill(day.line + 1.2 * k, y - size, 5. * k, size * 2.6, inks.ink);
+        pen.fill(
+            day.line + 1.2 * k,
+            y - size,
+            5. * k,
+            row - size * 0.8,
+            inks.ink,
+        );
     }
+    let click = Click::Pick(Pick::Work(work.id));
+    let place = (
+        day.line,
+        y - size * 1.3,
+        day.right - day.line,
+        row - size * 0.3,
+    );
+    pen.places.add(place.0, place.1, place.2, place.3, click);
     let ink = if day.hand.has_seen(work.id) {
         inks.dim
     } else {
@@ -215,6 +264,9 @@ fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, inks: Inks) 
     let kind = Type::voice(text(17., k), ink).strong();
     pen.words(&work.facts.title, x, y, room, kind);
     let below = y + size * 1.5;
+    if below > y + row - size * 0.8 {
+        return;
+    }
     let next = x + 18. * k;
     let (words, color) = match day.hand.way(work.id) {
         Some(way) => (ended::chosen(way).to_owned(), inks.mid),
@@ -225,7 +277,23 @@ fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, inks: Inks) 
     };
     let kind = Type::voice(size, color);
     pen.words(&words, next, below, room - 18. * k, kind);
-    let click = Click::Pick(Pick::Work(work.id));
-    let place = (day.line, y - size * 1.3, day.right - day.line, size * 3.1);
-    pen.places.add(place.0, place.1, place.2, place.3, click);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_row_is_always_in_sight() {
+        let rows = [30., 50., 30., 50., 30.];
+        assert_eq!(in_sight(&rows, None, 400.), (0, 5));
+        assert_eq!(in_sight(&rows, None, 100.), (0, 3));
+        for chosen in 0..rows.len() {
+            for room in [1., 60., 100., 400.] {
+                let (above, fit) = in_sight(&rows, Some(chosen), room);
+                assert!((above..above + fit).contains(&chosen), "{chosen} {room}");
+            }
+        }
+        assert_eq!(in_sight(&[], None, 100.), (0, 0));
+    }
 }

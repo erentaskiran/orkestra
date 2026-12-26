@@ -496,8 +496,8 @@ pub fn picture(
             1.
         }
     };
-    if place.bar && stands > 0.01 {
-        let high = (count as f32 * DAY_BAR * k).clamp(2., DAY_HEIGHT * k);
+    if let Some(for_each_line) = place.bar.filter(|_| stands > 0.01) {
+        let high = (count as f32 * for_each_line * k).max(2.);
         let right = left + (place.width * 0.78).max(1.);
         let color = look.string[Proof::Checked as usize].opacity(shown * stands);
         let part = ease(band.built);
