@@ -103,8 +103,9 @@ impl Rows {
             }
         }
         while rows.len() > most {
-            let over = rows.iter().rfind(|(_, s)| s.end <= at);
-            let Some(place) = over.map(|(place, _)| *place) else {
+            let over = rows.iter().filter(|(_, s)| s.end <= at);
+            let first = over.min_by(|a, b| a.1.end.total_cmp(&b.1.end));
+            let Some(place) = first.map(|(place, _)| *place) else {
                 break;
             };
             rows.remove(&place);
