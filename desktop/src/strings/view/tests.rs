@@ -426,6 +426,36 @@ fn a_press_that_ends_elsewhere_does_nothing(cx: &mut TestAppContext) {
     assert!(gives(cx, &strings), "down and up on the same row");
 }
 
+#[gpui_kit::test]
+fn one_esc_leaves_the_page_for_new_work_and_keeps_the_words(cx: &mut TestAppContext) {
+    let home = Home::showing("window-esc", "empty.json");
+    let (strings, cx) = home.open(cx);
+    let see = |cx: &mut VisualTestContext| {
+        strings.read_with(cx, |s, cx| {
+            let words = s.setup.work[0].read(cx).value().to_string();
+            (s.hand.view, s.hand.field.is_some(), words)
+        })
+    };
+    let open = |cx: &mut VisualTestContext| {
+        strings.update_in(cx, |s, window, cx| {
+            stands_on(s, without_github());
+            s.press(Key::N, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    open(cx);
+    assert_eq!(see(cx), (View::Page, true, String::new()));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(see(cx), (View::All, false, String::new()));
+    open(cx);
+    cx.simulate_input("A shelf");
+    assert_eq!(see(cx), (View::Page, true, "A shelf".into()));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(see(cx), (View::All, false, "A shelf".into()));
+    open(cx);
+    assert_eq!(see(cx), (View::Page, true, "A shelf".into()));
+}
+
 fn wheel(cx: &mut VisualTestContext, x: f32, notches: f32) {
     cx.simulate_event(ScrollEvent {
         position: gpui_kit::point(px(x), px(500.)),

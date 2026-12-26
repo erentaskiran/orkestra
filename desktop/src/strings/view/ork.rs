@@ -11,7 +11,6 @@ use gpui_kit::{
 
 use super::super::folders::{self, Folder};
 use super::super::hand::Page as Stands;
-use super::super::keys::Do;
 use super::super::start::{self, Does, Line, Page, Scene};
 use super::super::start_page::{self, Area, Drawn};
 use super::super::trouble::Sort;
@@ -594,6 +593,16 @@ impl Strings {
             self.setup.item = item;
             self.do_part(place, window, cx);
         }
+    }
+
+    /// Esc in this line leaves the page too: nothing is in it, or its words are there again next time.
+    pub(super) fn line_holds_nobody(&self, cx: &App) -> bool {
+        let Some(Field::Line(line)) = self.hand.field else {
+            return false;
+        };
+        let is_empty = |field: &Entity<InputState>| field.read(cx).value().is_empty();
+        let empty = self.setup.field(line).is_none_or(is_empty);
+        self.hand.page == Stands::Opened && (empty || Line::OF_WORK.contains(&line))
     }
 
     fn leave_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {

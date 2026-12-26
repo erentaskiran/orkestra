@@ -30,7 +30,7 @@ use super::far::Far;
 use super::feed::{Feed, Folder, News};
 use super::frame;
 use super::hand::{Can, Effect, Field, Give, Hand, Order, Pick, Ready, TWICE, World};
-use super::keys::{Key, Mode};
+use super::keys::{Do, Key, Mode};
 use super::look::*;
 use super::model::{Model, Time, Work};
 use super::motion::Spring;
@@ -739,6 +739,7 @@ impl Strings {
             return self.show_ork(Some(Step::Work), window, cx);
         }
         let (view, at) = (self.hand.view, self.hand.at);
+        let leaves = key == Key::Escape && self.line_holds_nobody(cx);
         let effects = self.with_hand(|hand, world| hand.press(key, world));
         for effect in effects {
             match effect {
@@ -756,6 +757,9 @@ impl Strings {
                 Effect::Write(words) => self.begin_field(words, window, cx),
                 Effect::Part(what) => self.part(what, window, cx),
             }
+        }
+        if leaves {
+            self.part(Do::PartOut, window, cx);
         }
         self.after(view, at);
         // What he has given is on the disk before it can get lost.
