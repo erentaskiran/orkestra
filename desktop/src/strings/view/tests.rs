@@ -10,7 +10,7 @@ use crate::keep::Keeper;
 use crate::machine::{self, Step};
 use crate::ork::tests::Fake;
 use crate::ork::{Call, Live};
-use crate::strings::start::Does;
+use crate::strings::start::{self, Does};
 
 /// The guard on the memory belongs to the whole program, so one window is open at a time.
 static ONE: Mutex<()> = Mutex::new(());
@@ -256,6 +256,38 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
     });
     press(cx, &strings, &[Key::N]);
     assert_eq!(view(cx), View::Page, "the next work begins there too");
+}
+
+#[gpui_kit::test]
+fn the_page_of_the_first_work_names_only_what_stops_its_start(cx: &mut TestAppContext) {
+    let home = Home::showing("window-lacks", "empty.json");
+    let (strings, cx) = home.open(cx);
+    strings.update_in(cx, |s, window, cx| {
+        let mut page = |lacks: Option<&str>, runs: bool| {
+            let mut machine = machine::tests::done();
+            for repo in &mut machine.repos {
+                repo.landing = Some("local".into());
+            }
+            let need = machine.needs.iter_mut().find(|n| Some(&*n.id) == lacks);
+            need.into_iter().for_each(|n| n.ok = false);
+            machine.runner.on = runs;
+            s.setup.guide.got(Ok(machine), Instant::now());
+            s.show_ork(Some(Step::Work), window, cx);
+            let page = start::page(&s.scene(cx));
+            let words = page.parts.iter().map(|p| p.words.clone());
+            words.collect::<Vec<_>>().join(" ")
+        };
+        let (ready, stopped) = ("The tests pass.", "does not start before");
+        let words = page(None, true);
+        assert!(words.contains(ready) && !words.contains(stopped), "{words}");
+        let words = page(Some("timeout"), true);
+        assert!(
+            !words.contains(ready) && !words.contains(stopped),
+            "{words}"
+        );
+        let words = page(None, false);
+        assert!(!words.contains(ready) && words.contains(stopped), "{words}");
+    });
 }
 
 /// A desktop like GNOME leaves the frame to the window.

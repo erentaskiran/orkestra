@@ -148,7 +148,7 @@ impl Strings {
         day.is_some_and(|d| !d.works.is_empty() || d.spend.iter().any(|&usd| usd > 0.))
     }
 
-    fn scene(&self, cx: &App) -> Scene<'_> {
+    pub(super) fn scene(&self, cx: &App) -> Scene<'_> {
         let setup = &self.setup;
         let copied = setup
             .copied

@@ -543,18 +543,18 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
         false => "What should ork do first?",
     };
     let needs = [Step::System, Step::Claude, Step::Token, Step::Runner];
-    let lacks = |step: &Step| scene.guide.standing(*step, scene.has_work) != Standing::Done;
-    let lacks: Vec<String> = needs
-        .into_iter()
-        .filter(lacks)
-        .map(|step| step.name().to_lowercase())
-        .collect();
-    let page = match lacks.is_empty() {
-        true => Page::new("All is ready.").says(format!("The tests pass. {what}")),
-        false => Page::new(what).red(format!(
+    let needs = needs.map(|step| (step, scene.guide.standing(step, scene.has_work)));
+    let stops = needs.iter().filter(|(_, how)| *how == Standing::Open);
+    let stops: Vec<String> = stops.map(|(step, _)| step.name().to_lowercase()).collect();
+    let page = if !stops.is_empty() {
+        Page::new(what).red(format!(
             "It does not start before this is done too: {}. Ctrl+K shows it.",
-            lacks.join(", ")
-        )),
+            stops.join(", ")
+        ))
+    } else if needs.iter().all(|(_, how)| *how == Standing::Done) {
+        Page::new("All is ready.").says(format!("The tests pass. {what}"))
+    } else {
+        Page::new(what)
     };
     if repo.uses_github() {
         return page.small(then);
