@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton, MouseDownEvent,
@@ -1014,8 +1014,9 @@ impl Strings {
                     .appearance(false)
                     .text_size(size)
                     .line_height(size * 1.4)
-                    // It keeps some room above its first line for itself.
+                    // It keeps some room above and beside its first line for itself.
                     .mt(size * -0.3)
+                    .ml(-Size::Medium.input_px())
                     .p_0()
                     .pb(size * 0.4),
             ),

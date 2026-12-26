@@ -201,15 +201,17 @@ fn a_login_that_nobody_can_follow_any_more_ends_with_the_window(cx: &mut TestApp
     let (strings, cx) = home.open(cx);
     let login = Fake::new(
         "window-login",
-        r#"trap 'touch "$(dirname "$0")/ended"; exit' INT; touch "$(dirname "$0")/begun"
-        while :; do sleep 0.05; done"#,
+        r#"d="$(dirname "$0")"; echo $$ > "$d/new"; mv "$d/new" "$d/pid"; exec sleep 30"#,
     );
     let program = login.program();
     strings.update(cx, |s, _| {
         s.setup.guide.log_in();
         s.setup.live = Some(Live::start(move || Ok(program), Call::new(["auth"])));
     });
-    until(cx, &strings, |_| login.0.join("begun").exists());
+    until(cx, &strings, |_| login.0.join("pid").exists());
+    let pid = std::fs::read_to_string(login.0.join("pid")).unwrap();
+    let runs = || std::path::Path::new("/proc").join(pid.trim()).exists();
+    assert!(runs());
     cx.quit();
-    assert!(login.0.join("ended").exists());
+    assert!(!runs());
 }

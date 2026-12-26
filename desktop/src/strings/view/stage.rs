@@ -228,7 +228,10 @@ impl Strings {
 
         self.settle_rows();
         let guests = self.guests();
-        let open = self.open_ask();
+        let new_work =
+            self.hand.view == View::All && matches!(self.hand.field, Some(Field::New { .. }));
+        // While he writes new work, the questions stay closed below it.
+        let open = self.open_ask().filter(|_| !new_work);
         let stops = |t: &Trouble| !t.sort.lets_work();
         let hidden = self.hand.trouble_here().is_some_and(stops);
         let asks = self.asks().into_iter().filter(|_| !hidden);
@@ -243,8 +246,6 @@ impl Strings {
         let brake = self.hand.brake;
         let mut rows = self.rows.works().to_vec();
         rows.append(&mut self.queue());
-        let new_work =
-            self.hand.view == View::All && matches!(self.hand.field, Some(Field::New { .. }));
         let plan = plan(&Room {
             width: self.size.0,
             height: self.size.1,

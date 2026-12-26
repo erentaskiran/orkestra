@@ -580,7 +580,7 @@ impl Strings {
         }
         let (x, right) = (axis.line + GUTTER * k, self.size.0 - MARGIN * k);
         if plan.above + plan.below > 0 && !self.jumped {
-            let base = plan.bottom + 12. * k;
+            let base = plan.bottom + 8. * k;
             frame::out_of_sight(pen, x, base, right, plan.above, plan.below);
         }
         if let Some((top, height)) = plan.free.filter(|_| one.is_none()) {

@@ -287,7 +287,7 @@ impl Question {
         let kind = Type::voice(size, inks.mid);
         let base = middle + size * 1.25;
         match now.lost {
-            Some(lost) => _ = not_at_ork(pen, lost, x, base, room, inks),
+            Some(lost) => not_at_ork(pen, lost, x, base, room, inks),
             None => _ = pen.words(&self.title, x, base, room, kind),
         }
     }
@@ -363,6 +363,7 @@ impl Question {
     }
 
     /// As many lines of the question as have room above `end`. Returns the base after them.
+    #[expect(clippy::too_many_arguments, reason = "the place of the words")]
     fn words(
         &mut self,
         pen: &mut Pen,
