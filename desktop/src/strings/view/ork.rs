@@ -39,7 +39,7 @@ pub(super) struct Setup {
     /// Only there while its step is open.
     token: Option<(Entity<InputState>, Subscription)>,
     repo: [Entity<InputState>; 3],
-    work: [Entity<InputState>; 2],
+    pub(super) work: [Entity<InputState>; 2],
     folders: Vec<Folder>,
     own_folder: bool,
     no_chooser: bool,
@@ -450,9 +450,10 @@ impl Strings {
         self.setup.detail = None;
         self.setup.itself = step.is_none();
         self.setup.guide.show(step);
-        self.settle_setup(window, cx);
         (self.setup.item, self.setup.scrolled) = (0, 0.);
+        // Before the step opens, which may give the focus to a field of its own.
         self.focus.focus(window, cx);
+        self.settle_setup(window, cx);
         self.pump_setup(window, cx);
     }
 

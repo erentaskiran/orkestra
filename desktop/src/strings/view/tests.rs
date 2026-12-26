@@ -2,7 +2,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use gpui_kit::{TestAppContext, VisualTestContext, size};
+use gpui_kit::{Focusable, TestAppContext, VisualTestContext, size};
 
 use super::*;
 use crate::guide::{NO_YES_BEFORE, Task};
@@ -238,6 +238,12 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
             .for_each(|r| r.landing = Some("local".into()));
         s.setup.guide.got(Ok(machine), Instant::now());
     });
-    press(cx, &strings, &[Key::N]);
+    // At once: the next look at this machine finds no ork.
+    let writes = strings.update_in(cx, |s, window, cx| {
+        s.press(Key::N, window, cx);
+        let field = &s.setup.work[0];
+        field.read(cx).focus_handle(cx).is_focused(window)
+    });
+    assert!(writes, "what he types now goes into the first line");
     assert_eq!(view(cx), View::Page);
 }
