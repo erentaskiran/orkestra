@@ -8,6 +8,14 @@
 
 Coding agents make you choose: watch every step, or take their word for it. orkestra removes that choice. It runs the `claude` CLI on Linux in a loop where no agent approves its own work. The loop merges a change only after it passes the tests, a review and the pull request's own checks.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-river-dark.png">
+    <img src="docs/images/window-river-light.png" width="860" alt="The window of ork. Left of a line that stands for now, each line of code is a string: it leaves main, gets darker with each proof, and dives back into main when it is merged. Right of the line one work asks for a decision with two numbered answers, and four others are at work, one with two failing tests.">
+  </picture>
+</p>
+<p align="center"><em>Each string is one line of code, from its birth to its proof. The black field is all that needs you.</em></p>
+
 ## Why orkestra?
 
 **Independent.** The agent that writes the code never reviews it. Every agent step starts in a fresh session.
@@ -28,7 +36,7 @@ Coding agents make you choose: watch every step, or take their word for it. orke
 
 ## Quick start
 
-**With a window.** Take the `.deb`, `.rpm` or `.tar.gz` from the [releases](https://github.com/erentaskiran/orkestra/releases). It brings ork along, and leads from an empty machine to the first task ([install and remove](docs/desktop.md)).
+**With a window.** Take the `.deb`, `.rpm` or `.tar.gz` from the [releases](https://github.com/erentaskiran/orkestra/releases). It brings ork along, and leads from an empty machine to the first task ([install and remove](docs/desktop.md)). Then you see live what every agent writes, answer with one key, and stop everything with three.
 
 **In a terminal.** Requires Linux with systemd, `bwrap` (bubblewrap), `socat`, git, Python 3.10+, and the [`claude` CLI](https://code.claude.com/docs/en/setup) with a Claude account. You only need `gh` (logged in) for GitHub pull requests; without it, `ork` merges locally. By default, no work starts below 6 GB of free memory or 20 GB of free disk.
 
