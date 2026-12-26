@@ -7,6 +7,50 @@ section for the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+**A desktop window for Linux.** It shows each line of code from its birth to its proof, live, and asks you only what needs you. It leads from an empty machine to the first work. The terminal stays as it is, and everything the window does is an `ork` command.
+
+### Upgrading
+
+From 0.8.1: stop the runner (`systemctl --user stop ork-loop-runner.service`), update the code and start the runner again. The database stays as it is.
+
+What you will notice:
+
+- **The code moved to `cli/`,** the tools to `tools/`. `scripts/ork.py` still starts ork, so aliases, wrappers and units go on working. New ones should name `cli/ork.py`. (#710)
+- **git 2.31 or newer** is needed. The documentation named 2.17, with which ork never worked. (#709)
+- **`loop.merge_by` counts for loops that are created after the update.** An older loop goes on merging by itself. (#721)
+- **Files in a folder `tests/` count as tests,** also when their name does not say so, for example `app/tests/factories.py`. With `loop.tdd` on, the round that writes the code may not change them. A loop that exists already keeps its own list. (#710)
+- **Before you go back to 0.8.1,** merge or close the pull requests that wait for you with `loop.merge_by=person`: 0.8.1 does not know the setting and merges them. Then write the systemd units anew with 0.8.1 (`ork loop runner --units`).
+
+### Added
+
+- **The desktop window (x86-64),** as `.deb`, `.rpm` and `.tar.gz`; `SHA256SUMS` covers all files of the release. One line stands for now. Left of it each line of code is a string that leaves `main` and comes back when it is merged; right of it stand the works in words, first those that need you. You answer with a number, `Enter` or your own words, give a new work with one sentence, look into a work while it runs, go back in time, and stop one or all. Each act can be taken back for 8 seconds. See docs/desktop.md. (#713, #719, #772)
+- **A setup** in it: system packages, Claude Code, the Claude token, Git and GitHub, the first repository, the runner and the first work. The package brings ork along, and the window installs it. (#723, #742, #772)
+- **`ork watch` and `ork replay`** tell what the agents do, one JSON object per line: words, calls, changed lines, tests. Known secrets are hidden. They need `ork-read`, which the packages bring; it is written in Blood, and `blood/build.sh` makes it in a checkout. See docs/events.md. (#751, #752, #767, #775)
+- **`ork issue --new`** opens an issue from a text and starts the work. (#771)
+- **`ork result` and `ork diff`** show after the merge what a loop changed and what proves it. ork keeps the commits of a loop, so git no longer deletes them. (#758, #764)
+- **`ork loose`** undoes each changed piece of a merged work alone and names those that no test notices. `loop.loose_check=on` lets the runner do it when nothing else waits; the default is `off`. (#768)
+- **A question can have answers to choose from,** up to four, each with its cost, and the one that the agent would take. (#777)
+- **`loop.merge_by=person`** leaves the merge to you, for the machine, a job or a task. ork opens the pull request, tells you when it is ready, reminds you once after `notify.wait_hours`, and does not touch it while it waits. The default stays `ork`. (#721)
+- **Pause at once, and pause all:** `ork loop pause --now` ends the round and keeps the work, `--all` stops every loop until `ork loop resume --all`. (#766)
+- **`ork loop end-command`** ends a command that hangs in a round; the round goes on. (#762)
+- **More that a stopped loop can be allowed:** one more file with `ork loop resume --allow-file`, or only the change that the agent asks for with `--allow-change`. (#737, #763)
+- **`ork loop cancel --queued` and `--since`** cancel only a loop that has not started, or has not moved since you looked. (#776)
+- **Commands for programs,** which print JSON or take their text on stdin: `ork snapshot` shows all loops or one in detail, with short titles, times, limits, failing tests, findings of the reviews, and why a loop ended or nothing starts; `ork setup` what the machine still lacks; `ork loop answer` answers a loop; `ork token` tries a Claude token and stores it; `ork gh-login` logs `gh` in without a terminal. See docs/cli.md. (#711, #712, #714, #715, #716, #717, #739, #744, #753, #761, #779)
+- **`ork service on|off`** turns the runner on as a systemd user service after a passed sandbox check, and off again. (#718)
+- **`ork install`** keeps the ork of a package in your folder, one folder per version, and goes back to the version before when the new one does not start; `ork install --back` does so by hand. (#720, #724, #732)
+
+### Fixed
+
+- A loop that merged the base stopped for a secret or a marker that the base had already, and lost the merge. ork now looks only at lines that neither side has. (#778)
+- On Ubuntu no round could start: the AppArmor profile that `ork setup` recommends blocked the nested sandbox. (#735)
+- A loop that parked at its money limit can be given more. (#731)
+- With `loop.tdd` off, the rounds have what the setup command of the job makes, such as `.venv`. (#748)
+- `ork issue watch` says when pull requests that wait for you fill its places. (#740)
+- A sandbox check that fails on a refused token says so, and no longer blames the agent CLI. (#743)
+- Unit files keep their mode and their `ORK_` variables when `ork service on` or `ork install` writes them. (#741)
+
 ## [0.8.1] - 2026-12-24
 
 `ork issue` is cheaper: its brief asks for the smallest result, small tests, and changes of existing tests only with a reason. The rest are repairs of what a loop leaves behind when it is killed or stopped.
@@ -689,7 +733,8 @@ First public release.
 - `install.sh`, helper scripts (`snap.sh`, `overlap.sh`), and a test suite
   (`tests/test_ork.py`) using scratch repositories and a fake `gh`.
 
-[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/erentaskiran/orkestra/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/erentaskiran/orkestra/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/erentaskiran/orkestra/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/erentaskiran/orkestra/compare/v0.7.5...v0.8.0
 [0.7.5]: https://github.com/erentaskiran/orkestra/compare/v0.7.4...v0.7.5
