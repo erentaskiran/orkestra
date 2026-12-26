@@ -110,11 +110,11 @@ def look(c, r):
     found = _waiting(c, r)
     if not found:
         return f"L{r['loop']}: no longer waits for an answer", None
-    detail, act = ("no look during the drain", None) if queue.draining() else _read(c, r, *found)
+    detail, act = ("no look during the drain", None) if queue.holding() else _read(c, r, *found)
 
     def after(c):
         still = _waiting(c, r)
-        if still and (act is None or queue.draining()):
+        if still and (act is None or queue.holding()):
             due_again(c, r["id"], LOOK_S)
         elif still:
             act(c, still[0])

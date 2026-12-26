@@ -36,7 +36,7 @@ def heavy_due(c, stop_new, cap):
                 started.append((places.RANK[due[1]], loop["id"], due[1]))
         except Exception:
             continue
-    if not (queue.draining() or stop_new):
+    if not (queue.holding() or stop_new):
         filled = cap is not None and light_open(c) >= cap
         for lid in queued_loops(c):
             loop = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
@@ -60,8 +60,8 @@ def next_to_merge(c, loop):
     for (lid,) in c.execute("SELECT l.id FROM loops l JOIN jobs j ON j.id=l.job JOIN attempts a ON a.id=l.attempt"
                             " WHERE l.id!=? AND l.state='running' AND l.phase='land' AND a.state='pr_open'"
                             " AND j.repo=? AND j.base=? ORDER BY l.id", (loop["id"], *mine)).fetchall() if mine else ():
-        last = [tuple(u) for u in c.execute("SELECT role, outcome FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 2",
-                                            (lid,))]
+        last = [tuple(u) for u in c.execute("SELECT role, outcome FROM loop_units WHERE loop=? AND outcome IS NOT"
+                                            " 'ended' ORDER BY seq DESC LIMIT 2", (lid,))]
         if last[:1] in ([("trial", None)], [("trial", "ok")]) or last == [("land", None), ("trial", "ok")]:
             return lid
     return None
