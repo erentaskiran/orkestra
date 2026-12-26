@@ -913,7 +913,7 @@ impl Strings {
 
     /// The lines of the page, where the last frame has left room for them.
     pub(super) fn page_fields(&self) -> Vec<gpui_kit::Div> {
-        if self.hand.view != View::Page {
+        if self.hand.view != View::Page || self.hand.sheet {
             return Vec::new();
         }
         let field = |(line, place): &(Line, FieldPlace)| {

@@ -358,6 +358,20 @@ fn a_command_of_ork_works_in_a_terminal_that_is_open(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keys_can_be_read_during_the_setup(cx: &mut TestAppContext) {
+    let home = Home::new("window-help");
+    let (strings, cx) = home.open(cx);
+    strings.update_in(cx, |s, window, cx| {
+        s.show_ork(Some(Step::Token), window, cx)
+    });
+    press(cx, &strings, &[Key::Help]);
+    let shown = |cx: &VisualTestContext| strings.read_with(cx, |s, _| (s.hand.view, s.hand.sheet));
+    assert_eq!(shown(cx), (View::Page, true));
+    press(cx, &strings, &[Key::Escape]);
+    assert_eq!(shown(cx), (View::Page, false));
+}
+
+#[gpui_kit::test]
 fn the_page_of_the_first_work_names_only_what_stops_its_start(cx: &mut TestAppContext) {
     let home = Home::showing("window-lacks", "empty.json");
     let (strings, cx) = home.open(cx);
