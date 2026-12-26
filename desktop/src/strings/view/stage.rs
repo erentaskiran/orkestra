@@ -537,8 +537,11 @@ impl Strings {
                 None => (DEPTH_LEAST, BEND),
             },
             _ => {
-                let running = self.model.works.iter().filter(|w| w.runs(at));
-                let oldest = running.map(age).fold(DEPTH_LEAST, f64::max);
+                let runs = self.model.works.iter().any(|w| w.runs(at));
+                let rows = self.rows.works();
+                let seen = |w: &&Work| w.runs(at) || !runs && rows.contains(&w.id);
+                let seen = self.model.works.iter().filter(seen);
+                let oldest = seen.map(age).fold(DEPTH_LEAST, f64::max);
                 (oldest.min(DEPTH_MOST) * DEPTH, BEND)
             }
         };

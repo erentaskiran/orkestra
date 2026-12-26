@@ -2,10 +2,8 @@
 //! its row stays, until the next work needs the place.
 use std::collections::BTreeMap;
 
+use super::look::DAY;
 use super::model::Time;
-
-/// So long the row of a work that is over is kept after a jump in time.
-const KEPT: Time = 90. * 60.;
 
 /// From when to when a work has a place of ork.
 #[derive(Clone, Copy)]
@@ -100,7 +98,7 @@ impl Rows {
         let mut rows: BTreeMap<usize, Stay> = BTreeMap::new();
         for (place, stay) in self.places.values() {
             let last = rows.get(place).is_none_or(|old| old.start < stay.start);
-            if stay.start <= at && at < stay.end + KEPT && last {
+            if stay.start <= at && at < stay.end + DAY && last {
                 rows.insert(*place, *stay);
             }
         }
@@ -170,6 +168,13 @@ mod tests {
         assert_eq!(rows.works(), [2, 1]);
         rows.forget();
         rows.settle(&all, 20000., 3, |_| true);
+        assert_eq!(
+            rows.works(),
+            [4, 2, 3],
+            "2 has its row until another needs it"
+        );
+        rows.forget();
+        rows.settle(&all, 7000. + DAY, 3, |_| true);
         assert_eq!(rows.works(), [4, 3], "2 is long over");
     }
 }

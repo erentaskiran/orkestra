@@ -612,15 +612,30 @@ impl Strings {
             };
             (unit.start, end)
         });
-        let fold = Fold::new(busy);
+        let busy: Vec<(Time, Time)> = busy.collect();
+        let last = busy.iter().map(|b| b.1).fold(Time::NEG_INFINITY, Time::max);
+        let fold = Fold::new(busy.into_iter().chain(self.rests_since(last)));
         if self.fold != fold {
-            // The same moment stays on the line.
-            self.drawn = fold.drawn(self.fold.time(self.drawn));
+            // What was done last stays where it is.
+            if last.is_finite() {
+                self.drawn += fold.drawn(last) - self.fold.drawn(last);
+            }
             self.fold = fold;
         }
         if self.hand.follows {
             self.hand.at = self.end();
         }
+    }
+
+    /// While nothing works, the hours since then fold as well: the end of the fold goes on in steps, so
+    /// that the scale is not another one every second.
+    fn rests_since(&self, last: Time) -> Option<(Time, Time)> {
+        let open = |w: &Work| w.facts.ended.is_none() && w.units.iter().any(|u| u.end == NEVER);
+        if self.wire.is_none() || !last.is_finite() || self.model.works.iter().any(open) {
+            return None;
+        }
+        let end = last + ((self.end() - last) / IDLE).floor() * IDLE;
+        Some((end, end)).filter(|_| end > last)
     }
 
     fn clock(&self) -> f64 {
