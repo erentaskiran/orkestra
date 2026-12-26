@@ -204,7 +204,7 @@ A call takes well under a second plus the question of `gh` to GitHub, but up to 
 - Both commands only read. The secrets that ork knows go to the reader, which hides them. With `--past` a copy of the session is made in a folder that only this user can read, and removed at the end.
 - A place in another form, or of a loop that does not exist, is exit `2` with nothing on stdout.
 - When ork ends by itself the last line is `{"k":"end","why":...}`. `done` and `updated` are exit `0`; `missing`, `machine` and `version` are exit `1`. When `ork-read` dies, its last line of stderr goes to stderr, and the exit is `1` without an `end`.
-- The reader is `cli/bin/ork-read` with `cli/bin/ork-read.rules.json`, else `blood/out/ork-read` with `blood/rules.json`, which `blood/build.sh` makes in a checkout. A link does not count.
+- The reader is `cli/bin/ork-read` with `cli/bin/ork-read.rules.json`, else `blood/out/ork-read` with `blood/rules.json`. The archive of a release and the packages of the window bring the first; in a checkout `blood/build.sh` makes the second, which needs Clang 16 or newer. A link does not count.
 
 ### Actions
 

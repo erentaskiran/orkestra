@@ -2,9 +2,19 @@
 set -eu
 [ $# -le 2 ] || { echo "usage: build.sh [folder for the results] [folder for the compiler]" >&2; exit 2; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-mkdir -p "${1:-$here/out}/licences" "${2:-$here/cache}"
+has_clang() {
+  for name in clang $(seq 16 40 | sed 's/^/clang-/'); do
+    version=$("$name" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\)\..*/\1/p')
+    [ "${version:-0}" -lt 16 ] || return 0
+  done
+  return 1
+}
+has_clang || { echo "build.sh: this build needs Clang 16 or newer: install the packages clang and lld (from https://apt.llvm.org where the system has an older one), or take the archive of a release, which brings ork-read" >&2; exit 1; }
+
+cache=${2:-${XDG_CACHE_HOME:-$HOME/.cache}/orkestra/blood}
+mkdir -p "${1:-$here/out}/licences" "$cache"
 out=$(CDPATH= cd -- "${1:-$here/out}" && pwd -P)
-cache=$(CDPATH= cd -- "${2:-$here/cache}" && pwd -P)
+cache=$(CDPATH= cd -- "$cache" && pwd -P)
 
 ours=https://github.com/erentaskiran/orkestra/releases/download/blood-files-1
 

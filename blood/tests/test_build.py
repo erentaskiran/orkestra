@@ -45,11 +45,10 @@ class Build(unittest.TestCase):
         os.mkdir(self.cache)
         os.mkdir(self.source)
         os.mkdir(os.path.join(self.source, "licences"))
-        self.places, self.called = os.path.join(self.top, "places"), os.path.join(self.top, "called")
+        self.places, self.called, self.seen = (os.path.join(self.top, name) for name in ("places", "called", "seen"))
         os.mkdir(os.path.join(self.top, "bin"))
-        with open(os.path.join(self.top, "bin", "curl"), "w", encoding="utf-8") as f:
-            f.write(CURL)
-        os.chmod(f.name, 0o755)
+        self.program("curl", CURL)
+        self.clang("clang", "18.1.3")
         for name in ("build.sh", "package.sh"):
             shutil.copy(os.path.join(HERE, name), self.source)
         for name, text in (("rules.json", "{}"), ("licences/musl.txt", "d"), ("workspace.blood", 'Workspace {\n    toolchain: "9.9.9"\n}\n')):
@@ -69,16 +68,46 @@ class Build(unittest.TestCase):
                 with open(self.cached(name), "rb") as f:
                     pins.write(f"{hashlib.sha256(f.read()).hexdigest()} https://127.0.0.1:9/{name}\n")
 
-    def build(self, **env):
+    def program(self, name, text):
+        with open(os.path.join(self.top, "bin", name), "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(f.name, 0o755)
+
+    def clang(self, name, version):
+        self.program(name, f'#!/bin/sh\necho "Ubuntu clang version {version} (made up)"\n')
+
+    def env(self):
+        return {"PATH": os.path.join(self.top, "bin") + os.pathsep + os.environ["PATH"], "SEEN": self.seen, "CALLED": self.called, "PLACES": self.places}
+
+    def build(self, *folders, **env):
         """(exit code, stderr, what the compiler saw in each call)"""
-        seen = os.path.join(self.top, "seen")
-        p = subprocess.run([os.path.join(self.source, "build.sh"), os.path.join(self.top, "out"), self.cache], capture_output=True, text=True, timeout=60,
-                           env={"PATH": os.path.join(self.top, "bin") + os.pathsep + os.environ["PATH"], "SEEN": seen, "CALLED": self.called, "PLACES": self.places, **env})
+        folders = folders or (os.path.join(self.top, "out"), self.cache)
+        p = subprocess.run([os.path.join(self.source, "build.sh"), *folders], capture_output=True, text=True, timeout=60,
+                           env={**self.env(), **env})
         calls = []
-        if os.path.exists(seen):
-            with open(seen, encoding="utf-8") as f:
+        if os.path.exists(self.seen):
+            with open(self.seen, encoding="utf-8") as f:
                 calls = sorted(set(f.read().splitlines()))
         return p.returncode, p.stderr, calls
+
+    def test_the_cache_lies_outside_of_the_checkout(self):
+        for env, below in (({"HOME": self.top, "XDG_CACHE_HOME": ""}, ".cache/orkestra/blood"), ({"XDG_CACHE_HOME": os.path.join(self.top, "xdg")}, "xdg/orkestra/blood")):
+            with self.subTest(below):
+                shutil.copytree(self.cache, os.path.join(self.top, below))
+                p = subprocess.run([os.path.join(self.source, "build.sh")], capture_output=True, text=True, timeout=60, env={**self.env(), **env})
+                self.assertEqual((p.returncode, p.stderr), (0, ""))
+                self.assertEqual(sorted(os.listdir(self.source)), ["build.sh", "licences", "out", "package.sh", "pins", "rules.json", "workspace.blood"])
+
+    def test_an_old_clang_is_named_before_anything_is_loaded(self):
+        for name in ("clang", *(f"clang-{n}" for n in range(16, 41))):
+            self.clang(name, "14.0.0")
+        fresh = os.path.join(self.top, "fresh")
+        code, err, _ = self.build(os.path.join(self.top, "out"), fresh)
+        self.assertEqual((code, err.count("\n"), os.path.exists(fresh), os.path.exists(self.called)), (1, 1, False, False))
+        for word in ("Clang 16 or newer", "clang and lld", "archive of a release"):
+            self.assertIn(word, err)
+        self.clang("clang-16", "16.0.6")
+        self.assertEqual(self.build(), (0, "", ["generic none crt1.o libc.a"]))
 
     def test_only_the_pinned_files_are_unpacked(self):
         archive(self.cached("musl-old.apk"), {"usr/lib/crt1.o": "foreign", "usr/lib/foreign.o": "foreign"})

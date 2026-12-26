@@ -11,7 +11,6 @@ use gpui_kit::{
 
 use super::super::folders::{self, Folder};
 use super::super::hand::Page as Stands;
-use super::super::keys::Do;
 use super::super::start::{self, Does, Line, Page, Scene};
 use super::super::start_page::{self, Area, Drawn};
 use super::super::trouble::Sort;
@@ -33,15 +32,16 @@ pub(super) struct Setup {
     pub guide: Guide,
     pub home: PathBuf,
     /// The ork that is in use, and the systemd unit that starts the other one.
-    found: Option<PathBuf>,
+    pub found: Option<PathBuf>,
     other_unit: Option<String>,
+    pub origin: Option<ork::Origin>,
     pub(super) live: Option<Live>,
     /// Only there while its step is open.
     token: Option<(Entity<InputState>, Subscription)>,
     repo: [Entity<InputState>; 3],
     pub(super) work: [Entity<InputState>; 2],
     folders: Vec<Folder>,
-    own_folder: bool,
+    pub own_folder: bool,
     no_chooser: bool,
     copied: Option<(String, Instant)>,
     /// He asked for the page about ork, not for the next step.
@@ -68,6 +68,7 @@ impl Setup {
             home: home(),
             found: None,
             other_unit: None,
+            origin: None,
             live: None,
             token: None,
             repo: Line::OF_REPO.map(&mut field),
@@ -86,7 +87,7 @@ impl Setup {
         }
     }
 
-    fn field(&self, line: Line) -> Option<&Entity<InputState>> {
+    pub fn field(&self, line: Line) -> Option<&Entity<InputState>> {
         match line {
             Line::Token => self.token.as_ref().map(|(field, _)| field),
             line => {
@@ -111,6 +112,7 @@ impl Setup {
 struct Look {
     found: Option<PathBuf>,
     other_unit: Option<String>,
+    origin: Option<ork::Origin>,
     answer: Result<Machine, Trouble>,
     folders: Vec<Folder>,
 }
@@ -120,7 +122,11 @@ fn look() -> Look {
     let found = ork::here();
     let answer = found.clone().and_then(|program| {
         let text = ork::read_with(&program, &wire::setup::setup_call(), ork::SETUP_LIMIT)?;
-        wire::setup::machine(&text)
+        let mut machine = wire::setup::machine(&text)?;
+        for need in &mut machine.needs {
+            need.text = start::said_by_ork(&need.text, Some(&program));
+        }
+        Ok(machine)
     });
     let machine = answer.as_ref().ok();
     let other = machine.and_then(|m| m.runner.other.as_ref());
@@ -130,6 +136,7 @@ fn look() -> Look {
         .filter(|r| r.ready);
     let ready: Vec<String> = ready.map(|r| r.folder.clone()).collect();
     Look {
+        origin: found.as_ref().ok().map(|f| ork::origin(f, &home())),
         found: found.ok(),
         other_unit: other.and_then(|o| ork::unit_that_starts(o, &home())),
         folders: folders::find(&home(), &ready),
@@ -160,6 +167,11 @@ impl Strings {
             home: &setup.home,
             found: setup.found.as_deref(),
             other_unit: setup.other_unit.as_deref(),
+            origin: setup.origin.as_ref(),
+            trouble: match self.old_ork {
+                true => Some(&Trouble::OldOrk),
+                false => setup.guide.trouble.as_ref(),
+            },
             day: self.day_of_ork.as_deref(),
             forgets: self.keeper.fails(),
             has_work: self.has_work(),
@@ -215,6 +227,7 @@ impl Strings {
             this.update_in(cx, |this, window, cx| {
                 this.setup.found = look.found;
                 this.setup.other_unit = look.other_unit;
+                this.setup.origin = look.origin;
                 this.setup.folders = look.folders;
                 if this.setup.guide.got(look.answer, Instant::now()) {
                     let call = this.setup.guide.install();
@@ -237,6 +250,9 @@ impl Strings {
         let answered = self.day_of_ork.is_some() || self.no_work_yet;
         let has_work = self.has_work();
         let was_open = self.setup.guide.open;
+        if self.old_ork {
+            self.setup.guide.show_way_out();
+        }
         self.setup.guide.settle(answered, has_work);
         let open = self.setup.guide.open || self.setup.detail.is_some();
         if open && self.hand.view != View::Page {
@@ -299,7 +315,7 @@ impl Strings {
         let by_itself = guide.opened_by_itself() && self.setup.detail.is_none();
         match self.setup.wide {
             _ if self.page_now(cx).stops => Stands::Runs,
-            _ if !by_itself => Stands::Opened,
+            _ if !by_itself || self.old_ork => Stands::Opened,
             Some(Step::Work) if self.can_begin() => Stands::Ready,
             _ => Stands::First,
         }
@@ -581,12 +597,29 @@ impl Strings {
 
     /// The part of the page under the mouse.
     pub(super) fn click_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A click into the line that he writes leaves what he has marked in it.
+        if let (Some(Does::Write(line)), Some(Field::Line(open))) =
+            (self.does_of(place, cx), &self.hand.field)
+            && line == *open
+        {
+            return;
+        }
         self.leave_line(window, cx);
         let choices = self.page_now(cx).choices();
         if let Some(item) = choices.iter().position(|p| *p == place) {
             self.setup.item = item;
             self.do_part(place, window, cx);
         }
+    }
+
+    /// Esc in this line leaves the page too: nothing is in it, or its words are there again next time.
+    pub(super) fn line_holds_nobody(&self, cx: &App) -> bool {
+        let Some(Field::Line(line)) = self.hand.field else {
+            return false;
+        };
+        let is_empty = |field: &Entity<InputState>| field.read(cx).value().is_empty();
+        let empty = self.setup.field(line).is_none_or(is_empty);
+        self.hand.page == Stands::Opened && (empty || Line::OF_WORK.contains(&line))
     }
 
     fn leave_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -609,14 +642,14 @@ impl Strings {
     }
 
     fn do_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let does = self
-            .page_now(cx)
-            .parts
-            .get(place)
-            .and_then(|p| p.does.clone());
-        if let Some(does) = does {
+        if let Some(does) = self.does_of(place, cx) {
             self.do_it(does, window, cx);
         }
+    }
+
+    /// What this part of the page does.
+    pub(super) fn does_of(&self, place: usize, cx: &App) -> Option<Does> {
+        self.page_now(cx).parts.get(place)?.does.clone()
     }
 
     /// Whether a click now may still be the second half of the one that opened the step.
@@ -628,7 +661,11 @@ impl Strings {
         let now = Instant::now();
         let costs = matches!(
             does,
-            Does::LogIn | Does::MakeRepo | Does::TurnRunner(true) | Does::Folder(_)
+            Does::LogIn
+                | Does::MakeRepo
+                | Does::TurnRunner(true)
+                | Does::Folder(_)
+                | Does::GiveFirst
         );
         if costs && self.is_step_new() {
             return;
@@ -825,7 +862,8 @@ impl Strings {
         }
     }
 
-    pub(super) fn draw_page(&mut self, pen: &mut Pen, plan: &super::super::space::Plan) {
+    /// Whether the next frame has to put something elsewhere.
+    pub(super) fn draw_page(&mut self, pen: &mut Pen, plan: &super::super::space::Plan) -> bool {
         let page = self.page_now(pen.cx);
         let choices = page.choices();
         let chosen = choices.get(self.setup.item.min(choices.len().saturating_sub(1)));
@@ -843,7 +881,7 @@ impl Strings {
             Stands::First | Stands::Ready => None,
         };
         let esc = esc.filter(|_| !matches!(self.hand.field, Some(Field::New { .. })));
-        let mut drawn = start_page::draw(pen, &page, chosen.copied(), area, esc);
+        let drawn = start_page::draw(pen, &page, chosen.copied(), area, esc);
         let room = plan.bottom - (TOP + 26.) * k;
         let most = (drawn.height - room).max(0.);
         // The chosen part stays in sight.
@@ -858,10 +896,11 @@ impl Strings {
         } else {
             scrolled.clamp(0., most)
         };
-        if (scrolled - self.setup.scrolled).abs() > 0.5 {
+        let scrolls = (scrolled - self.setup.scrolled).abs() > 0.5;
+        if scrolls {
             self.setup.scrolled = scrolled;
-            drawn.height = f32::NAN;
         }
+        let has_moved = scrolls || drawn.fields != self.setup.drawn.fields;
         self.setup.drawn = drawn;
         if self.setup.detail.is_none() && self.setup.guide.machine.is_some() {
             let (guide, has_work) = (&self.setup.guide, self.has_work());
@@ -876,11 +915,12 @@ impl Strings {
                     .filter(|_| !self.setup.itself || guide.chosen.is_some()),
             );
         }
+        has_moved
     }
 
     /// The lines of the page, where the last frame has left room for them.
     pub(super) fn page_fields(&self) -> Vec<gpui_kit::Div> {
-        if self.hand.view != View::Page {
+        if self.hand.view != View::Page || self.hand.sheet {
             return Vec::new();
         }
         let field = |(line, place): &(Line, FieldPlace)| {

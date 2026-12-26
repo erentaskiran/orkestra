@@ -97,8 +97,8 @@ impl Strings {
     }
 
     pub(super) fn paint(&mut self, frame: &Frame, window: &mut Window, cx: &mut Context<Self>) {
-        self.draw(&frame.plan, frame.slow, frame.now, window, cx);
-        if frame.again {
+        let has_learnt = self.draw(&frame.plan, frame.slow, frame.now, window, cx);
+        if frame.again || has_learnt {
             self.draw_again(frame.slow, window, cx);
         } else {
             self.wake(cx);
@@ -157,6 +157,8 @@ impl Strings {
         self.dark.unwrap_or(self.system_is_dark(window))
     }
 
+    /// True when it has found out about a size that the next frame needs: a `notify` while the window
+    /// is painted brings no frame.
     fn draw(
         &mut self,
         plan: &Plan,
@@ -164,16 +166,16 @@ impl Strings {
         now: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let look = Look::of(self.is_dark(window));
         let width = self.size.0;
         let k = plan.scale;
         let Some(axis) = self.axis else {
-            return;
+            return false;
         };
         let glides = !slow && self.moves(now);
         let Some(mut tools) = self.tools.take() else {
-            return;
+            return false;
         };
         tools.places.clear();
         let mut turns: Vec<Turn> = Vec::new();
@@ -313,9 +315,7 @@ impl Strings {
             let works = self.at_work().len();
             trouble::paper(&mut pen, trouble, works, place, self.pick.is_some(), unread);
         }
-        if self.hand.view == View::Page {
-            self.draw_page(&mut pen, plan);
-        }
+        let mut has_learnt = self.hand.view == View::Page && self.draw_page(&mut pen, plan);
         let mut lines_of_new = self.lines_of_new;
         if let Some(Field::New { .. }) = &self.hand.field {
             let top = match self.hand.view {
@@ -351,7 +351,7 @@ impl Strings {
                 && band.words != Some(head)
             {
                 band.words = Some(head);
-                cx.notify();
+                has_learnt = true;
             }
         }
         let finds = matches!(self.hand.field, Some(Field::Find { .. }));
@@ -363,14 +363,11 @@ impl Strings {
         }));
         if self.field_place != field {
             self.field_place = field;
-            cx.notify();
+            has_learnt = true;
         }
-        if std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new
-            || self.questions.values().any(|q| q.wants_room())
-            || self.setup.drawn.height.is_nan()
-        {
-            cx.notify();
-        }
+        has_learnt
+            | (std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new)
+            | self.questions.values().any(|q| q.wants_room())
     }
 
     /// Where the field goes, and how many lines it has now.
@@ -589,6 +586,13 @@ impl Strings {
             None => frame::times(pen, axis, &self.fold, at, shown),
         }
         let (x, right) = (axis.line + GUTTER * k, self.size.0 - MARGIN * k);
+        if !self.loaded {
+            if !self.trouble.is_empty() {
+                let why = self.trouble.get(1).map_or("", String::as_str);
+                frame::nothing_known(pen, x, right, why, shown);
+            }
+            return;
+        }
         if plan.above + plan.below > 0 && !self.jumped {
             let base = plan.bottom + 8. * k;
             frame::out_of_sight(pen, x, base, right, plan.above, plan.below);
@@ -726,14 +730,16 @@ impl Strings {
     }
 
     /// The sentence, a quieter one, and the works that ended and wait for him.
-    fn headline(&self) -> [String; 3] {
+    pub(super) fn headline(&self) -> [String; 3] {
         let two = |(first, second): (String, String)| [first, second, String::new()];
         let first = self.hand.view == View::Page && self.hand.page != Stands::Opened;
         if first {
             return two(("Nothing here yet.".into(), String::new()));
         }
         if let Some(trouble) = self.trouble.first() {
-            let more = self.trouble.get(1).cloned().unwrap_or_default();
+            // Without an answer of ork it stands on the page, where it has room.
+            let more = self.trouble.get(1).filter(|_| self.loaded);
+            let more = more.cloned().unwrap_or_default();
             return two((trouble.clone(), more));
         }
         if !self.loaded {

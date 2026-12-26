@@ -48,7 +48,7 @@ impl Missing {
     pub fn what_to_do(&self) -> &'static str {
         match self {
             Self::NotInstalled => {
-                "Your agents work on. Install orkestra-desktop again to see what they do."
+                "Your agents work on. A release archive or package brings it; blood/build.sh builds it in a checkout."
             }
             Self::NotOnThisMachine => {
                 "Your agents work on. You still see stages, cost and results."

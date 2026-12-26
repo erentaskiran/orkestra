@@ -231,13 +231,20 @@ impl Guide {
         runs || missing
     }
 
+    /// Opens the screen by itself, once, when only something there helps.
+    pub fn show_way_out(&mut self) {
+        if !self.decided {
+            (self.open, self.by_itself, self.decided) = (true, true, true);
+        }
+    }
+
     /// Opens or closes the screen by itself when the time has come. `answered` is whether ork was
     /// asked for its work. True when something has changed.
     pub fn settle(&mut self, answered: bool, has_work: bool) -> bool {
         let known = self.known(has_work);
         let before = (self.open, self.decided);
-        if self.installs() && !self.decided {
-            (self.open, self.by_itself, self.decided) = (true, true, true);
+        if self.installs() {
+            self.show_way_out();
         }
         if let Some(machine) = self.machine.as_ref().filter(|_| answered) {
             let set_up = machine.was_set_up(known);

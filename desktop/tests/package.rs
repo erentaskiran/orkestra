@@ -41,6 +41,13 @@ fn both_packages_bring_every_program_of_the_setup() {
     }
 }
 
+#[test]
+fn both_packages_put_the_program_on_path() {
+    let recipe = read(package().join("nfpm.yaml"));
+    let link = "  - src: /usr/lib/orkestra-desktop/orkestra-desktop\n    dst: /usr/bin/orkestra-desktop\n    type: symlink\n  - ";
+    assert!(recipe.contains(link));
+}
+
 /// The desktop finds name and icon of a window through its app id.
 #[test]
 fn the_menu_entry_belongs_to_the_window() {

@@ -18,6 +18,8 @@ pub enum Click {
     DayBack(usize),
     /// Starts the live view again.
     Retry,
+    /// The page of ork itself.
+    Ork,
     /// A part of the page of ork, by its place.
     Part(usize),
 }
@@ -59,7 +61,12 @@ impl Places {
 
     #[cfg(any(test, feature = "measure"))]
     pub fn of(&self, key: Key) -> Option<(f32, f32)> {
-        let place = self.0.iter().rfind(|p| p.click == Click::Key(key))?;
+        self.middle(Click::Key(key))
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub fn middle(&self, click: Click) -> Option<(f32, f32)> {
+        let place = self.0.iter().rfind(|p| p.click == click)?;
         Some((place.left + place.width / 2., place.top + place.height / 2.))
     }
 }
@@ -73,11 +80,11 @@ pub struct CapInks {
 
 impl Pen<'_> {
     /// Widths of the box and of the words after it.
-    fn cap_width(&self, key: Key, words: &str) -> (f32, f32) {
+    fn cap_width(&self, sign: &str, words: &str) -> (f32, f32) {
         let k = self.scale;
         let size = text(15., k);
         let ink = self.look.ink;
-        let sign = self.width(key.sign(), Type::code(text(13., k), ink).strong());
+        let sign = self.width(sign, Type::code(text(13., k), ink).strong());
         let wide = match words {
             "" => 0.,
             _ => self.width(words, Type::voice(size, ink)) + 9. * k,
@@ -86,26 +93,38 @@ impl Pen<'_> {
     }
 
     pub fn width_of_cap(&self, key: Key, words: &str) -> f32 {
-        let (sign, after) = self.cap_width(key, words);
+        let (sign, after) = self.cap_width(key.sign(), words);
         sign + after
     }
 
     /// One key with what it does, and returns where the next one can stand.
     pub fn cap(&mut self, key: Key, words: &str, x: f32, base: f32, inks: CapInks) -> f32 {
+        self.cap_of((key.sign(), Click::Key(key)), words, x, base, inks)
+    }
+
+    /// The same for keys that no `Key` stands for.
+    pub fn cap_of(
+        &mut self,
+        (sign, click): (&str, Click),
+        words: &str,
+        x: f32,
+        base: f32,
+        inks: CapInks,
+    ) -> f32 {
         let k = self.scale;
         let size = text(15., k);
-        let (wide, after) = self.cap_width(key, words);
+        let (wide, after) = self.cap_width(sign, words);
         let (top, height) = ((base - size * 1.12).round(), (size * 1.55).round());
         self.outline(x.round(), top, wide.round(), height, inks.key);
         let kind = Type::code(text(13., k), inks.key).strong();
-        let sign = x + (wide - self.width(key.sign(), kind)) / 2.;
-        self.words(key.sign(), sign, base, f32::INFINITY, kind);
+        let left = x + (wide - self.width(sign, kind)) / 2.;
+        self.words(sign, left, base, f32::INFINITY, kind);
         let kind = Type::voice(size, inks.words);
         self.words(words, x + wide + 9. * k, base, f32::INFINITY, kind);
         if inks.key.a > 0.5 {
             let (left, wide) = (x - 5. * k, wide + after + 12. * k);
             let (top, high) = (base - size * 1.7, size * 2.6);
-            self.places.add(left, top, wide, high, Click::Key(key));
+            self.places.add(left, top, wide, high, click);
         }
         x + wide + after + if words.is_empty() { 14. } else { 30. } * k
     }
@@ -121,7 +140,7 @@ impl Pen<'_> {
     ) -> (f32, f32) {
         let (mut next, mut base) = (x, base);
         for (key, words) in keys {
-            let (wide, after) = self.cap_width(*key, words);
+            let (wide, after) = self.cap_width(key.sign(), words);
             if next > x && next + wide + after > right {
                 next = x;
                 base += text(15., self.scale) * 2.3;

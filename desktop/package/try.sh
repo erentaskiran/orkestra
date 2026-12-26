@@ -51,6 +51,7 @@ if [ "$2" = package ]; then
   quiet $install "$file"
   tools "the package"
   look /usr/lib/orkestra-desktop
+  [ "$(orkestra-desktop --version)" = "$(/usr/lib/orkestra-desktop/orkestra-desktop --version)" ] || fail "orkestra-desktop is not on PATH"
   if command -v dpkg > /dev/null; then dpkg -L orkestra-desktop | grep -qx /usr/share/doc/orkestra-desktop/copyright || fail "no copyright file"; fi
   quiet $remove orkestra-desktop
 else
