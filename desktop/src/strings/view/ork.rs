@@ -41,7 +41,7 @@ pub(super) struct Setup {
     repo: [Entity<InputState>; 3],
     pub(super) work: [Entity<InputState>; 2],
     folders: Vec<Folder>,
-    own_folder: bool,
+    pub own_folder: bool,
     no_chooser: bool,
     copied: Option<(String, Instant)>,
     /// He asked for the page about ork, not for the next step.
@@ -87,7 +87,7 @@ impl Setup {
         }
     }
 
-    fn field(&self, line: Line) -> Option<&Entity<InputState>> {
+    pub fn field(&self, line: Line) -> Option<&Entity<InputState>> {
         match line {
             Line::Token => self.token.as_ref().map(|(field, _)| field),
             line => {
@@ -862,7 +862,8 @@ impl Strings {
         }
     }
 
-    pub(super) fn draw_page(&mut self, pen: &mut Pen, plan: &super::super::space::Plan) {
+    /// Whether the next frame has to put something elsewhere.
+    pub(super) fn draw_page(&mut self, pen: &mut Pen, plan: &super::super::space::Plan) -> bool {
         let page = self.page_now(pen.cx);
         let choices = page.choices();
         let chosen = choices.get(self.setup.item.min(choices.len().saturating_sub(1)));
@@ -880,7 +881,7 @@ impl Strings {
             Stands::First | Stands::Ready => None,
         };
         let esc = esc.filter(|_| !matches!(self.hand.field, Some(Field::New { .. })));
-        let mut drawn = start_page::draw(pen, &page, chosen.copied(), area, esc);
+        let drawn = start_page::draw(pen, &page, chosen.copied(), area, esc);
         let room = plan.bottom - (TOP + 26.) * k;
         let most = (drawn.height - room).max(0.);
         // The chosen part stays in sight.
@@ -895,10 +896,11 @@ impl Strings {
         } else {
             scrolled.clamp(0., most)
         };
-        if (scrolled - self.setup.scrolled).abs() > 0.5 {
+        let scrolls = (scrolled - self.setup.scrolled).abs() > 0.5;
+        if scrolls {
             self.setup.scrolled = scrolled;
-            drawn.height = f32::NAN;
         }
+        let has_moved = scrolls || drawn.fields != self.setup.drawn.fields;
         self.setup.drawn = drawn;
         if self.setup.detail.is_none() && self.setup.guide.machine.is_some() {
             let (guide, has_work) = (&self.setup.guide, self.has_work());
@@ -913,6 +915,7 @@ impl Strings {
                     .filter(|_| !self.setup.itself || guide.chosen.is_some()),
             );
         }
+        has_moved
     }
 
     /// The lines of the page, where the last frame has left room for them.

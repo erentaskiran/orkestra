@@ -16,9 +16,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, StyleRefinement, Subscription,
-    Window, canvas, div, px,
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, KeystrokeEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, StyleRefinement,
+    Subscription, Window, canvas, div, px,
 };
 
 use super::ask::AskId;
@@ -952,6 +952,21 @@ impl Strings {
         };
         if self.pressed_at(x, y, cx).as_ref() == Some(&pressed) {
             self.click(pressed.click, window, cx);
+            self.keep_focus(window, cx);
+        }
+    }
+
+    /// The open field has the focus and else the page, whatever was pressed.
+    fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match self.hand.field.as_ref().filter(|_| self.writes()) {
+            Some(Field::Line(line)) => self.setup.field(*line).map(|f| f.focus_handle(cx)),
+            Some(Field::Find { .. }) => Some(self.finder.focus_handle(cx)),
+            Some(_) => Some(self.words.focus_handle(cx)),
+            None => None,
+        };
+        let focus = field.unwrap_or_else(|| self.focus.clone());
+        if !focus.contains_focused(window, cx) {
+            focus.focus(window, cx);
         }
     }
 
@@ -1226,6 +1241,12 @@ impl Render for Strings {
             .right_0()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.key(event, window, cx)))
+            .on_any_mouse_down(cx.listener(|this, _, window, _| {
+                // Else the press gives the page the focus, and the desktop may keep the release.
+                if this.writes() {
+                    window.prevent_default();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1238,6 +1259,8 @@ impl Render for Strings {
                     this.mouse_down(x, y, cx);
                 }),
             )
+            // Another field takes it when the press begins there and does nothing.
+            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.keep_focus(window, cx)))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {

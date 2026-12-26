@@ -315,9 +315,7 @@ impl Strings {
             let works = self.at_work().len();
             trouble::paper(&mut pen, trouble, works, place, self.pick.is_some(), unread);
         }
-        if self.hand.view == View::Page {
-            self.draw_page(&mut pen, plan);
-        }
+        let mut has_learnt = self.hand.view == View::Page && self.draw_page(&mut pen, plan);
         let mut lines_of_new = self.lines_of_new;
         if let Some(Field::New { .. }) = &self.hand.field {
             let top = match self.hand.view {
@@ -348,7 +346,6 @@ impl Strings {
         self.questions = questions;
         self.tools = Some(tools);
         self.page = page;
-        let mut has_learnt = false;
         for (id, head) in heads {
             if let Some(band) = self.bands.get_mut(&id)
                 && band.words != Some(head)
@@ -371,7 +368,6 @@ impl Strings {
         has_learnt
             | (std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new)
             | self.questions.values().any(|q| q.wants_room())
-            | (self.hand.view == View::Page && self.setup.drawn.height.is_nan())
     }
 
     /// Where the field goes, and how many lines it has now.

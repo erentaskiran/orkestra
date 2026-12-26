@@ -11,7 +11,7 @@ use crate::keep::Keeper;
 use crate::machine::{self, Step};
 use crate::ork::tests::Fake;
 use crate::ork::{Call, Live, Origin, Output, Trouble as OrkTrouble};
-use crate::strings::start::{self, Does};
+use crate::strings::start::{self, Does, Line};
 
 /// The guard on the memory belongs to the whole program, so one window is open at a time.
 static ONE: Mutex<()> = Mutex::new(());
@@ -413,6 +413,98 @@ fn the_page_of_the_first_work_names_only_what_stops_its_start(cx: &mut TestAppCo
         let words = page(None, false);
         assert!(!words.contains(ready) && words.contains(stopped), "{words}");
     });
+}
+
+/// Whether what he types now goes into the open field.
+fn is_typed(cx: &mut VisualTestContext, strings: &Entity<Strings>) -> bool {
+    let read = |cx: &mut VisualTestContext| {
+        strings.read_with(cx, |s, cx| match &s.hand.field {
+            Some(Field::Line(line)) => s.setup.field(*line).unwrap().read(cx).value(),
+            Some(Field::Find { .. }) => s.finder.read(cx).value(),
+            _ => s.words.read(cx).value(),
+        })
+    };
+    let before = read(cx).chars().count();
+    cx.simulate_input("z");
+    read(cx).chars().count() == before + 1
+}
+
+#[gpui_kit::test]
+fn a_press_that_does_nothing_leaves_him_in_the_field(cx: &mut TestAppContext) {
+    let home = Home::new("window-typing");
+    let (strings, cx) = home.open(cx);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    strings.update(cx, |s, _| stands_on(s, without_github()));
+    let lines = Line::OF_REPO.into_iter().chain(Line::OF_WORK);
+    let lines = lines.chain([Line::Token]).map(Some);
+    for (number, line) in lines.chain([None, None, None]).enumerate() {
+        strings.update_in(cx, |s, window, cx| {
+            s.hand.field = None;
+            let step = match line {
+                Some(Line::Token) => Step::Token,
+                Some(line) if Line::OF_WORK.contains(&line) => Step::Work,
+                Some(_) => Step::Repo,
+                None => {
+                    s.setup
+                        .guide
+                        .got(Ok(machine::tests::done()), Instant::now());
+                    s.setup.guide.close();
+                    s.settle_setup(window, cx);
+                    return s.press([Key::W, Key::F, Key::N][number - 6], window, cx);
+                }
+            };
+            s.show_ork(Some(step), window, cx);
+            s.setup.own_folder = true;
+            s.do_it(Does::Write(line.unwrap()), window, cx);
+        });
+        cx.run_until_parked();
+        // The field stands where the frame before has left room for it.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        // What stands in it changes as he types.
+        let open = |cx: &VisualTestContext| {
+            strings.read_with(cx, |s, _| match s.hand.field.as_ref().unwrap() {
+                Field::Line(line) => line.name(),
+                Field::Words(_) => "words",
+                Field::Find { .. } => "find",
+                Field::New { .. } => "new",
+                Field::Time { .. } => "time",
+            })
+        };
+        let field = open(cx);
+        assert!(is_typed(cx, &strings), "{field}");
+        let none = Modifiers::default();
+        for button in [MouseButton::Left, MouseButton::Right] {
+            for (x, y) in (0..7).flat_map(|x| (0..16).map(move |y| (x, y))) {
+                // From one edge to the other; some of them lie on something that would act.
+                let at = gpui_kit::point(px(x as f32 * 200. + 2.), px(y as f32 * 53. + 2.));
+                cx.simulate_mouse_down(at, button, none);
+                cx.simulate_mouse_move(at, None, none);
+                cx.simulate_mouse_up(at, button, none);
+            }
+            assert_eq!(open(cx), field);
+            assert!(is_typed(cx, &strings), "{field} {button:?}");
+        }
+        let Some(line) = line else { continue };
+        let name = strings.read_with(cx, |s, _| {
+            let all = &s.setup.drawn.fields;
+            let place = &all.iter().find(|(of, _)| *of == line).unwrap().1;
+            let (x, y) = (place.left + 20., place.top - place.size);
+            gpui_kit::point(px(x + s.corner.0), px(y + s.corner.1))
+        });
+        strings.update(cx, |s, _| s.prepared -= TWICE);
+        cx.simulate_mouse_down(name, MouseButton::Left, none);
+        assert!(
+            is_typed(cx, &strings),
+            "the desktop kept the release: {line:?}"
+        );
+        cx.simulate_mouse_up(name, MouseButton::Left, none);
+        assert_eq!(open(cx), field, "a click on its name");
+        assert!(
+            is_typed(cx, &strings),
+            "after a click on the name of {line:?}"
+        );
+    }
 }
 
 /// A desktop like GNOME leaves the frame to the window.
