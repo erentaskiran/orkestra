@@ -1,4 +1,5 @@
 """Promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)."""
+import json
 import os
 import re
 import shlex
@@ -11,7 +12,7 @@ from ..round import collect, inputs
 from ..state import core
 from ..round.prompt import review_verdict
 from ..state.config import expected_checks
-from .failure import failure_text
+from .failure import failure_text, not_on_base
 
 
 CHECKS_FILE = "checks.json"
@@ -85,6 +86,31 @@ def proof_red(c, ctx, repo, base, pid, cmd):
         core.record_check(c, *task, "proof-red", proof_mod.key(pid, cmd), red, base)
         c.commit()
     return red
+
+
+FAILING_MOST = 50
+
+
+def base_tests(c, lid, new=()):
+    """(all ids, failed ids) of the baseline of the loop, without the ids of new, which are never excused."""
+    row = c.execute("SELECT test_ids, failing FROM baseline WHERE loop=?", (lid,)).fetchone()
+    if row is None:
+        return set(), set()
+    return set(json.loads(row["test_ids"])), set(json.loads(row["failing"])) - set(new)
+
+
+def names_not_on_base(c, lid, names, new=()):
+    """not_on_base against the loop's baseline; None stays None."""
+    return None if names is None else not_on_base(names, *base_tests(c, lid, new))
+
+
+def record_failing(c, lid, ids):
+    """What a run of tests at the loop's newest commit found, for ork snapshot (ids None: it cannot be named), in the
+    caller's transaction."""
+    newest = c.execute("SELECT sha FROM loop_commits WHERE loop=? ORDER BY rowid DESC LIMIT 1", (lid,)).fetchone()
+    found = {"at": newest and newest[0], "ids": None if ids is None else ids[:FAILING_MOST],
+             "more": None if ids is None else max(0, len(ids) - FAILING_MOST)}
+    c.execute("UPDATE loops SET failing=? WHERE id=?", (json.dumps(found), lid))
 
 
 def proofs_red(c, ctx, repo, at):
@@ -239,6 +265,9 @@ def step_collect(c, ctx):
             if why:
                 dismissed[f["id"]] = why
     verify._write_json(os.path.join(rnd["dir"], CHECKS_FILE), {"dismissed": dismissed})
+    with core.locked():
+        inputs.dismiss_findings(c, rnd["loop"], rnd["seq"], dismissed)
+        c.commit()
     return {"event": "pass", "detail": f"{v['detail']}; {len(dismissed)} quote proof(s) dismissed"}
 
 

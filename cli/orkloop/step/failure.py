@@ -4,6 +4,12 @@ import re
 
 UNITTEST_HEAD = re.compile(r"(?:FAIL|ERROR): (\S+ \(.+\))\s*$")
 PYTEST_FAILED = re.compile(r"FAILED (\S+::\S+)")
+UNITTEST_ID = re.compile(r"(?:FAIL|ERROR): (\S+ \([\w.<>]+\))(?: [\[(].*)?\s*$")
+UNITTEST_MARK = re.compile(r"(?:FAIL|ERROR): ")
+UNITTEST_COUNT = re.compile(r"FAILED \((.*)\)\s*$")
+PYTEST_NAMED = re.compile(r"(?:FAILED|ERROR) (\S+::\S+)|ERROR (\S+\.py)(?= - |\s*$)")
+PYTEST_COUNT = re.compile(r"(?:=+ )?(\d+ [a-z ]+(?:, \d+ [a-z ]+)*) in [\d.]+s")
+TEST_FAILED_CODES = (1, 2)
 RULE = re.compile(r"(?:={10,}|-{10,})\s*$")
 LOG_STAMP = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
@@ -66,6 +72,66 @@ def failure_excerpt(text, block_lines=40, max_blocks=10, tail_lines=10):
     if sum(map(len, shown)) > room:
         shown = [_middle_out(block, room // len(shown) - 50) for block in shown]
     return ids, _middle_out("\n".join([*first, *shown, end]), LIMIT)
+
+
+def failing_names(rc, out):
+    """The ids of every test that the output of a failed test command names, each once; None when the list could lack
+    a failure: another exit code than that of failed tests, no name at all, a header or line in a form that is not
+    read here, or fewer names than the summary of unittest or pytest counts."""
+    if rc not in TEST_FAILED_CODES:
+        return None
+    lines = ESCAPES.sub("", out or "").splitlines()
+    names, unittest_seen, unittest_due, pytest_seen, pytest_due = [], 0, 0, 0, 0
+    for i, line in enumerate(lines):
+        head, named = UNITTEST_ID.match(line), PYTEST_NAMED.match(line)
+        count, total = UNITTEST_COUNT.match(line), PYTEST_COUNT.match(line)
+        if head:
+            unittest_seen += 1
+            names.append(head.group(1))
+        elif named:
+            pytest_seen += 1
+            names.append(named.group(1) or named.group(2))
+        elif line.startswith("SUBFAIL") or UNITTEST_MARK.match(line) and i and lines[i - 1].startswith("====="):
+            return None
+        elif count:
+            if "unexpected successes" in count.group(1):
+                return None
+            unittest_due += sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", count.group(1)))
+        elif total:
+            pytest_due += sum(int(n) for n, word in re.findall(r"(\d+) (\w+)", total.group(1))
+                              if word in ("failed", "error", "errors"))
+    if not names or unittest_seen < unittest_due or pytest_seen < pytest_due:
+        return None
+    return list(dict.fromkeys(names))
+
+
+def _dotted(name):
+    """A test id of unittest or pytest in the form of a JUnit report."""
+    if name.endswith(")") and " (" in name:
+        method, inner = name[:-1].split(" (", 1)
+        return inner if inner.split(".")[-1] == method else f"{inner}.{method}"
+    path, *rest = name.split("::")
+    if path.endswith(".py"):
+        return ".".join([path.removesuffix(".py").replace("/", "."), *rest])
+    return name
+
+
+def _short(test_id):
+    return test_id.split("[", 1)[0].rsplit(".", 1)[-1]
+
+
+def not_on_base(names, known, red):
+    """names without the tests that failed on the base (red: their ids there, known: all ids there); None when a name
+    cannot be told apart from one of them."""
+    short, out = {_short(t) for t in red}, []
+    for name in names:
+        dotted = _dotted(name)
+        if name in red or dotted in red:
+            continue
+        if name not in known and dotted not in known and _short(dotted) in short:
+            return None
+        out.append(name)
+    return out
 
 
 def failure_text(what, rc, cmd, out):

@@ -34,6 +34,16 @@
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
 
+### Failing tests, why a loop ended and findings
+
+Every loop, in both answers, has `failing`, `failing_more`, `ended_why` and `findings`.
+
+- `failing` holds the ids of the tests that failed in the last run by ork (verify, or the trial on the newest base) of the newest commit that ork made in the loop, at most 50; `failing_more` is how many are left out. Tests that already failed on the base are not in it. `failing` is `[]` when that run was green. It is `null`, and `failing_more` with it, when ork has not run tests on that commit, refused the work before a test ran, or cannot name everything that failed. Ids come from a JUnit report or from the output of unittest and pytest.
+- `ended_why` is one sentence of at most 200 characters about what stopped a parked or cancelled loop, with the number of the limit and, when known, how many tests still fail. It is `null` for all other loops.
+- `findings` holds the blocking findings of the reviews of the loop, the newest first, at most 20. A finding that ork dismissed because its proof did not check is not in it. It is `[]` when no review was accepted, and `null` when one was but nothing of what it said is recorded.
+
+A row of `findings` is `{round, at, text, file, line, repaired}`: `round` is the `seq` of the review round as in `units`, `at` its end in epoch seconds and `text` the sentence of the reviewer. `file` and `line` are the place at the reviewed commit; both are `null` when the reviewer gave none, or the file is not in the change or has no such line. `repaired` is the time, in epoch seconds, by which a later review no longer held the finding: the end of the last work round before that review, else the end of that review. It is `null` while the newest review holds the finding or no later review has ended.
+
 ### Limits of a loop and what a stop wants
 
 Every loop that has not ended has `limits`, rows `{limit, unit, used, allowed}`. `allowed` is `null` when the limit is off. The whole `limits` is `null` when the stored config of the loop cannot be read.

@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 
-from . import admission, alive, notify, queue, stops, store, timeline
+from . import admission, alive, notify, outcome, queue, stops, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
@@ -170,11 +170,14 @@ def detail(c, now, lid):
 
 def loops(c, ids, now, keep=None):
     """The Loop objects of ids, in the order of ids; keep, when given, gets their unit rows."""
-    rows, units, parked, events = {}, {}, {}, {}
+    rows, units, parked, events, newest = {}, {}, {}, {}, {}
     for group in groups(ids):
+        for x in c.execute(f"SELECT loop, sha FROM loop_commits WHERE loop IN ({marks(group)}) ORDER BY rowid", group):
+            newest[x["loop"]] = x["sha"]
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
-                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config"
+                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config,"
+                " l.failing, l.findings"
                 " FROM loops l"
                 " LEFT JOIN tasks t ON t.job=l.job AND t.n=l.n"
                 " LEFT JOIN issue_runs i ON i.job=l.job AND i.n=l.n"
@@ -194,11 +197,12 @@ def loops(c, ids, now, keep=None):
             if e["kind"] == "parked":
                 parked[e["ref"]] = e["detail"]
     link = linker()
-    return [loop_object(c, rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now)
+    return [loop_object(c, rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now,
+                        newest.get(lid))
             for lid in ids]
 
 
-def loop_object(c, r, units, events, parked, link, now):
+def loop_object(c, r, units, events, parked, link, now, newest):
     ended_loop = r["state"] in ENDED
     since = store.since(r["updated"], [u["ended"] for u in units])
     opened = [u for u in units if u["ended"] is None]
@@ -223,6 +227,9 @@ def loop_object(c, r, units, events, parked, link, now):
            "wait": state[len("waiting:"):] if state.startswith("waiting:") else None,
            "pr": pr, "pr_url": f"{web[0]}/{web[1]}/{pr}" if web and pr is not None else None,
            "spans": timeline.spans(r, units, events, since if ended_loop else None)}
+    failing, more = outcome.failing_of(r["failing"], newest)
+    out.update(failing=failing, failing_more=more, ended_why=outcome.ended_why(r, failing, more),
+               findings=outcome.findings_of(r["findings"], units))
     if not ended_loop:
         cfg = stops.frozen(r["config"])
         out["limits"] = None if cfg is None else stops.rows(r, cfg, units, out["rounds"],
