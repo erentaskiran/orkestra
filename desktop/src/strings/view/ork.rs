@@ -433,7 +433,8 @@ impl Strings {
         cx: &mut Context<Self>,
     ) {
         if self.wire.is_none() {
-            return self.with_hand(|hand, world| hand.say(world, "Not in a recording."));
+            self.with_hand(|hand, world| hand.say(world, "Not in a recording."));
+            return cx.notify();
         }
         for task in [Task::Token, Task::Login, Task::Repo] {
             self.setup.guide.forget(task);
