@@ -18,12 +18,14 @@ static ONE: Mutex<()> = Mutex::new(());
 /// It waits for its start in the recorded snapshot.
 const QUEUED: u32 = 389;
 
-/// An ork that shows the recorded snapshot and writes down what it is told.
-const ORK: &str = concat!(
-    r#"case "$1" in snapshot) cat "#,
-    env!("CARGO_MANIFEST_DIR"),
-    r#"/tests/fixtures/day.json;; *) echo "$*" >> "$(dirname "$0")/did";; esac"#
-);
+/// An ork that shows this snapshot and writes down what it is told.
+fn ork(snapshot: &str) -> String {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    format!(
+        r#"case "$1" in snapshot) cat {fixtures}/{snapshot};;
+        *) echo "$*" >> "$(dirname "$0")/did";; esac"#
+    )
+}
 
 struct Home {
     ork: Fake,
@@ -32,9 +34,13 @@ struct Home {
 
 impl Home {
     fn new(name: &str) -> Self {
+        Self::showing(name, "day.json")
+    }
+
+    fn showing(name: &str, snapshot: &str) -> Self {
         Self {
             _alone: ONE.lock().unwrap_or_else(PoisonError::into_inner),
-            ork: Fake::new(name, ORK),
+            ork: Fake::new(name, &ork(snapshot)),
         }
     }
 
@@ -214,4 +220,24 @@ fn a_login_that_nobody_can_follow_any_more_ends_with_the_window(cx: &mut TestApp
     assert!(runs());
     cx.quit();
     assert!(!runs());
+}
+
+#[gpui_kit::test]
+fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
+    let home = Home::showing("window-first", "empty.json");
+    let (strings, cx) = home.open(cx);
+    press(cx, &strings, &[Key::N]);
+    let view = |cx: &mut VisualTestContext| strings.read_with(cx, |s, _| s.hand.view);
+    assert_eq!(view(cx), View::All, "an issue carries it");
+    press(cx, &strings, &[Key::Escape]);
+    strings.update(cx, |s, _| {
+        let mut machine = machine::tests::done();
+        machine
+            .repos
+            .iter_mut()
+            .for_each(|r| r.landing = Some("local".into()));
+        s.setup.guide.got(Ok(machine), Instant::now());
+    });
+    press(cx, &strings, &[Key::N]);
+    assert_eq!(view(cx), View::Page);
 }

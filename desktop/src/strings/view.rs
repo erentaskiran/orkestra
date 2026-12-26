@@ -46,6 +46,7 @@ use super::strokes;
 use super::trouble::{self, Trouble};
 use super::watch::Missing;
 use crate::keep::{Keeper, Kept};
+use crate::machine::Step;
 use crate::model::Day;
 use crate::wire::Waiting;
 use crate::{format, ork as program};
@@ -678,6 +679,9 @@ impl Strings {
     }
 
     fn press(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if key == Key::N && self.hand.view == View::All && self.is_empty() && self.lacks_issues() {
+            return self.show_ork(Some(Step::Work), window, cx);
+        }
         let (view, at) = (self.hand.view, self.hand.at);
         let effects = self.with_hand(|hand, world| hand.press(key, world));
         for effect in effects {

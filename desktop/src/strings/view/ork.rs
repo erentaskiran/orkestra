@@ -288,6 +288,12 @@ impl Strings {
             .is_some_and(|r| r.uses_github())
     }
 
+    /// A folder is ready, but none that has issues: only the page of the first work can begin one.
+    pub(super) fn lacks_issues(&self) -> bool {
+        let machine = self.setup.guide.machine.as_ref();
+        machine.is_some_and(|m| m.first_ready().is_some()) && !self.can_begin()
+    }
+
     fn stands(&self, cx: &App) -> Stands {
         let guide = &self.setup.guide;
         let by_itself = guide.opened_by_itself() && self.setup.detail.is_none();

@@ -177,7 +177,7 @@ impl Past {
         let whole = |g: &Gone| cost(&g.spans, Time::NEG_INFINITY, g.ended);
         Sum {
             merged: within.clone().count(),
-            of_merged: within.map(whole).sum(),
+            of_merged: within.map(whole).sum::<f64>() + 0.,
             of_all: cost(&self.spans, from, to),
         }
     }
@@ -200,7 +200,8 @@ pub fn cost(spans: &[Span], from: Time, to: Time) -> f64 {
             false => 0.,
         }
     };
-    spans.iter().map(share).sum()
+    // The sum of nothing is -0.
+    spans.iter().map(share).sum::<f64>() + 0.
 }
 
 fn part(sorted: &[Time], part: f64) -> Time {
@@ -305,6 +306,7 @@ mod tests {
         ];
         assert_eq!(cost(&spans, 50., 1000.), 3.);
         assert_eq!(cost(&spans, 0., 25.), 1.);
+        assert_eq!(format!("${:.0}", cost(&[], 0., 25.)), "$0");
         assert_eq!(spent(&spans, Kind::Plan, 30.), 30.);
     }
 }

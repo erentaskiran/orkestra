@@ -435,7 +435,7 @@ impl Strings {
     }
 
     /// ork can begin, and has nothing to do or to show.
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.loaded && self.model.works.is_empty() && self.hand.field.is_none()
     }
 
