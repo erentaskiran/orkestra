@@ -242,7 +242,14 @@ impl Strings {
         if self.weeks.at > 0.02 {
             let days = self.model.past.days(self.end());
             let place = (axis.line, plan.bottom, width - MARGIN * k);
-            weeks::draw(&mut pen, &days, self.hand.day_back, place, &self.weeks);
+            let clock = self.clock();
+            // Something stands beside the time, so the keys of the days go below it.
+            let speaks = self.hand.said(clock).is_some() || self.hand.undoes(clock).is_some();
+            let chosen = weeks::Chosen {
+                back: self.hand.day_back,
+                low: speaks || !self.hand.follows,
+            };
+            weeks::draw(&mut pen, &days, chosen, place, &self.weeks);
         }
         if words > 0.01 {
             self.around(&mut pen, plan, axis, words);

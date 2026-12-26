@@ -52,11 +52,17 @@ fn share(day: &DayOf) -> f64 {
     (day.usd / of_works(day)).min(1.)
 }
 
-/// `chosen` counts the days back from today.
+/// The day whose sums stand at the right, counted back from today, and whether they stand lower.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    pub back: usize,
+    pub low: bool,
+}
+
 pub fn draw(
     pen: &mut Pen,
     days: &[DayOf],
-    chosen: usize,
+    Chosen { back: chosen, low }: Chosen,
     (line, bottom, right): (f32, f32, f32),
     comes: &Spring,
 ) {
@@ -126,7 +132,9 @@ pub fn draw(
             let near = back + 1 == chosen;
             keys.push((Key::Down, if near { "the next day" } else { "a later day" }));
         }
-        beside(pen, day, before, &keys, chosen, line, right, inks);
+        let top = TOP + if low { 44. } else { 14. };
+        let place = (line, top * k, right);
+        beside(pen, day, before, &keys, chosen, place, inks);
     }
 }
 
@@ -183,22 +191,20 @@ fn dashed(pen: &mut Pen, x: f32, y: f32, wide: f32, high: f32, k: f32, inks: Ink
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the place of the words")]
 fn beside(
     pen: &mut Pen,
     day: &DayOf,
     before: Option<f64>,
     keys: &[(Key, &str)],
     chosen: usize,
-    line: f32,
-    right: f32,
+    (line, top, right): (f32, f32, f32),
     inks: Inks,
 ) {
     let k = pen.scale;
     let x = line + GUTTER * k;
     let room = right - x;
     let (large, size, small) = (text(28., k), text(18., k), text(15., k));
-    let mut y = (TOP + 14.) * k;
+    let mut y = top;
     pen.caps(keys, x, y - small * 0.4, right, inks.caps());
     y += large * 2.05;
     let name = match chosen {

@@ -638,7 +638,7 @@ impl Strings {
             return None;
         }
         let end = last + ((self.end() - last) / IDLE).floor() * IDLE;
-        Some((end, end)).filter(|_| end > last)
+        (end > last).then_some((end, end))
     }
 
     fn clock(&self) -> f64 {
