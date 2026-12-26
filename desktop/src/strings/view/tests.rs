@@ -10,7 +10,7 @@ use crate::guide::{NO_YES_BEFORE, Task};
 use crate::keep::Keeper;
 use crate::machine::{self, Step};
 use crate::ork::tests::Fake;
-use crate::ork::{Call, Live, Origin, Trouble as OrkTrouble};
+use crate::ork::{Call, Live, Origin, Output, Trouble as OrkTrouble};
 use crate::strings::start::{self, Does};
 
 /// The guard on the memory belongs to the whole program, so one window is open at a time.
@@ -317,6 +317,43 @@ fn an_ork_that_is_too_old_is_told_with_the_way_to_a_newer_one(cx: &mut TestAppCo
         s.mouse_down(click.0, click.1, cx);
         s.mouse_up(click.0, click.1, window, cx);
         assert_eq!(s.hand.view, View::Page);
+    });
+}
+
+#[gpui_kit::test]
+fn a_command_of_ork_works_in_a_terminal_that_is_open(cx: &mut TestAppContext) {
+    let home = Home::new("window-called");
+    let (strings, cx) = home.open(cx);
+    strings.update_in(cx, |s, window, cx| {
+        let mut machine = machine::tests::done();
+        let need = &mut machine.needs[0];
+        (need.ok, need.text) = (false, "too little; `ork config-set x <GB>` helps".into());
+        machine.runner.on = false;
+        s.setup.guide.got(Ok(machine), Instant::now());
+        s.setup.found = Some("/home/ada/.local/bin/ork".into());
+        let mut words = |step| {
+            s.show_ork(Some(step), window, cx);
+            s.setup.guide.turn(true);
+            let said = Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "refused; give a new one with `ork token`".into(),
+            };
+            s.setup.guide.end(Ok(said));
+            let page = start::page(&s.scene(cx));
+            let words = page.parts.iter().map(|p| p.words.clone());
+            let new_token = Some(Does::Open(Step::Token));
+            let opens = page.parts.iter().any(|p| p.does == new_token);
+            (words.collect::<Vec<_>>().join(" "), opens)
+        };
+        let (system, opens) = words(Step::System);
+        let line = "`/home/ada/.local/bin/ork config-set x <GB>`";
+        assert!(system.contains(line) && !opens, "{system}");
+        let (runner, opens) = words(Step::Runner);
+        assert!(
+            opens && runner.contains("`/home/ada/.local/bin/ork token`"),
+            "{runner}"
+        );
     });
 }
 

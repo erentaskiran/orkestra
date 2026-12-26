@@ -6,7 +6,7 @@ use super::folders::Folder;
 use crate::VERSION;
 use crate::format;
 use crate::guide::{Guide, Outcome, Task};
-use crate::lack::{Lack, gb};
+use crate::lack::{Lack, Room, gb};
 use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
 use crate::model::{Day, Least, State};
 use crate::ork::{self, Origin, Trouble, in_terminal, is_installed_by_us};
@@ -257,6 +257,21 @@ impl Scene<'_> {
 
 /// The page of the step that is next, or of the one that he has opened.
 pub fn page(scene: &Scene) -> Page {
+    let mut page = page_with_words_of_ork(scene);
+    let called = format!("`{} ", called(scene));
+    for part in &mut page.parts {
+        part.words = part.words.replace("`ork ", &called);
+    }
+    page
+}
+
+/// How the ork in use is called in a terminal that is open already.
+fn called(scene: &Scene) -> String {
+    let name = |program| in_terminal(program, ork::env);
+    scene.found.map_or("ork".into(), name)
+}
+
+fn page_with_words_of_ork(scene: &Scene) -> Page {
     let guide = scene.guide;
     if guide.installs() || guide.outcome(Task::Install).is_some_and(|o| !o.good) {
         return install(scene);
@@ -528,7 +543,13 @@ fn runner(scene: &Scene, machine: &Machine) -> Page {
         true => "Turn it on",
         false => "Test the sandbox and turn it on",
     };
-    let page = came_of(page, guide, Task::TurnOn).row(name, "", Does::TurnRunner(true));
+    let page = came_of(page, guide, Task::TurnOn);
+    let failed = guide.outcome(Task::TurnOn).filter(|o| !o.good);
+    let page = match failed.is_some_and(|o| wire::asks_for_token(&o.ork)) {
+        true => page.row("Give a new token", "", Does::Open(Step::Token)),
+        false => page,
+    };
+    let page = page.row(name, "", Does::TurnRunner(true));
     page.small("Ctrl+K opens the page on which it can be turned off again.")
 }
 
@@ -575,10 +596,11 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
     if change.trim().is_empty() || proof.trim().is_empty() {
         return page;
     }
+    let ork = called(scene);
     let (job, change, proof) = (&repo.job, change.trim(), proof.trim());
     page.small("Then this window runs these commands. N is the next free number of the project:")
         .quote(format!(
-            "ork plan-show {job}\nork task-add {job} N --title=\"{change}\" --accept=\"{proof}\"\nork loop start {job} N"
+            "{ork} plan-show {job}\n{ork} task-add {job} N --title=\"{change}\" --accept=\"{proof}\"\n{ork} loop start {job} N"
         ))
 }
 
@@ -659,12 +681,13 @@ fn today(mut page: Page, day: &Day, scene: &Scene) -> Page {
     };
     let way_out = held.way_out(health.runner, queued);
     page = page.red(held.words(day.now)).says(way_out);
+    if held.lack().is_some_and(|l| l.room == Room::Disk) {
+        page = page.code(&format!("{} clean", called(scene)), scene);
+    }
     let lower = held.lack().and_then(Lack::lower);
-    page.if_some(lower.zip(scene.found), |page, (lower, program)| {
-        page.says("Or let ork begin with less:").code(
-            &format!("{} {lower}", in_terminal(program, ork::env)),
-            scene,
-        )
+    page.if_some(lower, |page, lower| {
+        page.says("Or let ork begin with less:")
+            .code(&format!("{} {lower}", called(scene)), scene)
     })
 }
 

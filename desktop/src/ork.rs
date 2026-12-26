@@ -106,7 +106,7 @@ impl Trouble {
                 path.display()
             ),
             Trouble::CannotStart(_) => {
-                "Run ork in a terminal and see what it says. It needs Python 3.10 or newer.".into()
+                format!("Run {} in a terminal and see what it says. It needs Python 3.10 or newer.", called())
             }
             Trouble::NoPython => "ork is written in Python and needs version 3.10 or newer. Install the package python3 with the package manager of your system.".into(),
             Trouble::Slow(limit) => format!(

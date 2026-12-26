@@ -8,6 +8,7 @@ use super::say;
 use crate::lack::{Cause, Held, Room, gb};
 use crate::machine::Machine;
 use crate::model::{Day, Kind, Span, State, Work};
+use crate::ork;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sort {
@@ -95,7 +96,10 @@ pub fn all(day: &Day, machine: Option<&Machine>, before: &[Trouble]) -> Vec<Trou
                 since,
                 lacks(
                     held,
-                    "The command ork clean removes the folders of works that are merged.",
+                    &format!(
+                        "The command {} clean removes the folders of works that are merged.",
+                        ork::called()
+                    ),
                 ),
             ),
             Room::Memory => (
