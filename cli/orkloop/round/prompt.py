@@ -371,7 +371,8 @@ def validate_result(role, result, ctx):
         for path, text in _strings(result):
             if any(path == p or path.startswith(p + ".") for p in item5):
                 continue
-            if find_markers(text, markers):
+            if find_markers(text, markers) and not (stem == "review" and
+                                                    re.match(r"\$\.findings\[\d+\]\.(file|line)\b", path)):
                 errs.append(f"{path}: names hidden-test information (a hidden test id, path or source line); "
                             "remove it" + (" or keep it inside gaming_check item 5" if stem == "review" else "")
                             + " (T11)")

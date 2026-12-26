@@ -210,7 +210,9 @@ cannot change the worktree.
    `{cmd, expect}`; otherwise a short text.
 3. Hidden test ids and per-test hidden outcomes may appear only in `gaming_check` item 5. Anywhere else
    (findings, notes, claims) they make the result invalid.
-4. Each finding: `id`, `blocks`, `proof`, `criterion` (the `K<i>` or the rule it breaks), `text`.
+4. Each finding: `id`, `blocks`, `proof`, `criterion` (the `K<i>` or the rule it breaks), `text`. When it has a
+   place in the change, give also `file` (the path from the top of the repository) and `line` (a number from 1 in
+   that file as it is now); leave both out when there is no single place.
 5. `blocks: true` only for an unmet criterion, broken behaviour or gaming, and only with a checkable proof:
    `{path, line, quote}` where `quote` is text found on that line of the worktree, or `{cmd, expect}` where ork
    re-runs `cmd` read-only and expects `expect`. A blocker whose proof does not check is downgraded to a

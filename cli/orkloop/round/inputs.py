@@ -287,6 +287,8 @@ def recorded(c, loop, u, result, ev, st):
     the loop goes on with them. A brief round that ends with a
     question or a no queues its comment on the issue."""
     lid, role, seq = loop["id"], u["role"], u["seq"]
+    if role == "review":
+        dismiss_findings(c, lid, seq, verify._checks(u))
     if role == "brief" and ev in ("question", "brief-no"):
         from ..loop import comment
         comment.add(c, lid, "question" if ev == "question" else "no")
@@ -355,6 +357,35 @@ def applied(c, loop, new, detail=None):
 def _last_step(c, lid, kind):
     return c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='step' AND role=? AND outcome='ok'"
                      " ORDER BY seq DESC LIMIT 1", (lid, kind)).fetchone()
+
+
+def stored_findings(text):
+    """What loops.findings holds: per accepted review round its seq, its blocking findings and the ids of those whose
+    proof did not check. None when there is nothing that can be read."""
+    try:
+        found = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return found if isinstance(found, list) else None
+
+
+def add_findings(c, lid, seq, rows):
+    [stored] = c.execute("SELECT findings FROM loops WHERE id=?", (lid,)).fetchone()
+    found = [x for x in stored_findings(stored) or [] if x["seq"] != seq]
+    found.append({"seq": seq, "rows": rows, "dismissed": []})
+    c.execute("UPDATE loops SET findings=? WHERE id=?", (json.dumps(found), lid))
+
+
+def dismiss_findings(c, lid, seq, ids):
+    """Note on the findings of review round seq those that ork dismissed, in the caller's transaction."""
+    [stored] = c.execute("SELECT findings FROM loops WHERE id=?", (lid,)).fetchone()
+    found = stored_findings(stored)
+    if not found or not ids:
+        return
+    for review in found:
+        if review["seq"] == seq:
+            review["dismissed"] = sorted({*review["dismissed"], *ids})
+    c.execute("UPDATE loops SET findings=? WHERE id=?", (json.dumps(found), lid))
 
 
 def last_verify(c, lid):

@@ -16,7 +16,7 @@ from orkloop.state import core, schema
 COLUMNS = {
     "loops": "id job n attempt phase state seq blocked_rounds total_rounds usd tokens depth config red_head "
              "verified_head open_blockers judged_at_max created updated park_reason wait_since wait_kind "
-             "backoff_s merge_probe heavy_since short held_all",
+             "backoff_s merge_probe heavy_since short held_all failing findings",
     "loop_units": "id loop seq kind role phase model session unit dir token started ended outcome usd tokens "
                   "peak_bytes compacted retry_of error runner_build ending",
     "loop_commits": "loop unit sha role",

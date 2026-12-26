@@ -73,6 +73,7 @@ loop/livereader: the ork-read of this checkout, its rules and start, and the ses
 loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure
+loop/outcome: what a loop came to: its failing tests, why it ended, where its findings stand (ork snapshot)
 loop/places: the places for heavy steps: who holds one, who waits
 loop/post: the outbox and its post steps: dossier, memory (ork loop say, event, ork memory)
 loop/provider: provider limits with a reset time

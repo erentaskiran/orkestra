@@ -19,7 +19,7 @@ from ..round import collect, inputs, launch
 from ..state import briefs, core
 from ..guards.guards import changed_protected, match_globs, parse_junit
 from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
-from .failure import failure_text
+from .failure import failing_names, failure_text
 
 
 SUITE_FILE = "suite.json"
@@ -318,6 +318,7 @@ def step_verify(c, ctx):
         if core.get_attempt(c, at["id"])["state"] == "merged":
             raise core.Refused(f"{at['id']} is merged already; ork loop resume L{lid} --phase land ends the loop")
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
+        proofrun.record_failing(c, lid, _failing(c, lid, ctx, visible, problems, [t["id"] for t in shown]))
         tampered = [p for p in problems if p.startswith((mutation.TAMPERED, t12.TAMPERED_T12))]
         if tampered:
             core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
@@ -341,6 +342,20 @@ def step_verify(c, ctx):
         return {"event": "verify-pass", "detail": f"head {head}; "
                 + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run") + proved}
     return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed{proved}"}
+
+
+def _failing(c, lid, ctx, visible, problems, new):
+    """The ids of the tests that failed in this verify and not on the base; [] for a green run, None when something
+    failed that cannot be named."""
+    runs = ctx.pop("failed_runs", [])
+    if not problems:
+        return []
+    named = None if None in runs else proofrun.names_not_on_base(c, lid, [t for run in runs for t in run], new)
+    if named is None:
+        return None
+    red = proofrun.base_tests(c, lid, new)[1]
+    reported = [t for t, o in visible.items() if o in ("failed", "error") and t not in red]
+    return list(dict.fromkeys([*named, *reported])) or None
 
 
 RAN_ZERO = re.compile(r"^Ran 0 tests\b.*$", re.M)
@@ -368,8 +383,9 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
             ran.append(name)
             d = os.path.join(ctx["unit"]["dir"], f"c{k}")
             if rc != 0:
-                out.append(failure_text(f"{name} failed", rc, cmd, (store.loop_read(d, "out.json") or "")
-                                        + (store.loop_read(d, "err.log") or "")))
+                printed = (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or "")
+                ctx.setdefault("failed_runs", []).append(failing_names(rc, printed))
+                out.append(failure_text(f"{name} failed", rc, cmd, printed))
                 continue
             for fname in ("out.json", "err.log"):
                 m = RAN_ZERO.search(store.loop_read(d, fname) or "")
