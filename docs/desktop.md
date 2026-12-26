@@ -26,7 +26,7 @@ sudo dnf install ./orkestra-desktop-*.x86_64.rpm      # Fedora
 tar xf orkestra-desktop-*-linux-x86_64.tar.gz && orkestra-desktop-*/install   # others
 ```
 
-The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap`, `socat` and `curl`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. Where the desktop gives a window no title bar, as GNOME does, the window draws its own: drag it to move, click it twice to maximise. When no window comes, start the program in a terminal; it says why.
+The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap`, `socat` and `curl`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. Where the desktop gives a window no title bar, as GNOME does, the window draws its own: drag it to move, click it twice to maximise. When no window comes, start the program in a terminal; it says why. After a package that is `orkestra-desktop`, after the archive `~/.local/lib/orkestra-desktop/orkestra-desktop`.
 
 The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` opens the page of ork itself, with each of these steps. [Setup](setup.md) has the same without the window.
 
