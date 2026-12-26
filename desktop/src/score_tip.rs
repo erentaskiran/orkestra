@@ -47,6 +47,7 @@ impl Desk {
         let x = (f32::from(at.x) + 12.).min(right);
         let y = f32::from(at.y) - g.top;
         let tip = div()
+            .debug_selector(|| "tip".into())
             .absolute()
             .left(px(x))
             .map(|d| match y > g.height / 2. {

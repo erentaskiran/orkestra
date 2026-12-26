@@ -75,7 +75,11 @@ Flags of the installer:
 
 A package that brings ork along keeps it in a folder of the system, which the next package update overwrites. `ork install`, run from that ork, copies it into `~/.local/share/orkestra-cli`, one folder per version, so an update never changes the code under a runner that works. `current` there leads to the version in use and `previous` to the one before. When nothing is at `~/.local/bin/ork`, it also puts a small wrapper there that starts `current`.
 
+When a version is there already, `ork install` only repairs its reader of agent sessions, the files in `cli/bin`: when one is missing or not as in the package, it comes from the package again.
+
 To update, run `ork install` from the newer package. When the runner is installed as a service, its units are written anew, and a runner that is on is restarted with the new version. Rounds and steps that run go on with the old one. When the new version does not start, or a unit cannot be written or reloaded, the old units come back, a runner that was on is restarted with them, and the command ends with exit 1. A runner that was off stays off. A runner that you started in a terminal keeps its version until you start it again.
+
+The unit files keep their mode, also when the old ones come back, and a new unit file is readable for you only. The units get their `ORK_` variables, such as `ORK_WORKTREES` or `ORK_BRIEFS`, from your shell. When an installed unit has one that the new units would lose or get with another value, `ork install`, `ork install --back` and `ork service on` change nothing, name the variable and the file, and end with exit 3. Set the variable in the shell to the value in the unit and run the command again. A variable that ork does not write into units belongs in a drop-in (`systemctl --user edit`), not in the unit file.
 
 `ork install --back` changes to the version before, in the same way. A second `--back` returns.
 
@@ -114,7 +118,7 @@ When the provider stops every round that failed, the check did not finish, and i
 
 `ork loop runner` works in a terminal until you stop it. As a service it also starts with the machine and after a crash.
 
-`ork service on` sets that up. It turns lingering on when it is off, runs the sandbox check unless the recorded one passed for your `claude` binary, writes both units, enables the runner and starts it. A unit file that you had changed is kept as `<name>.old`. `ork service off` stops the runner and disables it. The units, the token and lingering stay, and rounds and steps that run go on to their end.
+`ork service on` sets that up. It turns lingering on when it is off, runs the sandbox check unless the recorded one passed for your `claude` binary, writes both units, enables the runner and starts it. A unit file that you had changed is kept as `<name>.old`, open to no more users than the file it copies. Modes and `ORK_` variables are treated as `ork install` treats them, see above. `ork service off` stops the runner and disables it. The units, the token and lingering stay, and rounds and steps that run go on to their end.
 
 Own lines for the unit belong into `systemctl --user edit ork-loop-runner.service`. ork never touches the file that this makes.
 
@@ -147,7 +151,7 @@ A **job** is one goal in one repository, with one or more tasks. Before its firs
 ork loop enqueue rate-limit 1 --prio 10 --set budget.loop_usd=10
 ```
 
-ork tests in fresh worktrees, so folders that git does not track, such as `.venv` or `node_modules`, are missing there. The job's setup command makes them (`ork plan-set <job> --setup '<command>'`). It runs before the suite, and in a loop also before the commands of the contract criteria and of review findings. In a loop it has network, while the suite and these commands have none. In a loop, both see only the folders of `loop.step_path` as `PATH`, and your home directory is hidden except for the paths in `loop.step_ro_paths`. The suite of a loop cannot write into the worktree; it can write to `$TMPDIR` and `.pytest_cache`.
+ork tests in fresh worktrees, so folders that git does not track, such as `.venv` or `node_modules`, are missing there. The job's setup command makes them (`ork plan-set <job> --setup '<command>'`). It runs before the suite, and in a loop also before the commands of the contract criteria and of review findings. In a loop without TDD it also runs in the loop's worktree, the one in which the rounds `green`, `review` and `acceptance` work, and runs again there after a commit, such as one that changed a dependency file. A failure there does not stop the loop, and what it writes there beside ignored files is not kept, so put the environment into `.gitignore`. In a loop it has network, while the suite and these commands have none. In a loop, both see only the folders of `loop.step_path` as `PATH`, and your home directory is hidden except for the paths in `loop.step_ro_paths`. The suite of a loop cannot write into the worktree; it can write to `$TMPDIR` and `.pytest_cache`.
 
 ### A Python virtual environment
 

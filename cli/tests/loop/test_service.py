@@ -17,6 +17,8 @@ import harness
 import fakelib
 from orkloop.loop import service
 
+COLD_STARTS = 2, "the loop runner is a service that runs on beside the test until it is stopped"
+
 
 class RunnerStart(harness.Land):
     def test_trial_leftovers_removed_at_runner_start(self):

@@ -22,8 +22,8 @@ from orkloop.state.config import LOOP_KEYS, LOOP_ROLES
 
 
 NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
-IDS = ["git", "bwrap", "userns", "socat", "timeout", "systemd", "claude", "identity"]
-TOP = {"format", "version", "path", "needs", "token", "github", "runner", "budget", "queued", "repos"}
+IDS = ["git", "bwrap", "userns", "socat", "timeout", "systemd", "claude", "identity", "curl", "memory", "disk"]
+TOP = {"format", "version", "path", "needs", "token", "github", "runner", "budget", "queued", "repos", "live"}
 NEED = {"id", "ok", "text", "fix"}
 TOKEN = {"set", "since", "refused", "text"}
 GITHUB = {"gh", "login", "text", "fix"}
@@ -128,10 +128,11 @@ echo 'user.name A B'; echo 'user.email a@b'""")
 class SetupNew(Setup):
     def test_no_database_and_no_programs(self):
         self.env.update(ORK_BWRAP="bwrap", ORK_SYSTEMCTL=os.path.join(self.bins, "systemctl"))
+        self.env["ORK_DISK_FREE_GB"] = "100"
         out = self.answer()
         rows = self.rows(out)
-        self.assertEqual([x for x in IDS if rows[x]["ok"]], ["timeout"] if os.access("/usr/bin/timeout", os.X_OK)
-                         else [])
+        self.assertEqual([x for x in IDS if rows[x]["ok"]], (["timeout"] if os.access("/usr/bin/timeout", os.X_OK)
+                                                             else []) + ["memory", "disk"])
         self.assertTrue(all(x["text"] for x in rows.values()))
         self.assertEqual(rows["claude"]["fix"], "curl -fsSL https://claude.ai/install.sh | bash")
         self.assertEqual(rows["identity"]["fix"], IDENTITY)
@@ -142,6 +143,7 @@ class SetupNew(Setup):
 
     def test_programs_there(self):
         self.programs()
+        self.env["ORK_DISK_FREE_GB"] = "100"
         rows = self.rows(self.answer())
         for name, x in rows.items():
             if name != "timeout":

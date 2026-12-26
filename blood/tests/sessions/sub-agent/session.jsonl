@@ -1,0 +1,6 @@
+{"type":"assistant","timestamp":"2030-01-10T10:00:00Z","cwd":"/work/app","message":{"content":[{"type":"tool_use","id":"made-up-call-1","name":"Task","input":{"description":"Count the kites","prompt":"Count every invented kite in the shop.","subagent_type":"general"}}]}}
+{"type":"user","timestamp":"2030-01-10T10:00:01Z","isSidechain":true,"message":{"content":"Count every invented kite in the shop."}}
+{"type":"assistant","timestamp":"2030-01-10T10:00:02Z","isSidechain":true,"message":{"content":[{"type":"text","text":"I look for the kites."}]}}
+{"type":"assistant","timestamp":"2030-01-10T10:00:03Z","isSidechain":true,"cwd":"/work/app","message":{"content":[{"type":"tool_use","id":"made-up-call-2","name":"Grep","input":{"pattern":"kite","path":"/work/app/src"}}]}}
+{"type":"user","timestamp":"2030-01-10T10:00:04Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-2","content":"src/shop.py:3"}]}}
+{"type":"user","timestamp":"2030-01-10T10:00:05Z","message":{"content":[{"type":"tool_result","tool_use_id":"made-up-call-1","content":[{"type":"text","text":"There are 3 kites."}]}]}}

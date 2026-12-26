@@ -1,8 +1,10 @@
 """ork install: the ork of a package is copied into the user's folder, one folder per version, and the runner changes
 to it. R is core.versions_root(); R/current and R/previous are links to a version folder. A folder with the name of a
-version is complete: it gets that name by a rename, and loses it by one before it is removed."""
+version is complete: it gets that name by a rename, and loses it by one before it is removed. Only its reader of agent
+sessions, cli/bin, is compared with the package each time and repaired."""
 import contextlib
 import fcntl
+import filecmp
 import os
 import re
 import shlex
@@ -18,6 +20,7 @@ from ..state.core import Failed, Refused, Usage
 
 FILES = ("VERSION", "LICENSE", "README.md", "install.sh", "scripts/ork.py")
 FOLDERS = ("cli", "skills", "docs")
+READER = os.path.join("cli", "bin", "ork-read")
 VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 ON = (*service_switch.UP, "activating")
 UNITS_S = 60
@@ -38,6 +41,8 @@ def cmd_install(a):
         os.makedirs(core.versions_root(), exist_ok=True)
         with locked():
             target, current, ours = checked(a.back, a.anyway)
+            if ours:
+                refuse_lost_variables(a.back, target, current)
             remove_leftovers()
             if not a.back:
                 copy_package(target)
@@ -166,9 +171,10 @@ def durable_copy(source, target):
 
 
 def copy_package(version):
-    """Make R/<version> from the ork that runs, unless it is there."""
+    """Make R/<version> from the ork that runs. When it is there, only its reader is repaired."""
     final = inside(version)
     if os.path.isdir(final):
+        repair_reader(version)
         return
     cli = os.path.join(core.CHECKOUT, "cli")
 
@@ -194,6 +200,38 @@ def copy_package(version):
     finally:
         if stage and os.path.lexists(stage):
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def same_file(a, b):
+    """Whether b is a plain file with the content and the rights of a."""
+    return (os.path.isfile(b) and not os.path.islink(b) and os.stat(a).st_mode & 0o777 == os.stat(b).st_mode & 0o777
+            and filecmp.cmp(a, b, shallow=False))
+
+
+def repair_reader(version):
+    """Bring cli/bin of R/<version> to that of this package, when the package has a reader. Each file is written beside
+    it and renamed, and the reader comes last: after a killed call it still differs, so the next one goes on."""
+    source, target = (os.path.dirname(os.path.join(top, READER)) for top in (core.CHECKOUT, inside(version)))
+    if not os.path.isfile(os.path.join(core.CHECKOUT, READER)):
+        return
+    names = sorted(os.listdir(source), key=lambda name: (name == os.path.basename(READER), name))
+    beside = inside(f".new-{os.urandom(8).hex()}")
+    try:
+        wrong = [name for name in names if not same_file(os.path.join(source, name), os.path.join(target, name))]
+        if not wrong:
+            return
+        os.makedirs(target, exist_ok=True)
+        for name in wrong:
+            durable_copy(os.path.join(source, name), beside)
+            os.replace(beside, os.path.join(target, name))
+        flush(target)
+        flush(os.path.dirname(target))
+    except OSError as e:
+        raise Failed(f"the reader of ork {version} could not be repaired in {target}: {reason(e)}.") from None
+    finally:
+        if os.path.lexists(beside):
+            os.unlink(beside)
+    service_switch.say(f"the reader of agent sessions in ork {version} is repaired")
 
 
 def write_wrapper():
@@ -275,35 +313,46 @@ def file_bytes(path):
         return None
 
 
+def starts_another(current):
+    """Whether the installed runner unit starts another version than `current`, as after a killed call."""
+    return current is not None and core.version_of(service_switch.installed_ork(service.runner_unit())) != current
+
+
+def refuse_lost_variables(back, target, current):
+    """The units of a version that is not copied yet get what this ork would write; an installed one prints its own."""
+    def variables(version):
+        return {name: service_switch.unit_variables(text) for name, text in printed_units(version).items()}
+
+    new = [variables(target) if back else service_switch.shell_variables()]
+    if starts_another(current):
+        new.append(variables(current))
+    service_switch.refuse_lost(*new)
+
+
 def old_units(names, current):
-    """{file name: bytes or None} to go back to: the files on disk when they start the version `current`, else the
-    units that this version prints, with the installed PATH line."""
+    """{file name: (bytes or None, mode)} to go back to: the files on disk when they start the version `current`, else
+    the units that this version prints, with the installed PATH line. The mode is that of each file on disk."""
+    def mode(name):
+        found = service_switch.mode_of(service_switch.unit_path(name))
+        return service_switch.NEW_MODE if found is None else found
+
     unit = service.runner_unit()
-    if current is None or core.version_of(service_switch.installed_ork(unit)) == current:
-        return {name: file_bytes(service_switch.unit_path(name)) for name in names}
-    path_line = service_switch.PATH_LINE.search(service_switch.read_unit(unit) or "")
+    if not starts_another(current):
+        return {name: (file_bytes(service_switch.unit_path(name)), mode(name)) for name in names}
+    path_line = service_switch.PATH_LINE.search(service_switch.joined(service_switch.read_unit(unit) or ""))
     texts = printed_units(current)
     if path_line:
         texts = {name: service_switch.PATH_LINE.sub(lambda m: path_line[0], text) for name, text in texts.items()}
-    return {name: text.encode("utf-8", "surrogateescape") for name, text in texts.items()}
+    return {name: (text.encode("utf-8", "surrogateescape"), mode(name)) for name, text in texts.items()}
 
 
-def put_back(path, data):
-    if file_bytes(path) == data:
+def put_back(path, data, mode):
+    if file_bytes(path) == data and (data is None or service_switch.mode_of(path) == mode):
         return
     if data is None:
         os.unlink(path)
         return
-    beside = f"{path}.{os.getpid()}.new"
-    try:
-        with open(beside, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(beside, path)
-    finally:
-        if os.path.lexists(beside):
-            os.unlink(beside)
+    service_switch.write_file(path, data, mode)
 
 
 def change(target, current, ours):
@@ -338,9 +387,9 @@ def change(target, current, ours):
 def go_back(unit, old, links, was_on):
     """Put the old unit files and links back and restart the old runner; what the user is told about it."""
     failed = []
-    for name, data in old.items():
+    for name, (data, mode) in old.items():
         try:
-            put_back(service_switch.unit_path(name), data)
+            put_back(service_switch.unit_path(name), data, mode)
         except OSError as e:
             failed.append(reason(e))
     try:

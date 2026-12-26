@@ -399,6 +399,12 @@ impl Desk {
         }
     }
 
+    pub fn go_without_the_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup.guide.go_without_the_rest();
+        self.settle_setup(window, cx);
+        cx.notify();
+    }
+
     pub fn go_without_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup.guide.go_without_github();
         self.settle_setup(window, cx);

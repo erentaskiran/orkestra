@@ -143,6 +143,8 @@ pub fn dress_inputs(dark: bool, cx: &mut App) {
         t.colors.caret = p.ink;
         t.colors.selection = p.ink.opacity(0.22);
         t.colors.ring = p.ink3;
+        t.colors.window_border = p.line;
+        t.window_radius = px(10.);
     });
 }
 

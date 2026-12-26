@@ -16,10 +16,17 @@ from ..round.launch import LOOP_PHASE_ROLE
 def measure():
     """Admission's measurements (B2): MemAvailable GiB, PSI some avg10, free GiB on STATE's filesystem
     (ORK_DISK_FREE_GB stands in for the disk in tests)."""
-    mem = admission.read_meminfo(waits.proc_root())["MemAvailable"] / admission.GIB
+    return {"mem_available_gb": mem_available_gb(), "psi": admission.read_psi(waits.proc_root()),
+            "disk_gb": disk_free_gb(core.STATE)}
+
+
+def mem_available_gb():
+    return admission.read_meminfo(waits.proc_root())["MemAvailable"] / admission.GIB
+
+
+def disk_free_gb(folder):
     disk = os.environ.get("ORK_DISK_FREE_GB")
-    return {"mem_available_gb": mem, "psi": admission.read_psi(waits.proc_root()),
-            "disk_gb": float(disk) if disk else admission.free_disk_gb(core.STATE)}
+    return float(disk) if disk else admission.free_disk_gb(folder)
 
 
 def measure_streak(c, error):
@@ -86,6 +93,8 @@ def recent_units(c, prof):
                     "reserve_gb": admission.reserve_for(u["kind"], u["role"], history[u["repo"]], default)})
     own = [dict(r) for r in c.execute("SELECT kind, role, started, peak_bytes FROM loop_units WHERE loop IS NULL AND role=?"
                                       " ORDER BY id", (places.RECHECK,))]
+    own += [dict(r) for r in c.execute("SELECT kind, role, started, peak_bytes FROM loop_units WHERE loop IS NULL"
+                                       " AND role=? AND outcome IS NULL", (places.LOOSE,))]
     return out + [{"started_s_ago": now - loop_epoch(u["started"]),
                    "reserve_gb": admission.reserve_for(u["kind"], u["role"], [r for r in own if r["peak_bytes"]], default)}
                   for u in own if now - loop_epoch(u["started"]) < settle]

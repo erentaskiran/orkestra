@@ -1,0 +1,358 @@
+/// JSON as it stands in a line: finding values without copying, reading strings, writing them.
+///
+/// A line is found by its newline first, so a broken line never swallows the next one. There is no
+/// recursion: what is not needed is skipped with a depth counter. Skipping checks strings and
+/// depth, not the whole grammar; `[1 2}` in a value that nobody reads goes unnoticed.
+namespace orkread
+
+priv const NONE: Range = Range { from: 0, to: 0 }
+/// No place in a line: the JSON is broken.
+priv const BAD: u64 = 0xffff_ffff_ffff_ffff
+
+/// The line is no JSON object, or holds a string that isn't one.
+pub enum LineError { Unreadable, Odd }
+
+/// Which of 64 bits stand for bytes before `end`.
+@inline(always) @overflow(wrap)
+priv fn live_mask(at: u64, end: u64) -> u64 {
+    let left: u64 = end - at
+    if left >= 64 { std.u64.MAX } else { (1u64 << left) - 1 }
+}
+
+@inline(always) @overflow(wrap)
+priv fn join_masks(lo: u32, hi: u32) -> u64 { lo.to_u64() | (hi.to_u64() << 32) }
+
+/// Bits of characters that a backslash escapes. `carry` is 1 if the block before ended in one.
+@inline(always) @overflow(wrap)
+priv fn escaped_bits(slashes: u64, mut carry: u64) -> u64 {
+    if slashes == 0 {
+        let e: u64 = carry
+        carry = 0
+        return e
+    }
+    let odd: u64 = 0xaaaa_aaaa_aaaa_aaaa
+    let starts: u64 = slashes & ~carry
+    let maybe: u64 = (starts << 1) | odd
+    let codes: u64 = maybe - starts
+    let both: u64 = codes ^ odd
+    let e: u64 = both ^ (slashes | carry)
+    carry = (both & slashes) >> 63
+    e
+}
+
+/// Every bit becomes the parity of itself and all bits below: inside strings it is 1.
+@inline(always) @overflow(wrap)
+priv fn prefix_xor(x0: u64) -> u64 {
+    let x: u64 = x0
+    x ^= x << 1
+    x ^= x << 2
+    x ^= x << 4
+    x ^= x << 8
+    x ^= x << 16
+    x ^= x << 32
+    x
+}
+
+/// `at` is behind the opening quote. Gives the place behind the closing one, or `BAD`.
+@overflow(wrap)
+priv fn string_end(d: [u8], at0: u64, end: u64) -> u64 {
+    let quote = std.simd.u8x32.splat('"')
+    let slash = std.simd.u8x32.splat('\\')
+    let at: u64 = at0
+    let carry: u64 = 0
+    while at < end {
+        let a = load32(d, at)
+        let b = load32(d, at + 32)
+        let quotes: u64 = join_masks((a == quote).bitmask(), (b == quote).bitmask())
+        let slashes: u64 = join_masks((a == slash).bitmask(), (b == slash).bitmask())
+        let escaped: u64 = escaped_bits(slashes, mut carry)
+        let hit: u64 = quotes & ~escaped & live_mask(at, end)
+        if hit != 0 { return at + hit.trailing_zeros() + 1 }
+        at += 64
+    }
+    BAD
+}
+
+/// `at` is behind the opening bracket. Gives the place behind its closing one, or `BAD`.
+/// Counts depth only: `[}` passes, as nothing is read from a skipped value.
+@overflow(wrap)
+priv fn container_end(d: [u8], at0: u64, end: u64) -> u64 {
+    let quote = std.simd.u8x32.splat('"')
+    let slash = std.simd.u8x32.splat('\\')
+    let fold = std.simd.u8x32.splat(0x20)
+    let open = std.simd.u8x32.splat('{')
+    let close = std.simd.u8x32.splat('}')
+    let at: u64 = at0
+    let carry: u64 = 0
+    let in_string: u64 = 0
+    let depth: u64 = 1
+    while at < end {
+        let a = load32(d, at)
+        let b = load32(d, at + 32)
+        let slashes: u64 = join_masks((a == slash).bitmask(), (b == slash).bitmask())
+        let quotes: u64 = join_masks((a == quote).bitmask(), (b == quote).bitmask())
+        quotes &= ~escaped_bits(slashes, mut carry)
+        let inside: u64 = prefix_xor(quotes) ^ in_string
+        in_string = 0 - (inside >> 63)
+        // `[` and `{`, and `]` and `}`, differ in one bit only.
+        let af = a | fold
+        let bf = b | fold
+        let live: u64 = ~inside & live_mask(at, end)
+        let opens: u64 = join_masks((af == open).bitmask(), (bf == open).bitmask()) & live
+        let closes: u64 = join_masks((af == close).bitmask(), (bf == close).bitmask()) & live
+        if closes.popcount() >= depth {
+            // The end can be in this block: go from one closing bracket to the next.
+            let rest: u64 = closes
+            let gone: u64 = 0
+            while rest != 0 {
+                let below: u64 = (rest & (0 - rest)) - 1
+                gone += 1
+                if depth + (opens & below).popcount() == gone { return at + rest.trailing_zeros() + 1 }
+                rest &= rest - 1
+            }
+        }
+        depth = depth + opens.popcount() - closes.popcount()
+        at += 64
+    }
+    BAD
+}
+
+@inline(always)
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+@inline(always) @overflow(wrap)
+priv fn skip_space(d: [u8], at0: u64, end: u64) -> u64 {
+    let at: u64 = at0
+    while at < end && is_space(d[at]) { at += 1 }
+    at
+}
+
+/// A number, `true`, `false` or `null`. Its characters are checked, its grammar is not.
+@inline(always) @overflow(wrap)
+priv fn word_end(d: [u8], at0: u64, end: u64) -> u64 {
+    let at: u64 = at0
+    while at < end {
+        let c: u8 = d[at]
+        let good: bool = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-' || c == '+' || c == '.' || c == 'E'
+        if !good { break }
+        at += 1
+    }
+    if at == at0 { BAD } else { at }
+}
+
+@inline(always) @overflow(wrap)
+priv fn value_end(d: [u8], at: u64, end: u64) -> u64 {
+    if at >= end { return BAD }
+    let c: u8 = d[at]
+    if c == '"' { string_end(d, at + 1, end) }
+    else if c == '{' || c == '[' { container_end(d, at + 1, end) }
+    else { word_end(d, at, end) }
+}
+
+/// One `"key": value` of an object.
+@derive(Copy)
+pub struct Member {
+    key: Range
+    value: Range
+    /// Where to go on: at the next key, or behind the object if `last`.
+    next: u64
+    last: bool
+}
+
+priv const NO_MEMBER: Member = Member { key: NONE, value: NONE, next: BAD, last: true }
+
+/// Reads the member whose key starts at `at`. `next` is `BAD` if there is none.
+@inline(always) @overflow(wrap)
+priv fn member(d: [u8], at: u64, end: u64) -> Member {
+    if at >= end || d[at] != '"' { return NO_MEMBER }
+    let key_end: u64 = string_end(d, at + 1, end)
+    if key_end == BAD { return NO_MEMBER }
+    let colon: u64 = skip_space(d, key_end, end)
+    if colon >= end || d[colon] != ':' { return NO_MEMBER }
+    let from: u64 = skip_space(d, colon + 1, end)
+    let to: u64 = value_end(d, from, end)
+    if to == BAD { return NO_MEMBER }
+    let stop: u64 = skip_space(d, to, end)
+    if stop >= end { return NO_MEMBER }
+    let c: u8 = d[stop]
+    let key = Range { from: at + 1, to: key_end - 1 }
+    let value = Range { from, to }
+    if c == ',' { return Member { key, value, next: skip_space(d, stop + 1, end), last: false } }
+    if c == '}' { return Member { key, value, next: stop + 1, last: true } }
+    NO_MEMBER
+}
+
+/// The first key of the object at `at`, `BAD` if it is no object. `empty` is behind a `{}`.
+@inline(always) @overflow(wrap)
+priv fn first_key(d: [u8], at: u64, end: u64, mut empty: u64) -> u64 {
+    empty = 0
+    if at >= end || d[at] != '{' { return BAD }
+    let k: u64 = skip_space(d, at + 1, end)
+    if k < end && d[k] == '}' { empty = k + 1 }
+    k
+}
+
+@inline(always) @overflow(wrap)
+priv fn is_text(d: [u8], s: Range, want: [u8]) -> bool {
+    s.to - s.from == want.len() && d[s.from..s.to].eq(want)
+}
+
+/// Whether the value is the string `want`, written without escapes.
+@inline(always) @overflow(wrap)
+priv fn is_string(d: [u8], v: Range, want: [u8]) -> bool {
+    v.to - v.from == want.len() + 2 && d[v.from] == '"' && d[v.from + 1..v.to - 1].eq(want)
+}
+
+@inline(always)
+priv fn is_null(d: [u8], v: Range) -> bool { v.to == 0 || d[v.from] == 'n' }
+
+/// Goes through the members of an object: `at` is `BAD` behind the last one.
+@derive(Copy)
+pub struct Walk { at: u64, end: u64 }
+
+/// `v` must be an object.
+@inline(always) @overflow(wrap)
+priv fn walk(d: [u8], v: Range) -> Walk fails { LineError } {
+    if v.to == 0 || d[v.from] != '{' { fail .Odd }
+    let empty: u64 = 0
+    let k: u64 = first_key(d, v.from, v.to, mut empty)
+    Walk { at: if empty != 0 { BAD } else { k }, end: v.to }
+}
+
+@inline(always) @overflow(wrap)
+pub fn Walk.next(mut w: Walk, d: [u8]) -> Member fails { LineError } {
+    let m = member(d, w.at, w.end)
+    if m.next == BAD { fail .Unreadable }
+    w.at = if m.last { BAD } else { m.next }
+    m
+}
+
+/// The value of `name` in an object, the last one if there are several. Empty if it isn't there.
+priv fn field(d: [u8], v: Range, name: [u8]) -> Range fails { LineError } {
+    let found = NONE
+    let w = walk(d, v)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        if is_text(d, m.key, name) { found = m.value }
+    }
+    found
+}
+
+/// Goes through the values of an array in the same way.
+@inline(always) @overflow(wrap)
+priv fn items(d: [u8], v: Range) -> Walk fails { LineError } {
+    if v.to == 0 || d[v.from] != '[' { fail .Odd }
+    let at: u64 = skip_space(d, v.from + 1, v.to)
+    Walk { at: if at < v.to && d[at] == ']' { BAD } else { at }, end: v.to }
+}
+
+@inline(always) @overflow(wrap)
+pub fn Walk.item(mut w: Walk, d: [u8]) -> Range fails { LineError } {
+    let from: u64 = w.at
+    let to: u64 = value_end(d, from, w.end)
+    if to == BAD { fail .Unreadable }
+    let stop: u64 = skip_space(d, to, w.end)
+    if stop >= w.end || (d[stop] != ',' && d[stop] != ']') { fail .Unreadable }
+    w.at = if d[stop] == ',' { skip_space(d, stop + 1, w.end) } else { BAD }
+    Range { from, to }
+}
+
+@inline(always)
+priv fn hex_value(c: u8) -> u32 {
+    if is_digit8(c) { (c - '0').to_u32() } else if (c | 0x20) >= 'a' && (c | 0x20) <= 'f' { ((c | 0x20) - 'a').to_u32() + 10 } else { 16 }
+}
+
+/// The number of a `\\uXXXX` whose digits start at `at`, 0x10000 if they aren't four.
+@overflow(wrap)
+priv fn hex4(d: [u8], at: u64, end: u64) -> u32 {
+    if at + 4 > end { return 0x1_0000 }
+    let x: u32 = 0
+    for i in 0u64..4 {
+        let h: u32 = hex_value(d[at + i])
+        if h > 15 { return 0x1_0000 }
+        x = (x << 4) | h
+    }
+    x
+}
+
+/// Adds the text of the JSON string `v` to `out`. Half of a surrogate pair becomes U+FFFD.
+@overflow(wrap)
+priv fn read_string(d: [u8], v: Range, mut out: std.bytes.Bytes) fails { LineError } {
+    if v.to == 0 || d[v.from] != '"' { fail .Odd }
+    let end: u64 = v.to - 1
+    let at: u64 = v.from + 1
+    let done: u64 = at
+    while at < end {
+        let x = load32(d, at)
+        let m: u32 = ((x == all('\\')) | (x < all(' '))).bitmask()
+        if m == 0 { at += 32; continue }
+        at += m.trailing_zeros().to_u64()
+        if at >= end { break }
+        if d[at] != '\\' { fail .Unreadable }
+        out.push_bytes(d[done..at])
+        let c: u8 = d[at + 1]
+        at += 2
+        match c {
+            'n' => out.push_byte('\n')
+            't' => out.push_byte('\t')
+            'r' => out.push_byte('\r')
+            'b' => out.push_byte(8)
+            'f' => out.push_byte(12)
+            '"' | '\\' | '/' => out.push_byte(c)
+            'u' => {
+                let a: u32 = hex4(d, at, end)
+                if a > 0xffff { fail .Unreadable }
+                at += 4
+                if a >= 0xd800 && a < 0xdc00 && at + 1 < end && d[at] == '\\' && d[at + 1] == 'u' {
+                    let b: u32 = hex4(d, at + 2, end)
+                    if b >= 0xdc00 && b < 0xe000 {
+                        a = 0x1_0000 + ((a - 0xd800) << 10) + (b - 0xdc00)
+                        at += 6
+                    }
+                }
+                let _ = out.push_scalar(if a >= 0xd800 && a < 0xe000 { 0xfffd } else { a })
+            }
+            _ => fail .Unreadable
+        }
+        done = at
+    }
+    out.push_bytes(d[done..end])
+}
+
+/// Adds `s` as a JSON string, with every letter over U+007F as it is.
+@overflow(wrap)
+priv fn write_string(s: [u8], mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let at: u64 = 0
+    let done: u64 = 0
+    while at < s.len() {
+        let x = load32(s, at)
+        let m: u32 = ((x == all('\\')) | (x == all('"')) | (x < all(' '))).bitmask()
+        let left: u64 = s.len() - at
+        while m != 0 {
+            let k: u64 = m.trailing_zeros().to_u64()
+            m &= m - 1
+            if k >= left { break }
+            let i: u64 = at + k
+            out.push_bytes(s[done..i])
+            done = i + 1
+            let c: u8 = s[i]
+            out.push_byte('\\')
+            match c {
+                '\n' => out.push_byte('n')
+                '\t' => out.push_byte('t')
+                '\r' => out.push_byte('r')
+                8 => out.push_byte('b')
+                12 => out.push_byte('f')
+                '"' | '\\' => out.push_byte(c)
+                _ => {
+                    out.push_bytes(b"u")
+                    out.push_hex(c.to_u64(), 4, std.enc.Case.Lower)
+                }
+            }
+        }
+        at += 32
+    }
+    out.push_bytes(s[done..])
+    out.push_byte('"')
+}

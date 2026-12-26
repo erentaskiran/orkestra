@@ -168,8 +168,15 @@ def scope_problems_by_hand(c, at, head, changed, text):
     """scope_problems without the files that the step of the attempt's hand_loop accepts outside EDIT and CREATE."""
     from ..step import verify as step_verify
     loop, cfg = hand_loop(c, at["id"])
-    free = step_verify.free_by_hand(c, loop["id"], cfg, at["wt"], at["base_sha"], head, changed) if loop else set()
-    return scope_problems([p for p in changed if p not in free], text)
+    free, beyond = set(), {}
+    if loop:
+        free = step_verify.free_by_hand(c, loop["id"], cfg, at["wt"], at["base_sha"], head, changed)
+        outside = {p for p in changed if p not in free and not in_scope(p, brief_paths(text))}
+        fixed = set(step_verify.briefing.fixed_tests(c, at["wt"], loop["id"], at["base_sha"])[1])
+        protected = set(step_verify.changed_protected(changed, step_verify._globs(cfg["loop.protected_globs"])))
+        made, beyond = step_verify.allow.judge(c, loop["id"], at["wt"], at["base_sha"], head, outside - fixed - protected)
+        free |= made | set(beyond)
+    return [*beyond.values(), *scope_problems([p for p in changed if p not in free], text)]
 
 
 def args_verify(s):

@@ -65,6 +65,12 @@ def since(updated, ends):
     return max((t for t in map(epoch, (updated, *ends)) if t is not None), default=None)
 
 
+def has_moved(c, loop, seen):
+    """Whether seen is no longer the `since` that ork snapshot gives for the loop."""
+    ends = [u["ended"] for u in c.execute("SELECT ended FROM loop_units WHERE loop=?", (loop["id"],))]
+    return seen != since(loop["updated"], ends)
+
+
 def loop_sess():
     return os.path.expanduser(os.environ.get("ORK_SESSIONS", "~/.local/share/orkestra-sessions"))
 

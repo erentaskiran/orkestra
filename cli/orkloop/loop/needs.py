@@ -4,13 +4,14 @@ It writes nothing. ork.db, when there is one, is read over snapshot.connect() in
 programs are started after it is closed. A program that is missing or gives no answer makes only its own part false.
 FORMAT goes up when a key goes away or changes its meaning, not when a key is added."""
 import json
+import math
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
 
-from . import service, service_switch, snapshot, store
+from . import admission, livereader, service, service_switch, snapshot, start, store
 from ..forge import pull
 from ..round import collect, launch
 from ..sandbox import check, isolation, probe
@@ -77,7 +78,7 @@ def answer(path):
            "runner": runner(cfg, runner_on),
            "budget": {name: snapshot.limit_value(cfg[f"budget.{name}"])
                       for name in ("round_usd", "loop_usd", "daily_usd")},
-           "queued": queued, "repos": repos}
+           "queued": queued, "repos": repos, "live": livereader.state(prof, LIMIT_S)}
     return snapshot.hide(out, snapshot.secrets(prof))
 
 
@@ -146,14 +147,18 @@ def needs(cfg, package):
     git, git_answers = git_row(package)
     bwrap_name = os.environ.get("ORK_BWRAP", "bwrap")
     bwrap = shutil.which(bwrap_name)
+    claude = path_row("claude", "claude", path, CLAUDE_FIX)
     return [git,
             row("bwrap", bool(bwrap), bwrap or f"{bwrap_name} is not on PATH", package),
             userns_row(bwrap),
             path_row("socat", os.environ.get("ORK_SOCAT", "socat"), path, package),
             timeout_row(cfg["loop.timeout_bin"]),
             systemd_row(),
-            path_row("claude", "claude", path, CLAUDE_FIX),
-            identity_row(git_answers)]
+            claude,
+            identity_row(git_answers),
+            curl_row(claude["ok"], package),
+            room_row(cfg, "memory", "admission.min_mem_gb", start.mem_available_gb),
+            room_row(cfg, "disk", "admission.min_disk_gb", state_disk_gb)]
 
 
 def git_row(package):
@@ -214,6 +219,45 @@ def identity_row(git_answers):
     if missing:
         return row("identity", False, f"git has no {' and no '.join(missing)}", IDENTITY_FIX)
     return row("identity", True, f"{found['user.name']} <{found['user.email']}>", None)
+
+
+def curl_row(claude_there, package):
+    found = shutil.which("curl")
+    if found:
+        return row("curl", True, found, None)
+    if claude_there:
+        return row("curl", True, "curl is not on PATH; only the installation of claude needs it", None)
+    return row("curl", False, "curl is not on PATH, and the installation of claude needs it", package)
+
+
+def state_disk_gb():
+    """Free GiB where admission measures it: the state folder, or the nearest folder above it while it is not made."""
+    folder = core.STATE if os.path.isabs(core.STATE) else os.path.join(os.getcwd(), core.STATE)
+    while True:
+        try:
+            os.stat(folder)
+            return start.disk_free_gb(folder)
+        except FileNotFoundError:
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                raise
+            folder = parent
+
+
+def room_row(cfg, name, key, measure):
+    """A row of what is free now against the limit of admission; it has no fix, as nothing to paste makes room."""
+    try:
+        free = measure()
+    except (OSError, ValueError, KeyError) as e:
+        why = f"no {e} in meminfo" if isinstance(e, KeyError) else snapshot.one_line(e)
+        return row(name, False, f"free {name} could not be measured: {why}", None)
+    limit = admission.effective(cfg, key)
+    ok = free >= limit
+    text = f"{math.floor(free * 100) / 100:.2f} GB of {name} free"
+    if not ok:
+        text += (f", ork starts no loop below {str(limit).removesuffix('.0')} GB;"
+                 f" `ork config-set {key} <GB>` changes this limit")
+    return row(name, ok, text, None)
 
 
 def token_part(cfg, refused_at):

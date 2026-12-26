@@ -44,11 +44,11 @@ overrides:
       - python3 (>= 3.10)
       - bubblewrap
       - socat
+      - curl
     recommends:
       - libvulkan1
       - mesa-vulkan-drivers
       - gh
-      - curl
   rpm:
     depends:
       - glibc >= ${GLIBC}
@@ -63,11 +63,11 @@ overrides:
       - python3 >= 3.10
       - bubblewrap
       - socat
+      - curl
     recommends:
       - vulkan-loader
       - mesa-vulkan-drivers
       - gh
-      - curl
 deb:
   compression: xz
 rpm:

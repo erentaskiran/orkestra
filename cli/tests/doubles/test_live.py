@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live"))
 import harness
 
+COLD_STARTS = 1, "it reads the state of a finished live run with that run's HOME and an environment of its own"
+
 
 ROOT = harness.ROOT
 RUN_SH = os.path.join(harness.HERE, "live", "run.sh")

@@ -46,7 +46,7 @@ impl Desk {
         let now = self.now();
         let rows = self.rows(cx);
         let seen_from = -f32::from(self.list_scroll.offset().y);
-        let seen_to = seen_from + f32::from(window.viewport_size().height);
+        let seen_to = seen_from + f32::from(crate::bar::room(window).size.height);
         let (mut top, mut above, mut below) = (0f32, 0f32, 0f32);
         let mut items: Vec<AnyElement> = vec![];
         for line in lines(&rows) {
@@ -198,7 +198,7 @@ impl Desk {
                     let first = top - heading;
                     let bottom = top + line.height();
                     let score = self.geometry(rows.len(), window).height;
-                    let room = f32::from(window.viewport_size().height)
+                    let room = f32::from(crate::bar::room(window).size.height)
                         - score
                         - BAR_H
                         - crate::theme::STATUS_H;

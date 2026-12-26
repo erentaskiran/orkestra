@@ -1,0 +1,4 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
+{"k":"say","t":1894010405.0,"text":"This line is first in the file.","u":"L1/u2","at":"L1/u2:137:119650897"}
+{"k":"say","t":1894010401.0,"text":"This line is second and has an earlier time.","u":"L1/u2","at":"L1/u2:287:119650897"}
+{"k":"say","t":1894010403.0,"text":"This line is third in the file.","u":"L1/u2","at":"L1/u2:424:119650897"}

@@ -19,7 +19,8 @@ def land_due(c, loop):
     in phase land (steps.step_retry); a trial step when the last unit is a land step with the verdict trial-due
     and the loop still has its merge wait (a park, a pause and a resume end the wait, so then the land step settles
     the attempt first, also after a failed trial step); else a land step."""
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
     if last is None or last["kind"] != "step" or (last["role"] == "trial" and loop["wait_kind"] != "merge"):
         return "land", None
     if steps.step_retry(loop, last):
@@ -38,6 +39,11 @@ def _failure(u, k, what, rc, cmd):
     return failure.failure_text(what, rc, cmd, out)
 
 
+def _failed(c, ctx, rc, out):
+    """Keep for _trial which tests a failed run of this trial names and that did not fail on the base."""
+    ctx["failing"] = proofrun.names_not_on_base(c, ctx["loop"]["id"], failure.failing_names(rc, out)) or None
+
+
 def _trial_proofs(c, ctx, job, merged):
     """Each promise proof of the loop's task at the merge commit (proofrun.run_proof): loop_trial's result for the first
     one that did not pass or could not run, else None, and then each is recorded as proof-trial with the tree of the
@@ -49,6 +55,7 @@ def _trial_proofs(c, ctx, job, merged):
         if err:
             return False, f"the proof of {pid} could not run on the newest base: {err}", "env", "setup"
         if not proof.passed(rc, out):
+            _failed(c, ctx, rc, out)
             return (False, failure.failure_text(f"the proof of {pid} does not pass on the newest base", rc, cmd, out),
                     "sync", "proof")
         passed.append((pid, cmd))
@@ -101,8 +108,13 @@ def loop_trial(c, ctx, job, head, base, ci=False):
         if suite and not ci:
             rc = steps.step_command(ctx, 2, "suite", path, suite)
             if rc != 0:
+                d = os.path.join(u["dir"], "c2")
+                _failed(c, ctx, rc, (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or ""))
                 return (False, _failure(u, 2, "suite fails on the newest base", rc, suite), "sync", "suite")
-        return _trial_proofs(c, ctx, job, merged) or (True, base, None, None)
+        failed = _trial_proofs(c, ctx, job, merged)
+        if not failed and (not ci or proof.proofs(c, ctx["loop"]["job"], ctx["loop"]["n"])):
+            ctx["failing"] = []
+        return failed or (True, base, None, None)
     finally:
         with core.locked(repo):
             start.drop_trial(repo, path)
@@ -126,7 +138,7 @@ def _left_to_ci(c, ctx):
 def _gh_list(job, *args):
     """The JSON list of objects gh answers with, None when gh fails or its answer cannot be read."""
     code, out = pull.gh(*args, repo=job["repo"], check=False)
-    return None if code else pullrequest._read_checks(out)
+    return None if code else pull.read_checks(out)
 
 
 def _ci_can_prove(ctx, job, at, base):
@@ -222,6 +234,8 @@ def _trial(c, ctx):
         result = kind or "passed"
         if ok and ci:
             result += " without the suite, which the PR's checks run"
+        if "failing" in ctx:
+            proofrun.record_failing(c, lid, ctx.pop("failing"))
         took = kind != "conflict" and land._took_job(c, ctx)
         if took:
             result += ", not stored: the loop took another SUITE or SETUP since"

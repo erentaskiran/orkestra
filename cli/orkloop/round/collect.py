@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 
 from . import dirs, inputs, launch, prompt
 from ..loop import store, systemd
@@ -11,6 +12,8 @@ from ..step import after, mutation, redphase, start
 from ..loop.admission import loop_budget_hit
 from ..loop.phase import loop_transition
 from .prompt import scope_command, validate_result
+from ..guards.guards import find_markers
+from ..sandbox.isolation import git_safe_args
 
 
 COMPACTED = ".ork-compacted"
@@ -291,6 +294,15 @@ def loop_unit_gone(u, prof):
     return systemd.memory_outcome(u["dir"], "lost", systemd.loop_lost_error(u))
 
 
+def unit_gone(u, prof):
+    """loop_unit_gone, with ("ended", None) for a unit that `ork loop pause --now` asked systemd to end: at once when
+    the command saw it gone."""
+    if u["ending"] == "gone":
+        return "ended", None
+    gone = loop_unit_gone(u, prof)
+    return ("ended", None) if gone and u["ending"] else gone
+
+
 def loop_collect(c, lid, prof):
     """Reconcile and collect loop L<id>'s open units (design §15): steps go to after.step_collect_unit; a round
     with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone. Before the round's
@@ -301,10 +313,13 @@ def loop_collect(c, lid, prof):
             continue
         D, rc, result, usd, tokens, r = u["dir"], store.loop_read(u["dir"], "rc"), None, 0.0, 0, None
         if not (rc or "").strip():
-            gone = loop_unit_gone(u, prof)
+            gone = unit_gone(u, prof)
             if gone is None:
                 continue
             outcome, err = gone
+            if outcome == "ended":
+                r = loop_json(store.loop_read(u["dir"], "out.json") or "")
+                usd, tokens = loop_usage(r)
         else:
             code = int(rc) if rc.strip().lstrip("-").isdigit() else None
             outcome, r, err = classify_round(store.loop_read(D, "out.json"), store.loop_read(D, "err.log"), code)
@@ -318,6 +333,10 @@ def loop_collect(c, lid, prof):
                     outcome, err = "invalid", "\n".join(errs)
                 else:
                     result = mutation.leak_filter(c, loop, u, r)
+                    if u["role"] == "review":
+                        result = take_findings(c, loop, u, r, result)
+            if u["ending"] and outcome != "ok":
+                outcome, err = "ended", None
         row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         job = row["job"]
         file_denied, other_denied = loop_denials(r)
@@ -346,11 +365,68 @@ def loop_collect(c, lid, prof):
                    u["id"]))
         c.execute("UPDATE loops SET usd=COALESCE(usd, 0)+?, tokens=COALESCE(tokens, 0)+?,"
                   " total_rounds=COALESCE(total_rounds, 0)+?, updated=? WHERE id=?",
-                  (usd, tokens, 0 if outcome == "provider-limit" else 1, core.now(), lid))
+                  (usd, tokens, 0 if outcome in ("provider-limit", "ended") else 1, core.now(), lid))
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
-                "budget-hit": "budget-hit"}.get(outcome, "unit-end")
+                "budget-hit": "budget-hit", "ended": "unit-ended"}.get(outcome, "unit-end")
         core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
+        if outcome == "ended":
+            continue
         loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
+
+
+def _git(repo, *args):
+    p = subprocess.run(["git", *git_safe_args(), "--literal-pathspecs", "-C", repo, *args], capture_output=True)
+    if p.returncode:
+        raise core.Failed(f"git {args[0]} failed ({p.returncode}) in {repo}")
+    return p.stdout
+
+
+def _places(c, loop, findings):
+    """(file, line) of each finding: as the reviewer gave them when the file is a regular file of the change that has
+    that line at the reviewed commit, else (None, None)."""
+    none = (None, None)
+    given = [(f.get("file"), f.get("line")) for f in findings]
+    given = [(file, line) if isinstance(file, str) and type(line) is int and line >= 1 else none for file, line in given]
+    if all(x == none for x in given):
+        return given
+    try:
+        repo, at = core.get_job(c, loop["job"])["repo"], core.get_attempt(c, loop["attempt"])
+        head = loop["verified_head"] or at["head"]
+        changed = set(_git(repo, "diff", "--no-renames", "--name-only", "-z", at["base_sha"], head, "--")
+                      .decode("utf-8", "replace").split("\0"))
+        lengths = {}
+        for file in {file for file, _ in given if file and file in changed}:
+            entry = _git(repo, "ls-tree", "-z", head, "--", file).split()
+            if entry and entry[0] in (b"100644", b"100755"):
+                lines = _git(repo, "cat-file", "blob", entry[2].decode()).split(b"\n")
+                lengths[file] = len(lines) - (lines[-1] == b"")
+    except (core.Failed, core.Refused, OSError, ValueError):
+        return [none] * len(given)
+    return [(file, line) if file in lengths and line <= lengths[file] else none for file, line in given]
+
+
+def take_findings(c, loop, u, out, result):
+    """Record the blocking findings of an accepted review with their places for ork snapshot, and give the result
+    without the file and line of any finding, written back to D/out.json: what a reviewer put there goes into no
+    prompt."""
+    findings = result["findings"]
+    blockers = [f for f in findings if f["blocks"]]
+    markers = redphase.loop_markers(loop["id"])
+    rows = []
+    for f, (file, line) in zip(blockers, _places(c, loop, blockers)):
+        if file is not None and markers and find_markers(file, markers):
+            file, line = None, None
+        rows.append({"id": f["id"], "text": f["text"], "file": file, "line": line})
+    inputs.add_findings(c, loop["id"], u["seq"], rows)
+    bare = [{k: v for k, v in f.items() if k not in ("file", "line")} for f in findings]
+    if bare == findings:
+        return result
+    result = dict(result, findings=bare)
+    path = os.path.join(u["dir"], "out.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(dict(out, structured_output=result), f)
+    os.replace(path + ".tmp", path)
+    return result
 
 
 def loop_park_due(loop, cfg):

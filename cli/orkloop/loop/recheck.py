@@ -140,8 +140,13 @@ def start_unit(c, prof, meas, starts, item):
     def record(D, unit):
         with open(os.path.join(D, ITEM), "w") as f:
             json.dump(item, f)
-        c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, runner_build)"
-                  " VALUES(NULL,?,'step',?,?,?,?,?)",
-                  (seq, places.RECHECK, unit, D, store.loop_ts(store.loop_clock()), core.runner_build()))
-        c.commit()
+        loose_row(c, seq, places.RECHECK, unit, D)
     steps.unit_launch(dict(cfg, **{"loop.step_timeout_min": str(UNIT_LIMIT_MIN)}), None, seq, places.RECHECK, record)
+
+
+def loose_row(c, seq, role, unit, D):
+    """The row of a unit that belongs to no loop."""
+    c.execute("INSERT INTO loop_units(loop, seq, kind, role, unit, dir, started, runner_build)"
+              " VALUES(NULL,?,'step',?,?,?,?,?)",
+              (seq, role, unit, D, store.loop_ts(store.loop_clock()), core.runner_build()))
+    c.commit()

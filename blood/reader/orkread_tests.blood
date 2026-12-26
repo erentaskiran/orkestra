@@ -1,0 +1,281 @@
+/// Small made-up cases of the rule, the reading and the counting. `tests/test_reader.py` checks the
+/// whole program.
+namespace orkread
+
+fn of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn gate() -> Gate {
+    let g = Gate.new()
+    assert g.add_prefix(b"ghp_", 20) && g.add_prefix(b"sk-", 20)
+    for k in ["token", "password", "api_key", "bearer", "cookie", "authorization", "secret"] { assert g.add_keyword(k, false, false) }
+    for k in ["pass", "pwd"] { assert g.add_keyword(k, true, false) }
+    g.program_flags = [ProgramFlag { program: of("sshpass"), flag: 'p', apart: true, attached: true, last: false }, ProgramFlag { program: of("docker login"), flag: 'p', apart: true, attached: true, last: false }
+        ProgramFlag { program: of("mysql"), flag: 'p', apart: false, attached: true, last: false }]
+    g.no_user = [of("docker")]
+    g.add_exact(b"a word that ork knows")
+    g.add_exact(b"Zq9known+Secret/x")
+    g.add_exact(b"a word that ork knows and more")
+    g.add_exact(b"two\"parts")
+    g
+}
+
+fn hidden_as(s: str, shell: bool) -> str {
+    let g = gate()
+    let b = std.bytes.Bytes.from_vec(std.bytes.of_str(s))
+    g.hide(mut b, shell)
+    b.to_str() ?? "not UTF-8"
+}
+
+fn hidden(s: str) -> str { hidden_as(s, false) }
+
+fn command(s: str) -> str { hidden_as(s, true) }
+
+fn same(s: str) -> bool { hidden(s) == s }
+
+test "known secrets and known starts of tokens" {
+    assert hidden("x a word that ork knows, xZq9known+Secret/xy") == "x [hidden], x[hidden]y"
+    assert hidden("x a word that ork knows and more.") == "x [hidden]."
+    assert hidden(r#"two"parts two\"parts two\\\"parts"#) == "[hidden] [hidden] [hidden]"
+    assert hidden("(ghp_abcdefghijklmnopqrst)") == "([hidden])"
+    assert same("(ghp_abcdefghijklmnopqrs)")
+    assert hidden("a.sk-abcdefghij.klmnopqrst/b") == "a.[hidden]/b"
+}
+
+test "values beside names" {
+    assert hidden("password: hunter-blue") == "password: [hidden]"
+    assert hidden("MY_TOKEN=abc") == "MY_TOKEN=[hidden]"
+    assert hidden(r#"{"API_KEY": "a;b, (d"}"#) == r#"{"API_KEY": "[hidden]"}"#
+    assert hidden(r#"{"apiKey":"a\"b","x":1}"#) == r#"{"apiKey":"[hidden]","x":1}"#
+    assert hidden(r#"{\\\"token\\\": \\\"a b\\\"}"#) == r#"{\\\"token\\\": \\\"[hidden]\\\"}"#
+    assert hidden(r#"dbPass := "x y" Pwd=a;b MYSQL_PWD=c"#) == r#"dbPass := "[hidden]" Pwd=[hidden] MYSQL_PWD=[hidden]"#
+    assert hidden(r#"("password", "x y")"#) == r#"("password", "[hidden]")"#
+    assert hidden("<password>a b</password>") == "<password>[hidden]</password>"
+    assert hidden("- name: DB_PASSWORD\n  value: a;b") == "- name: DB_PASSWORD\n  value: [hidden]"
+    assert hidden("password: |\n  a\n  b\nport: 1") == "password: |\n  [hidden]\nport: 1"
+    assert hidden("authorization: Bearer a, b=\"c\"\nx") == "authorization: Bearer [hidden]\nx"
+    assert hidden("pa\u{17f}sword=abc") == "pa\u{17f}sword=[hidden]"
+    assert hidden("coo\u{212a}\u{131}e=abc") == "coo\u{212a}\u{131}e=[hidden]"
+    assert command("DB_PASSWORD='a;b'\"c d\"e; make") == "DB_PASSWORD='[hidden]; make"
+    assert command("export TOKEN=abc;make") == "export TOKEN=[hidden];make"
+    for s in [
+        "token = read_token(x)", "password src/orkread/main.py", "password = os.environ[\"X\"]", "max_tokens: 4096", "if token == other:", "token: str = None"
+        "PWD=/a/b", "tokenizer = x", "compass: north", "password: $${PASSWORD}", "TOKEN=$$TOKEN", "\"Password: \", x", "the password is wrong", "token::Kind", "token=[hidden]"
+    ] { assert same(s) }
+}
+
+test "flags that say a secret follows" {
+    assert hidden("x --password correcthorse -v") == "x --password [hidden] -v"
+    assert hidden("x --password \\\n  correcthorse") == "x --password \\\n  [hidden]"
+    assert command("--db-password=correcthorse;x") == "--db-password=[hidden];x"
+    assert hidden("--api-key 'two $$words'") == "--api-key '[hidden]'"
+    assert hidden("[\"--token\", \"correcthorse\"]") == "[\"--token\", \"[hidden]\"]"
+    assert hidden("sshpass -p blue ssh x") == "sshpass -p [hidden] ssh x"
+    assert hidden("docker login -u me -p blue") == "docker login -u me -p [hidden]"
+    assert hidden("mysql -u root -pblue shop") == "mysql -u root -p[hidden] shop"
+    assert hidden("curl -u me:blue http://x") == "curl -u me:[hidden] http://x"
+    for s in [
+        "--token $$TOKEN", "--token \"$$TOKEN\"", "--token <token>", "--token API_TOKEN", "--token -v", "--token  the token to use"
+        "--token-file secretfile", "--tokens 500000", "\"--token=\" + word + \"x\"", "add(\"--token\", help=\"the token\")", "--password ./secretfile"
+        "--no-ask-password restart", "docker run -p 8080:80 x", "docker login x; mkdir -p blue", "mysql -p shop", "mkdir -p blue", "claude -p blue"
+        "docker run -u a:b x", "-u 1000:1000 x"
+    ] { assert same(s) }
+}
+
+test "keys, runs, addresses, home, controls" {
+    assert hidden("a\n-----BEGIN RSA PRIVATE KEY-----\nxx\n-----END RSA PRIVATE KEY-----\nb") == "a\n[hidden]\nb"
+    assert hidden("-----BEGIN PRIVATE KEY-----\ncut") == "[hidden]"
+    assert hidden("abcdefghijklmnopqr==\nxyz=\n-----END PRIVATE KEY-----\nb") == "[hidden]\nb"
+    assert hidden("id aB3aB3aB3aB3aB3aB3aB3aB3 x") == "id [hidden] x"
+    assert same("abcdefghijklmnopqrstuvwxyz0123456789")
+    assert hidden("0123456789abcdef0123456789abcdef") == "[hidden]"
+    assert same("0123456789abcdef0123456789abcdef01234567")
+    assert hidden("https://me:pass@host/x") == "https://[hidden]@host/x"
+    assert hidden("x://me:p@s/s@host/x http://h:80/a@b") == "x://[hidden]@host/x http://h:80/a@b"
+    assert hidden("me:p(s@tcp(h:1)/x") == "me:[hidden]@tcp(h:1)/x"
+    assert hidden("to anna.b+c@mail.example.com.") == "to [mail]."
+    assert hidden("cd /home/anna/x") == "cd ~/x"
+    assert hidden("\u{1b}[31mred\u{1b}[0m\r\u{200b}\ttab") == "red\ttab"
+    assert hidden("a\u{1b}[38:5:1mb\u{1b}(Bc\u{ad}d\u{fe0f}e") == "abcde"
+}
+
+test "hides first and cuts after" {
+    let g = gate()
+    for n in 0u64..60 {
+        let b = std.bytes.Bytes.new()
+        for _ in 0..n { b.push_byte('x') }
+        b.push_str(" ghp_abcdefghijklmnopqrstuvwxyz and more that stands behind it, much more")
+        let left: u64 = g.cut(mut b, 40, 20, false)
+        assert left > 0 && !has(b, b"ghp_") && !has(b, b"abcd") && !has(b, b"wxyz")
+    }
+}
+
+test "says how much of a very long text is left out" {
+    let g = gate()
+    for tail in [0u64, 20] {
+        for part in ["x", "word ", "line\n"] {
+            let b = std.bytes.Bytes.new()
+            for _ in 0u64..600_000 / part.len() { b.push_str(part) }
+            let all: u64 = letters(b)
+            let left: u64 = g.cut(mut b, 40, tail, false)
+            let shown: u64 = if has(b, b"[...]") { letters(b) - 7 } else { letters(b) }
+            assert left + shown == all
+            assert part == "x" || shown == 40
+        }
+    }
+}
+
+fn ms(s: str) -> i64 { parse_time(s, 0, s.len()) }
+
+test "times" {
+    assert ms("\"2030-01-09T10:00:01.234Z\"") - ms("\"2030-01-09T10:00:00Z\"") == 1234
+    assert ms("\"2030-01-09T10:00:00.5Z\"") - ms("\"2030-01-09T10:00:00Z\"") == 500
+    assert ms("\"2030-01-09T10:00:00.123456789Z\"") == ms("\"2030-01-09T10:00:00.123Z\"")
+    for bad in ["\"2030-01-09T10:00:00.Z\"", "\"2030-01-09T10:00:00.1x3Z\"", "\"2030-01-09T10:00:00.1234x6Z\"", "\"2030-01-09T10:00:00+1Z\"", "\"2030-01-09T10:00:00\"", "\"\""] {
+        assert ms(bad) == 0
+    }
+}
+
+test "letters, not bytes" {
+    let s = "a\u{e9}\u{1f600}b"
+    assert letters(s) == 4
+    assert first_letters(s, 2).eq("a\u{e9}") && last_letters(s, 2).eq("\u{1f600}b")
+    let long: str = ""
+    for _ in 0..50 { long.push(s) }
+    assert letters(long) == 200 && after_letters(long, 101) == 201 && first_letters(long, 500).len() == long.len()
+}
+
+fn text(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    try { read_string(s, Range { from: 0, to: s.len() }, mut out)? } catch { _ => { return "broken" } }
+    out.to_str() ?? "not UTF-8"
+}
+
+test "strings of JSON" {
+    assert text(r#""a\n\"\\\/\u00e9\ud83d\ude00""#) == "a\n\"\\/\u{e9}\u{1f600}"
+    assert text(r#""\ud83d x""#) == "\u{fffd} x"
+    assert text(r#""\u12g4""#) == "broken" && text(r#""\x""#) == "broken" && text("\"a\nb\"") == "broken"
+    let out = std.bytes.Bytes.new()
+    write_string("q\" b\\ n\n \u{1} \u{e9}", mut out)
+    assert out.to_str()? == r#""q\" b\\ n\n \u0001 é""#
+}
+
+test "times round to the nearest double" {
+    assert hundredths(1_798_195_766_804) == 179_819_576_680
+    assert hundredths(1_798_195_766_125) == 179_819_576_612
+    assert hundredths(1_798_195_766_375) == 179_819_576_638
+    let out = std.bytes.Bytes.new()
+    put_seconds(mut out, 179_819_576_680)
+    out.push_byte(' ')
+    put_seconds(mut out, 5)
+    out.push_byte(' ')
+    put_seconds(mut out, 1200)
+    assert out.to_str()? == "1798195766.8 0.05 12.0"
+}
+
+fn counts(s: str) -> (u64, u64, u64, u64) {
+    let .Some(r) = read_tests(s) else { return (0, 0, 0, 99) }
+    (r.ran, r.bad, r.skip, r.names.len())
+}
+
+test "counts of test runs" {
+    assert counts("Ran 12 tests in 0.5s\n\nFAILED (failures=1, errors=2, skipped=3)") == (12, 3, 3, 0)
+    assert counts("FAIL: a.b\nFAIL: a.b\nERROR: c\nRan 1 test in 1s\nOK") == (1, 0, 0, 2)
+    assert counts("== 3 passed, 1 failed, 2 skipped, 1 warning in 0.12s ==\nFAILED t.py::x - no") == (4, 1, 2, 1)
+    assert counts("test a::b ... FAILED\ntest result: FAILED. 5 passed; 1 failed; 2 ignored; 0") == (6, 1, 2, 1)
+    assert counts("Ran out of tests in 5s") == (0, 0, 0, 99)
+}
+
+fn desk() -> Desk {
+    let k = Desk.new()
+    k.gate = gate()
+    k.closed.names = [of(".env"), of(".env[!A-Za-z]*"), of(".netrc"), of("?*.pem")]
+    k.closed.except = [of(".env.example")]
+    k.closed.folders = [of(".ssh"), of("/proc")]
+    k.closed.words = [of("env"), of("printenv"), of("set"), of("export"), of("ps"), of("gh auth token")]
+    k.closed.code = [of("environ"), of("process.env")]
+    assert k.closed.prepare()
+    k
+}
+
+test "closed places" {
+    let c = desk()
+    for s in [
+        "cat .env", "cat ~/.ssh/id", "cat .ssh/x", "cd ~/.ssh && ls", "cat 'k.pem'", "cat k.pem|head", "cat <a/.netrc", "git show HEAD:.env", "F=.env; cat $$F", "cat .e*", "cat .en[v]"
+        "cat '.'env", "cat .{env,x}", "docker run -v /proc:/p x", "x=`cat .env`", "f(open('.env'))", "curl -d @.env x"
+    ] { assert closed_command(c, s) }
+    for s in ["cat env.txt", "cat .env.example", "cat src/proc/x", "ls .sshx", "grep -rn '\\.env' src", "sed 's/.*//' x", ""] { assert !closed_command(c, s) }
+}
+
+test "commands that print the environment" {
+    let c = desk()
+    for s in [
+        "env", "x; env", "a\nenv\n", "/usr/bin/env", "env>o", "env -u X", "A=1 env | sort", "bash -lc 'cd x; env'", "sh -c \"env\"", "ssh h 'env'", "sudo -u a env", "x=$$(env)"
+        "echo \"$$(env)\"", "if a; then env; fi", "set", "export -p", "ps auxe", "(gh auth token)", "gh  auth token", "os.system(\"env\")", "run([\"env\"])", "echo $$API_TOKEN"
+        "# don't\nenv", "python3 -c 'import os;print(os.environ)'", "for k, v in os.environ.items():", "print(os.environ[\"X_TOKEN\"])", "f(process.env.API_KEY)"
+    ] { assert closed_command(c, s) }
+    for s in [
+        "env A=1 make", "env -u X python3 t.py", "set -e; make", "export A=1; make", "ls env", "git commit -m 'set; env'", "x = set(y)", "ps -ef", "my-env", "gh authx"
+        "sh -c 'echo \"env\"; ls'", "x = {\"env\": 1}", "print(os.environ[\"HOME\"])", "run(x, env=os.environ)", "run(x, env={**os.environ, 'A': '1'})", "os.environ.update(A='1')"
+        "process.env.HOME", "grep -E 'os.environ|x' .", "if 'A' in os.environ: x"
+    ] { assert !closed_command(c, s) }
+}
+
+const CALL: str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","cwd":"/w","message":{"id":"m","usage":{"input_tokens":3,"output_tokens":42},"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"toolu_12345678","name":"Bash","input":{"command":"ls"}}]}}"#
+const ANSWER: str = r#"{"type":"user","timestamp":"2026-01-01T00:00:02.500Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_12345678","content":"a\nb"}]}}"#
+
+fn events(lines: Vec<str>) -> str {
+    let k = desk()
+    let s = Session.new()
+    for l in lines { s.feed(mut k, l, b"}\n") }
+    k.out.to_str() ?? "not UTF-8"
+}
+
+test "a call and its result" {
+    assert events([CALL, ANSWER]) == r#"{"k":"say","t":1767225601.0,"text":"hi"}
+{"k":"call","t":1767225601.0,"id":"12345678","do":"run","cmd":"ls"}
+{"k":"use","t":1767225601.0,"in":3,"cached":0,"made":42}
+{"k":"done","t":1767225602.5,"id":"12345678","do":"run","ok":true,"s":1.5,"out":"a\nb"}
+"#
+}
+
+test "a result without its call shows nothing" {
+    assert events([ANSWER]) == "{\"k\":\"done\",\"t\":1767225602.5,\"id\":\"12345678\",\"do\":\"other\",\"ok\":true,\"s\":null,\"closed\":1}\n"
+}
+
+test "only a number passes as it stands" {
+    for s in ["1", "-1", "0", "10.5", "1e9", "1E-9"] { assert is_number(s, Range { from: 0, to: s.len() }) }
+    for s in ["", "-", "01", "1.", "1e", "1e.e-word", "word", "1-2"] { assert !is_number(s, Range { from: 0, to: s.len() }) }
+}
+
+test "every cut of a line is one gap" {
+    for n in 1..CALL.len() {
+        let got = events([CALL[0..n].clone()])
+        assert got == "{\"k\":\"gap\",\"why\":\"unreadable\",\"bytes\":$n}\n"
+    }
+}
+
+test "damaged lines: ends, and nothing half is written" (seed: u64, mut t: std.Tape) {
+    let marks = b"{}[]\"\\:, \n0tuyx\xff\xc3"
+    let k = desk()
+    let s = Session.new()
+    for _ in 0..4 {
+        let d: Vec<u8> = std.bytes.of_str(if t.pick(2) == 0 { CALL } else { ANSWER })
+        for _ in 0..1 + t.pick(6) {
+            let i: u64 = t.pick(d.len())
+            d[i] = marks[t.pick(marks.len())]
+        }
+        s.feed(mut k, d, b"}\n")
+    }
+    assert std.bytes.is_valid_utf8(k.out)
+    assert k.out.len() == 0 || ends(k.out, b"}\n")
+}
+
+test "any text: well-formed, and hiding again changes no more secrets" (seed: u64, mut t: std.Tape) {
+    let parts: Vec<str> = ["token", "=", " ", "password:", "ghp_", "aB3aB3aB3", "/home/", "@", "a.com", "://", "\u{1b}[", "\u{e9}", "\u{212a}", "-----BEGIN ", "PRIVATE KEY", "\n", "--", "sshpass ", "-p ", "\"", "\\\"", "(", "0123456789abcdef"]
+    let b = std.bytes.Bytes.new()
+    for _ in 0..t.pick(40) { b.push_str(parts[t.pick(parts.len())]) }
+    let g = gate()
+    g.hide(mut b, t.pick(2) == 0)
+    assert std.bytes.is_valid_utf8(b)
+    assert !has(b, b"\x1b") && !has(b, b"/home/a")
+}

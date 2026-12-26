@@ -13,6 +13,7 @@ from ..state import core
 
 HEAVY = ("trial", "verify", "redcheck", "briefcheck", "wrong", "setup", "start")
 RECHECK = "recheck"
+LOOSE = "loose"
 RANK = {"trial": 0, "verify": 2, "redcheck": 2, "briefcheck": 2, "wrong": 2, "setup": 3, "start": 4}
 TURN_MIN_S = 30
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
@@ -32,8 +33,8 @@ def heavy(kind, cfg):
 
 def heavy_unit(c, u):
     """Whether a loop_units row is a heavy step; a start whose config cannot be read counts as heavy. A
-    recheck (#432) belongs to no loop and is one too."""
-    if u["loop"] is None and u["role"] == RECHECK:
+    recheck (#432) and a trial of ork loose (#757) belong to no loop and are one too."""
+    if u["loop"] is None and u["role"] in (RECHECK, LOOSE):
         return True
     if u["kind"] != "step" or u["loop"] is None:
         return False

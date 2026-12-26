@@ -45,39 +45,48 @@ forge/gh_login: ork gh-login: logs gh in to github.com without a terminal and se
 forge/gitea: Gitea: credentials, HTTP, the gates of a pull request, the git credential helper
 forge/gitea_pr: ork pr: statuses and reviews of a Gitea pull request
 forge/issue_claim: the claim of an issue at origin, the ref refs/ork/issues/<n>: take, read, free
-forge/issues: GitHub issues through gh: one issue, all open ones of the login, the login of gh, the open pull requests that close it
+forge/issues: GitHub issues through gh: one issue, a new one, all open ones of the login, the login of gh, the open pull requests that close it, the visibility of the repository
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
 guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
+guards/pieces: the hunks of a merged change as pieces of code: comment lines, line numbers, the undo (ork loose)
 guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
-loop/allow: the files a person allowed one loop to change beside its brief: their checks and what rounds are told
+loop/allow: the files and single changes a person allowed one loop beside its brief: their checks and what rounds are told
 loop/alive: when the runner was alive: the mark of each tick and the host gaps
 loop/answer: reads the owner's answer to the question of a brief round from the issue and resumes the loop
 loop/backup: the daily copy of ork.db
 loop/byhand: ork heavy: a command of a person or an agent session waits for a place, runs and gives it back
 loop/comment: the comments that ork writes on the issue of a loop: queued as outbox rows, written by the post step
 loop/control: ork loop resume, answer, cancel and drain
+loop/endcommand: ork loop end-command: ends only the command that the agent of the running round waits for
 loop/heavy: which heavy step gets the next place
 loop/issue: the stored text of the GitHub issue a task was made from, and the command that makes such a task (ork issue)
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
+loop/issue_new: opens an issue with a text on stdin and takes it into the queue (ork issue --new)
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
+loop/loose: ork loose, and the start, giving way and collecting of the runner's trial
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/live: the events of the rounds and steps of loops, through ork-read (ork watch, ork replay)
+loop/livereader: the ork-read of this checkout, its rules and start, and the session files that it gets
 loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure
+loop/outcome: what a loop came to: its failing tests, why it ended, where its findings stand (ork snapshot)
 loop/places: the places for heavy steps: who holds one, who waits
 loop/post: the outbox and its post steps: dossier, memory (ork loop say, event, ork memory)
 loop/provider: provider limits with a reset time
 loop/queue: the loop queue: create, entry gate, enqueue, pause
 loop/recheck: which built promise the runner checks next: starts and collects its unit
 loop/resume: which parks resume by themselves, and how often
+loop/result: what one loop changed and what proves it, as one line of JSON, read only (ork result, ork diff)
 loop/service: the runner service and its systemd user units (ork loop runner)
 loop/service_switch: turns the runner service on, after a passed sandbox check, and off (ork service)
 loop/snapshot: what a program shows of the loops, as one line of JSON, read only (ork snapshot)
 loop/start: what may start now: due units, memory measure, admission (the command ork loop start is in loop/tick)
 loop/postfolders: removes the folder of an ended post step some days after its end
+loop/stops: the limits of a loop and what its stop wants, as data and as a command (ork snapshot), read only
 loop/store: the loop row and its frozen config: read, apply an event, park; unit clock
 loop/systemd: systemctl calls and the state of a unit's scope
 loop/timeline: the spans of one loop, its stages and what it waited for between them; pure (ork snapshot)
@@ -96,6 +105,7 @@ plan/status: ork status and ork log
 plan/tasks: ork task-add, task-set, ready, uses
 plan/watch: ork watchdog and ork handoff
 round/agent_token: ork token: the agent token from stdin, its trial with Claude and its file
+round/asked: the questions of a result and the answers that a round gives for them
 round/collect: what a finished round gave: classify, usage, contract, next unit
 round/dirs: where a round's files are: unit names, hidden tests, cache, temp, masked paths
 round/dossier: the rendered dossier and the memory files
@@ -119,6 +129,8 @@ step/commit: the commit step, and the collect that step/proofrun builds on
 step/failure: the excerpt of a failed test run that a green round gets
 step/kinds: the table of step kinds and ork loop step
 step/land: the land step
+step/loose: the trial of ork loose: the merged change, its pieces and the test runs
+step/mergerecord: the record of what a loop's merged pull request changed: commits, files, diff, checks
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)
 step/pullrequest: a loop's GitHub pull request: checks, reruns, missing checks

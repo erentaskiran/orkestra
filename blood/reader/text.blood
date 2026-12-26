@@ -1,0 +1,177 @@
+/// Letters: which byte or code point belongs to which class, and finding places in text fast.
+/// Text is always well-formed UTF-8 here. The classes go by Unicode, as in a regular expression of Python.
+namespace orkread
+
+/// Where the code point at `at` is and how long: `c` is 0 behind the end.
+@derive(Copy)
+priv struct Letter { c: u32, len: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn letter_at(d: [u8], at: u64) -> Letter {
+    if at >= d.len() { return Letter { c: 0, len: 0 } }
+    let a: u32 = d[at].to_u32()
+    if a < 0x80 { return Letter { c: a, len: 1 } }
+    let n: u64 = if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+    if at + n > d.len() { return Letter { c: 0xfffd, len: 1 } }
+    let b: u32 = d[at + 1].to_u32() & 63
+    if n == 2 { return Letter { c: ((a & 31) << 6) | b, len: 2 } }
+    let c: u32 = d[at + 2].to_u32() & 63
+    if n == 3 { return Letter { c: ((a & 15) << 12) | (b << 6) | c, len: 3 } }
+    Letter { c: ((a & 7) << 18) | (b << 12) | (c << 6) | (d[at + 3].to_u32() & 63), len: 4 }
+}
+
+/// Start of the code point before `at`. `at` must be over 0.
+@inline(always) @overflow(wrap)
+priv fn before(d: [u8], at: u64) -> u64 {
+    let i: u64 = at - 1
+    while i > 0 && d[i] & 0xc0 == 0x80 { i -= 1 }
+    i
+}
+
+/// Whether `c` is in a list of changes from `unicode.blood`.
+priv fn in_list(changes: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = changes.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if changes[mid] <= c { lo = mid + 1 } else { hi = mid }
+    }
+    lo % 2 == 1
+}
+
+@inline(always)
+priv fn is_digit8(c: u8) -> bool { c >= '0' && c <= '9' }
+@inline(always)
+priv fn is_upper8(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+@inline(always)
+priv fn is_lower8(c: u8) -> bool { c >= 'a' && c <= 'z' }
+@inline(always)
+priv fn is_word8(c: u8) -> bool { is_digit8(c) || is_lower8(c | 0x20) || c == '_' }
+
+/// `\w`
+@inline(always)
+priv fn is_word(c: u32) -> bool { if c < 0x80 { is_word8(c.to_u8()) } else { in_list(WORD, c) } }
+
+/// `\s`
+@inline(always)
+priv fn is_blank(c: u32) -> bool {
+    if c < 0x80 { return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
+    c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// Behind the white space from `at` on.
+@inline(always) @overflow(wrap)
+priv fn skip_blank(d: [u8], at0: u64) -> u64 {
+    let at: u64 = at0
+    loop {
+        let l = letter_at(d, at)
+        if l.len == 0 || !is_blank(l.c) { return at }
+        at += l.len
+    }
+}
+
+/// `str.isidentifier`
+priv fn is_name(d: [u8]) -> bool {
+    let at: u64 = 0
+    while at < d.len() {
+        let l = letter_at(d, at)
+        let good: bool = if l.c < 0x80 { is_word8(l.c.to_u8()) && (at > 0 || !is_digit8(l.c.to_u8())) }
+            else if at == 0 { in_list(NAME_START, l.c) }
+            else { in_list(NAME_NEXT, l.c) }
+        if !good { return false }
+        at += l.len
+    }
+    d.len() > 0
+}
+
+/// Whether one letter is a digit in any script.
+priv fn has_digit(d: [u8]) -> bool {
+    let at: u64 = 0
+    while at < d.len() {
+        let l = letter_at(d, at)
+        if (if l.c < 0x80 { is_digit8(l.c.to_u8()) } else { in_list(DIGIT, l.c) }) { return true }
+        at += l.len
+    }
+    false
+}
+
+/// 32 bytes from `at`, with zeros behind the end.
+@inline(always)
+priv fn load32(d: [u8], at: u64) -> simd<u8, 32> {
+    if at + 32 <= d.len() { std.simd.u8x32.load(d, at) }
+    else if at <= d.len() { std.simd.u8x32.load_tail(d, at, 0) }
+    else { std.simd.u8x32.splat(0) }
+}
+
+@inline(always)
+priv fn all(c: u8) -> simd<u8, 32> { std.simd.u8x32.splat(c) }
+
+/// Lanes with `lo <= x <= lo + more`, in one comparison.
+@inline(always) @overflow(wrap)
+priv fn between(x: simd<u8, 32>, lo: u8, more: u8) -> simd<bool, 32> { (x - all(lo)) <= all(more) }
+
+/// How many letters (code points) `d` has.
+@overflow(wrap)
+priv fn letters(d: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at + 32 <= d.len() {
+        n += 32 - ((std.simd.u8x32.load(d, at) & all(0xc0)) == all(0x80)).bitmask().popcount().to_u64()
+        at += 32
+    }
+    while at < d.len() {
+        if d[at] & 0xc0 != 0x80 { n += 1 }
+        at += 1
+    }
+    n
+}
+
+/// The byte behind the first `n` letters.
+@overflow(wrap)
+priv fn after_letters(d: [u8], n: u64) -> u64 {
+    let left: u64 = n
+    let at: u64 = 0
+    while at + 32 <= d.len() {
+        let k: u64 = 32 - ((std.simd.u8x32.load(d, at) & all(0xc0)) == all(0x80)).bitmask().popcount().to_u64()
+        if k > left { break }
+        left -= k
+        at += 32
+    }
+    while at < d.len() {
+        if d[at] & 0xc0 != 0x80 {
+            if left == 0 { return at }
+            left -= 1
+        }
+        at += 1
+    }
+    at
+}
+
+/// At most the first `n` letters.
+priv fn first_letters(d: [u8], n: u64) -> [u8] { if d.len() <= n { d } else { d[0..after_letters(d, n)] } }
+
+/// At most the last `n` letters.
+@overflow(wrap)
+priv fn last_letters(d: [u8], n: u64) -> [u8] {
+    if d.len() <= n { return d }
+    let left: u64 = n
+    let at: u64 = d.len()
+    while at > 0 && left > 0 {
+        at = before(d, at)
+        left -= 1
+    }
+    d[at..]
+}
+
+/// Place of `what` in `d` from `from` on, `d.len()` if it isn't there.
+@inline(always)
+priv fn find(d: [u8], from: u64, what: [u8]) -> u64 { if from > d.len() { d.len() } else { std.bytes.find(d, from, d.len(), what) } }
+
+@inline(always)
+priv fn has(d: [u8], what: [u8]) -> bool { find(d, 0, what) < d.len() || what.len() == 0 }
+
+@inline(always) @overflow(wrap)
+priv fn starts(d: [u8], at: u64, what: [u8]) -> bool { at + what.len() <= d.len() && d[at..at + what.len()].eq(what) }
+
+@inline(always) @overflow(wrap)
+priv fn ends(d: [u8], what: [u8]) -> bool { d.len() >= what.len() && d[d.len() - what.len()..].eq(what) }

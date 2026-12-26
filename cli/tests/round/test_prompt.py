@@ -156,8 +156,8 @@ class ResultChecks(unittest.TestCase):
 
     def test_schema_errors_are_included_as_text(self):
         errs = self.check("green", dict(VALID["green"], merge=True))
-        self.assertEqual(errs, ["$: unknown field 'merge'; allowed: status, questions, claims, notes, summary, "
-                                "disputes"])
+        self.assertEqual(errs, ["$: unknown field 'merge'; allowed: status, questions, choices, needs_files, needs_changes, claims, notes, "
+                                "summary, disputes"])
 
     def test_criterion_ids_must_exist(self):
         red = dict(VALID["red"], tests=[dict(VALID["red"]["tests"][0], criterion="K9")])

@@ -7,6 +7,7 @@ use gpui_kit::{
     Window, canvas, div, px,
 };
 
+use crate::bar::on_page;
 use crate::desk::Desk;
 use crate::format;
 use crate::model::{Kind, State, Time, Work};
@@ -65,7 +66,7 @@ fn hidden_rows(rows: usize, row: f32, height: f32) -> f32 {
 
 impl Desk {
     pub fn geometry(&self, rows: usize, window: &Window) -> Geometry {
-        let size = window.viewport_size();
+        let size = crate::bar::room(window).size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let most = h - BAR_H - STATUS_H - 160.;
         let wanted = self
@@ -126,6 +127,7 @@ impl Desk {
         cx.notify();
     }
 
+    /// `at` is on the page, and stays above the same time.
     pub fn zoom(&mut self, by: f32, at: Option<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let g = self.geometry(1, window);
         let x = at.map_or(g.x(self.now()).min(g.width), |x| f32::from(x) - LIST_W);
@@ -165,7 +167,12 @@ impl Desk {
             ScrollDelta::Lines(d) => (d.x * 20., d.y * 20.),
         };
         if e.modifiers.control || e.modifiers.alt {
-            self.zoom((dy * 0.01).exp(), Some(e.position.x), window, cx);
+            self.zoom(
+                (dy * 0.01).exp(),
+                Some(on_page(e.position, window).x),
+                window,
+                cx,
+            );
         } else {
             let rows = self.rows(cx).len();
             let g = self.geometry(rows, window);
@@ -242,10 +249,11 @@ impl Desk {
             .border_color(p.line)
             .on_scroll(cx.listener(Self::on_scroll))
             .on_pinch(cx.listener(|desk, e: &PinchEvent, window, cx| {
-                desk.zoom(1. + e.delta, Some(e.position.x), window, cx)
+                let at = on_page(e.position, window).x;
+                desk.zoom(1. + e.delta, Some(at), window, cx)
             }))
-            .on_mouse_move(cx.listener(|desk, e: &MouseMoveEvent, _, cx| {
-                desk.hover = Some(e.position);
+            .on_mouse_move(cx.listener(|desk, e: &MouseMoveEvent, window, cx| {
+                desk.hover = Some(on_page(e.position, window));
                 cx.notify();
             }))
             .child(self.legend())
@@ -353,6 +361,7 @@ impl Desk {
         let faded = work.state == State::Cancelled;
         div()
             .id(("score", id as usize))
+            .debug_selector(|| format!("score-{id}"))
             .absolute()
             .top(px(i as f32 * g.row - g.offset))
             .left_0()

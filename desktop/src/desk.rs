@@ -7,8 +7,10 @@ use gpui_kit::{
 use std::time::{Duration, Instant};
 
 use crate::act::{Act, Acts};
+use crate::bar;
 use crate::feed::{Answer, Feed, Read, Want};
 use crate::keep::{Keeper, Kept};
+use crate::lack::Held;
 use crate::model::{Group, State, Time, Work};
 use crate::ork::{self, Call, Trouble};
 use crate::score::View;
@@ -37,11 +39,14 @@ pub struct Desk {
     pub palette_at: usize,
     pub score_height: Option<f32>,
     pub resizing: bool,
+    /// The mouse went down on the bar of the window.
+    pub moving: bool,
     /// How far the rows of the score are scrolled up, when they do not all fit.
     pub score_offset: f32,
     /// Set when the selection moved, so that the score brings its row into sight once.
     pub score_follows: bool,
     pub view: Option<View>,
+    /// Where the mouse is on the page, while it is over the score.
     pub hover: Option<Point<Pixels>>,
     /// The work that just changed, for a short glow in the score.
     pub changed: Option<(u32, Instant)>,
@@ -140,6 +145,7 @@ impl Desk {
             palette_at: 0,
             score_height: None,
             resizing: false,
+            moving: false,
             score_offset: 0.,
             score_follows: false,
             view: None,
@@ -267,7 +273,7 @@ impl Desk {
         }
     }
 
-    fn last_things(&mut self) {
+    pub fn last_things(&mut self) {
         self.keep_now();
         self.setup.end_with_window();
     }
@@ -354,6 +360,27 @@ impl Desk {
         day.filter(|w| w.group() == group).count()
     }
 
+    /// Why the runner did not begin anything when it last looked, if a work waits for that.
+    pub fn held(&self) -> Option<&Held> {
+        let day = self.feed.day.iter().flat_map(|d| &d.works);
+        let mut held = day.filter_map(|w| w.held.as_ref());
+        held.find(|h| h.is_last_look)
+    }
+
+    /// The works that ork has held back for long, most often for memory or disk.
+    pub fn short_of_room(&self) -> Vec<&Work> {
+        let now = self.now();
+        let day = self.feed.day.iter().flat_map(|d| &d.works);
+        day.filter(|w| w.is_starved(now)).collect()
+    }
+
+    /// Whether only works in the queue are held back for long. What holds them back counts for every
+    /// start, but each may wait for something else too.
+    pub fn nothing_starts(&self) -> bool {
+        let held = self.short_of_room();
+        !held.is_empty() && held.iter().all(|w| w.group() == Group::Queued)
+    }
+
     pub fn count_today(&self, state: State) -> usize {
         let day = self.feed.day.iter().flat_map(|d| &d.works);
         day.filter(|w| w.state == state).count()
@@ -406,9 +433,18 @@ impl Desk {
         cx.notify();
     }
 
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        (self.moving, self.resizing) = (false, false);
+        cx.notify();
+    }
+
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.resizing && e.dragging() {
-            let bottom = f32::from(window.viewport_size().height) - theme::STATUS_H;
+        if !e.dragging() {
+            // The desktop can keep the end of a drag for itself.
+            (self.moving, self.resizing) = (false, false);
+        }
+        if self.resizing {
+            let bottom = f32::from(bar::room(window).bottom()) - theme::STATUS_H;
             self.score_height = Some(bottom - f32::from(e.position.y));
             cx.notify();
         }
@@ -467,6 +503,8 @@ impl Render for Desk {
                 .children(has_work.then(|| self.list(window, cx)))
                 .child(self.detail(window, cx))
         };
+        let corners = bar::inner_corners(window, cx);
+        let status = self.status().rounded_bl(corners[2]).rounded_br(corners[3]);
         div()
             .id("desk")
             .key_context("Desk")
@@ -478,27 +516,31 @@ impl Render for Desk {
             )
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(
+            // Wherever it is let go, also on something that keeps the event, or outside the window.
+            .capture_any_mouse_up(cx.listener(|desk, _: &MouseUpEvent, _, cx| desk.let_go(cx)))
+            .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|desk, _: &MouseUpEvent, _, cx| {
-                    desk.resizing = false;
-                    cx.notify();
-                }),
+                cx.listener(|desk, _: &MouseUpEvent, _, cx| desk.let_go(cx)),
             )
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.ground)
+            .rounded_tl(corners[0])
+            .rounded_tr(corners[1])
+            .rounded_bl(corners[2])
+            .rounded_br(corners[3])
             .text_color(p.ink)
             .font_family(TEXT)
             .font_features(theme::tabular())
             .text_size(px(BASE))
             .line_height(px(18.))
+            .children(self.title_bar(window, cx))
             .children(notice)
             .child(body)
             .children(has_work.then(|| self.score(window, cx)))
-            .child(self.status())
+            .child(status)
             .children(self.palette_open.then(|| self.palette(cx)))
     }
 }

@@ -24,6 +24,8 @@ from orkloop.loop import store
 from orkloop.state import core, schema
 from orkloop.step import land, trial
 
+COLD_STARTS = 1, "ork reconcile has to run on as a process while the test sends other commands beside it"
+
 
 CHECK = {"name": "CI", "state": "SUCCESS", "bucket": "pass", "link": harness._link(77, 1)}
 PENDING = {**CHECK, "state": "IN_PROGRESS", "bucket": "pending"}

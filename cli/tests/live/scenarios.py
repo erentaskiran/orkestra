@@ -8,6 +8,8 @@ Every scenario prints `<S> PASS` or `<S> FAIL: <reason>`; the last line is `LIVE
 import json, os, random, re, secrets, shlex, shutil, signal, sqlite3, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
+COLD_STARTS = 2, "a live run has no self.ork: its commands and its runner step run the real ork.py as processes"
+
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = os.path.dirname(HERE)

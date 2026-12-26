@@ -106,15 +106,15 @@ impl Trouble {
             Trouble::Slow(limit) => format!(
                 "It had {} seconds. The machine may be very busy. If this stays, run {} in a terminal.",
                 limit.as_secs(),
-                if *limit == SETUP_LIMIT { "ork setup" } else { "ork loops" }
+                format_args!("{} {}", called(), if *limit == SETUP_LIMIT { "setup" } else { "loops" })
             ),
             Trouble::Ended => "The machine may be out of memory. The window tries again by itself.".into(),
             Trouble::OldOrk => "Update ork. This window needs ork snapshot with the spans of each loop, and ork loop answer.".into(),
             Trouble::NewFormat => "Update this window. It does not know the format that ork writes now.".into(),
             Trouble::Broken(_) => {
-                "Run ork snapshot in a terminal and see what it prints. A wrapper around ork must print nothing of its own.".into()
+                format!("Run {} snapshot in a terminal and see what it prints. A wrapper around ork must print nothing of its own.", called())
             }
-            Trouble::NoWorkYet => "Give ork an issue: run ork issue <number> in the folder of a repository. It appears here by itself.".into(),
+            Trouble::NoWorkYet => format!("Give ork an issue: run {} issue <number> in the folder of a repository. It appears here by itself.", called()),
             Trouble::Said(_) => String::new(),
         }
     }
@@ -292,6 +292,28 @@ fn starts(unit: &Path, ork: &str, home: &Path) -> bool {
     !odd && script.as_deref() == Some(ork)
 }
 
+/// A path as a shell reads it: from the home with ~, and quoted where a letter means something else.
+pub fn path_in_terminal(path: &Path, home: &Path) -> String {
+    let quoted = |path: &Path| {
+        let path = path.display().to_string();
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@:,".contains(c);
+        match path.chars().all(plain) {
+            true => path,
+            false => format!("'{}'", path.replace('\'', "'\\''")),
+        }
+    };
+    match path.strip_prefix(home) {
+        Ok(rest) if home.is_absolute() && home != Path::new("/") => format!("~/{}", quoted(rest)),
+        _ => quoted(path),
+    }
+}
+
+/// The ork of this window as a terminal calls it. The bare name would not do: `ork install` makes
+/// ~/.local/bin, and no terminal has that on its PATH before the next login.
+pub fn called() -> String {
+    here().map_or("ork".into(), |program| in_terminal(&program, env))
+}
+
 /// How somebody calls this ork in a terminal.
 pub fn in_terminal(program: &Path, env: impl Fn(&str) -> Option<OsString>) -> String {
     let path = env("PATH").unwrap_or_default();
@@ -303,7 +325,7 @@ pub fn in_terminal(program: &Path, env: impl Fn(&str) -> Option<OsString>) -> St
     if program == home.join(".local/bin/ork") {
         return "~/.local/bin/ork".into();
     }
-    let path = format!("'{}'", program.display().to_string().replace('\'', "'\\''"));
+    let path = path_in_terminal(program, &home);
     match is_script(program) {
         true => format!("python3 {path}"),
         false => path,
@@ -847,6 +869,24 @@ pub mod tests {
         assert_eq!(in_package(&app), None);
         fs::write(app.with_file_name("ork/cli/ork.py"), "").unwrap();
         assert!(in_package(&app).is_some());
+    }
+
+    #[test]
+    fn a_path_for_a_terminal_works_as_it_is_pasted() {
+        let shown = |path: &str| path_in_terminal(Path::new(path), Path::new("/home/ada"));
+        assert_eq!(shown("/home/ada/.local/bin/claude"), "~/.local/bin/claude");
+        assert_eq!(shown("/usr/bin/claude"), "/usr/bin/claude");
+        assert_eq!(shown("/home/ada/my apps/it's"), "~/'my apps/it'\\''s'");
+        assert_eq!(shown("/home/adam/x"), "/home/adam/x");
+        assert_eq!(path_in_terminal(Path::new("/a"), Path::new("")), "/a");
+        let odd = "~/'a $(id) \"b\"'";
+        assert_eq!(shown("/home/ada/a $(id) \"b\""), odd);
+        let shell = Command::new("sh")
+            .args(["-c", &format!("printf %s {odd}")])
+            .env("HOME", "/home/ada")
+            .output();
+        let read = String::from_utf8(shell.unwrap().stdout).unwrap();
+        assert_eq!(read, "/home/ada/a $(id) \"b\"");
     }
 
     #[test]

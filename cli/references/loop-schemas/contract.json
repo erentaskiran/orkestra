@@ -1,6 +1,9 @@
 {
   "type": "object",
   "properties": {
+    "short": {
+      "type": "string"
+    },
     "status": {
       "type": "string",
       "enum": [
@@ -13,6 +16,63 @@
       "items": {
         "type": "string",
         "minLength": 1
+      }
+    },
+    "choices": {
+      "items": {
+        "properties": {
+          "answers": {
+            "items": {
+              "properties": {
+                "text": {},
+                "cost": {}
+              }
+            }
+          },
+          "advised": {},
+          "why": {}
+        }
+      }
+    },
+    "needs_files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "needs_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": "integer"
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "before",
+          "after"
+        ],
+        "additionalProperties": false
       }
     },
     "claims": {

@@ -15,6 +15,8 @@ from orkloop.claims import claimflow
 from orkloop.round import dirs, settings as settings_mod
 from orkloop.state import config, core
 
+COLD_STARTS = 2, "refusals of loop runner are checked on stderr alone and any exit code but 0, which self.ork cannot do"
+
 
 class Issue114UnitTag(harness.Rounds):
     def setUp(self):

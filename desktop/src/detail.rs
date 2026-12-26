@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::desk::Desk;
 use crate::format;
+use crate::lack::Room;
 use crate::list::now_words;
 use crate::model::{Group, Kind, State, Time, Work};
 use crate::theme::{BAR_H, BASE, LIST_W, Palette, READ, SMALL, TITLE, figure, mono, strong, text};
@@ -48,7 +49,7 @@ impl Desk {
     fn work_page(&self, work: &Work, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let now = self.now();
-        let room = f32::from(window.viewport_size().width) - LIST_W - 64. - 48.;
+        let room = f32::from(crate::bar::room(window).size.width) - LIST_W - 64. - 48.;
         let side = (room - MAIN_W).clamp(SIDE_W, SIDE_MOST);
         let wide = side >= 340.;
         div()
@@ -62,7 +63,7 @@ impl Desk {
                     .child(headline(work, now, &p))
                     .child(match work.group() {
                         Group::You => self.ask(work),
-                        _ => self.standing(work, now),
+                        _ => self.standing(work, now, cx),
                     })
                     .children(self.unsent(work, cx))
                     .child(self.history(work, now))
@@ -104,12 +105,28 @@ impl Desk {
                         .on_click(cx.listener(|desk, _, window, cx| desk.look_again(window, cx))),
                 );
         }
+        // Those that the first words tell of are not told of twice.
+        let mut told = self.short_of_room();
+        told.retain(|w| w.group() == Group::Running && self.count(Group::You) == 0);
         let first = match self.count(Group::You) {
-            0 => div().child("Nothing needs you."),
+            0 if self.nothing_starts() => div().text_color(p.ink).child("ork starts nothing now."),
+            0 => match told.as_slice() {
+                [] => div().child("Nothing needs you."),
+                [one] => {
+                    let words = one.held.as_ref().map(|h| h.brief().to_lowercase());
+                    let words = format!("1 {}.", words.unwrap_or_default());
+                    div().text_color(p.ink).child(words)
+                }
+                more => {
+                    let words = format!("{} wait for room to run.", more.len());
+                    div().text_color(p.ink).child(words)
+                }
+            },
             1 => div().text_color(p.you).child("1 waits for you."),
             n => div().text_color(p.you).child(format!("{n} wait for you.")),
         };
-        let mut rest = match (self.count(Group::Running), self.count(Group::Queued)) {
+        let running = self.count(Group::Running) - told.len();
+        let mut rest = match (running, self.count(Group::Queued)) {
             (0, 0) => "Nothing is running.".to_string(),
             (0, q) => format!("Nothing is running, {q} queued."),
             (n, 0) => format!("{n} running."),
@@ -123,7 +140,7 @@ impl Desk {
     }
 
     /// What a work that needs nobody does now.
-    fn standing(&self, work: &Work, now: Time) -> Div {
+    fn standing(&self, work: &Work, now: Time, cx: &mut Context<Self>) -> Div {
         let p = self.pal();
         let step = work.step.as_ref();
         let doing = match (work.state, work.last()) {
@@ -139,7 +156,11 @@ impl Desk {
             _ => doing,
         };
         let since = step.map_or(work.at_it(now), |s| now - s.since);
-        let why = work.last().and_then(|s| s.why.clone());
+        let looked = work.held.as_ref().filter(|h| h.is_last_look);
+        let why = match looked {
+            Some(held) => Some(held.words(now)),
+            None => work.last().and_then(|s| s.why.clone()),
+        };
         let why = why.filter(|_| work.state != State::Paused);
         div()
             .pb_6()
@@ -156,6 +177,40 @@ impl Desk {
                     ),
             )
             .children(why.map(|w| div().text_color(p.ink2).child(w)))
+            .children(
+                work.is_starved(now)
+                    .then(|| self.starved(work, cx))
+                    .flatten(),
+            )
+    }
+
+    /// What to do about a wait that may last for ever on a small machine.
+    fn starved(&self, work: &Work, cx: &mut Context<Self>) -> Option<Div> {
+        let held = work.held.as_ref()?;
+        let runner = self.feed.day.as_ref().is_some_and(|d| d.health.runner);
+        let page = div().child(
+            div()
+                .pt_3()
+                .line_height(px(20.))
+                .child(held.way_out(runner, work.state == State::Queued)),
+        );
+        let Some(lack) = held.lack() else {
+            return Some(page);
+        };
+        let ork = crate::ork::called();
+        let words = |s: &'static str| div().pt_3().line_height(px(20.)).child(s);
+        let clean = (lack.room == Room::Disk)
+            .then(|| self.command("ork-clean", &format!("{ork} clean"), cx));
+        let lower = lack.lower().map(|args| {
+            let less = "Or let ork begin with less. Then the machine can get slow, and a step can fail when it needs more:";
+            div()
+                .child(words(less))
+                .child(self.command("lower-limit", &format!("{ork} {args}"), cx))
+        });
+        let small = lower.is_none().then(|| {
+            words("If this happens often, the machine is too small for ork as it is set now.")
+        });
+        Some(page.children(clean).children(lower).children(small))
     }
 
     /// Everything that happened, the newest first.

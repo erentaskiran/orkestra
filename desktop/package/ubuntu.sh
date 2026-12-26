@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
-[ $# -eq 1 ] || { echo "usage, in a fresh container of ubuntu:22.04: ubuntu.sh <folder for the packages>" >&2; exit 2; }
+[ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage, in a fresh container of ubuntu:22.04: ubuntu.sh <folder for the packages> [results of blood/build.sh]" >&2; exit 2; }
 desktop=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 mkdir -p "$1"
 out=$(CDPATH= cd -- "$1" && pwd -P)
+blood=$(realpath -m "${2:-$desktop/../blood/out}")
+(cd "$blood" && sha256sum -c SHA256SUMS) || { echo "ubuntu.sh: no whole results of blood/build.sh in $blood; it needs a newer system than this one, so run it before" >&2; exit 1; }
 tools=$(mktemp -d)
 
 fetch() {
@@ -27,7 +29,7 @@ tar -C "$tools/rust" --strip-components=1 -xf "$tools"/rust-*.tar.xz
 tar -C "$tools/bin" -xf "$tools"/nfpm_*.tar.gz nfpm
 rm -rf "$tools/rust" "$tools"/*.tar.*
 
-export PATH="$tools/bin:$PATH" CARGO_HOME="$tools/cargo" CARGO_TARGET_DIR="$tools/target" CARGO_INCREMENTAL=0
+export PATH="$tools/bin:$PATH" CARGO_HOME="$tools/cargo" CARGO_TARGET_DIR="$tools/target" CARGO_INCREMENTAL=0 ORK_PAINT_DIR="$blood"
 cd "$desktop"
 cargo build --release --locked
-"$desktop/package/build.sh" "$CARGO_TARGET_DIR/release/orkestra-desktop" "$out"
+"$desktop/package/build.sh" "$CARGO_TARGET_DIR/release/orkestra-desktop" "$out" "$blood"

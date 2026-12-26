@@ -1,0 +1,5 @@
+{"type":"user","timestamp":"2030-01-04T10:00:00Z","cwd":"/work/app","gitBranch":"made-up-branch","message":{"content":"Please build the imaginary kite shop page."}}
+{"type":"user","timestamp":"2030-01-04T10:00:01Z","message":{"content":[{"type":"text","text":"And give the invented kite shop a blue header."}]}}
+{"type":"system","timestamp":"2030-01-04T10:00:02Z","content":"You are a made-up helper with invented house rules."}
+{"type":"queue-operation","timestamp":"2030-01-04T10:00:03Z","content":"A queued invented wish for a kite gallery."}
+{"type":"assistant","timestamp":"2030-01-04T10:00:04Z","message":{"content":[{"type":"text","text":"I will start with the header."}]}}

@@ -1,5 +1,6 @@
 mod act;
 mod ask;
+mod bar;
 mod desk;
 mod detail;
 mod feed;
@@ -7,6 +8,7 @@ mod format;
 mod guide;
 mod keep;
 mod keys;
+mod lack;
 mod list;
 mod machine;
 mod making;
@@ -14,6 +16,8 @@ mod model;
 mod ork;
 mod overview;
 mod palette;
+#[cfg(test)]
+mod pointer;
 mod score;
 mod score_paint;
 mod score_tip;

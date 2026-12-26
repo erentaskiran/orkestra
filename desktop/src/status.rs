@@ -26,7 +26,11 @@ impl Desk {
             return bar.child(div().flex_1()).child(commands).child(own);
         };
         let running = self.count(Group::Running);
-        let runner = runner_words(day, running, self.count(Group::Queued));
+        let starved = self.short_of_room();
+        let stuck = starved.iter().filter(|w| w.group() == Group::Running);
+        let stuck = stuck.count();
+        let queued = self.count(Group::Queued);
+        let runner = runner_words(day, running, queued, stuck);
         let spent = format::money(day.today_usd);
         let spent = match day.daily_usd {
             Some(limit) => format!("{spent} of {} spent today", format::money(limit)),
@@ -72,10 +76,15 @@ fn versions(ork: Option<&str>) -> String {
     }
 }
 
-fn runner_words(day: &Day, running: usize, queued: usize) -> String {
+/// `running` counts also what waits for room to run. `stuck` of them wait so for long.
+fn runner_words(day: &Day, running: usize, queued: usize, stuck: usize) -> String {
     match (day.health.runner, day.parallel) {
         (false, _) => "Runner is off, nothing goes on".into(),
         (true, _) if running + queued == 0 => "Runner is on, nothing to do".into(),
+        (true, _) if stuck == running && stuck == 1 => "Runner is on, 1 waits for room".into(),
+        (true, _) if stuck == running && stuck > 1 => {
+            format!("Runner is on, {stuck} wait for room")
+        }
         (true, _) if running == 0 => format!("Runner is on, {queued} queued, none started"),
         (true, Some(all)) => format!("Runner is on, {running} of {all} places taken"),
         (true, None) => format!("Runner is on, {running} at work"),
@@ -107,13 +116,20 @@ mod tests {
     #[test]
     fn queued_work_is_not_nothing_to_do() {
         let mut day = wire::day(DAY).unwrap();
-        assert_eq!(runner_words(&day, 0, 0), "Runner is on, nothing to do");
-        let words = runner_words(&day, 0, 2);
+        assert_eq!(runner_words(&day, 0, 0, 0), "Runner is on, nothing to do");
+        let words = runner_words(&day, 0, 2, 0);
         assert_eq!(words, "Runner is on, 2 queued, none started");
-        let words = runner_words(&day, 1, 2);
+        let words = runner_words(&day, 1, 2, 0);
         assert_eq!(words, "Runner is on, 1 of 3 places taken");
+        let words = runner_words(&day, 1, 2, 1);
+        assert_eq!(words, "Runner is on, 1 waits for room");
+        let words = runner_words(&day, 2, 0, 2);
+        assert_eq!(words, "Runner is on, 2 wait for room");
         day.health.runner = false;
-        assert_eq!(runner_words(&day, 0, 2), "Runner is off, nothing goes on");
+        assert_eq!(
+            runner_words(&day, 0, 2, 0),
+            "Runner is off, nothing goes on"
+        );
     }
 
     #[test]

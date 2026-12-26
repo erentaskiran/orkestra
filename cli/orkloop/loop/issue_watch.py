@@ -79,14 +79,21 @@ def _unfit(c, job_id):
     return {topic: why for topic, why in out.items() if why}
 
 
-def _full(c, names):
-    """What will pass by itself or with the end of a run, and keeps ork from asking GitHub until then; else None."""
+def _closed(c):
+    """What keeps ork from taking any issue whatever has the places, else None."""
     if queue.draining():
         return "the queue is drained"
-    if listing.budget_today(c)["hit"]:
-        return "the budget of the day is spent"
-    held = [f"L{r['id']}" for r in _placed(c, names)]
-    return f"{', '.join(held)} have the places" if len(held) >= PLACES else None
+    return "the budget of the day is spent" if listing.budget_today(c)["hit"] else None
+
+
+def _have_places(held):
+    return ", ".join(f"L{r['id']}" for r in held) + " have the places"
+
+
+def _full(c, names):
+    """What will pass by itself or with the end of a run, and keeps ork from asking GitHub until then; else None."""
+    held = _placed(c, names)
+    return _closed(c) or (_have_places(held) if len(held) >= PLACES else None)
 
 
 def _may_watch(c, job_id, names):
@@ -178,19 +185,42 @@ def _list():
         print("no job is watched")
 
 
-def _stuck(held, said, tells):
-    """Tell once when runs that only a person can move have filled the places for STUCK_S."""
-    if len(held) < PLACES or any(r["state"] not in ("parked", "paused") for r in held):
+def _waits_for_person(c, r):
+    """What run r waits for when only a person can move it on, else None. A ready pull request still waits while its land
+    step only looks at it."""
+    if r["state"] == "parked":
+        return f"parked, {r['park_reason']}"
+    if r["state"] == "paused":
+        return "paused"
+    loop = c.execute("SELECT * FROM loops WHERE id=?", (r["id"],)).fetchone()
+    if r["state"] not in ("waiting:merge", "running", "waiting:admission") or loop["phase"] != "land":
+        return None
+    try:
+        person = store.person_merges(store.loop_cfg(c, loop))
+    except store.CORRUPT_CONFIG:
+        return None
+    if not person or store.ready_since(c, loop) is None:
+        return None
+    return f"PR #{core.get_attempt(c, loop['attempt'])['pr']} is ready, merge or close it"
+
+
+def _stuck(c, held, said):
+    """(run, what it waits for) of each place when they are to be told now, because only a person can have moved them for
+    STUCK_S and that was not told since a place got free; else []. said["stuck_told"] has the runs that had the places at
+    the last look since the telling, so that fewer than PLACES of them left means that a place got free."""
+    ids = [r["id"] for r in held]
+    before = said.get("stuck_told")
+    told = isinstance(before, list) and len(set(before) & set(ids)) >= PLACES
+    said["stuck_told"] = ids if told else None
+    waits = [(r, _waits_for_person(c, r)) for r in held]
+    if len(held) < PLACES or not all(why for _, why in waits):
         said["stuck"] = None
-        return
-    runs = "; ".join(f"L{r['id']} {r['job']} T{r['n']} (#{r['number']}): "
-                     + (f"parked, {r['park_reason']}" if r["state"] == "parked" else "paused") for r in held)
-    if not said.get("stuck") or said["stuck"][0] != runs:
-        said["stuck"] = [runs, post.clock()]
-    elif store.loop_clock() - store.loop_epoch(said["stuck"][1]) >= STUCK_S and said.get("stuck_told") != runs:
-        said["stuck_told"] = runs
-        tells.append(f"ork takes no new issue, because these runs have all places: {runs}. ork loop show <L-id> says why; go on "
-                     "with ork loop resume <L-id>, or end one with ork loop cancel <L-id>")
+        return []
+    if not said.get("stuck") or said["stuck"][0] != ids:
+        said["stuck"] = [ids, post.clock()]
+        return []
+    due = not told and store.loop_clock() - store.loop_epoch(said["stuck"][1]) >= STUCK_S
+    return waits if due else []
 
 
 def _wanted(x, since):
@@ -236,8 +266,9 @@ def _tell_refused(said, tells):
         tells.append("ork did not take these issues, and asks again when one changes or after a day:\n" + "\n".join(new))
 
 
-def _take(c, rid, said, tells):
-    """Ask GitHub for the issues and start those that may be taken: the result in words. said and tells get what is found."""
+def _ask(c, said):
+    """Ask GitHub for the issues: (names of the repository, what is known of earlier tries, the issues to try now). said
+    gets what is found."""
     job, name = issue._takes_issues(c, said["job"])
     rows = issues.mine(job["repo"], name)
     names = _names(c, said) | {x["name"] for x in rows}
@@ -247,6 +278,24 @@ def _take(c, rid, said, tells):
     said.update(names=sorted(names), issues=known, bad=None, outage=False)
     due = [x for x in rows if _wanted(x, said["since"]) and _again(x, known.get(str(x["number"])))]
     due.sort(key=lambda x: known.get(str(x["number"]), {}).get("fails", 0) > 0)
+    return names, known, due
+
+
+def _tell_full(c, said, waits, tells):
+    """Ask GitHub whether an issue waits for a place, and then tell what has the places: the result in words."""
+    held = [r for r, _ in waits]
+    if not _ask(c, said)[2]:
+        return f"no issue waits, and {_have_places(held)}"
+    said["stuck_told"] = [r["id"] for r in held]
+    runs = "; ".join(f"L{r['id']} {r['job']} T{r['n']} (#{r['number']}): {why}" for r, why in waits)
+    tells.append(f"ork takes no new issue, because these runs have all places: {runs}. ork loop show <L-id> says why; go on "
+                 "with ork loop resume <L-id>, or end one with ork loop cancel <L-id>")
+    return f"an issue waits, and {_have_places(held)}"
+
+
+def _take(c, rid, said, tells):
+    """Ask GitHub for the issues and start those that may be taken: the result in words. said and tells get what is found."""
+    names, known, due = _ask(c, said)
 
     def may(c):
         why = None if _payload(c, rid)["on"] else "watching was turned off"
@@ -285,7 +334,9 @@ def _look(c, rid, said, tells):
     unfit, names = _unfit(c, said["job"]), _names(c, said)
     tells += [f"ork takes no issue: {why}" for topic, why in unfit.items() if said["told"].get(topic) != why]
     said["told"] = {**({"start": said["told"]["start"]} if "start" in said["told"] else {}), **unfit}
-    _stuck(_placed(c, names), said, tells)
+    waits = _stuck(c, _placed(c, names), said)
+    if waits and not unfit and not _closed(c):
+        return _tell_full(c, said, waits, tells)
     why = "; ".join(unfit.values()) or _full(c, names)
     return f"GitHub not asked: {why}" if why else _take(c, rid, said, tells)
 

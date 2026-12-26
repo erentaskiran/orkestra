@@ -80,6 +80,8 @@ Findings of which none blocks go on with the loop as open findings, and so do th
 
 **`red`** (round, only with TDD). Writes failing tests before any code exists, some visible and some hidden, and property tests where they fit. It also adds the packages from the contract.
 
+**`setup`** (step, without TDD, when the job has a setup command). Runs the command in the loop's worktree, the one in which `green`, `review` and `acceptance` work, so that these rounds find what it makes, such as `.venv`. It runs before the first of these rounds, and again before the next of them after a commit, such as one that changed a dependency file, or after a `brief` round. With uncommitted work or a merge in progress in the worktree it does not run, and the round finds what was there before. A failure there does not stop the loop. What the command writes beside ignored files is not kept: ork resets tracked files and removes new ones that git does not ignore. The checks do not use this environment, they run the setup command in their own fresh worktrees.
+
 **`green`** (round). Writes the change. It never sees hidden tests and cannot edit protected files. With TDD it cannot edit test files either. Without TDD it writes the tests itself: in the test files that the brief names, or in any when the task has no brief. The test that the `brief` round committed is fixed: `verify` refuses a head where it was changed, renamed or deleted. The `review` is then told to look for tests that were weakened.
 
 **`verify`** (step). Checks, in the worktree and in fresh copies:
@@ -91,6 +93,8 @@ Findings of which none blocks go on with the loop as open findings, and so do th
 - the proof of each [promise](specs.md), alone in a fresh worktree.
 
 When `green` changed nothing and `verify` finds the same again, ork repeats `verify` instead of `green`, unless the next `green` would run on a stronger model, or somebody wrote a note or changed a setting or the task in between, or a judge ruled. A repeated `verify` counts as a blocked round.
+
+When the base was merged into the branch since the loop began, what only that merge brought is not held against the loop. A suppression, a skip, a tripwire or a use that `verify` calls tampering does not count in a line that the same file of the merged base has. A protected file or test file that is as git merges the two sides without a conflict is no change of `green`. A file that was renamed counts as the same file.
 
 With `loop.trial_suite=ci` the job's suite is left to the checks of the pull request.
 
@@ -118,7 +122,7 @@ Two more ways through:
 - The part of a step that needs `ork.db`, git and the forge runs outside `bwrap`, also with a clean environment.
 - Rounds and commands run in the systemd slice `ork.slice`, the steps around them in `orksteps.slice`. What is running survives a restart of the runner.
 - A round gets the agent token through a file descriptor. It never stands in a command line, a systemd property or the journal.
-- `ork` refuses every command that changes state when a round calls it. ork also notices when a round changes `.git/config`, and stops a diff that holds the agent token or a known format of a GitHub, Anthropic or AWS key or a private key. Other secrets it does not recognise.
+- `ork` refuses every command that changes state when a round calls it. ork also notices when a round changes `.git/config`, and stops a diff that holds the agent token or a known format of a GitHub, Anthropic or AWS key or a private key. Other secrets it does not recognise. While a merge of the base is in progress, a key format does not count in a line that the same file has in the merged base or on the branch. The agent token is still searched in the whole diff. A refusal then leaves the merge in progress.
 
 ## Test-first mode
 

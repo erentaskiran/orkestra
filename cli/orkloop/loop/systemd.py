@@ -1,4 +1,5 @@
 """Systemctl calls and the state of a unit's scope."""
+import contextlib
 import glob
 import os
 import re
@@ -40,6 +41,36 @@ def loop_stop(unit, D):
         if store.loop_read(D, "rc"):
             break
     return False
+
+
+def loop_end(unit, D, started):
+    """End U.scope and the command scopes of a step, by SIGKILL when a stop takes longer than one systemctl call waits.
+    (True when none of them is left, True when systemd refused to stop a unit that still runs)."""
+    scopes = [unit, *(f"{unit}-{os.path.basename(d)}" for d in sorted(glob.glob(os.path.join(glob.escape(D), "c[0-9]*"))))]
+    known, hung = False, False
+    try:
+        known = loop_stop(unit, D)
+        for name in scopes[1:]:
+            loop_systemctl("stop", f"{name}.scope")
+    except (OSError, subprocess.SubprocessError):
+        hung = True
+        for name in scopes:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                loop_systemctl("kill", "--signal=SIGKILL", f"{name}.scope")
+    try:
+        for n in range(STOP_TRIES):
+            if n:
+                time.sleep(0.1)
+            if all(loop_scope(name)[0] is False for name in scopes):
+                break
+        else:
+            return False, not (known or hung)
+        if known or hung or store.loop_read(D, "rc"):
+            return True, False
+        grace = float(LOOP_KEYS["loop.launch_grace_s"][0])
+        return store.loop_clock() - store.loop_epoch(started) >= grace and not loop_waiting_job(unit), False
+    except (OSError, subprocess.SubprocessError):
+        return False, False
 
 
 def loop_waiting_job(unit):
@@ -94,14 +125,28 @@ def memory_args(cfg):
     return ["-p", f"MemoryMax={value}", "-p", "MemorySwapMax=0", *policy]
 
 
+def memory_record(D):
+    """(memory.max, memory.events as key -> value) of D/memory; the first is "oom-kill" after memory_gone."""
+    limit, *rest = (store.loop_read(D, "memory") or "").split() or [""]
+    return limit, dict(zip(rest[::2], rest[1::2]))
+
+
+def memory_hit(D):
+    """True when the kernel killed a process of D's unit at the unit's own limit, False when it killed one in another
+    way or ork cannot tell, None without a kill for memory."""
+    limit, seen = memory_record(D)
+    if limit != "oom-kill" and seen.get("oom_kill", "0") == "0":
+        return None
+    return limit.isdigit() and seen.get("oom", "0") != "0"
+
+
 def memory_kill(D):
     """What D/memory (memory.max, then memory.events) says about processes the kernel killed for memory, or None.
     `oom` counts only the unit's own limit; a kill without it came from the slice or the machine."""
-    limit, *rest = (store.loop_read(D, "memory") or "").split() or [""]
+    limit, seen = memory_record(D)
     if limit == "oom-kill":
         return ("out of memory: systemd ended the whole unit (Result=oom-kill), at its own limit or because the slice "
                 f"(admission.slice_max) or the machine was full; {MEMORY_RAISE}")
-    seen = dict(zip(rest[::2], rest[1::2]))
     if seen.get("oom_kill", "0") == "0":
         return None
     text = f"out of memory: the kernel killed {seen['oom_kill']} process(es) of this unit"

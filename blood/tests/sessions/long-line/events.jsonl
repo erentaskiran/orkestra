@@ -1,0 +1,4 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
+{"k":"say","t":1893578400.0,"text":"Before the very long line.","u":"L1/u2","at":"L1/u2:132:854521757"}
+{"k":"gap","why":"too long","bytes":4300105,"u":"L1/u2","at":"L1/u2:4300238:854521757"}
+{"k":"say","t":1893578402.0,"text":"After the very long line.","u":"L1/u2","at":"L1/u2:4300369:854521757"}

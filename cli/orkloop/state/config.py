@@ -33,6 +33,10 @@ def _loop_keys():
     k = {
         "loop.parallel": ("none", "P", True, "max loop units at once, or none (admission still applies)"),
         "loop.max_heavy": ("1", "P", True, "max steps running a suite at once over all loops, or none"),
+        "loop.loose_check": ("off", "P", True, "on | off: after a merge the runner tries which changed pieces no "
+                             "test holds (ork loose)"),
+        "loop.loose_max_pieces": ("50", "P", True, "most pieces that ork loose tries per loop"),
+        "loop.loose_max_min": ("60", "P", True, "most minutes of test runs of ork loose per loop"),
         "loop.tick_s": ("10", "P", True, "seconds between runner ticks"),
         "loop.launch_grace_s": ("15", "P", True, "seconds before a unit without rc and scope counts as lost"),
         "loop.auth_token_file": ("unset", "P", True, "agent token file under ~/.config/ (required)"),
@@ -201,6 +205,10 @@ def _trial_suite_ok(value):
     return value in ("always", "moved", "ci")
 
 
+def _on_off_ok(value):
+    return value in ("on", "off")
+
+
 def _merge_by_ok(value):
     return value in ("ork", "person")
 
@@ -258,6 +266,9 @@ VALUE_CHECKS = {
     "loop.merge_wait_max_h": HOURS,
     "notify.wait_hours": HOURS,
     "loop.ci.missing_min": ("a whole number from 1 to 9999", _count_ok),
+    "loop.loose_check": ("on or off", _on_off_ok),
+    "loop.loose_max_pieces": WHOLE,
+    "loop.loose_max_min": MINUTES,
     "loop.max_heavy": ("none or a whole number from 1 to 9999", _heavy_ok),
     "loop.unit_memory_max": ("none, a share from 1% to 100% or a size such as 8G or 900M", _memory_ok),
     "loop.trial_suite": ("always, moved or ci", _trial_suite_ok),
