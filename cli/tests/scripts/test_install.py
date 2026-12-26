@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
+import fakelib
 
 
 class Issue434Requirements(unittest.TestCase):
@@ -47,8 +48,8 @@ class FirstUser(unittest.TestCase):
         for name in ("bash", "dirname", "python3", "git", "readlink", "ln", "mkdir", "rm"):
             os.symlink(shutil.which(name), os.path.join(self.bin, name))
 
-    def install(self, *args):
-        p = subprocess.run(["bash", os.path.join(harness.ROOT, "install.sh"), *args], cwd=self.d, capture_output=True, text=True,
+    def install(self, *args, top=harness.ROOT):
+        p = subprocess.run(["bash", os.path.join(top, "install.sh"), *args], cwd=self.d, capture_output=True, text=True,
                            env={"HOME": self.home, "PATH": self.bin})
         self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
         return p.stdout
@@ -86,6 +87,31 @@ class FirstUser(unittest.TestCase):
                 os.symlink(place, os.path.join(skills, name))
             self.install(*args)
             self.assertEqual({name: os.readlink(os.path.join(skills, name)) for name in os.listdir(skills)}, want)
+
+    def test_the_built_reader_is_linked_into_the_checkout(self):
+        top = os.path.join(self.d, "checkout")
+        shutil.copytree(os.path.join(harness.ROOT, "skills"), os.path.join(top, "skills"), symlinks=True)
+        shutil.copy2(os.path.join(harness.ROOT, "install.sh"), top)
+        os.symlink(shutil.which("rmdir"), os.path.join(self.bin, "rmdir"))
+        folder, built = os.path.join(top, "cli", "bin"), os.path.join(top, "blood", "out")
+        self.assertNotIn("ork-read", self.install(top=top))
+        self.assertFalse(os.path.exists(folder))
+        os.makedirs(built)
+        for name in ("ork-read", "rules.json"):
+            fakelib.write_text(os.path.join(built, name), name)
+        self.install("--check", top=top)
+        self.assertFalse(os.path.exists(folder))
+        for _ in range(2):
+            self.install(top=top)
+            self.assertEqual({n: harness.read_file(os.path.join(folder, n)) for n in os.listdir(folder)},
+                             {"ork-read": "ork-read", "ork-read.rules.json": "rules.json"})
+        self.install("--uninstall", top=top)
+        self.assertEqual(os.listdir(folder), [])
+        for name in ("ork-read", "ork-read.rules.json"):
+            fakelib.write_text(os.path.join(folder, name), "of a package")
+        for args in ((), ("--uninstall",)):
+            self.assertNotIn("ork-read", self.install(*args, top=top))
+        self.assertEqual({harness.read_file(os.path.join(folder, n)) for n in os.listdir(folder)}, {"of a package"})
 
     def test_uninstall_names_what_stays_and_removes_only_the_links(self):
         self.install()

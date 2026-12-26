@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
 fail() { echo "build.sh: $1" >&2; exit 1; }
-[ $# -eq 2 ] || fail "usage: build.sh <finished orkestra-desktop> <folder for the .deb, the .rpm and the .tar.gz>
+[ $# -eq 2 ] || [ $# -eq 3 ] || fail "usage: build.sh <finished orkestra-desktop> <folder for the .deb, the .rpm and the .tar.gz> [results of blood/build.sh]
 needs nfpm, cargo and python3 on PATH; ubuntu.sh builds the program too, for older systems than yours"
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 top=$(CDPATH= cd -- "$here/../.." && pwd -P)
 program=$(realpath "$1")
+blood=$(realpath "${3:-$top/blood/out}")
 mkdir -p "$2"
 out=$(CDPATH= cd -- "$2" && pwd -P)
 VERSION=$(tr -d '[:space:]' < "$top/VERSION")
@@ -22,10 +23,11 @@ app=$work/app
 mkdir -p "$app/ork" "$app/licenses"
 cp "$program" "$app/orkestra-desktop"
 cp "$here/../assets/fonts/"OFL-*.txt "$top/LICENSE" "$app/licenses/"
-python3 -I "$here/licences.py" "$app/licenses"
-tar -C "$top" -cf "$work/ork.tar" --exclude=cli/tests --exclude=__pycache__ \
+python3 -I "$here/licences.py" "$app/licenses" "$blood/licences"
+tar -C "$top" -cf "$work/ork.tar" --exclude=cli/tests --exclude=cli/bin --exclude=__pycache__ \
   VERSION LICENSE README.md install.sh cli docs skills scripts/ork.py
 tar -C "$app/ork" -xf "$work/ork.tar"
+"$top/blood/package.sh" "$app/ork/cli/bin" "$blood"
 chmod -R u=rwX,go=rX "$app"
 cp "$here/nfpm.yaml" "$here/before-remove.sh" "$here/copyright" "$here/orkestra.desktop" "$here/orkestra.svg" "$work/"
 

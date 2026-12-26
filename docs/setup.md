@@ -45,7 +45,7 @@ fi
 
 ## Install, update, uninstall
 
-`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links into `skills/` of this checkout: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place.
+`install.sh` checks the requirements of the `ork` CLI, says which programs `ork loop` would miss (`./install.sh --check` does only that), and makes two links into `skills/` of this checkout: `~/.claude/skills/orkestra` and `~/.claude/skills/orkestra-setup`. They are links, not copies, so `git pull` updates ork in place. When you have built the reader of agent sessions with `blood/build.sh`, it also links it into `cli/bin`; ork works without it.
 
 Instead of the alias you can put a small wrapper into `~/.local/bin/ork`.
 
@@ -72,6 +72,8 @@ Flags of the installer:
 ## The ork of a package
 
 A package that brings ork along keeps it in a folder of the system, which the next package update overwrites. `ork install`, run from that ork, copies it into `~/.local/share/orkestra-cli`, one folder per version, so an update never changes the code under a runner that works. `current` there leads to the version in use and `previous` to the one before. When nothing is at `~/.local/bin/ork`, it also puts a small wrapper there that starts `current`.
+
+When a version is there already, `ork install` only repairs its reader of agent sessions, the files in `cli/bin`: when one is missing or not as in the package, it comes from the package again.
 
 To update, run `ork install` from the newer package. When the runner is installed as a service, its units are written anew, and a runner that is on is restarted with the new version. Rounds and steps that run go on with the old one. When the new version does not start, or a unit cannot be written or reloaded, the old units come back, a runner that was on is restarted with them, and the command ends with exit 1. A runner that was off stays off. A runner that you started in a terminal keeps its version until you start it again.
 
