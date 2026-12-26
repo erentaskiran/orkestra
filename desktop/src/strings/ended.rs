@@ -74,6 +74,16 @@ pub fn chosen(way: Way) -> &'static str {
     }
 }
 
+/// What has become of it, when nobody has to decide that any more.
+pub fn outcome(work: &Work, hand: &Hand) -> Option<&'static str> {
+    let again = || {
+        work.facts
+            .again
+            .then_some("A later work took up its issue.")
+    };
+    hand.way(work.id).map(chosen).or_else(again)
+}
+
 #[expect(clippy::too_many_arguments, reason = "the place of the words")]
 pub fn page(
     pen: &mut Pen,

@@ -150,8 +150,8 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
         }
         y += size * 1.8;
         let silent = |work: &Work| {
-            let way = day.hand.way(work.id);
-            way.is_none() && ended::reason(work, day.hand, day.at).is_none()
+            ended::outcome(work, day.hand).is_none()
+                && ended::reason(work, day.hand, day.at).is_none()
         };
         let silent: Vec<bool> = ended.iter().map(|w| silent(w)).collect();
         let unsaid = silent.iter().filter(|silent| **silent).count();
@@ -268,8 +268,8 @@ fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, row: f32, in
         return;
     }
     let next = x + 18. * k;
-    let (words, color) = match day.hand.way(work.id) {
-        Some(way) => (ended::chosen(way).to_owned(), inks.mid),
+    let (words, color) = match ended::outcome(work, day.hand) {
+        Some(outcome) => (outcome.to_owned(), inks.mid),
         None => {
             pen.cross(x + 5. * k, below - size * 0.32, 4. * k, inks.red);
             (ended::ending(work, day.hand, day.at).0, inks.red)

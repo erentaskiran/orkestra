@@ -59,6 +59,8 @@ pub struct Past {
     all: Vec<(Option<Time>, Fate, Vec<Span>)>,
     /// What ork says that each of the last days has cost, today last.
     spend: Vec<f64>,
+    /// When it said all this.
+    told: Time,
     /// How many works ork lets run at once.
     pub places: usize,
     /// All works that are over, also those that the window shows nowhere until somebody looks for them.
@@ -101,6 +103,7 @@ impl Past {
             lengths,
             all: day.works.iter().map(fate).collect(),
             spend: day.spend.clone(),
+            told: day.now,
             places: day.parallel.unwrap_or(0) as usize,
             over: facts(day, |w| w.ended.is_some()).into_iter().collect(),
         }
@@ -178,8 +181,16 @@ impl Past {
         Sum {
             merged: within.clone().count(),
             of_merged: within.map(whole).sum::<f64>() + 0.,
-            of_all: cost(&self.spans, from, to),
+            of_all: cost(&self.spans, from, to) + self.unexplained(from, to),
         }
+    }
+
+    /// What ork counts for today beyond the steps of the works. Nobody knows at what time that was, so
+    /// it belongs to no moment of the past.
+    fn unexplained(&self, from: Time, to: Time) -> f64 {
+        let is_today = from == format::midnight(self.told, 0) && to >= self.told;
+        let today = self.spend.last().filter(|_| is_today);
+        today.map_or(0., |all| (all - cost(&self.spans, from, self.told)).max(0.))
     }
 }
 
@@ -249,6 +260,7 @@ mod tests {
             lengths,
             all: Vec::new(),
             spend: Vec::new(),
+            told: 0.,
             places: 0,
             over: BTreeMap::new(),
         }
@@ -280,6 +292,25 @@ mod tests {
         assert_eq!(days[0].half, Some(8.));
         assert_eq!(days[1].sum(Fate::GoesOn), (1, 4.));
         assert_eq!(days[1].sum(Fate::Ended), (1, 2.));
+    }
+
+    #[test]
+    fn today_costs_what_ork_says_in_every_view() {
+        let now = format::midnight(1_798_264_979., 0) + 9. * 3600.;
+        let today = format::midnight(now, 0);
+        let past = Past {
+            spans: vec![span(Kind::Build, today + 60., today + 120., 200.)],
+            spend: vec![309., 213.],
+            told: now,
+            ..Past::default()
+        };
+        assert_eq!(past.sum(today, now + 30.).of_all, 213.);
+        assert_eq!(
+            past.sum(today, now - 60.).of_all,
+            200.,
+            "the past knows only the steps"
+        );
+        assert_eq!(past.sum(today - 86400., today).of_all, 0.);
     }
 
     #[test]

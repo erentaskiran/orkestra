@@ -1026,6 +1026,16 @@ fn an_undecided_work_waits_longer_than_a_night() {
 }
 
 #[test]
+fn a_work_that_was_started_again_says_why_nobody_is_asked_about_it() {
+    let hand = in_mode(Mode::Rows);
+    let mut model = model();
+    model.work(4).facts.again = true;
+    assert!(hand.undecided(&model).is_empty());
+    let outcome = super::super::ended::outcome(hand.ended(&model)[0], &hand);
+    assert_eq!(outcome, Some("A later work took up its issue."));
+}
+
+#[test]
 fn one_key_puts_an_ended_work_away_and_the_next_window_knows_it() {
     let mut hand = in_mode(Mode::DayEnded);
     press(&mut hand, 1., &[Key::X]);
