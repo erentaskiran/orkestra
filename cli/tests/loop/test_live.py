@@ -3,6 +3,7 @@
 They run a copied checkout, which has a stand-in for ork-read beside it. The stand-in does what blood/reader/main.blood does with
 the orders of docs/events.md: it opens no link, begins again when a file is another one, and reads the lines before `from` too.
 Run: python3 -I cli/tests/loop/test_live.py -v"""
+import contextlib
 import fcntl
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import resource
 import shutil
 import signal
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -231,16 +233,21 @@ class Live(harness.LoopJob):
     def loop(self, lid, state="running"):
         self.sql("INSERT INTO loops(id, job, n, phase, state, seq, created, updated) VALUES(?,'j',1,'green',?,1,?,?)", lid, state, STARTED, STARTED)
 
-    def unit(self, name, lines=None, kind="round", role="green", model="opus", outcome="ok", usd=0.5):
-        """A row of loop_units, running when outcome is None, with a session file when there are lines."""
+    def unit(self, name, lines=None, kind="round", role="green", model="opus", outcome="ok", usd=0.5, last=False):
+        """A row of loop_units, running when outcome is None, with a session file when there are lines, which is there first, as in
+        ork. A last one ends the running units and the loop in the same step."""
         lid, seq = (int(x[1:]) for x in name.split("/"))
         folder = os.path.join(self.env["ORK_STATE"], "loops", f"L{lid}", f"u{seq}")
         os.makedirs(folder)
-        self.sql("INSERT INTO loop_units(loop, seq, kind, role, phase, model, session, dir, started, ended, outcome, usd)"
-                 " VALUES(?,?,?,?,'green',?,?,?,?,?,?,?)", lid, seq, kind, role, model, self.session(name) if kind == "round" else None,
-                 folder, STARTED, ENDED if outcome else None, outcome, usd)
         if lines is not None:
             self.add(name, *lines)
+        with contextlib.closing(sqlite3.connect(os.path.join(self.env["ORK_STATE"], "ork.db"))) as c, c:
+            c.execute("INSERT INTO loop_units(loop, seq, kind, role, phase, model, session, dir, started, ended, outcome, usd)"
+                      " VALUES(?,?,?,?,'green',?,?,?,?,?,?,?)", (lid, seq, kind, role, model, self.session(name) if kind == "round" else None,
+                                                                 folder, STARTED, ENDED if outcome else None, outcome, usd))
+            if last:
+                c.execute("UPDATE loop_units SET ended=?, outcome='ok' WHERE loop=? AND ended IS NULL", (ENDED, lid))
+                c.execute("UPDATE loops SET state='done' WHERE id=?", (lid,))
         return folder
 
     def session(self, name):
@@ -388,14 +395,16 @@ class Live(harness.LoopJob):
         self.add("L2/u2", SOUND[0][9:], SOUND[1])
         self.finish("L2/u2")
         self.wait_for(p, lambda got: end("L2/u2") in got, "the end of a round")
-        self.unit("L2/u3", text)
+        self.unit("L2/u3", text, outcome=None)
         self.loop(5)
         self.unit("L5/u1", text)
-        self.wait_for(p, lambda got: end("L2/u3") in got and end("L5/u1") in got, "a round and a loop that started later")
+        self.wait_for(p, lambda got: said("L2/u3", text)[-1] in got and end("L5/u1") in got, "a round and a loop that started later")
+        self.unit("L2/u4", kind="step", last=True)
+        self.wait_for(p, lambda got: end("L2/u4") in got, "the last units of a loop that ended")
         got = [x for x in seen(p.got) if x not in (start("L1/u2"), start("L1/u3"), start("L4/u1"))]
         whole = lambda unit, lines=text: [start(unit), *said(unit, lines), end(unit)]
         for name, want in (("L1", [*said("L1/u2", text, 2), end("L1/u2"), *said("L1/u3", text, 3), end("L1/u3"), *whole("L1/u4")]),
-                           ("L2", [*whole("L2/u1"), *whole("L2/u2", [HEAD, *SOUND[:2]]), *whole("L2/u3")]), ("L3", []),
+                           ("L2", [*whole("L2/u1"), *whole("L2/u2", [HEAD, *SOUND[:2]]), *whole("L2/u3"), *whole("L2/u4", [])]), ("L3", []),
                            ("L4", said("L4/u1", text)), ("L5", whole("L5/u1"))):
             with self.subTest(loop=name):
                 units = {u: [x for x in got if (x if isinstance(x, dict) else json.loads(x))["u"] == u] for u in (f"{name}/u{n}" for n in range(1, 5))}
@@ -444,6 +453,10 @@ class Live(harness.LoopJob):
         self.assertLess(idle * 4, busy, "seconds of processor time: an idle watch, and what five replays used beside it")
         self.take(p)
         self.assertEqual(seen(p.got), [])
+        new = "tok-new-of-the-agent", "notify-new --key 88bb-of-the-owner"
+        self.write(os.path.join(self.home, ".config", "token"), new[0] + "\n")
+        self.sql("UPDATE config SET value=? WHERE key='notify.cmd'", new[1])
+        self.until(lambda: all(x in harness.read_file(self.log) for x in new), "the new secrets in the rules of a watch that runs")
         p.stdout.close()
         self.assert_gone(p, "the end of its caller")
 
