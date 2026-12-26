@@ -622,10 +622,15 @@ def _net_marker_hits(diff_text, kinds, patterns, merged):
         path, old = key[1], removed.get(key, [])
         held = merged.lines(path) if merged else ()
         mine = [head for head, text in lines if text not in held]
-        by_base = sum(1 for text in old if merged and merged.gone(path, text))
-        cancelled = max(0, len(old) - by_base - max(0, len(lines) - len(mine) - by_base))
-        out += [(path, head, key[2]) for head in mine[cancelled:]]
+        by_base = merged.gone(path, old) if merged else 0
+        out += [(path, head, key[2]) for head in mine[cancelling(len(old), by_base, len(lines) - len(mine)):]]
     return sorted(out)
+
+
+def cancelling(old, by_base, brought):
+    """How many of the old hits that head no longer has cancel a new one of the loop: not the by_base ones that a merged
+    base removed, nor those that hits which the base brought beyond them took the place of."""
+    return max(0, old - by_base - max(0, brought - by_base))
 
 
 def suppression_hits(diff_text, merged=None):

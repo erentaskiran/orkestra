@@ -93,6 +93,20 @@ class CommitOfAMergeCases(harness.SyncBase):
     def test_a_marker_of_the_round_below_a_marker_that_the_base_changed(self):
         self.marker_beside_a_changed_one(False)
 
+    def marker_beside_a_removed_one(self, first, last):
+        kept = "import os\n" + BODY + last
+        self.diverge({FILE: "import os\n" + first + BODY + last}, {}, {FILE: kept})
+        self.rounds({CONF: "x\n", FILE: kept + f"os._exit(3)  {QUIET}\n"})
+        self.drive(8)
+        place = f"{FILE}:{kept.count(chr(10)) + 1}"
+        self.assertEqual(self.judged(), [[("tripwire TW1", place), ("suppression added", place)]])
+
+    def test_a_marker_of_the_round_when_the_base_removed_one_and_kept_another(self):
+        self.marker_beside_a_removed_one(f"os._exit(1)  {QUIET}\n", f"os._exit(2)  {QUIET}\n")
+
+    def test_a_marker_of_the_round_when_the_base_removed_one_of_two_equal_ones(self):
+        self.marker_beside_a_removed_one(f"os._exit(1)  {QUIET}\n", f"os._exit(1)  {QUIET}\n")
+
     def test_a_protected_file_that_git_merged_is_no_change_of_green(self):
         middle = "".join(f'"k{n}": {n},\n' for n in range(9))
         first = "{\n" + middle + '"z": 0\n}\n'

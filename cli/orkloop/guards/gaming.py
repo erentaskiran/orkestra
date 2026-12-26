@@ -5,8 +5,8 @@ from collections import Counter
 
 from ..state import briefs
 from ..step import steps
-from .guards import (ADVISORY_TRIPWIRES, SECRET_PATTERNS, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, match_globs, skip_hits,
-                     suppression_hits, tripwires)
+from .guards import (ADVISORY_TRIPWIRES, SECRET_PATTERNS, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, cancelling, match_globs,
+                     skip_hits, suppression_hits, tripwires)
 
 
 def has_conflict_marker(data):
@@ -66,7 +66,7 @@ class MergedBase:
 
     def _read(self, sha, path):
         if (sha, path) not in self._lines:
-            self._lines[sha, path] = frozenset(_blob(self.wt, sha, path).split("\n")) if path else frozenset()
+            self._lines[sha, path] = Counter(_blob(self.wt, sha, path).split("\n")) if path else Counter()
         return self._lines[sha, path]
 
     def _at_fork(self, path):
@@ -74,12 +74,19 @@ class MergedBase:
         return self.in_fork.get(old, old)
 
     def lines(self, path):
-        names = {path, self.in_base.get(path), self._at_fork(path)}
-        return frozenset().union(*(self._read(self.base, name) for name in names))
+        return frozenset(self._counts(path))
 
-    def gone(self, path, text):
-        """Whether text, a line of the file of path at since, is one that the base removed or changed."""
-        return text in self._read(self.fork, self._at_fork(path)) and text not in self.lines(path)
+    def _counts(self, path):
+        """How often the file of path at the base holds each line."""
+        held = Counter()
+        for name in {path, self.in_base.get(path), self._at_fork(path)}:
+            held |= self._read(self.base, name)
+        return held
+
+    def gone(self, path, texts):
+        """How many of texts, lines of the file of path at since that head no longer has, the base removed or changed."""
+        by_base = self._read(self.fork, self._at_fork(path)) - self._counts(path)
+        return (Counter(texts) & by_base).total()
 
 
 def merge_secret_hits(wt, theirs):
@@ -180,15 +187,15 @@ def _file_tripwires(wt, since, head, path, old, globs, added, merged):
         return []
     now = _tripwire_lines(path, src, globs)
     before = _tripwire_lines(old, _blob(wt, since, old), globs) if old is not None else []
-    net = Counter(key for key, line in now if line not in held)
-    from_base = Counter(key for key, line in now if line in held)
-    removed = Counter(key for key, line in before if merged and merged.gone(path, line))
-    other = Counter(key for key, _line in before) - removed
-    net.subtract(other - (from_base - removed))
+    new, gone = Counter(now) - Counter(before), Counter(before) - Counter(now)
     out = []
     for key in sorted({(tid, detail) for tid, _line, detail in hits}):
         mine = [h for h in hits if (h[0], h[2]) == key]
-        out += mine[len(mine) - min(max(0, net[key]), len(mine)):]
+        fresh = [line for k, line in new.elements() if k == key]
+        old = [line for k, line in gone.elements() if k == key]
+        brought = sum(1 for line in fresh if line in held)
+        net = len(fresh) - brought - cancelling(len(old), merged.gone(path, old) if merged else 0, brought)
+        out += mine[len(mine) - min(max(0, net), len(mine)):]
     return sorted(out, key=lambda h: (h[0], h[1]))
 
 
