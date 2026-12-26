@@ -172,6 +172,7 @@ impl Feed for Client {
                     news.no_work_yet = true;
                 }
                 Told::Trouble(trouble) => {
+                    news.old_ork = trouble == Trouble::OldOrk;
                     news.trouble = Some(vec![trouble.title().into(), trouble.what_to_do()]);
                 }
                 Told::Day(day, many) => {

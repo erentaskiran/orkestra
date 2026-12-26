@@ -33,7 +33,7 @@ pub fn run(window: &mut Window, cx: &mut Context<Strings>) {
     cx.spawn_in(window, async move |this, cx| {
         let executor = cx.background_executor().clone();
         let sleep = |time| executor.timer(time);
-        while !this.read_with(cx, |s, _| s.is_loaded()).unwrap_or(true) {
+        while !this.read_with(cx, |s, _| s.has_an_answer()).unwrap_or(true) {
             sleep(Duration::from_millis(1)).await;
         }
         let loaded = begin.elapsed().as_secs_f64() * 1e3;

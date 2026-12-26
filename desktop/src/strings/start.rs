@@ -9,7 +9,7 @@ use crate::guide::{Guide, Outcome, Task};
 use crate::lack::{Lack, gb};
 use crate::machine::{Budget, Machine, Need, Repo, Runner, Standing, Step};
 use crate::model::{Day, Least, State};
-use crate::ork::{self, Trouble, in_terminal, is_installed_by_us};
+use crate::ork::{self, Origin, Trouble, in_terminal, is_installed_by_us};
 use crate::wire::setup as wire;
 
 /// One of the lines that he can write on.
@@ -225,6 +225,10 @@ pub struct Scene<'a> {
     pub found: Option<&'a Path>,
     /// The systemd unit that starts the other ork, when its file says so.
     pub other_unit: Option<&'a str>,
+    /// How that ork came to this machine.
+    pub origin: Option<&'a Origin>,
+    /// Why ork does not tell its work, or not what this machine has.
+    pub trouble: Option<&'a Trouble>,
     /// What ork said last about its works.
     pub day: Option<&'a Day>,
     /// What the window should keep cannot be written.
@@ -258,7 +262,8 @@ pub fn page(scene: &Scene) -> Page {
         return install(scene);
     }
     let step = guide.wide(scene.has_work);
-    let step = step.filter(|_| !scene.itself || guide.chosen.is_some() || guide.doing.is_some());
+    let itself = scene.itself || scene.trouble == Some(&Trouble::OldOrk);
+    let step = step.filter(|_| !itself || guide.chosen.is_some() || guide.doing.is_some());
     let (Some(machine), Some(step)) = (&guide.machine, step) else {
         return ork_itself(scene);
     };
@@ -584,14 +589,18 @@ fn ork_itself(scene: &Scene) -> Page {
     if scene.has_work {
         page = page.row("Find a work", "by its number or title", Does::Find);
     }
-    page = match (&guide.machine, &guide.trouble) {
+    page = match (&guide.machine, scene.trouble) {
+        (_, Some(Trouble::OldOrk)) => {
+            let page = page.red(format!("{}.", Trouble::OldOrk.title()));
+            how_to_update(page, scene).row("Look again", "", Does::Look)
+        }
         (_, Some(trouble)) => {
             let detail = trouble
                 .detail()
                 .map(ToString::to_string)
                 .unwrap_or_default();
             page.red(format!("{}.", trouble.title()))
-                .says(what_to_do(trouble, scene.found))
+                .says(trouble.what_to_do())
                 .quote(detail)
                 .row("Look again", "", Does::Look)
         }
@@ -738,15 +747,50 @@ fn whose(machine: &Machine, home: &Path) -> String {
     format!("ork {version} in {path}. {whose}")
 }
 
-/// The same as the trouble says, but an ork that is too old gets its place and its owner.
-pub fn what_to_do(trouble: &Trouble, found: Option<&Path>) -> String {
-    let Some(found) = found.filter(|_| *trouble == Trouble::OldOrk) else {
-        return trouble.what_to_do();
+/// The way to a newer ork, as this one came.
+fn how_to_update(page: Page, scene: &Scene) -> Page {
+    let (Some(found), Some(origin)) = (scene.found, scene.origin) else {
+        return page.says(Trouble::OldOrk.what_to_do());
     };
-    format!(
-        "{} is yours, so this window does not change it. Update it the way you installed it, for a checkout with git pull; docs/setup.md in it has the steps. This window has version {VERSION}.",
-        found.display()
-    )
+    let found = super::folders::short(found, scene.home);
+    let page = page.says(format!(
+        "{found} is older than this window, which has version {VERSION}. {}",
+        Trouble::OldOrk.what_to_do()
+    ));
+    let brings = scene.guide.package.is_some();
+    match origin {
+        Origin::Checkout { top, unit } => update_by_git(page, top, unit.as_deref(), scene),
+        // The page offers it further down.
+        _ if scene.guide.update(scene.home).is_some() => page,
+        Origin::Package if brings => page
+            .says("It came with an older package, and this one brings a newer ork.")
+            .row("Update ork", "", Does::Update),
+        Origin::Unknown if brings => page
+            .says(format!(
+                "This package brings ork {VERSION}. It goes into your home folder, and the old one stays where it is. If the window still finds the old one after that, take {found} away: it comes first."
+            ))
+            .row(format!("Install ork {VERSION}"), "", Does::Update),
+        _ => page.says("Update it the way you installed it."),
+    }
+}
+
+fn update_by_git(page: Page, top: &Path, unit: Option<&str>, scene: &Scene) -> Page {
+    let folder = ork::path_in_terminal(top, scene.home);
+    let pull = format!("git -C {folder} pull");
+    let page = match unit {
+        Some(unit) => page
+            .says("It came with git. These lines stop its runner, update it and start the runner again. When the runner is off and shall stay off, only the middle one is needed:")
+            .code(
+                &format!("systemctl --user stop {unit}\n{pull}\nsystemctl --user start {unit}"),
+                scene,
+            ),
+        None => page
+            .says("It came with git, so this line updates it. When its runner runs, stop it before and start it after:")
+            .code(&pull, scene),
+    };
+    page.small(format!(
+        "In {folder}, docs/setup.md has more about it, and CHANGELOG.md says what some versions need besides."
+    ))
 }
 
 /// What follows the first work, for each place where finished work can go.

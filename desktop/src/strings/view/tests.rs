@@ -10,7 +10,7 @@ use crate::guide::{NO_YES_BEFORE, Task};
 use crate::keep::Keeper;
 use crate::machine::{self, Step};
 use crate::ork::tests::Fake;
-use crate::ork::{Call, Live};
+use crate::ork::{Call, Live, Origin, Trouble as OrkTrouble};
 use crate::strings::start::{self, Does};
 
 /// The guard on the memory belongs to the whole program, so one window is open at a time.
@@ -39,9 +39,13 @@ impl Home {
     }
 
     fn showing(name: &str, snapshot: &str) -> Self {
+        Self::with(name, &ork(snapshot))
+    }
+
+    fn with(name: &str, script: &str) -> Self {
         Self {
             _alone: ONE.lock().unwrap_or_else(PoisonError::into_inner),
-            ork: Fake::new(name, &ork(snapshot)),
+            ork: Fake::new(name, script),
         }
     }
 
@@ -56,6 +60,21 @@ impl Home {
 
     /// Opens the window and waits until it shows the works.
     fn open<'a>(&self, cx: &'a mut TestAppContext) -> (Entity<Strings>, &'a mut VisualTestContext) {
+        let (strings, cx) = self.begin(cx);
+        until(cx, &strings, |s| s.loaded && s.day_of_ork.is_some());
+        strings.update_in(cx, |s, window, cx| {
+            let ready = Ok(machine::tests::done());
+            s.setup.guide.got(ready, Instant::now());
+            s.settle_setup(window, cx);
+        });
+        (strings, cx)
+    }
+
+    /// Opens the window, whatever its ork answers.
+    fn begin<'a>(
+        &self,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Strings>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::strings::load_fonts(cx);
@@ -72,12 +91,6 @@ impl Home {
         });
         let strings = strings.unwrap();
         cx.simulate_resize(size(px(1320.), px(840.)));
-        until(cx, &strings, |s| s.loaded && s.day_of_ork.is_some());
-        strings.update_in(cx, |s, window, cx| {
-            let ready = Ok(machine::tests::done());
-            s.setup.guide.got(ready, Instant::now());
-            s.settle_setup(window, cx);
-        });
         (strings, cx)
     }
 }
@@ -252,6 +265,59 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
     });
     press(cx, &strings, &[Key::N]);
     assert_eq!(view(cx), View::Page, "the next work begins there too");
+}
+
+#[gpui_kit::test]
+fn an_ork_that_is_too_old_is_told_with_the_way_to_a_newer_one(cx: &mut TestAppContext) {
+    let old = "echo \"ork: error: argument cmd: invalid choice: '$1'\" >&2; exit 2";
+    let home = Home::with("window-old", old);
+    let (strings, cx) = home.begin(cx);
+    until(cx, &strings, |s| {
+        s.old_ork && s.hand.view == View::Page && s.setup.guide.reading.is_none()
+    });
+    let mut page = |origin, brings: bool| {
+        strings.update(cx, |s, cx| {
+            s.setup.home = "/home/ada".into();
+            s.setup.found = Some("/home/ada/src/scripts/ork.py".into());
+            s.setup.origin = Some(origin);
+            s.setup.guide.got(Err(OrkTrouble::OldOrk), Instant::now());
+            s.setup.guide.package = brings.then(|| "/usr/lib/ork.py".into());
+            start::page(&s.scene(cx))
+        })
+    };
+    let has =
+        |page: &start::Page, does: &Does| page.parts.iter().any(|p| p.does.as_ref() == Some(does));
+    let checkout = |unit: Option<&str>| Origin::Checkout {
+        top: "/home/ada/src".into(),
+        unit: unit.map(Into::into),
+    };
+    let pull = "git -C ~/src pull";
+    let by_git = page(checkout(None), true);
+    assert!(has(&by_git, &Does::Copy(pull.into())) && !has(&by_git, &Does::Update));
+    let lines =
+        format!("systemctl --user stop a.service\n{pull}\nsystemctl --user start a.service");
+    assert!(has(
+        &page(checkout(Some("a.service")), true),
+        &Does::Copy(lines)
+    ));
+    for origin in [Origin::Package, Origin::Unknown] {
+        assert!(has(&page(origin.clone(), true), &Does::Update));
+        assert!(!has(&page(origin, false), &Does::Update));
+    }
+
+    press(cx, &strings, &[Key::Escape]);
+    let click = strings.read_with(cx, |s, _| {
+        assert_eq!((s.hand.view, s.loaded), (View::All, false));
+        assert_eq!(s.headline()[0], "This ork is too old for this window");
+        let places = &s.tools.as_ref().unwrap().places;
+        assert_eq!(places.of(Key::D), None, "it knows nothing of the day");
+        places.middle(Click::Ork).unwrap()
+    });
+    strings.update_in(cx, |s, window, cx| {
+        s.mouse_down(click.0, click.1, cx);
+        s.mouse_up(click.0, click.1, window, cx);
+        assert_eq!(s.hand.view, View::Page);
+    });
 }
 
 #[gpui_kit::test]

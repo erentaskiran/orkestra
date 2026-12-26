@@ -590,6 +590,13 @@ impl Strings {
             None => frame::times(pen, axis, &self.fold, at, shown),
         }
         let (x, right) = (axis.line + GUTTER * k, self.size.0 - MARGIN * k);
+        if !self.loaded {
+            if !self.trouble.is_empty() {
+                let why = self.trouble.get(1).map_or("", String::as_str);
+                frame::nothing_known(pen, x, right, why, shown);
+            }
+            return;
+        }
         if plan.above + plan.below > 0 && !self.jumped {
             let base = plan.bottom + 8. * k;
             frame::out_of_sight(pen, x, base, right, plan.above, plan.below);
@@ -727,14 +734,16 @@ impl Strings {
     }
 
     /// The sentence, a quieter one, and the works that ended and wait for him.
-    fn headline(&self) -> [String; 3] {
+    pub(super) fn headline(&self) -> [String; 3] {
         let two = |(first, second): (String, String)| [first, second, String::new()];
         let first = self.hand.view == View::Page && self.hand.page != Stands::Opened;
         if first {
             return two(("Nothing here yet.".into(), String::new()));
         }
         if let Some(trouble) = self.trouble.first() {
-            let more = self.trouble.get(1).cloned().unwrap_or_default();
+            // Without an answer of ork it stands on the page, where it has room.
+            let more = self.trouble.get(1).filter(|_| self.loaded);
+            let more = more.cloned().unwrap_or_default();
             return two((trouble.clone(), more));
         }
         if !self.loaded {

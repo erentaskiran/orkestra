@@ -352,6 +352,20 @@ pub fn main_words(
     }
 }
 
+/// ork has not told its works, so all that this can say is why, and where help is.
+pub fn nothing_known(pen: &mut Pen, x: f32, right: f32, why: &str, part: f32) {
+    let k = pen.scale;
+    let kind = Type::voice(text(18., k), pen.look.mid.opacity(part));
+    let room = (right - x).min(620. * k);
+    let base = pen.paragraph(why, x, (TOP + 44.) * k, room, 8, kind);
+    let inks = CapInks {
+        key: pen.look.ink.opacity(part),
+        words: pen.look.mid.opacity(part),
+    };
+    let key = ("Ctrl+K", Click::Ork);
+    pen.cap_of(key, "what to do about it", x, base + 12. * k, inks);
+}
+
 /// The works go on, so this is no trouble that stands in the way.
 fn no_live_view(
     pen: &mut Pen,

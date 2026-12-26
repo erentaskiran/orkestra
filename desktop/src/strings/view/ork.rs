@@ -32,8 +32,9 @@ pub(super) struct Setup {
     pub guide: Guide,
     pub home: PathBuf,
     /// The ork that is in use, and the systemd unit that starts the other one.
-    found: Option<PathBuf>,
+    pub found: Option<PathBuf>,
     other_unit: Option<String>,
+    pub origin: Option<ork::Origin>,
     pub(super) live: Option<Live>,
     /// Only there while its step is open.
     token: Option<(Entity<InputState>, Subscription)>,
@@ -67,6 +68,7 @@ impl Setup {
             home: home(),
             found: None,
             other_unit: None,
+            origin: None,
             live: None,
             token: None,
             repo: Line::OF_REPO.map(&mut field),
@@ -110,6 +112,7 @@ impl Setup {
 struct Look {
     found: Option<PathBuf>,
     other_unit: Option<String>,
+    origin: Option<ork::Origin>,
     answer: Result<Machine, Trouble>,
     folders: Vec<Folder>,
 }
@@ -129,6 +132,7 @@ fn look() -> Look {
         .filter(|r| r.ready);
     let ready: Vec<String> = ready.map(|r| r.folder.clone()).collect();
     Look {
+        origin: found.as_ref().ok().map(|f| ork::origin(f, &home())),
         found: found.ok(),
         other_unit: other.and_then(|o| ork::unit_that_starts(o, &home())),
         folders: folders::find(&home(), &ready),
@@ -159,6 +163,11 @@ impl Strings {
             home: &setup.home,
             found: setup.found.as_deref(),
             other_unit: setup.other_unit.as_deref(),
+            origin: setup.origin.as_ref(),
+            trouble: match self.old_ork {
+                true => Some(&Trouble::OldOrk),
+                false => setup.guide.trouble.as_ref(),
+            },
             day: self.day_of_ork.as_deref(),
             forgets: self.keeper.fails(),
             has_work: self.has_work(),
@@ -214,6 +223,7 @@ impl Strings {
             this.update_in(cx, |this, window, cx| {
                 this.setup.found = look.found;
                 this.setup.other_unit = look.other_unit;
+                this.setup.origin = look.origin;
                 this.setup.folders = look.folders;
                 if this.setup.guide.got(look.answer, Instant::now()) {
                     let call = this.setup.guide.install();
@@ -236,6 +246,9 @@ impl Strings {
         let answered = self.day_of_ork.is_some() || self.no_work_yet;
         let has_work = self.has_work();
         let was_open = self.setup.guide.open;
+        if self.old_ork {
+            self.setup.guide.show_way_out();
+        }
         self.setup.guide.settle(answered, has_work);
         let open = self.setup.guide.open || self.setup.detail.is_some();
         if open && self.hand.view != View::Page {
@@ -298,7 +311,7 @@ impl Strings {
         let by_itself = guide.opened_by_itself() && self.setup.detail.is_none();
         match self.setup.wide {
             _ if self.page_now(cx).stops => Stands::Runs,
-            _ if !by_itself => Stands::Opened,
+            _ if !by_itself || self.old_ork => Stands::Opened,
             Some(Step::Work) if self.can_begin() => Stands::Ready,
             _ => Stands::First,
         }

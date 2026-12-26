@@ -101,6 +101,7 @@ pub struct Strings {
     trouble: Vec<String>,
     /// ork answers, and has no work yet.
     no_work_yet: bool,
+    old_ork: bool,
     /// What ork said last, and what stops the works by that.
     day_of_ork: Option<Arc<Day>>,
     stops: Vec<Trouble>,
@@ -314,6 +315,7 @@ impl Strings {
             kept: BTreeMap::new(),
             trouble: Vec::new(),
             no_work_yet: false,
+            old_ork: false,
             day_of_ork: None,
             stops: Vec::new(),
             setup: Setup::new(kept.setup, window, cx),
@@ -510,6 +512,7 @@ impl Strings {
         if let Some(trouble) = news.trouble {
             self.loaded |= trouble.is_empty();
             self.no_work_yet = news.no_work_yet;
+            self.old_ork = news.old_ork;
             self.trouble = trouble;
         }
         if let Some(missing) = news.missing {
@@ -979,6 +982,7 @@ impl Strings {
                     wire.retry();
                 }
             }
+            Click::Ork => return self.show_ork(None, window, cx),
             Click::Open(id) => self.hand.open(id),
             Click::Pick(Pick::Work(id)) if self.pick == Some(Pick::Work(id)) => {
                 self.hand.open(id);
@@ -1141,8 +1145,8 @@ impl Strings {
 
 #[cfg(feature = "measure")]
 impl Strings {
-    pub fn is_loaded(&self) -> bool {
-        self.loaded
+    pub fn has_an_answer(&self) -> bool {
+        self.loaded || !self.trouble.is_empty()
     }
 
     pub fn now(&self) -> Time {
