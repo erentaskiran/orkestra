@@ -4,8 +4,8 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, ContentMask, FontStyle, FontWeight, Hsla, PathBuilder, ShapedLine, SharedString,
-    TextAlign, TextRun, TransformationMatrix, Window, fill, font, point, px, size,
+    App, Bounds, ContentMask, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine,
+    SharedString, TextAlign, TextRun, TransformationMatrix, Window, fill, font, point, px, size,
 };
 use ttf_parser::{Face, OutlineBuilder};
 
@@ -19,6 +19,8 @@ const ASCENT: f32 = 0.965;
 pub struct Pen<'a> {
     pub window: &'a mut Window,
     pub cx: &'a mut App,
+    /// Where the page begins in the window.
+    pub corner: (f32, f32),
     pub masks: &'a mut Masks,
     pub places: &'a mut Places,
     /// Where the line of now leaves its way in this frame.
@@ -80,8 +82,13 @@ pub struct Bar {
 }
 
 impl Pen<'_> {
+    /// A place of the page in the window.
+    pub fn at(&self, x: f32, y: f32) -> Point<Pixels> {
+        point(px(self.corner.0 + x), px(self.corner.1 + y))
+    }
+
     pub fn fill(&mut self, x: f32, y: f32, width: f32, height: f32, color: Hsla) {
-        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let bounds = Bounds::new(self.at(x, y), size(px(width), px(height)));
         self.window.paint_quad(fill(bounds, color));
     }
 
@@ -175,8 +182,8 @@ impl Pen<'_> {
         let thick = (arm * 0.38).max(2. * self.scale);
         let mut path = PathBuilder::stroke(px(thick));
         for side in [-1., 1.] {
-            path.move_to(point(px(x - arm), px(y - arm * side)));
-            path.line_to(point(px(x + arm), px(y + arm * side)));
+            path.move_to(self.at(x - arm, y - arm * side));
+            path.line_to(self.at(x + arm, y + arm * side));
         }
         if let Ok(path) = path.build() {
             self.window.paint_path(path, color);
@@ -184,10 +191,11 @@ impl Pen<'_> {
     }
 
     pub fn clip(&mut self, x: f32, y: f32, width: f32, height: f32, draw: impl FnOnce(&mut Pen)) {
-        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height.max(0.))));
+        let bounds = Bounds::new(self.at(x, y), size(px(width), px(height.max(0.))));
         let Pen {
             window,
             cx,
+            corner,
             masks,
             places,
             turns,
@@ -199,6 +207,7 @@ impl Pen<'_> {
             draw(&mut Pen {
                 window,
                 cx,
+                corner: *corner,
                 masks,
                 places,
                 turns,
@@ -224,7 +233,7 @@ impl Pen<'_> {
             let short = format!("{}…", words[..end].trim_end_matches([' ', '.', ',']));
             line = shape(self.window, &short, kind);
         }
-        let origin = point(px(x), px(base) - line.ascent);
+        let origin = self.at(x, base - f32::from(line.ascent));
         line.paint(
             origin,
             line.ascent + line.descent,
@@ -255,7 +264,7 @@ impl Pen<'_> {
         let top = base - ASCENT * kind.size;
         for (i, letter) in text.chars().enumerate().filter(|(_, c)| *c != ' ') {
             let (name, picture) = self.masks.letter(letter, kind.weight as u16, kind.leans);
-            let place = point(px(x + i as f32 * kind.size * ADVANCE), px(top));
+            let place = self.at(x + i as f32 * kind.size * ADVANCE, top);
             let place = TransformationMatrix::unit()
                 .translate(place.scale(scale))
                 .scale(size(part, part));

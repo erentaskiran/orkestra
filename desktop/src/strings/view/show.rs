@@ -38,8 +38,9 @@ pub(super) struct Frame {
 impl Strings {
     /// Moves everything on to this frame, before anything of it is drawn.
     pub(super) fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Frame {
-        let size = window.viewport_size();
-        let size = (f32::from(size.width), f32::from(size.height));
+        let room = bar::room(window);
+        let size = (f32::from(room.size.width), f32::from(room.size.height));
+        self.corner = (f32::from(room.origin.x), f32::from(room.origin.y));
         let resized = self.size != size;
         self.size = size;
         let now = self.clock();
@@ -78,6 +79,7 @@ impl Strings {
             at: self.hand.at,
             now,
             seconds,
+            corner: self.corner,
             watched,
             rows_shown: shown * (1. - self.one.at),
             one: self.one.at,
@@ -179,6 +181,7 @@ impl Strings {
         let mut pen = Pen {
             window,
             cx,
+            corner: self.corner,
             masks: &mut tools.masks,
             places: &mut tools.places,
             turns: &mut turns,
@@ -228,7 +231,7 @@ impl Strings {
             }
         }
         if standing {
-            tools.far.end(pen.window);
+            tools.far.end(pen.window, self.corner);
         }
         for (band, ..) in &all {
             self.pictures_click(&mut pen, band);

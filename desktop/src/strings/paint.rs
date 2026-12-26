@@ -75,7 +75,7 @@ pub fn work(pen: &mut Pen, band: &Band, river: &River, work: &Work, moment: Mome
                 strokes::strings(pen, band, work, moment);
             });
         }
-        river.ends(pen.window, pen.look, band, moment.now);
+        river.ends(pen, band, moment.now);
         if band.pose != Pose::Over {
             strokes::strikes(pen, band, river.body(band.id), work, moment);
         }

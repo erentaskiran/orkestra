@@ -405,7 +405,9 @@ impl End {
     fn draw(self, pen: &mut Pen) {
         #[cfg(feature = "measure")]
         let _time = super::measure::Watch::start("soft ends");
-        if let Ok(path) = self.path.build() {
+        let mut path = self.path;
+        path.translate(pen.at(0., 0.));
+        if let Ok(path) = path.build() {
             pen.window.paint_path(path, self.color);
         }
     }

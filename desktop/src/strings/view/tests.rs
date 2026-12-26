@@ -247,3 +247,39 @@ fn without_github_the_first_work_has_its_own_page(cx: &mut TestAppContext) {
     assert!(writes, "what he types now goes into the first line");
     assert_eq!(view(cx), View::Page);
 }
+
+/// A desktop like GNOME leaves the frame to the window.
+#[gpui_kit::test]
+fn only_a_window_without_a_frame_has_a_bar_and_its_page_lies_below(cx: &mut TestAppContext) {
+    let home = Home::new("bar");
+    let (strings, cx) = home.open(cx);
+    let click_on_the_day = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let day = strings.read_with(cx, |s, _| {
+            let (x, y) = s.tools.as_ref().unwrap().places.of(Key::D).unwrap();
+            gpui_kit::point(px(s.corner.0 + x), px(s.corner.1 + y))
+        });
+        cx.simulate_click(day, Default::default());
+        strings.update(cx, |s, _| std::mem::replace(&mut s.hand.view, View::All))
+    };
+    assert_eq!(click_on_the_day(cx), View::Day);
+    assert_eq!(strings.read_with(cx, |s, _| s.corner), (0., 0.));
+    assert_eq!(cx.debug_bounds("window-close"), None);
+
+    let window = cx.update(|window, _| window.window_handle());
+    let tiling = gpui_kit::Tiling::default();
+    let own = gpui_kit::Decorations::Client { tiling };
+    cx.simulate_window_decorations_change(window, own);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    strings.update(cx, |_, cx| cx.notify());
+    assert_eq!(click_on_the_day(cx), View::Day);
+    let close = cx.debug_bounds("window-close").unwrap();
+    let (corner, page) = strings.read_with(cx, |s, _| (s.corner, s.size));
+    assert!(close.bottom() <= px(corner.1 + 0.5) && close.left() > px(1000.));
+    assert!(corner.0 + page.0 < 1280. && corner.1 + page.1 < 800.);
+    cx.simulate_click(close.center(), Default::default());
+    assert!(
+        strings.read_with(cx, |s, _| s.closed),
+        "the last things are done"
+    );
+}

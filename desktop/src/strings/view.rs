@@ -1,4 +1,5 @@
 //! The window: it gives the hand of the user what he presses, and draws what comes of it.
+mod bar;
 mod ork;
 mod show;
 mod stage;
@@ -15,8 +16,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ScrollEvent, StyleRefinement, Subscription, Window, canvas, div, px,
+    ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeystrokeEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ScrollEvent, StyleRefinement, Subscription, Window, canvas,
+    div, px,
 };
 
 use super::ask::AskId;
@@ -158,6 +160,10 @@ pub struct Strings {
     brakes: Spring,
     top_line: Spring,
     size: (f32, f32),
+    /// Where the page begins in the window. Events and what is painted count from the window.
+    corner: (f32, f32),
+    /// The bar of the window is held, so the next move takes the window along.
+    carries: bool,
     axis: Option<Axis>,
     /// Lent to the pen while it draws.
     tools: Option<Tools>,
@@ -339,6 +345,8 @@ impl Strings {
             brakes: still,
             top_line: still,
             size: (0., 0.),
+            corner: (0., 0.),
+            carries: false,
             axis: None,
             tools: Some(Tools {
                 masks: Masks::new(),
@@ -922,8 +930,15 @@ impl Strings {
         }
     }
 
+    fn on_page(&self, at: gpui_kit::Point<gpui_kit::Pixels>) -> (f32, f32) {
+        (
+            f32::from(at.x) - self.corner.0,
+            f32::from(at.y) - self.corner.1,
+        )
+    }
+
     fn point(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+        let (x, y) = self.on_page(event.position);
         let place = self.tools.as_ref().and_then(|t| t.places.at(x, y));
         if event.pressed_button == Some(MouseButton::Left) && place.is_none() {
             self.pull(x, y);
@@ -942,7 +957,7 @@ impl Strings {
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let notches = f32::from(event.delta.pixel_delta(px(20.)).y) / 60.;
         let line = self.axis.map_or(0., |a| a.line);
-        let right = f32::from(event.position.x) > line;
+        let right = self.on_page(event.position).0 > line;
         if event.modifiers.control {
             return self.zoom((f64::from(notches) * 0.25).exp(), cx);
         }
@@ -1113,15 +1128,20 @@ impl Render for Strings {
         );
         let whole = StyleRefinement::default().absolute().size_full();
         let river = self.river.view().map(|view| view.cached(whole));
-        div()
-            .size_full()
-            .relative()
+        let bar = self.bar(window, cx);
+        let above = bar.as_ref().map_or(0., |_| bar::HEIGHT);
+        let page = div()
+            .absolute()
+            .top(px(above))
+            .bottom_0()
+            .left_0()
+            .right_0()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.key(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let (x, y) = (event.position.x.into(), event.position.y.into());
+                    let (x, y) = this.on_page(event.position);
                     this.click(x, y, window, cx);
                 }),
             )
@@ -1130,6 +1150,7 @@ impl Render for Strings {
             .children(river)
             .child(area.size_full().absolute())
             .children(self.field())
-            .children(self.page_fields())
+            .children(self.page_fields());
+        div().size_full().relative().child(page).children(bar)
     }
 }

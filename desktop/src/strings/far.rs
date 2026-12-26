@@ -110,7 +110,7 @@ impl Far {
     }
 
     /// Paints what is new and hands the picture to the window.
-    pub fn end(&mut self, window: &mut Window) {
+    pub fn end(&mut self, window: &mut Window, corner: (f32, f32)) {
         if self.scene.lanes.is_empty() {
             return;
         }
@@ -129,7 +129,10 @@ impl Far {
             return;
         };
         let dots = window.scale_factor();
-        let corner = point(px(self.area.left / dots), px(self.area.top / dots));
+        let corner = point(
+            px(corner.0 + self.area.left / dots),
+            px(corner.1 + self.area.top / dots),
+        );
         let (width, height) = (self.area.width() as f32, self.area.height() as f32);
         let area = Bounds::new(corner, size(px(width / dots), px(height / dots)));
         window

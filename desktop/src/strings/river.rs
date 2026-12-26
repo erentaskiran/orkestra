@@ -17,6 +17,7 @@ use super::look::*;
 use super::model::{Model, Proof, Time, Work};
 use super::motion::{Spring, ease, mix};
 use super::paint::{PICTURE, blend};
+use super::pen::Pen;
 use super::places::Rows;
 use super::row::line_of_row;
 use super::source::NEVER;
@@ -24,9 +25,10 @@ use super::space::Pose;
 use super::strokes::Swing;
 
 /// Shapes with their colours, from the furthest to the nearest.
-#[derive(Default)]
 struct Sheet {
     layers: Vec<Layer>,
+    /// Where the page begins in the window.
+    corner: (f32, f32),
 }
 
 struct Layer {
@@ -49,7 +51,13 @@ impl Within {
 }
 
 impl Sheet {
-    fn add(&mut self, path: PathBuilder, paint: impl Into<Background>, within: Within) {
+    fn new(corner: (f32, f32)) -> Self {
+        let layers = Vec::new();
+        Self { layers, corner }
+    }
+
+    fn add(&mut self, mut path: PathBuilder, paint: impl Into<Background>, within: Within) {
+        path.translate(at(self.corner.0, self.corner.1));
         if let Ok(path) = path.build() {
             let paint = paint.into();
             self.layers.push(Layer {
@@ -80,11 +88,12 @@ impl Sheet {
     /// Paints a path with a colour for each height, from the lower end of the path to its upper one.
     fn upwards(
         &mut self,
-        path: PathBuilder,
+        mut path: PathBuilder,
         [top, bottom]: [f32; 2],
         stops: &[(f32, Hsla)],
         within: Within,
     ) {
+        path.translate(at(self.corner.0, self.corner.1));
         let Ok(path) = path.build() else {
             return;
         };
@@ -111,7 +120,8 @@ impl Sheet {
         for layer in &self.layers {
             let [left, top, right, bottom] = layer.within.0;
             let area = size(px(right - left), px((bottom - top).max(0.)));
-            let bounds = Bounds::new(at(left, top), area);
+            let corner = at(self.corner.0 + left, self.corner.1 + top);
+            let bounds = Bounds::new(corner, area);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_path(layer.path.clone(), layer.paint);
             });
@@ -211,6 +221,8 @@ pub struct Scene<'a> {
     pub now: f64,
     /// None for no motion.
     pub seconds: Option<f32>,
+    /// Where the page begins in the window.
+    pub corner: (f32, f32),
     /// What happens now is seen as it happens, and not after a jump.
     pub watched: bool,
     /// How much of the ways and of the works before is to be seen, and of one work that has the window.
@@ -305,7 +317,15 @@ impl River {
         let mut add = |number: f32| number.to_bits().hash(&mut all);
         scene.axis.numbers().into_iter().for_each(&mut add);
         add(scene.look.ground.l);
-        for number in [scene.scale, scene.bottom, scene.rows_shown, scene.one] {
+        let (left, top) = scene.corner;
+        for number in [
+            scene.scale,
+            scene.bottom,
+            scene.rows_shown,
+            scene.one,
+            left,
+            top,
+        ] {
             add(number);
         }
         for landing in scene
@@ -509,7 +529,7 @@ impl River {
     }
 
     fn build(&mut self, scene: &Scene) -> Sheet {
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::new(scene.corner);
         let rows = Self::rows(scene);
         let lowest = rows
             .iter()
@@ -802,7 +822,7 @@ impl River {
     }
 
     /// The ends of the strings while they tremble, from where the standing part leaves them.
-    pub fn ends(&self, window: &mut Window, look: Look, band: &Band, now: f64) {
+    pub fn ends(&self, pen: &mut Pen, band: &Band, now: f64) {
         let Some((body, axis)) = self.bodies.get(&band.id).zip(self.axis) else {
             return;
         };
@@ -818,11 +838,11 @@ impl River {
             shown: band.shown.at * band.flows.at,
             from: edge,
             swing: Some(&swing),
-            ..Ink::of(look, axis, band, now)
+            ..Ink::of(pen.look, axis, band, now)
         };
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::new(pen.corner);
         strings(&mut sheet, body, ink);
-        sheet.paint(window);
+        sheet.paint(pen.window);
     }
 }
 
