@@ -1,0 +1,28 @@
+{"k": "hello", "v": 1, "loop": 5}
+{"k": "unit", "t": 1798202000, "u": "L5/u1", "is": "start", "role": "brief", "stage": "brief"}
+{"k": "say", "t": 1798202005, "u": "L5/u1", "text": "I begin with the test."}
+{"k": "call", "t": 1798202025, "u": "L5/u1", "id": "e13", "do": "edit", "path": "test_library.py"}
+{"k": "done", "t": 1798202026, "u": "L5/u1", "id": "e13", "do": "edit", "ok": true, "s": 0.01, "add": 17, "del": 0, "diff": "@@ 0 1\n+\"\"\"Tests for the shelf of a small library.\"\"\"\n+import unittest\n+\n+from library import Shelf\n+\n+\n+class Lending(unittest.TestCase):\n+    def test_a_book_comes_back(self):\n+        shelf = Shelf([\"Emma\"])\n+        shelf.lend(\"Emma\", \"Ada\")\n+        shelf.take_back(\"Emma\")\n+        self.assertTrue(shelf.has(\"Emma\"))\n+\n+    def test_a_lent_book_is_not_there(self):\n+        shelf = Shelf([\"Emma\"])\n+        shelf.lend(\"Emma\", \"Ada\")\n+        self.assertFalse(shelf.has(\"Emma\"))"}
+{"k": "call", "t": 1798202036, "u": "L5/u1", "id": "r15", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798202040, "u": "L5/u1", "id": "r15", "do": "run", "ok": false, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798202040, "u": "L5/u1", "id": "r15", "by": "agent", "ran": 2, "bad": 2, "skip": 0, "names": ["tests.Lending.test_a_book_comes_back", "tests.Lending.test_a_lent_book_is_not_there"]}
+{"k": "unit", "t": 1798202043, "u": "L5/u1", "is": "end", "role": "brief", "stage": "brief", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798202045, "u": "L5/u2", "is": "start", "role": "challenge", "stage": "challenge"}
+{"k": "call", "t": 1798202055, "u": "L5/u2", "id": "r210", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798202060, "u": "L5/u2", "id": "r210", "do": "run", "ok": true, "s": 5, "out": "Ran"}
+{"k": "test", "t": 1798202060, "u": "L5/u2", "id": "r210", "by": "agent", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798202063, "u": "L5/u2", "is": "end", "role": "challenge", "stage": "challenge", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798202065, "u": "L5/u3", "is": "start", "role": "green", "stage": "green"}
+{"k": "call", "t": 1798202085, "u": "L5/u3", "id": "e315", "do": "edit", "path": "library.py"}
+{"k": "done", "t": 1798202086, "u": "L5/u3", "id": "e315", "do": "edit", "ok": true, "s": 0.01, "add": 14, "del": 0, "diff": "@@ 0 1\n+class Shelf:\n+    \"\"\"Books, and who has them.\"\"\"\n+\n+    def __init__(self, titles):\n+        self.lent = {title: None for title in titles}\n+\n+    def lend(self, title, to):\n+        self.lent[title] = to\n+\n+    def take_back(self, title):\n+        self.lent.pop(title)\n+\n+    def has(self, title):\n+        return title in self.lent"}
+{"k": "call", "t": 1798202096, "u": "L5/u3", "id": "r317", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798202100, "u": "L5/u3", "id": "r317", "do": "run", "ok": false, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798202100, "u": "L5/u3", "id": "r317", "by": "agent", "ran": 2, "bad": 2, "skip": 0, "names": ["tests.Lending.test_a_book_comes_back", "tests.Lending.test_a_lent_book_is_not_there"]}
+{"k": "call", "t": 1798202120, "u": "L5/u3", "id": "e320", "do": "edit", "path": "library.py"}
+{"k": "done", "t": 1798202121, "u": "L5/u3", "id": "e320", "do": "edit", "ok": true, "s": 0.01, "add": 2, "del": 2, "diff": "@@ 10 10\n     def take_back(self, title):\n-        self.lent.pop(title)\n+        self.lent[title] = None\n \n     def has(self, title):\n-        return title in self.lent\n+        return self.lent.get(title, \"\") is None"}
+{"k": "call", "t": 1798202131, "u": "L5/u3", "id": "r322", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798202135, "u": "L5/u3", "id": "r322", "do": "run", "ok": true, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798202135, "u": "L5/u3", "id": "r322", "by": "agent", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798202138, "u": "L5/u3", "is": "end", "role": "green", "stage": "green", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798202150, "u": "L5/u4", "is": "start", "role": "review", "stage": "review"}
+{"k": "call", "t": 1798202160, "u": "L5/u4", "id": "r400", "do": "run", "cmd": "cat > /dev/null"}

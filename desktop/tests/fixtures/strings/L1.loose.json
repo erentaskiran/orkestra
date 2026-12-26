@@ -1,0 +1,1 @@
+{"loop": 1, "done": true, "pieces": [{"file": "library.py", "lines": [1, 9], "result": "held", "tests": ["tests.Lending.test_a_book_comes_back", "tests.Lending.test_a_lent_book_is_not_there"], "why": ""}, {"file": "library.py", "lines": [10, 11], "result": "loose", "tests": [], "why": ""}]}

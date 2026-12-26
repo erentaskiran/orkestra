@@ -22,6 +22,26 @@ fn midnight_in(at: Time, days: i32, zone: &TimeZone) -> Time {
     start.map_or(at, |z| z.timestamp().as_second() as f64)
 }
 
+/// When the clock shows this time on the day of `at`. That happens twice in the night in which the
+/// clocks go back, and never for an hour that they leave out.
+pub fn times_of(at: Time, hour: u32, minute: u32) -> Vec<Time> {
+    times_in(at, hour, minute, &ZONE)
+}
+
+fn times_in(at: Time, hour: u32, minute: u32, zone: &TimeZone) -> Vec<Time> {
+    let wanted = local(at, zone).date().at(hour as i8, minute as i8, 0, 0);
+    let both = zone.to_ambiguous_zoned_datetime(wanted);
+    let real = |z: &ZonedDateTime| z.datetime() == wanted;
+    let mut times: Vec<Time> = [both.clone().earlier(), both.later()]
+        .into_iter()
+        .flatten()
+        .filter(real)
+        .map(|z| z.timestamp().as_second() as f64)
+        .collect();
+    times.dedup();
+    times
+}
+
 /// Seconds between local time and the time of the epoch.
 pub fn offset(at: Time) -> i64 {
     local(at, &ZONE).offset().seconds() as i64
@@ -34,6 +54,16 @@ pub fn clock(at: Time) -> String {
 /// "25 Dec 2026"
 pub fn date(at: Time) -> String {
     local(at, &ZONE).strftime("%-d %b %Y").to_string()
+}
+
+/// "25"
+pub fn day_of_month(at: Time) -> String {
+    local(at, &ZONE).strftime("%-d").to_string()
+}
+
+/// "Thursday, 24 December"
+pub fn long_day(at: Time) -> String {
+    local(at, &ZONE).strftime("%A, %-d %B").to_string()
 }
 
 /// A mark of the axis: the hour, or the day where a day begins.
@@ -96,15 +126,6 @@ pub fn limit(dollars: f64) -> String {
     }
 }
 
-/// Work that has cost nothing yet shows no price.
-pub fn money_or_blank(dollars: f64) -> String {
-    if dollars >= 0.005 {
-        money(dollars)
-    } else {
-        String::new()
-    }
-}
-
 pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -119,9 +140,31 @@ pub fn cut(text: &str, most: usize) -> (String, bool) {
     (format!("{}…", head[..word.unwrap_or(at)].trim_end()), true)
 }
 
+/// Words of a program as a sentence that others can follow.
+pub fn sentence(words: &str) -> String {
+    let words = words.trim();
+    match words.ends_with(['.', '!', '?', '…']) || words.is_empty() {
+        true => words.into(),
+        false => format!("{words}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_can_come_twice_or_not_at_all() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let day = |text: &str| text.parse::<Timestamp>().unwrap().as_second() as f64;
+        let back = day("2026-10-25T12:00:00Z");
+        let twice = times_in(back, 2, 30, &berlin);
+        assert_eq!(twice.len(), 2);
+        assert_eq!(twice[1] - twice[0], 3600.);
+        assert_eq!(times_in(back, 12, 0, &berlin).len(), 1);
+        let forward = day("2026-03-29T12:00:00Z");
+        assert!(times_in(forward, 2, 30, &berlin).is_empty());
+    }
 
     #[test]
     fn lengths_read_like_a_person_says_them() {
@@ -152,11 +195,5 @@ mod tests {
         assert_eq!(cut("çöğü", 9), ("çöğü".into(), false));
         assert_eq!(cut("çöğü", 2), ("çö…".into(), true));
         assert_eq!(cut("one two three", 9).0, "one two…");
-    }
-
-    #[test]
-    fn no_price_for_nothing() {
-        assert_eq!(money_or_blank(0.), "");
-        assert_eq!(money_or_blank(0.742), "$0.74");
     }
 }

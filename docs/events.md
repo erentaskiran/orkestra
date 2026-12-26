@@ -9,7 +9,7 @@ The desktop window shows what an agent does while it does it. The program `ork-r
 | made-up sessions, texts and commands, each with the answer it has to give | [`blood/tests/`](../blood/tests/) |
 | the reader, how it is built and tested | [`blood/README.md`](../blood/README.md) |
 
-No part of the window exists yet. The stream that it will show comes from two commands: `ork watch` follows the loops that run, and `ork replay` tells one loop from its start. Both start one `ork-read`, give it the orders below and pass its lines on unchanged; [The `ork` CLI](cli.md#live-events) says how they are called.
+The stream that the window shows comes from two commands: `ork watch` follows the loops that run, and `ork replay` tells one loop from its start. Both start one `ork-read`, give it the orders below and pass its lines on unchanged; [The `ork` CLI](cli.md#live-events) says how they are called.
 
 ## The stream
 

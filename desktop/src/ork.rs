@@ -1,15 +1,18 @@
 //! Finds the `ork` program and runs it. Nothing else in this window starts a program, and nothing
 //! at all opens a file of ork.
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process_group, setpriority_process, waitid,
+};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +30,9 @@ pub const SETUP_LIMIT: Duration = Duration::from_secs(130);
 
 /// How long a command has to clean up after the user ended it.
 const TIME_TO_END: Duration = Duration::from_secs(2);
+
+/// The niceness of a program that nobody waits for.
+const LEAST: i32 = 19;
 
 /// An answer above this is no answer of ork.
 const MOST_BYTES: u64 = 64 << 20;
@@ -477,6 +483,100 @@ fn follow(
     })
 }
 
+/// So many lines wait for the window. Then the pipe fills, and ork waits.
+const LINES_THAT_WAIT: usize = 4096;
+
+/// It can write errors for days, and only its last words count.
+const MOST_ERRORS: u64 = 1 << 20;
+
+/// A command that never ends by itself and says one thing per line. Unlike `Live` it writes into a
+/// pipe: it can run for days, and it has nothing to finish when the window goes.
+pub struct Stream {
+    lines: mpsc::Receiver<String>,
+    child: Child,
+    errors: File,
+    /// The last line was given out.
+    read: bool,
+}
+
+impl Stream {
+    pub fn start(program: &Path, call: &Call) -> Result<Self, Trouble> {
+        let no_file = |e: io::Error| Trouble::CannotStart(format!("no file for its errors: {e}"));
+        let errors = nameless().map_err(no_file)?;
+        let into = errors.try_clone().map_err(no_file)?;
+        let mut child = spawn(program, call, Stdio::piped(), into.into())?;
+        let (send, lines) = mpsc::sync_channel(LINES_THAT_WAIT);
+        if let Some(out) = child.stdout.take() {
+            thread::spawn(move || {
+                let mut out = BufReader::new(out);
+                let mut line = Vec::new();
+                while let Ok(1..) = out.by_ref().take(MOST_BYTES).read_until(b'\n', &mut line) {
+                    let whole = line.ends_with(b"\n");
+                    let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+                    line.clear();
+                    if !whole || send.send(text).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        Ok(Self {
+            lines,
+            child,
+            errors,
+            read: false,
+        })
+    }
+
+    /// Everything else on the machine comes before it.
+    pub fn gives_way(&self) {
+        setpriority_process(Some(Pid::from_child(&self.child)), LEAST).ok();
+    }
+
+    #[cfg(test)]
+    pub fn niceness(&self) -> i32 {
+        rustix::process::getpriority_process(Some(Pid::from_child(&self.child))).unwrap()
+    }
+
+    /// The lines since the last time, at most as many as can wait.
+    pub fn lines(&mut self) -> Vec<String> {
+        if self.errors.metadata().is_ok_and(|m| m.len() > MOST_ERRORS) {
+            self.errors.set_len(0).ok();
+        }
+        let mut lines = Vec::new();
+        while lines.len() < LINES_THAT_WAIT {
+            match self.lines.try_recv() {
+                Ok(line) => lines.push(line),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.read = true;
+                    break;
+                }
+            }
+        }
+        lines
+    }
+
+    /// How it ended, once it has and `lines` gave the last one: its code and what it said on stderr.
+    pub fn end(&mut self) -> Option<(Option<i32>, String)> {
+        if !self.read {
+            return None;
+        }
+        let status = self.child.try_wait().ok()??;
+        let errors = String::from_utf8_lossy(&read_from(&self.errors, 0)).into_owned();
+        Some((status.code(), errors))
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            kill_process_group(Pid::from_child(&self.child), Signal::KILL).ok();
+            self.child.wait().ok();
+        }
+    }
+}
+
 /// A file that has no name any more, so it goes when the last program closes it.
 fn nameless() -> io::Result<File> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -615,6 +715,16 @@ pub mod tests {
         assert_eq!(fake.read(), Err(Trouble::OldOrk));
         let fake = Fake::new("killed", "kill -9 $$");
         assert_eq!(fake.read(), Err(Trouble::Ended));
+    }
+
+    #[test]
+    fn an_answer_without_an_end_is_cut() {
+        let fake = Fake::new("ork-endless", "exec head -c 70000000 /dev/zero");
+        let end = run(&fake.program(), &wire::day_call(1), None).unwrap();
+        assert_eq!(end.stdout.len() as u64, MOST_BYTES);
+        let live = start(&fake, wire::day_call(1));
+        let end = all(&live).1.unwrap();
+        assert!(end.stdout.len() as u64 <= MOST_BYTES + 8192);
     }
 
     #[test]
@@ -791,8 +901,10 @@ pub mod tests {
 
     #[test]
     fn a_stop_ends_the_whole_group_and_lets_it_clean_up() {
+        // A shell cannot trap a signal that was ignored when it began, as it is behind `&` in a script.
+        let hears = "[ -n \"$HEARS\" ] || HEARS=1 exec env --default-signal=INT sh \"$0\" \"$@\"";
         let script = "cd \"$(dirname \"$0\")\"; trap 'echo x > cleaned; exit 130' INT; sleep 60 & echo $! > pid; echo up; wait";
-        let fake = Fake::new("stop", script);
+        let fake = Fake::new("stop", &format!("{hears}\n{script}"));
         let live = start(&fake, Call::new(["gh-login"]));
         live.news.recv_timeout(Duration::from_secs(20)).unwrap();
         live.stop();

@@ -252,19 +252,35 @@ pub fn said(stdout: &str, stderr: &str) -> String {
     bare.unwrap_or(text).to_string()
 }
 
-/// The lines with which a person starts the first work in a terminal. `ork` is how that ork is
-/// called there.
-pub fn first_work(repo: &Repo, ork: &str) -> Vec<String> {
-    let job = &repo.job;
-    if repo.uses_github() {
-        return vec![format!("{ork} issue 42 --job {job}")];
-    }
-    vec![
-        format!(
-            "{ork} task-add {job} 1 --title \"What to change\" --accept \"A command that proves it\""
-        ),
-        format!("{ork} loop start {job} 1"),
-    ]
+/// Which numbers the tasks of a job have.
+pub fn tasks_call(job: &str) -> Call {
+    Call::new(["plan-show", job, "-n", "0"])
+}
+
+/// A number that no task of this job has, from the answer to `tasks_call`. ork replaces a task that is
+/// there without a word, so a line that only looks like a task counts as one. None for another answer.
+pub fn free_number(plan: &str, job: &str) -> Option<u32> {
+    let head = plan.lines().next()?;
+    let names = head.starts_with("# ") && head.contains(&format!("({job} \u{b7} "));
+    let number = |line: &str| {
+        let digits = line.strip_prefix("- T")?.split(' ').next()?;
+        digits.parse::<u32>().ok()
+    };
+    let last = plan.lines().filter_map(number).max().unwrap_or(0);
+    last.checked_add(1).filter(|_| names)
+}
+
+/// Adds a work to a job under this number and starts it.
+pub fn work_calls(job: &str, number: u32, change: &str, proof: &str) -> [Call; 2] {
+    let number = number.to_string();
+    let add = [
+        "task-add".to_string(),
+        job.into(),
+        number.clone(),
+        option("title", change),
+        option("accept", proof),
+    ];
+    [Call::new(add), Call::new(["loop", "start", job, &number])]
 }
 
 #[cfg(test)]
@@ -283,6 +299,17 @@ mod tests {
         assert_eq!(m.token.since, Some(1798191104.));
         assert_eq!((m.repos[0].suite.as_str(), m.queued), ("npm test", 1));
         assert!(m.repos[0].ready && m.repos[0].uses_github());
+    }
+
+    #[test]
+    fn new_work_takes_a_number_that_no_task_has() {
+        let plan = "# My app  (my-app \u{b7} open)\n\n## Goal\n- T40 is only text\n\n## Tasks\n\
+            - T1 First | sonnet | after: none | merged | a1\n- T12 Twelfth | sonnet | after: T1 | queued\n";
+        assert_eq!(free_number(plan, "my-app"), Some(41));
+        let empty = "# My app  (my-app \u{b7} next)\n\n## Proof\n- repo: /a\n";
+        assert_eq!(free_number(empty, "my-app"), Some(1));
+        assert_eq!(free_number(empty, "app"), None, "another job");
+        assert_eq!(free_number("", "my-app"), None);
     }
 
     #[test]

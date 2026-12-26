@@ -1,0 +1,280 @@
+{
+ "format": 1,
+ "now": 1798203000,
+ "version": "0.9.0",
+ "health": {
+  "runner": true,
+  "check_failed": [],
+  "drain": false,
+  "notify": "ok"
+ },
+ "limits": {
+  "parallel": 6,
+  "daily_usd": null
+ },
+ "spend": [],
+ "today_usd": 4.5,
+ "loops": [
+  {
+   "id": 2,
+   "job": "library",
+   "repo": "library",
+   "title": "Say who has a book",
+   "issue": null,
+   "issue_url": null,
+   "state": "running",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798200800,
+   "started": 1798200800,
+   "ended": null,
+   "since": 1798200845,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "build",
+     "round": 1,
+     "start": 1798200800,
+     "end": null,
+     "usd": 1.5,
+     "failed": false,
+     "why": null
+    }
+   ],
+   "stop": null
+  },
+  {
+   "id": 3,
+   "job": "library",
+   "repo": "library",
+   "title": "A shelf for films",
+   "issue": null,
+   "issue_url": null,
+   "state": "parked",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798201200,
+   "started": 1798201200,
+   "ended": null,
+   "since": 1798201340,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "build",
+     "round": 1,
+     "start": 1798201200,
+     "end": 1798201340,
+     "usd": 1.5,
+     "failed": false,
+     "why": null
+    },
+    {
+     "kind": "person",
+     "round": null,
+     "start": 1798201340,
+     "end": null,
+     "usd": 0.0,
+     "failed": false,
+     "why": "max-rounds"
+    }
+   ],
+   "stop": {
+    "reason": "max-rounds",
+    "detail": "This list names every shelf, and this work may not change the list.",
+    "questions": [],
+    "wants": [
+     {
+      "limit": "files",
+      "wants": "shelves.py",
+      "claimed": false,
+      "answer": "allow",
+      "change": {
+       "before": [],
+       "after": [
+        "    \"films\": 1,"
+       ]
+      },
+      "change_command": "ork loop resume L3 --allow-change shelves.py:7"
+     }
+    ],
+    "command": "ork loop resume L3 --allow-file shelves.py"
+   }
+  },
+  {
+   "id": 5,
+   "job": "library",
+   "repo": "library",
+   "title": "Print the list of books",
+   "issue": null,
+   "issue_url": null,
+   "state": "running",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798202000,
+   "started": 1798202000,
+   "ended": null,
+   "since": 1798202140,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "build",
+     "round": 1,
+     "start": 1798202000,
+     "end": null,
+     "usd": 1.5,
+     "failed": false,
+     "why": null
+    }
+   ],
+   "stop": null
+  },
+  {
+   "id": 7,
+   "job": "library",
+   "repo": "library",
+   "title": "Send a reminder",
+   "issue": null,
+   "issue_url": null,
+   "state": "parked",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798201850,
+   "started": 1798201850,
+   "ended": null,
+   "since": 1798201900,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "plan",
+     "round": 1,
+     "start": 1798201850,
+     "end": 1798201900,
+     "usd": 0.5,
+     "failed": false,
+     "why": null
+    },
+    {
+     "kind": "person",
+     "round": null,
+     "start": 1798201900,
+     "end": null,
+     "usd": 0.0,
+     "failed": false,
+     "why": "question"
+    }
+   ],
+   "stop": {
+    "reason": "question",
+    "detail": "",
+    "questions": [
+     "After how many days should it remind?"
+    ]
+   }
+  }
+ ],
+ "recent": [
+  {
+   "id": 1,
+   "job": "library",
+   "repo": "library",
+   "title": "Lend a book and take it back",
+   "issue": null,
+   "issue_url": null,
+   "state": "done",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798200400,
+   "started": 1798200400,
+   "ended": 1798200645,
+   "since": 1798200645,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "build",
+     "round": 1,
+     "start": 1798200400,
+     "end": 1798200645,
+     "usd": 1.5,
+     "failed": false,
+     "why": null
+    }
+   ],
+   "stop": null,
+   "failing": [],
+   "failing_more": 0,
+   "findings": [
+    {
+     "round": 5,
+     "at": 1798200567,
+     "text": "A book that was never on the shelf can be lent.",
+     "file": "library.py",
+     "line": 8,
+     "repaired": 1798200632
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "job": "library",
+   "repo": "library",
+   "title": "Count the shelves",
+   "issue": 12,
+   "issue_url": null,
+   "state": "parked",
+   "phase": "green",
+   "stage": "build",
+   "step": null,
+   "created": 1798201600,
+   "started": 1798201600,
+   "ended": 1798201759,
+   "since": 1798201759,
+   "usd": 1.5,
+   "rounds": 2,
+   "wait": null,
+   "pr": null,
+   "pr_url": null,
+   "spans": [
+    {
+     "kind": "build",
+     "round": 1,
+     "start": 1798201600,
+     "end": 1798201759,
+     "usd": 1.5,
+     "failed": true,
+     "why": null
+    }
+   ],
+   "stop": null,
+   "ended_why": "A test still failed when its money was spent.",
+   "failing": [
+    "test_a_book_comes_back"
+   ],
+   "failing_more": 0
+  }
+ ]
+}

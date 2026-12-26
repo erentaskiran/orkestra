@@ -18,8 +18,8 @@ look() {
   env -u DISPLAY -u WAYLAND_DISPLAY "$1/orkestra-desktop" --help > /dev/null
   said=$(env -u WAYLAND_DISPLAY DISPLAY=:77 "$1/orkestra-desktop" 2>&1) && fail "it runs on a display that is not there"
   case $said in "orkestra-desktop needs a display: "*) echo "$said" ;; *) fail "a dead display gives: $said" ;; esac
-  for text in LICENSE OFL-AtkinsonHyperlegibleMono.txt OFL-AtkinsonHyperlegibleNext.txt rust-library.html third-party.txt \
-    blood.txt blood-third-party.md musl.txt unicode.txt; do
+  for text in LICENSE OFL-Iosevka.txt OFL-Literata.txt rust-library.html \
+    third-party.txt blood.txt blood-third-party.md musl.txt unicode.txt; do
     [ -s "$1/licenses/$text" ] || fail "no licenses/$text"
   done
   grep -q '^gpui-kit [0-9]' "$1/licenses/third-party.txt" && grep -q '^Mozilla Public License Version 2.0' "$1/licenses/third-party.txt" ||
