@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import collect
+from . import asked, collect
 from ..attempt import states
 from ..brief import render
 from ..claims import claims
@@ -298,8 +298,8 @@ def recorded(c, loop, u, result, ev, st):
             c.execute("UPDATE loops SET short=? WHERE id=?", (short, lid))
     author = f"{role}@{u['model']}"
     if ev == "question":
-        for q in result.get("questions") or ():
-            dossier_add(c, lid, "Open questions", author, q, u["id"])
+        for q, entry in asked.pairs(result):
+            dossier_add(c, lid, "Open questions", author, asked.block(q, entry), u["id"])
     elif ev == "brief-done":
         made = json.loads(store.loop_read(u["dir"], BRIEF_FILE))
         path = briefs.brief_file(loop["job"], loop["n"], made["text"])

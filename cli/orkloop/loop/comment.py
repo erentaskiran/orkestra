@@ -11,7 +11,7 @@ import unicodedata
 from . import answer, issue, post, store
 from ..claims import claimflow
 from ..forge import issues, pull
-from ..round import inputs
+from ..round import asked, inputs
 from ..state import core
 from ..step import briefing, verify
 
@@ -21,6 +21,7 @@ MARK = "<!-- ork:"
 ASKS = ("ork has questions about this issue. To its author: please answer them in one comment on this issue; ork reads it "
         "within about ten minutes and goes on:")
 MOST_CHARS = 2200
+MOST_ASKED_CHARS = 8000
 AGAIN_S, GIVE_UP_S = 3600, 86400
 MAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
 UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
@@ -75,11 +76,10 @@ def _keyed(what, said, words):
 
 
 def _question(c, loop):
-    asked = _brief_result(c, loop, "question").get("questions")
-    if not asked:
+    pairs = asked.pairs(_brief_result(c, loop, "question"))
+    if not pairs:
         return None
-    return _keyed("question", ASKS,
-                  "\n".join(f"{i}. {q}" for i, q in enumerate(asked, 1)))
+    return _keyed("question", ASKS, "\n".join(f"{i}. {asked.block(q, entry)}" for i, (q, entry) in enumerate(pairs, 1)))
 
 
 def _no(c, loop):
@@ -129,8 +129,9 @@ def _body(key, said, words):
     if not words.strip():
         return head
     fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", words))])
-    if len(words) > MOST_CHARS:
-        words = f"{words[:MOST_CHARS]}\n[cut after {MOST_CHARS} characters]"
+    most = MOST_ASKED_CHARS if key.startswith("question ") else MOST_CHARS
+    if len(words) > most:
+        words = f"{words[:most]}\n[cut after {most} characters]"
     return f"{head}\n\n{fence}\n{words}\n{fence}"
 
 

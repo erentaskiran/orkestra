@@ -104,6 +104,7 @@ plan/status: ork status and ork log
 plan/tasks: ork task-add, task-set, ready, uses
 plan/watch: ork watchdog and ork handoff
 round/agent_token: ork token: the agent token from stdin, its trial with Claude and its file
+round/asked: the questions of a result and the answers that a round gives for them
 round/collect: what a finished round gave: classify, usage, contract, next unit
 round/dirs: where a round's files are: unit names, hidden tests, cache, temp, masked paths
 round/dossier: the rendered dossier and the memory files

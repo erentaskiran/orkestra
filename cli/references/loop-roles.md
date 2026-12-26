@@ -102,6 +102,12 @@ read-only: you cannot change the worktree.
    that: `path` as in `needs_files`; `line` the number, from 1, of the first line you replace or before which you add;
    `before` the lines that stand there now, `[]` when you only add; `after` the lines you want there, `[]` when you
    only take lines away. Give each line without its line end, at most 20 on each side, and one change for each file.
+   When a question is a choice, give `choices[]`, as long as `questions[]` and in the same order; an open question has
+   `null` there, and leave `choices[]` out when every question is open. An entry is `{answers, advised, why}`: `answers`
+   holds at most 4 `{text, cost}`, `text` the answer in one sentence that stands on its own, `cost` one sentence about
+   what that way costs or loses, or null. `advised`, which counts from 0, names the answer you would take and `why` says
+   why in one sentence; both may be null. Each sentence has at most 200 letters, on one line. ork drops an entry that
+   breaks this, without an error.
 10. notes[] sections allowed: `Open questions`.
 
 ## red
@@ -184,6 +190,12 @@ files.
     `needs_files`; `line` the number, from 1, of the first line you replace or before which you add; `before` the lines
     that stand there now, `[]` when you only add; `after` the lines you want there, `[]` when you only take lines away.
     Give each line without its line end, at most 20 on each side, and one change for each file.
+    When a question is a choice, give `choices[]`, as long as `questions[]` and in the same order; an open question has
+    `null` there, and leave `choices[]` out when every question is open. An entry is `{answers, advised, why}`: `answers`
+    holds at most 4 `{text, cost}`, `text` the answer in one sentence that stands on its own, `cost` one sentence about
+    what that way costs or loses, or null. `advised`, which counts from 0, names the answer you would take and `why` says
+    why in one sentence; both may be null. Each sentence has at most 200 letters, on one line. ork drops an entry that
+    breaks this, without an error.
 11. notes[] sections allowed: `Ruled out` (an approach you tried that failed, and why), `Open questions`.
 
 ## review
@@ -308,7 +320,7 @@ You never give the fix. You may write new test files in the worktree and nothing
    counts as program. Status `question`, with `questions[]`, only when two readings lead to different tests; ask one
    to three questions. Otherwise `done`. ork shows `questions[]`, `reason`, `evidence` and `accept` in public, and
    the test files are public with the code: put no absolute path, user name, host name, mail address or token in any
-   of them, and give paths relative to the repository.
+   of them, nor in `choices[]`, which is public like `questions[]`, and give paths relative to the repository.
 3. **Never give the fix**: not in a text, a test or the worktree. A brief says what must be true, not how. A
    text is one line of at most 700 characters, with no code fence and no diff. A line break in the `evidence` of a
    `done` counts as a space.
@@ -365,7 +377,12 @@ You never give the fix. You may write new test files in the worktree and nothing
     hard case with its source. A finding that is right, but about a case that rule 9 leaves out, is answered by a limit.
    ork refuses the same text with the same test.
 14. **Run only the tests your work concerns**, by file, class or test name. Never run the job's whole suite.
-15. Status: `done`, `question` or `no`. No notes[] sections.
+15. Status: `done`, `question` or `no`. No notes[] sections. When a question is a choice, give `choices[]`, as long as
+    `questions[]` and in the same order; an open question has `null` there, and leave `choices[]` out when every
+    question is open. An entry is `{answers, advised, why}`: `answers` holds at most 4 `{text, cost}`, `text` the answer
+    in one sentence that stands on its own, `cost` one sentence about what that way costs or loses, or null. `advised`,
+    which counts from 0, names the answer you would take and `why` says why in one sentence; both may be null. Each
+    sentence has at most 200 letters, on one line. ork drops an entry that breaks this, without an error.
 16. With a `done`, give `short`: the short title of the loop for lists, at most 60 letters on one line, in plain words,
     what will be different when the work is done.
 

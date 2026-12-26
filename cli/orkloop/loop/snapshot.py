@@ -15,7 +15,7 @@ from . import admission, alive, notify, queue, stops, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
-from ..round import collect, launch
+from ..round import asked, collect, launch
 from ..sandbox import check
 from ..state import core, integrity
 from ..step import steps
@@ -283,18 +283,18 @@ def stop(reason, parked, units):
         text = ""
     elif reason:
         text = text.removeprefix(f"{reason}: ")
-    return {"reason": reason, "detail": text, "questions": questions(units) if reason == "question" else []}
+    pairs = questions(units) if reason == "question" else []
+    return {"reason": reason, "detail": text, "questions": [q for q, _ in pairs], "choices": [x for _, x in pairs]}
 
 
 def questions(units):
-    """The questions in the result of the loop's last round, [] when that result is gone or unreadable."""
+    """asked.pairs of the result of the loop's last round, [] when that result is gone or unreadable."""
     rounds = [u for u in units if u["kind"] == "round"]
     if not rounds:
         return []
     try:
         result = collect.loop_json(store.loop_read(rounds[-1]["dir"], "out.json") or "") or {}
-        asked = (result.get("structured_output") or {}).get("questions")
-        return [q for q in asked if isinstance(q, str)] if isinstance(asked, list) else []
+        return asked.pairs(result.get("structured_output") or {})
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return []
 
