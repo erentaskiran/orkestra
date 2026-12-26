@@ -30,7 +30,7 @@ The menu then has the entry **ork**. The packages also bring what `ork loop` nee
 
 The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` opens the page of ork itself, with each of these steps. [Setup](setup.md) has the same without the window.
 
-For an update, do the same with the newer file. The window does not look for updates. When it brings a newer ork than the one it installed, it offers that in a line at the top. It may be open meanwhile; the next start is the new one. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
+For an update, do the same with the newer file. The window does not look for updates. When it brings a newer ork than the one it installed, it offers that in a line at the top. It may be open meanwhile; the next start is the new one. When the ork on your machine is too old for the window, a page says how to update that one: with git when it came from there, else with the ork that the package brings. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
 
 ## Use it
 

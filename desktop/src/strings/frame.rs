@@ -378,14 +378,19 @@ fn no_live_view(
     let k = pen.scale;
     let title = format!("{}.", missing.title());
     let wide = pen.width(&title, kind);
-    // In a narrow window it takes the line below.
-    let (mut x, base) = match next + wide < right {
+    // What has no room beside the rest takes the line below.
+    let below = base + 20. * k;
+    let (mut x, mut base) = match next + wide < right {
         true => (next, base),
-        false => (first, base + 20. * k),
+        false => (first, below),
     };
     x += pen.words(&title, x, base, right - x, kind) + 8. * k;
     let what = missing.what_to_do();
-    if x + pen.width(what, kind) < right {
+    let wide = pen.width(what, kind);
+    if x + wide >= right && base < below {
+        (x, base) = (first, below);
+    }
+    if x + wide < right {
         x += pen.words(what, x, base, f32::INFINITY, kind) + 10. * k;
     }
     let Missing::Stopped(last) = missing else {

@@ -78,6 +78,9 @@ In `strings/`:
 - **Less motion.** The library does not ask for this wish on Linux. `calm.rs` asks the settings portal and listens to changes.
 - **The painter** is written in Blood and comes from `blood/join` at the top of the repository, by the one path in `Cargo.toml`. It needs the Blood compiler, or `ORK_PAINT_DIR` with the library that is already built.
 - **Frames.** None at rest. While something moves the window asks for the next one. `on_next_frame` and `inactive_frame_interval: None`, else a window without the focus gets 30 a second. With reduced motion all is at its goal at once; so it is without a graphics card, where time that runs gets 30 frames a second.
+- **A press** does something only where it is let go on the same thing: the window compares what lies under the pointer both times (`Pressed` in `view.rs`). A press on the edge or the bar belongs to the desktop, which may keep the release for itself, so a move without the button forgets the press.
+- **Another frame.** A size that a frame has learnt, such as that of a question, counts from the next one. `cx.notify()` does nothing while a frame is drawn, so `draw` says whether it has learnt something, and then `paint` asks for the next frame itself.
+- **Without an answer of ork** the river has no ground, no sums and no first work to give, only the trouble and the way to Ctrl+K.
 - **Letters** are real text at rest. The window keeps the letters of each size for ever, so while a size changes they are masks that the graphics card scales.
 
 ## Setup
@@ -85,7 +88,7 @@ In `strings/`:
 Someone who has only this window gets from here to the first work. The pages open by themselves when ork is not there or was never brought to work, and close by themselves when ork has work. Everybody else finds them with Ctrl+K. What is true is always what `ork setup` says; it is read at the start, when you come back to the window, after each action, once a minute while such a page is open or something points at a trouble, and else every 5 minutes. It can take 2 minutes when programs hang, and nothing waits for it.
 
 - **ork.** When there is none and the package of this window has one, `ork install` runs from there, without a question. It refuses when another ork is on the machine; the window then says which, and how to use that one. Nothing of the user is replaced. When the package has a newer ork than the one that this window installed, that page offers the update; a user's own ork is never updated. `--anyway` is only ever said after the user was refused and then said yes to a question, for that one time: only when the refusal of ork names it, for the installation as for an update. An update that was refused and closed is not offered again until the runner has another owner or the window starts anew.
-- **Commands for the system** are shown, and Enter copies them. The window runs none. Each has to work in a terminal that was open before: a program below the home has its full path with ~, because `~/.local/bin` is on no PATH until the next login when an installation has just made it.
+- **Commands for the system** are shown, and Enter copies them. The window runs none. Each has to work in a terminal that was open before: a program below the home has its full path with ~, because `~/.local/bin` is on no PATH until the next login when an installation has just made it. The same goes for `ork …` in the sentences of ork: `start::page` puts the call that works there in its place.
 - **Token.** It goes from a masked field to the stdin of `ork token` and nowhere else. The type `Secret` prints as `[hidden]`, and what ork says is searched for it before it is shown. While the field is there, the process is not dumpable: no other program of the user can read its memory, and a crash writes none to disk. Copies in freed memory can stay until the window closes, and the clipboard has the token too, which the row says.
 - **Closing the window.** `ork token`, `ork gh-login` and the making of a repository end with it, as a group, first as with ctrl-c. `ork install` and `ork service` go on: they write into a file without a name, not into a pipe that would break. After that the next start finds the true state.
 - **Repository.** `plan-new`, `plan-set`, `plan-move` and `preflight`, each harmless when it ran before. A job that a cut off try left is taken up again: by its folder, or by its name and title when it has no folder yet.
@@ -110,6 +113,7 @@ Not everything that `ork setup` calls false stops somebody. A machine works when
 | Little free memory or disk | A note at the first step, not a step to do: it changes from hour to hour. The runner step names the limits before anything runs: the ones of this ork when the snapshot has them, else the ones that ork begins with |
 | A need that this window does not know | Shown with the name, the text and the commands of ork, and it holds up the first step until the user says “Go on all the same” |
 | Something of the system is missing, and the user went on all the same | A note at the first step. The window keeps the names of what was missing, so another one opens the step again |
+| An ork without a snapshot that this window can read | The page of ork itself opens by itself, once. It says how this ork gets newer: a git checkout gets the lines of `docs/setup.md`, with the unit of its runner when a unit file names it; else the page offers the ork of the package. A wrapper does not say which ork it starts, so there the usual places decide |
 | An ork without `ork setup`, but with a snapshot | The normal window. The setup says whose ork it is and that it is too old |
 
 `no-kde-blur/` stands in for the crate `wayland-protocols-plasma`, so that no code made from an LGPL file of KDE is in the program; its `src/lib.rs` says when it can go.
@@ -125,7 +129,6 @@ Until 0.8 the window was a list with a score. These things went with it:
 | “Go on without a word” for a question | Not there. A question gets an answer, or the work ends; `ork loop resume` still does it |
 | “Read ork again now” and “Look again” for the works | Not there. The snapshot is read every 2 s, also after a failure; only `ork setup` can be asked again |
 | The age of the last good data when ork does not answer | The trouble stands in the headline, without the age. The clock goes on, and the works stand as they were |
-| `ork clean` to copy when the disk is full | The words name the command, without a key that copies it. The line with a lower limit can still be copied, on the page of Ctrl+K |
 | The last 7 days as a list, and the money of yesterday and of the week | The bars of two weeks |
 | A filter of the list by repository | `f` finds numbers, titles, code, commands and words, not repositories |
 | How often a work went red, as a number | Only on the page of a work, step by step (Ctrl+I) |
