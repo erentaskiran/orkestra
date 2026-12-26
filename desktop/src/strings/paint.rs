@@ -81,7 +81,7 @@ pub fn work(pen: &mut Pen, band: &Band, river: &River, work: &Work, moment: Mome
         }
     }
     let flies = band.pose == Pose::Over && band.merged.is_some() && band.merges.at < 0.6;
-    let part = band.stays.at * band.voice(pen.scale) * if flies { 0.35 } else { 1. };
+    let part = band.stays.words() * band.voice(pen.scale) * if flies { 0.35 } else { 1. };
     if part < 0.02 || band.height.at < WORDS_FROM * pen.scale || band.pose == Pose::Paper {
         return None;
     }
@@ -91,19 +91,19 @@ pub fn work(pen: &mut Pen, band: &Band, river: &River, work: &Work, moment: Mome
     }
     let words = match large {
         true => {
-            let others = part * ease(band.large.at * 2. - 1.);
+            let others = part * band.large.words();
             Some(head(pen, band, work, moment, others, part))
         }
         false => {
             // The title stays while the row becomes a page. Two of them do not stand at once.
-            let others = part * ease(1. - band.large.at * 2.);
+            let others = part * band.large.words_without();
             row(pen, band, work, moment, others, part);
             None
         }
     };
     if band.open.at > 0.05 && !band.silent {
-        code(pen, band, work, moment, part * band.open.at);
-        notes::draw(pen, band, work, moment, part * band.alone.at);
+        code(pen, band, work, moment, part * band.open.words());
+        notes::draw(pen, band, work, moment, part * band.alone.words());
     }
     words
 }

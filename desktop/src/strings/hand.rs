@@ -43,6 +43,8 @@ pub struct Can {
     pub sentence: bool,
     /// End a command and let its agent go on.
     pub end_command: bool,
+    /// End a work only while it still waits for its start.
+    pub only_queued: bool,
 }
 
 impl Can {
@@ -53,6 +55,7 @@ impl Can {
             again: all,
             sentence: all,
             end_command: all,
+            only_queued: all,
         }
     }
 }

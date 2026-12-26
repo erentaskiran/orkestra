@@ -288,6 +288,9 @@ fn parts(order: &Order, model: &Model, can: Can) -> Result<Vec<Part>, String> {
         Order::Hold(id, None | Some(Notch::GoOn)) => return Ok(vec![Part::Resume(*id)]),
         Order::Hold(id, Some(Notch::Now)) => vec![wire::pause_now_call(*id)],
         Order::Hold(id, Some(_)) => vec![wire::pause_call(*id)],
+        Order::OutOfQueue(id) if can.only_queued => {
+            vec![wire::cancel_queued_call(*id, find(*id)?.facts.since)]
+        }
         Order::End(id) | Order::OutOfQueue(id) => vec![wire::cancel_call(*id)],
         // This is done in this window alone.
         Order::Way(_, Way::Close) => Vec::new(),
@@ -400,6 +403,17 @@ mod tests {
         assert_eq!(lines(yes(Ready::No), &money, CAN), ["loop cancel L5"]);
         let other = asking(Some(told("ork loop resume L6 --allow-file a.py", None)));
         assert!(parts(&yes(Ready::Yes), &other, CAN).is_err());
+    }
+
+    #[test]
+    fn a_work_leaves_the_queue_only_while_it_waits_if_ork_can_tell() {
+        let model = asking(None);
+        let out = |only_queued| {
+            let can = Can { only_queued, ..CAN };
+            lines(Order::OutOfQueue(5), &model, can)
+        };
+        assert_eq!(out(true), ["loop cancel L5 --queued --since 77"]);
+        assert_eq!(out(false), ["loop cancel L5"]);
     }
 
     #[test]

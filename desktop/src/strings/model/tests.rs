@@ -326,3 +326,33 @@ fn a_work_that_is_over_since_long_goes_and_comes_back_when_somebody_looks() {
     assert_eq!(model.find(1).unwrap().facts.title, "Old");
     assert!(model.find(9).is_none());
 }
+
+#[test]
+fn without_events_the_stages_say_how_far_the_code_has_come() {
+    let span = |kind, start, end, failed| Span {
+        kind,
+        round: 1,
+        start,
+        end,
+        usd: 0.,
+        failed,
+        why: None,
+    };
+    let mut model = Model::default();
+    model.work(1).facts.spans = vec![
+        span(Kind::Plan, 0., Some(10.), false),
+        span(Kind::Build, 10., Some(20.), false),
+        span(Kind::Check, 20., Some(30.), false),
+        span(Kind::Build, 30., Some(40.), false),
+        span(Kind::Check, 40., Some(50.), false),
+        span(Kind::Review, 50., None, false),
+    ];
+    let climb = |at| model.works[0].climb_by_stage(at);
+    assert_eq!(climb(5.), None, "there is no code");
+    assert_eq!(
+        climb(35.).unwrap()[..3],
+        [10., NEVER, NEVER],
+        "it is repaired"
+    );
+    assert_eq!(climb(60.).unwrap()[..4], [10., NEVER, 50., NEVER]);
+}

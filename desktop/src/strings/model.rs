@@ -327,6 +327,33 @@ fn work_of(unit: &str) -> Option<u32> {
 }
 
 impl Work {
+    /// Without live events: when the code was begun and came through each stage since the last repair,
+    /// from the stays of the snapshot. None while there is no code or the events tell more.
+    pub fn climb_by_stage(&self, at: Time) -> Option<[Time; 5]> {
+        let spans = &self.facts.spans;
+        let builds = |s: &Span| s.kind == Kind::Build && s.start <= at;
+        let first = spans
+            .iter()
+            .find(|s| builds(s))
+            .filter(|_| self.units.is_empty())?;
+        let last = spans.iter().rposition(builds)?;
+        let mut climb = [first.start, NEVER, NEVER, NEVER, NEVER];
+        for span in &spans[last + 1..] {
+            let proof = match span.kind {
+                Kind::Check => Proof::Checked,
+                Kind::Review => Proof::Reviewed,
+                _ => continue,
+            };
+            if let Some(end) = span.end.filter(|end| !span.failed && *end <= at) {
+                climb[proof as usize] = end;
+            }
+        }
+        if let Some(end) = self.facts.ended.filter(|_| self.merged(at)) {
+            climb[Proof::Merged as usize] = end;
+        }
+        Some(climb)
+    }
+
     fn new(id: u32) -> Self {
         Self {
             id,

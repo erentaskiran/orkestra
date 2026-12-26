@@ -15,6 +15,7 @@ mod wire;
 
 use std::path::PathBuf;
 
+use async_signal::{Signal, Signals};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -47,6 +48,19 @@ fn say_why_it_cannot_start() {
     }));
 }
 
+/// The end of the session, `kill` and Ctrl+C in a terminal close the window as he would.
+fn quit_when_told(cx: &App) {
+    let Ok(mut signals) = Signals::new([Signal::Term, Signal::Int, Signal::Hup]) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        if calm::next(&mut signals).await.is_some() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
 fn main() {
     let mut words = std::env::args().skip(1);
     let first = words.next();
@@ -76,6 +90,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("ork").items([MenuItem::action("Quit ork", Quit)])]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        quit_when_told(cx);
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

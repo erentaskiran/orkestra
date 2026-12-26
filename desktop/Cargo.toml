@@ -22,6 +22,8 @@ image = { version = "0.25", default-features = false }
 # Asks the desktop whether the user wants less motion. In the tree already.
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings"] }
 futures-core = "0.3"
+# Tells that the session ends, so that the window can send what is on its way. In the tree already.
+async-signal = "0.2"
 # The painter of the far lines, a library in Blood. Its build takes ORK_BLOOD, the compiler, or ORK_PAINT_DIR, a folder with the finished library.
 ork-hot = { path = "../blood/join" }
 

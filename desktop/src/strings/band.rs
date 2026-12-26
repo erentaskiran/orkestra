@@ -106,6 +106,8 @@ pub struct Band {
     /// Lines with words under them, and how high these are.
     pub notes: Vec<(LineId, f32)>,
     wishes: Vec<Wish>,
+    /// It has just become the page of a merged work. Its lines stand at their place at once.
+    settles: bool,
     at: Time,
     until: Time,
     edition: u64,
@@ -165,6 +167,7 @@ impl Band {
             chosen: None,
             notes: Vec::new(),
             wishes: Vec::new(),
+            settles: false,
             at: Time::NEG_INFINITY,
             until: Time::NEG_INFINITY,
             edition: 0,
@@ -187,6 +190,7 @@ impl Band {
             Spot::Row { top, height, pose } => {
                 self.stays.goal = 1.;
                 if self.pose != pose {
+                    self.settles = pose == Pose::Finished;
                     self.pose = pose;
                     self.chosen = None;
                     self.words = None;
@@ -385,8 +389,9 @@ impl Band {
         }
         self.at = at;
         self.middle.goal = self.filled(self.chosen.unwrap_or_else(|| self.hand(work, at)));
-        if !watched && !self.pose.is_open() {
+        if !watched && !self.pose.is_open() || self.settles && self.has_lines() {
             self.middle.jump(self.middle.goal);
+            self.settles = false;
         }
         if let Pose::Tail(lines) = self.pose {
             let lines = choose(&self.threads, work, lines.into());

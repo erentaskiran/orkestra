@@ -14,7 +14,7 @@ use super::axis::{Axis, Fold};
 use super::band::{Band, Thread, threads};
 use super::body::{self, Body, Room};
 use super::look::*;
-use super::model::{Model, Proof, Time};
+use super::model::{Model, Proof, Time, Work};
 use super::motion::{Spring, ease, mix};
 use super::paint::{PICTURE, blend};
 use super::places::Rows;
@@ -170,6 +170,8 @@ struct Past {
 #[derive(Default)]
 pub struct River {
     past: HashMap<u32, Past>,
+    /// The works that run without live events: strings that only say how far the stages have come.
+    staged: HashMap<u32, Vec<Thread>>,
     /// When a way began to grow while someone watched, on the clock of the window.
     starts: HashMap<u32, f64>,
     merges: HashMap<u32, f64>,
@@ -327,6 +329,13 @@ impl River {
     }
 
     fn remember(&mut self, scene: &Scene) {
+        self.staged.clear();
+        for band in scene.bands.values().filter(|b| b.threads.is_empty()) {
+            if let Some(work) = scene.model.find(band.id) {
+                let threads = by_stage(work, scene.fold, scene.at);
+                self.staged.insert(band.id, threads);
+            }
+        }
         let over = scene.rows.stays().filter(|(_, s)| s.end <= scene.at);
         for (_, stay) in over {
             let Some(work) = scene.model.find(stay.work) else {
@@ -334,7 +343,10 @@ impl River {
             };
             let known = (work.edition, scene.fold.drawn(stay.end));
             if self.past.get(&stay.work).is_none_or(|p| p.known != known) {
-                let threads = threads(work, scene.fold, stay.end);
+                let mut threads = threads(work, scene.fold, stay.end);
+                if threads.is_empty() {
+                    threads = by_stage(work, scene.fold, stay.end);
+                }
                 self.past.insert(stay.work, Past { known, threads });
             }
         }
@@ -391,7 +403,10 @@ impl River {
 
     fn threads<'a>(&'a self, scene: &'a Scene, work: u32) -> Option<&'a [Thread]> {
         Some(match scene.is_running(work) {
-            true => &scene.bands.get(&work)?.threads,
+            true => match self.staged.get(&work) {
+                Some(staged) => staged,
+                None => &scene.bands.get(&work)?.threads,
+            },
             false => &self.past.get(&work)?.threads,
         })
     }
@@ -733,6 +748,8 @@ impl River {
         let k = scene.scale;
         let axis = scene.axis.back(band.behind.at);
         let page = band.pose.is_open();
+        let staged = self.staged.get(&band.id);
+        let lens = page && staged.is_none();
         let shown = band.shown.at * band.flows.at;
         let shown = shown * if page { 1. } else { 1. - 0.4 * scene.one };
         let now = axis.drawn(axis.line);
@@ -757,17 +774,18 @@ impl River {
             Pose::Tail(_) => &band.live.lines[..],
             _ => &[],
         };
-        let pieces = match page {
-            true => body::of_page(&band.threads, &band.rows, k),
-            false => body::of_row(&band.threads, hand, now, bottom - top, k),
+        let pieces = match staged {
+            Some(staged) => body::of_row(staged, &[], now, bottom - top, k),
+            None if page => body::of_page(&band.threads, &band.rows, k),
+            None => body::of_row(&band.threads, hand, now, bottom - top, k),
         };
         let room = Room {
             top,
             bottom,
             scale: k,
-            mass: band.mass.at,
+            mass: staged.map_or(band.mass.at, |staged| mass(staged, 0)),
             hand: line_of_row(k),
-            lens: page,
+            lens,
             run: None,
         };
         let body = Body::new(pieces, axis, now, room)?;
@@ -833,6 +851,36 @@ impl Scene<'_> {
         let behind = self.bands.get(&work).map_or(0., |b| b.behind.at);
         self.axis.back(behind)
     }
+}
+
+/// Without live events nobody knows a line. Then as many strings as fill a row begin when the code was
+/// begun, and each stage that they have come through since the last repair gives them its colour.
+fn by_stage(work: &Work, fold: &Fold, at: Time) -> Vec<Thread> {
+    let Some(climb) = work.climb_by_stage(at) else {
+        return Vec::new();
+    };
+    let climb = climb.map(|t| if t == NEVER { NEVER } else { fold.drawn(t) });
+    let proof = Proof::ALL
+        .into_iter()
+        .rfind(|p| climb[*p as usize] != NEVER);
+    let string = |place: u32| Thread {
+        id: place,
+        // Neighbours of one file would become one string.
+        source: place as usize,
+        stands: true,
+        broken: false,
+        held: true,
+        out: false,
+        falls: false,
+        proof: proof.unwrap_or(Proof::Written),
+        born: at,
+        few: false,
+        climb,
+        died: NEVER,
+        indent: 0,
+        letters: 1,
+    };
+    (0..STRINGS_OF_ROW as u32).map(string).collect()
 }
 
 /// The lines that live, without those beside the letters.

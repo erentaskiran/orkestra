@@ -4958,6 +4958,7 @@ name = "orkestra-desktop"
 version = "0.0.0"
 dependencies = [
  "ashpd 0.14.3",
+ "async-signal",
  "futures-core",
  "gpui-kit",
  "image",

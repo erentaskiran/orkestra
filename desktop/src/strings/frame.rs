@@ -397,15 +397,19 @@ pub fn pointed(pen: &mut Pen, x: f32, base: f32, right: f32, work: &Work, part: 
     );
 }
 
-/// How many rows are out of sight, where the list is longer than the window.
+/// How many stand above and below those in sight.
+pub fn beyond(above: usize, below: usize) -> String {
+    match (above, below) {
+        (0, below) => format!("{below} more below."),
+        (above, 0) => format!("{above} above."),
+        (above, below) => format!("{above} above, {below} more below."),
+    }
+}
+
+/// Where the list is longer than the window.
 pub fn out_of_sight(pen: &mut Pen, x: f32, base: f32, right: f32, above: usize, below: usize) {
-    let k = pen.scale;
-    let words = match (above, below) {
-        (0, below) => format!("{below} more below. ↑ ↓ or the wheel."),
-        (above, 0) => format!("{above} above. ↑ ↓ or the wheel."),
-        (above, below) => format!("{above} above, {below} more below. ↑ ↓ or the wheel."),
-    };
-    let kind = Type::voice(text(14., k), pen.look.mid).strong();
+    let words = format!("{} ↑ ↓ or the wheel.", beyond(above, below));
+    let kind = Type::voice(text(14., pen.scale), pen.look.mid).strong();
     pen.words(&words, x, base, right - x, kind);
 }
 

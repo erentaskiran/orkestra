@@ -11,6 +11,8 @@ use crate::machine::{Standing, Step};
 /// More lines of ork's own words than anybody reads here.
 const QUOTED: usize = 24;
 const MOST_LINES: usize = 12;
+/// Where the length, the money and the end of a step stand.
+const STEP_COLUMNS: [f32; 3] = [240., 330., 410.];
 
 /// What the last frame has learnt about the page.
 #[derive(Default)]
@@ -121,7 +123,19 @@ fn draw_part(
     };
     match part.kind {
         Kind::Says => below(pen, x, room, Type::voice(size, look.mid)),
-        Kind::Small => below(pen, x, room, Type::voice(small, look.dim)),
+        Kind::Small => {
+            let kind = Type::voice(small, look.dim);
+            for (column, words) in STEP_COLUMNS.into_iter().zip(part.beside.split('\t')) {
+                pen.words(
+                    words,
+                    x + column * k,
+                    top + small * 1.2,
+                    room - column * k,
+                    kind,
+                );
+            }
+            below(pen, x, room, kind)
+        }
         Kind::Strong => below(pen, x, room, Type::voice(size, look.ink).strong()),
         Kind::Red => {
             pen.cross(x + 6. * k, top + size * 0.88, 5. * k, look.red);

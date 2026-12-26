@@ -278,6 +278,7 @@ fn what_it_can(program: &std::path::Path) -> Option<Can> {
     Some(Can {
         stop_now: pause.contains("--now"),
         pause_all: pause.contains("--all"),
+        only_queued: help(&["loop", "cancel"])?.contains("--queued"),
         end_command: help(&["loop", "end-command"])?.contains("--started"),
         again: true,
         sentence: help(&["issue"])?.contains("--new"),
@@ -328,7 +329,9 @@ mod tests {
         assert!(!can.can.unwrap().stop_now);
         let mut first = news_until(&mut client, |n| !n.facts.is_empty());
         first.tell(&mut model);
-        news_until(&mut client, |n| n.missing == Some(Some(Missing::OldOrk)));
+        if client.missing.is_none() {
+            news_until(&mut client, |n| n.missing.is_some());
+        }
         assert_eq!(client.missing, Some(Missing::OldOrk));
         let runs = |id| model.find(id).is_some_and(|w| w.runs(1798143000.));
         assert!(runs(388), "it runs");

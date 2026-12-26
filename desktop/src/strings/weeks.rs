@@ -3,7 +3,7 @@
 use super::caps::Click;
 use super::keys::Key;
 use super::look::*;
-use super::motion::ease;
+use super::motion::Spring;
 use super::past::{DayOf, Fate};
 use super::pen::{Pen, Type};
 use super::words::Inks;
@@ -41,16 +41,27 @@ pub fn day_beside(days: &[DayOf], back: usize, by: i32) -> Option<usize> {
     }
 }
 
+/// The money of its works on this day. A step counts for the days on which it ran.
+fn of_works(day: &DayOf) -> f64 {
+    day.stripes.iter().map(|stripe| stripe.1).sum()
+}
+
+/// What its bar shows at the most: the sum of ork, or the works when they are more.
+fn tallest(day: &DayOf) -> f64 {
+    day.usd.max(of_works(day))
+}
+
 /// `chosen` counts the days back from today.
 pub fn draw(
     pen: &mut Pen,
     days: &[DayOf],
     chosen: usize,
     (line, bottom, right): (f32, f32, f32),
-    part: f32,
+    comes: &Spring,
 ) {
     let k = pen.scale;
-    let inks = Inks::of(&pen.look, ease(part * 2. - 1.));
+    let part = comes.at;
+    let inks = Inks::of(&pen.look, comes.words());
     let left = MARGIN * k;
     let there: Vec<usize> = (0..days.len())
         .filter(|back| is_known(days, *back))
@@ -65,7 +76,7 @@ pub fn draw(
     let step = (line - 44. * k + 14. * k - left - gaps) / there.len().max(1) as f32;
     let wide = step - 14. * k;
     let ground = bottom - 46. * k;
-    let most = days.iter().map(|d| d.usd).fold(1., f64::max);
+    let most = days.iter().map(tallest).fold(1., f64::max);
     let high = ground - TOP_OF_DAYS * k;
     let high = |usd: f64| (usd / most) as f32 * high;
     let small = text(14., k);
@@ -88,7 +99,8 @@ pub fn draw(
         stripes(pen, day, x, wide, (top, ground), high, inks, part);
         let kind = Type::voice(text(16., k), inks.ink).strong();
         let money = format!("${:.0}", day.usd);
-        pen.words(&money, x, top - 10. * k, f32::INFINITY, kind);
+        let above = ground - high(tallest(day)) - 10. * k;
+        pen.words(&money, x, above, f32::INFINITY, kind);
         let (y, all) = (
             TOP_OF_DAYS * k - 30. * k,
             ground - TOP_OF_DAYS * k + 70. * k,
@@ -231,11 +243,17 @@ fn beside(
         };
         column.say(pen, &words, mid, size * 0.35);
     }
-    let known: f64 = day.stripes.iter().map(|s| s.1).sum();
+    let known = of_works(day);
     if day.stripes.is_empty() {
         column.say(pen, "ork kept only the sum of this day.", mid, size * 0.35);
     } else if day.usd - known >= 1. {
         let words = format!("Of ${:.0} ork kept only the sum.", day.usd - known);
+        column.say(pen, &words, mid, size * 0.35);
+    } else if known - day.usd >= 1. {
+        let words = format!(
+            "The stripes come to ${known:.0}: they count a step while it runs, ork counts it on the \
+             day on which it ends."
+        );
         column.say(pen, &words, mid, size * 0.35);
     }
     column.y += size * 0.6;

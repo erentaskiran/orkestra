@@ -10,7 +10,6 @@ use super::super::frame::Beside;
 use super::super::hand::Page as Stands;
 use super::super::keys::{Do, does};
 use super::super::line::Turn;
-use super::super::motion::ease;
 use super::super::paint::Answered;
 use super::super::question::Now;
 use super::super::river::Scene;
@@ -195,7 +194,8 @@ impl Strings {
         });
         let all: Vec<(&Band, &Work, Moment)> = all.collect();
         let mut heads: Vec<(u32, f32)> = Vec::new();
-        let words = 1. - self.change.at.max(self.finds.at).max(self.page_in.at);
+        let covers = [&self.change, &self.finds, &self.page_in];
+        let words: f32 = covers.iter().map(|spring| spring.words_without()).product();
         for (band, work, moment) in &all {
             if let Some(head) = paint::work(&mut pen, band, &self.river, work, *moment) {
                 heads.push((band.id, head));
@@ -239,7 +239,7 @@ impl Strings {
         if self.weeks.at > 0.02 {
             let days = self.model.past.days(self.end());
             let place = (axis.line, plan.bottom, width - MARGIN * k);
-            weeks::draw(&mut pen, &days, self.hand.day_back, place, self.weeks.at);
+            weeks::draw(&mut pen, &days, self.hand.day_back, place, &self.weeks);
         }
         if words > 0.01 {
             self.around(&mut pen, plan, axis, words);
@@ -273,7 +273,7 @@ impl Strings {
                 moment,
                 &self.top_line,
                 plan.bottom,
-                self.change.at,
+                self.change.words(),
             );
         }
         if let Some(Field::Find { text, place, found }) = &self.hand.field {
@@ -286,7 +286,7 @@ impl Strings {
                 &self.fold,
                 self.size,
                 self.end(),
-                self.finds.at,
+                self.finds.words(),
             );
         }
         let mut field = None;
@@ -414,7 +414,7 @@ impl Strings {
             bottom: plan.bottom,
             chosen: chosen.or(self.pointed),
             named: day::are_named(standing().map(|(b, ..)| *b), k),
-            part: ease(self.day.at * 2. - 1.),
+            part: self.day.words(),
         };
         for (band, work, _) in standing() {
             day::picture(pen, band, work, &day);
@@ -566,7 +566,7 @@ impl Strings {
     fn around(&self, pen: &mut Pen, plan: &Plan, axis: Axis, words: f32) {
         let k = pen.scale;
         let at = self.on_line();
-        let shown = (1. - self.day.at.max(self.weeks.at)) * words;
+        let shown = self.day.words_without() * self.weeks.words_without() * words;
         let one = match self.hand.view {
             View::One(id) => self.model.find(id).filter(|_| self.one.at > 0.5),
             _ => None,

@@ -433,7 +433,7 @@ impl Strings {
         cx: &mut Context<Self>,
     ) {
         if self.wire.is_none() {
-            return;
+            return self.with_hand(|hand, world| hand.say(world, "Not in a recording."));
         }
         for task in [Task::Token, Task::Login, Task::Repo] {
             self.setup.guide.forget(task);
@@ -716,6 +716,11 @@ impl Strings {
                 self.setup.item = 0;
             }
             Does::Theme => self.next_theme(window, cx),
+            Does::Find => {
+                self.setup.guide.close();
+                self.settle_setup(window, cx);
+                return self.press(Key::F, window, cx);
+            }
         }
         self.settle_setup(window, cx);
     }

@@ -68,13 +68,6 @@ impl Span {
     pub fn length(&self, now: Time) -> Time {
         self.until(now) - self.start
     }
-
-    pub fn title(&self) -> String {
-        match self.round {
-            0 | 1 => self.kind.name().to_string(),
-            n => format!("{} {n}", self.kind.name()),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

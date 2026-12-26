@@ -78,6 +78,7 @@ pub enum Does {
     Open(Step),
     LeaveStep,
     Theme,
+    Find,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +150,15 @@ impl Page {
 
     pub fn small(self, words: impl Into<String>) -> Self {
         self.add(Kind::Small, words)
+    }
+
+    /// `columns` stand beside it, with tabs between them.
+    pub fn step(self, words: impl Into<String>, columns: String) -> Self {
+        let mut page = self.small(words);
+        if let Some(part) = page.parts.last_mut() {
+            part.beside = columns;
+        }
+        page
     }
 
     pub fn strong(self, words: impl Into<String>) -> Self {
@@ -553,6 +563,9 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
 fn ork_itself(scene: &Scene) -> Page {
     let guide = scene.guide;
     let mut page = Page::new("ork itself");
+    if scene.has_work {
+        page = page.row("Find a work", "by its number or title", Does::Find);
+    }
     page = match (&guide.machine, &guide.trouble) {
         (_, Some(trouble)) => {
             let detail = trouble

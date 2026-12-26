@@ -1,5 +1,8 @@
 //! A number on its way. It keeps its speed when its goal changes, so any move can be interrupted.
 
+/// The part of the way on which old words go out: about 80 ms of a usual spring.
+const WORDS_GONE: f32 = 0.22;
+
 /// Critically damped: it never swings over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
@@ -35,6 +38,25 @@ impl Spring {
         if (self.at - self.goal).abs() < near && self.speed.abs() < near * rate {
             self.jump(self.goal);
         }
+    }
+
+    /// How much one sees of the words of a scene that comes with this spring from 0 to 1. Those of the
+    /// old scene are gone before those of the new one begin.
+    pub fn words(&self) -> f32 {
+        match self.goal > 0.5 {
+            true => ease((self.at - WORDS_GONE) / 0.6),
+            false => ease((self.at - 1. + WORDS_GONE) / WORDS_GONE),
+        }
+    }
+
+    /// The same for the words that stand there while the spring is at 0.
+    pub fn words_without(&self) -> f32 {
+        let flipped = Self {
+            at: 1. - self.at,
+            goal: 1. - self.goal,
+            ..*self
+        };
+        flipped.words()
     }
 
     pub fn speed(&self) -> f32 {
@@ -96,6 +118,20 @@ mod tests {
             spring.at
         };
         assert!((run(2) - run(48)).abs() < 0.01);
+    }
+
+    #[test]
+    fn old_words_are_gone_before_new_ones_begin() {
+        for (from, to) in [(0., 1.), (1., 0.)] {
+            let mut spring = Spring::new(from);
+            assert_eq!((spring.words(), spring.words_without()), (from, to));
+            spring.goal = to;
+            for _ in 0..200 {
+                spring.step(Some(1. / 120.), 11.);
+                assert!(spring.words() == 0. || spring.words_without() == 0.);
+            }
+            assert_eq!((spring.words(), spring.words_without()), (to, from));
+        }
     }
 
     #[test]

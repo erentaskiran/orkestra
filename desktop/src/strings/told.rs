@@ -37,7 +37,8 @@ pub fn page(
     }
     page = page.strong("Its steps");
     for span in work.told_spans(f64::INFINITY) {
-        page = page.small(step(span));
+        let (what, facts) = step(span);
+        page = page.step(what, facts);
         if let Some(error) = detail.error_in(span).filter(|_| span.failed) {
             page = page.quote(error);
         }
@@ -46,18 +47,23 @@ pub fn page(
         .quote(&detail.request)
 }
 
-/// "19:03  Build 2  12 min  $1.20"
-fn step(span: &crate::model::Span) -> String {
-    let mut words = vec![format::clock(span.start), span.title()];
-    words.push(match span.end {
+/// "19:03    Build, round 2", and its columns: how long, how much, and why it ended.
+fn step(span: &crate::model::Span) -> (String, String) {
+    let name = span.kind.name();
+    let title = match span.round {
+        0 | 1 => name.to_string(),
+        round => format!("{name}, round {round}"),
+    };
+    let length = match span.end {
         Some(end) => super::say::length(end - span.start),
         None => "goes on".into(),
-    });
-    if span.usd > 0. {
-        words.push(format::money(span.usd));
-    }
-    words.extend(span.why.clone());
-    words.join("    ")
+    };
+    let money = Some(span.usd).filter(|usd| *usd > 0.).map(format::money);
+    let why = span.why.clone().unwrap_or_default();
+    (
+        format!("{}    {title}", format::clock(span.start)),
+        [length, money.unwrap_or_default(), why].join("\t"),
+    )
 }
 
 #[cfg(test)]
@@ -83,7 +89,7 @@ mod tests {
         let page = page(Some(shown), Some(work), Some(&detail), None);
         let words: Vec<&str> = page.parts.iter().map(|p| &*p.words).collect();
         assert!(words.contains(&"Take (a).") && words.contains(&"Put the films there."));
-        assert!(words.iter().any(|w| w.contains("Build    ")), "{words:?}");
+        assert!(words.iter().any(|w| w.ends_with("Build")), "{words:?}");
         assert!(!page.choices().is_empty(), "its address can be copied");
     }
 }

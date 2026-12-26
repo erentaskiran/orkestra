@@ -55,6 +55,13 @@ pub fn cancel_call(id: u32) -> Call {
     loop_call("cancel", id, None, None)
 }
 
+/// Ends it only when it has not started yet.
+pub fn cancel_queued_call(id: u32, since: Option<i64>) -> Call {
+    let mut call = loop_call("cancel", id, since, None);
+    call.args.insert(3, "--queued".into());
+    call
+}
+
 fn call(args: &[&str]) -> Call {
     Call::new(args.iter().copied())
 }

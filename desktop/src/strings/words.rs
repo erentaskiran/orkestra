@@ -190,10 +190,11 @@ fn at_work(
         ),
         (Key::Escape, "back"),
     ];
-    let keys = if moment.hand.follows {
-        &keys[..]
-    } else {
-        &past
+    let asks = work.facts.asks.iter().any(|a| a.until == NEVER);
+    let keys = match moment.hand.follows {
+        true if asks => &[keys[0], keys[2]],
+        true => &keys[..],
+        false => &past,
     };
     let y = pen.caps(keys, x, y + 6. * k, right, inks.caps()).1 + small * 1.3;
     match status.silent {

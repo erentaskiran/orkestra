@@ -87,17 +87,17 @@ pub fn doing(work: &Work, at: Time) -> Doing {
 /// The same in so few words that they always have room in a row of one line.
 pub fn short(stage: &str) -> &str {
     match stage {
-        "ork runs all tests" => "runs all tests",
-        "Waits for the tests at GitHub" => "tests at GitHub",
-        "Waits for a free place" => "waits for place",
-        "Paused after its step" => "paused",
-        "Writes the plan and its test" => "writes the plan",
-        "Checks the plan for mistakes" => "checks the plan",
-        "Repairs what was found" => "repairs",
-        "Compares the code with the plan" => "compares",
-        "Between two steps" => "between steps",
-        "Waits until you let all go on (p)" => "waits for your p",
-        "Goes on with your answer" => "goes on",
+        "ork runs all tests" => "Runs all tests",
+        "Waits for the tests at GitHub" => "Tests at GitHub",
+        "Waits for a free place" => "Waits for place",
+        "Paused after its step" => "Paused",
+        "Writes the plan and its test" => "Writes the plan",
+        "Checks the plan for mistakes" => "Checks the plan",
+        "Repairs what was found" => "Repairs",
+        "Compares the code with the plan" => "Compares",
+        "Between two steps" => "Between steps",
+        "Waits until you let all go on (p)" => "Waits for your p",
+        "Goes on with your answer" => "Goes on",
         _ => stage,
     }
 }

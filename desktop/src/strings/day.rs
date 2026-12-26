@@ -38,7 +38,7 @@ pub fn are_named<'a>(bands: impl Iterator<Item = &'a Band>, scale: f32) -> bool 
 /// The time above a standing picture, what the reviewer found in it, and its title below.
 pub fn picture(pen: &mut Pen, band: &Band, work: &Work, day: &Day) {
     let k = pen.scale;
-    let part = ease(band.stands.at * 2. - 1.) * band.shown.at * band.merges.at;
+    let part = band.stands.words() * band.shown.at * band.merges.at;
     let part = part * ease((band.built - 0.7) / 0.3);
     let (Some(picture), Some(end), true) = (band.picture, work.facts.ended, part > 0.02) else {
         return;
@@ -142,19 +142,26 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
         let kind = Type::voice(small, inks.dim);
         let next = x + pen.words("Ended without a merge", x, y, room, kind) + 24. * k;
         if !day.hand.undecided(day.model).is_empty() && day.hand.film.is_none() {
-            let key = match ended.iter().any(|w| day.chosen == Some(w.id)) {
-                true => (Key::Enter, "decide"),
-                false => (Key::Down, "choose one"),
+            let keys: &[_] = match ended.iter().any(|w| day.chosen == Some(w.id)) {
+                true => &[(Key::Enter, "decide"), (Key::X, "put it away")],
+                false => &[(Key::Down, "choose one")],
             };
-            pen.caps(&[key], next, y, right, inks.caps());
+            pen.caps(keys, next, y, right, inks.caps());
         }
         y += size * 1.8;
-        for work in ended {
-            if y > day.bottom - 40. * k {
-                break;
-            }
+        let row = size * 3.4;
+        let fit = (((day.bottom - 40. * k - y) / row).ceil() as usize).max(1);
+        let place = ended.iter().position(|w| day.chosen == Some(w.id));
+        let above = place.map_or(0, |place| (place + 1).saturating_sub(fit));
+        for work in ended.iter().skip(above).take(fit) {
             one_ended(pen, work, day, x, y, inks);
-            y += size * 3.4;
+            y += row;
+        }
+        let below = ended.len().saturating_sub(above + fit);
+        if above + below > 0 {
+            let kind = Type::voice(small, inks.mid).strong();
+            pen.words(&super::frame::beyond(above, below), x, y, room, kind);
+            y += size * 2.;
         }
         y += 6. * k;
     }
