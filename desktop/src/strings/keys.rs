@@ -2,6 +2,9 @@
 //! prepares, `Enter` does it or goes in, `←` takes back, `Esc` leaves and never changes what the agents
 //! do. The compiler sees to it that no cell is empty.
 
+/// So many of the keys are numbers.
+pub const DIGITS: usize = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
     Right,
@@ -14,7 +17,7 @@ pub enum Key {
     P,
     ShiftP,
     X,
-    /// 1 to 4.
+    /// 1 to `DIGITS`.
     Digit(usize),
     W,
     N,
@@ -94,7 +97,11 @@ impl Key {
             Self::P => "p",
             Self::ShiftP => "Shift p",
             Self::X => "x",
-            Self::Digit(digit) => ["1", "2", "3", "4"][digit - 1],
+            Self::Digit(1) => "1",
+            Self::Digit(2) => "2",
+            Self::Digit(3) => "3",
+            Self::Digit(DIGITS) => "4",
+            Self::Digit(_) => "",
             Self::W => "w",
             Self::N => "n",
             Self::F => "f",

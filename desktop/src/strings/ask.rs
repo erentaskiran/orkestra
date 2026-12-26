@@ -1,4 +1,5 @@
 //! A question of a work: what it asks for and what a yes gives it, from what ork says about its stop.
+use super::keys::DIGITS;
 use super::model::Time;
 use super::source::NEVER;
 use crate::format;
@@ -80,12 +81,13 @@ pub fn asks(work: u32, spans: &[Span], stop: Option<&Stop>) -> Vec<Ask> {
     stops.enumerate().map(ask).collect()
 }
 
-/// None of them when one question is open: his words then have to answer all.
+/// None of them when one question is open or has more answers than there are keys: his words then have
+/// to answer all.
 fn decisions(stop: &Stop) -> Vec<Decision> {
     let choices = stop.choices.iter().flatten();
     let all = stop.questions.iter().zip(choices);
     let all: Vec<Decision> = all
-        .filter(|(_, choice)| !choice.answers.is_empty())
+        .filter(|(_, choice)| (1..=DIGITS).contains(&choice.answers.len()))
         .map(|(question, choice)| Decision {
             question: question.clone(),
             choice: choice.clone(),
@@ -354,6 +356,12 @@ mod tests {
         // With an open question beside it only words can answer, and he still reads the answers.
         let told = Told::of(3, &stop(vec![both[0].clone(), None]), 0.);
         assert!(told.choices.is_empty() && told.wants == "an answer");
+        let mut many = both.clone();
+        let answers = &mut many[0].as_mut().unwrap().answers;
+        answers.resize(DIGITS + 1, answers[0].clone());
+        let told_many = Told::of(3, &stop(many.into()), 0.);
+        assert!(told_many.choices.is_empty() && told_many.wants == "an answer");
+        assert!(told_many.why.contains(&format!("({}) Here.", DIGITS + 1)));
         assert_eq!(
             told.why,
             "Where? (1) Here. Costs a day. (2) There. Costs a day. When?"
