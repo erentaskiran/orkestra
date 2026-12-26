@@ -54,7 +54,7 @@ def base_only_files(wt, since, base, head):
 
 class MergedBase:
     """What a merged base holds of the files of head, for a diff since..head: a line in the same file of the base (under
-    its old name too, when the branch renamed it) is not one that the loop wrote."""
+    its old name too, when the branch renamed it before or after since) is not one that the loop wrote."""
 
     def __init__(self, wt, since, head, base):
         self.wt, self.base = wt, base
@@ -69,13 +69,17 @@ class MergedBase:
             self._lines[sha, path] = frozenset(_blob(self.wt, sha, path).split("\n")) if path else frozenset()
         return self._lines[sha, path]
 
+    def _at_fork(self, path):
+        old = self.in_since.get(path, path)
+        return self.in_fork.get(old, old)
+
     def lines(self, path):
-        return self._read(self.base, path) | self._read(self.base, self.in_base.get(path))
+        names = {path, self.in_base.get(path), self._at_fork(path)}
+        return frozenset().union(*(self._read(self.base, name) for name in names))
 
     def gone(self, path, text):
         """Whether text, a line of the file of path at since, is one that the base removed or changed."""
-        old = self.in_since.get(path, path)
-        return text in self._read(self.fork, self.in_fork.get(old, old)) and text not in self.lines(path)
+        return text in self._read(self.fork, self._at_fork(path)) and text not in self.lines(path)
 
 
 def merge_secret_hits(wt, theirs):

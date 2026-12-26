@@ -76,9 +76,9 @@ def _tree(wt, sha):
 
 
 def unmerged_by_green(wt, repo, lid, since, base, head):
-    """(kept, touched) for a base merged after since: kept holds the paths that head has as git merges since and base
-    without a conflict, touched the paths that the base changed and head does not have that way. Both are empty when
-    since holds base already."""
+    """(dropped, touched) for a base merged after since: dropped holds the paths that head has as git merges since and
+    base without a conflict, and those in conflict that head left as the base has them; touched the paths that the base
+    changed and head does not have as git merged them. Both are empty when since holds base already."""
     fork = steps.step_git(wt, "merge-base", since, base, check=False).strip()
     if not fork or fork == base:
         return set(), set()
@@ -86,7 +86,8 @@ def unmerged_by_green(wt, repo, lid, since, base, head):
     now = _tree(wt, head)
     paths = gaming.diff_names(wt, since, head) | gaming.diff_names(wt, fork, base)
     kept = {p for p in paths if p not in conflicted and now.get(p) == clean.get(p)}
-    return kept, gaming.diff_names(wt, fork, base) - kept
+    dropped = kept | (gaming.base_only_files(wt, since, base, head) & conflicted)
+    return dropped, gaming.diff_names(wt, fork, base) - kept
 
 
 def _git_run(wt):
@@ -225,9 +226,10 @@ def step_verify(c, ctx):
     since = loop["red_head"] or at["base_sha"]
     merged = at["base_sha"] if steps.step_git(wt, "rev-list", "--min-parents=2", "-n1",
                                               f"{at['base_sha']}..{head}").strip() else None
-    drop = gaming.base_only_files(wt, since, at["base_sha"], head)
-    kept, touched = unmerged_by_green(wt, repo, lid, since, at["base_sha"], head) if merged else (set(), set())
-    drop |= kept
+    if merged:
+        drop, touched = unmerged_by_green(wt, repo, lid, since, at["base_sha"], head)
+    else:
+        drop, touched = gaming.base_only_files(wt, since, at["base_sha"], head), set()
     guarded = _globs(cfg["loop.test_globs"]) + _globs(cfg["loop.protected_globs"])
     changed = sorted((gaming.diff_names(wt, since, head) | set(changed_protected(touched, guarded))) - drop)
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",

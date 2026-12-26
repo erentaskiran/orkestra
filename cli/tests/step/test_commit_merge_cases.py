@@ -103,6 +103,24 @@ class CommitOfAMergeCases(harness.SyncBase):
         self.drive(11)
         self.assertEqual(self.judged(), [[], [(CHANGED, PROTECTED)]])
 
+    def test_a_merged_file_set_to_the_base_version_is_a_change_of_green(self):
+        middle = "".join(f'"k{n}": {n},\n' for n in range(9))
+        first = "{\n" + middle + '"z": 0\n}\n'
+        base = {PROTECTED: first.replace('"z": 0', '"z": 1'), TEST: BODY + "theirs = 1\n"}
+        self.diverge({PROTECTED: first, TEST: BODY},
+                     {PROTECTED: first.replace("{\n", '{\n"mine": 1,\n'), TEST: "mine = 1\n" + BODY}, base)
+        self.rounds({CONF: "x\n"}, base)
+        self.drive(11)
+        self.assertEqual(self.judged(), [[], [(CHANGED, f"{PROTECTED}, {TEST}")]])
+
+    def test_a_renamed_file_that_the_round_extends_is_still_the_same_file(self):
+        self.diverge({"src/old.py": BODY}, {}, {"src/old.py": BASE_WROTE + BODY}, moves=(("src/old.py", MOVED),))
+        more = "".join(f"value_{n} = {n}\n" for n in range(40))
+        self.rounds({CONF: "x\n"}, {MOVED: BASE_WROTE + BODY + more})
+        self.drive(11)
+        self.assertEqual(self.judged(), [[], []])
+        self.assertEqual(self.events("tampered"), [])
+
     def test_a_renamed_file_is_the_same_file(self):
         self.diverge({"src/old.py": BODY, TEST: BODY}, {}, {"src/old.py": BASE_WROTE + BODY, TEST: BODY + "t = 1\n"},
                      moves=(("src/old.py", MOVED), (TEST, MOVED_TEST)))
