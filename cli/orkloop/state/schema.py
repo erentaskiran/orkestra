@@ -77,6 +77,8 @@ def db():
       promise TEXT NOT NULL REFERENCES promises(id), proof TEXT NOT NULL, PRIMARY KEY(job, n, promise));
     CREATE TABLE IF NOT EXISTS issue_runs(job TEXT NOT NULL, n INTEGER NOT NULL, repo TEXT NOT NULL,
       number INTEGER NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL, created TEXT, PRIMARY KEY(job, n));
+    CREATE TABLE IF NOT EXISTS issue_new(repo TEXT NOT NULL, hash TEXT NOT NULL, number INTEGER NOT NULL,
+      url TEXT NOT NULL, opened INTEGER NOT NULL, PRIMARY KEY(repo, hash));
     """)
     for table, col in (("jobs", "program"), ("jobs", "after_jobs"), ("reviews", "head"),
                        ("attempts", "collapsed"), ("jobs", "loop_config"), ("tasks", "loop_config"),

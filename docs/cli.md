@@ -2,7 +2,7 @@
 
 `ork --help` lists the commands. `ork <command> --help` shows the flags of one.
 
-`ork issue <n>` takes one issue, `ork issue show <n>` prints what became of it, and `ork issue take <n>` moves its claim to this machine. `ork issue watch <job> on|off` lets ork take new issues by itself, and `ork issue watch` shows what is on, see [Steering a loop](operations.md#steering-a-loop).
+`ork issue <n>` takes one issue, `ork issue show <n>` prints what became of it, and `ork issue take <n>` moves its claim to this machine. `ork issue watch <job> on|off` lets ork take new issues by itself, and `ork issue watch` shows what is on, see [Steering a loop](operations.md#steering-a-loop). `ork issue --new` opens the issue from a text, see [New work from a text](#new-work-from-a-text).
 
 | Area | Commands |
 |---|---|
@@ -20,6 +20,30 @@
 | Landing and cleanup | `gh-login`, `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
 | Runs, profile, state | `run-start`, `run-note`, `run-show`, `run-end`, `config-set`, `config-show`, `status`, `log`, `handoff`, `watchdog` |
 | Runner service | `service`, `install` |
+
+## New work from a text
+
+`ork issue --new [--job=<job>]` reads a text from stdin, opens an issue with it in the repository of the job, and then does what `ork issue <n> --job=<job>` does with that issue. Without `--job` it takes the job of the current folder. It prints the number as `#<n>`, the address of the issue and the loop as `L<id>`.
+
+```sh
+ork issue --new --job=rate-limit < idea.txt
+```
+
+- The first line is the title, the rest the body. One line alone is both. Title and body go out as they are; only empty lines at the start and end of the body are dropped.
+- ork adds nothing to the text. When the title or the body holds anything that `ork snapshot` hides, such as a token, nothing is opened.
+- The same text for the same repository within 10 minutes after the issue was opened opens no second issue: ork goes on with the first one and says that it was opened already. When ork is killed, or GitHub's answer is lost, right after the opening, a second call can open a second issue.
+- It works where `ork issue <n>` works, which is GitHub only.
+
+`ork issue --new --dry-run` opens nothing and prints one line of JSON: `{"repo": "<owner/name>", "public": true|false|null, "title": "...", "body": "..."}`. `public` is null when GitHub does not tell the visibility. `--dry-run` goes only with `--new`.
+
+| Code | Meaning for `issue --new` |
+|---|---|
+| `0` | The issue is open and its loop is queued, or the dry run printed its line. |
+| `1` | GitHub did not answer, or did not take the issue. |
+| `2` | Wrong arguments, an empty text, an empty first line, or a title of more than 200 characters with nothing below it. |
+| `3` | Refused: the text holds a secret, or `ork issue <n>` refuses the job or the issue. |
+
+When the issue is open and the loop cannot be made, ork names `#<n>` and the command `ork issue <n> --job=<job>` that goes on with it, and ends with the code of that command.
 
 ## For programs
 
