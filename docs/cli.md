@@ -9,7 +9,7 @@
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop end-command`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot`, `setup` |
+| For programs | `snapshot`, `setup`, `watch`, `replay` |
 | Your own suites | `heavy` |
 | Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
@@ -101,8 +101,26 @@ A `failed-twice` after any other kill for memory is `unknown`, and without one i
 | `budget` | `{round_usd, loop_usd, daily_usd}`, `null` for no limit. |
 | `queued` | The loops that a runner would work on: not done, cancelled, parked or paused. |
 | `repos` | Rows `{job, repo, landing, suite, setup, ready}` for the jobs in draft, next or open that have a repository, the oldest first. `ready` is true when the job is not a draft and its newest preflight passed. |
+| `live` | `{ok, why, text}`: whether `ork watch` and `ork replay` have a reader that works. `why` is `null` when `ok`, else `missing` (there is no `ork-read`), `machine` (it cannot be started on this machine) or `version` (it does not fit this ork or its rules, also when it gives no answer to them). `text` is the path of the reader, or a sentence that says what is wrong. It is not in `needs`: without a reader a setup is still complete. |
 
 A call takes well under a second plus the question of `gh` to GitHub, but up to 2 minutes when programs hang, so a window must not wait for it.
+
+### Live events
+
+`ork watch [L<id> ...] [--from <place>[,...]] [--past <place>[,...]]` prints what the agents of the loops do, one JSON object per line. [Live agent events](events.md) describes the lines.
+
+- It follows all loops that run: `running` or one of the `waiting:` states. Loops, rounds and session files that come later are followed too, within 2 seconds. With `L<id>` it follows only those loops.
+- A loop that it follows is told to its end, also when it ends, parks or is paused, and goes on when it runs again. A loop that had ended before the watch saw it comes only when `--from` names it.
+- It goes on until its stdout is closed or it gets SIGTERM or SIGINT.
+
+`ork replay L<id> [--past <place>[,...]]` prints the events of all rounds and steps of one loop, running or ended, in the order of their numbers, and ends.
+
+- `--from` goes on behind each place, which is the `at` of an event. Of a loop that is named there, units with a smaller number than the newest one named do not come, unless they are named too; units with a greater number come whole. `L1/u2:0:-` is the start of that unit.
+- `--past` leaves out the one line that begins at each place and prints a `gap` with `skipped` in its stead. So a line on which the reader dies does not hide the rest: give the last `at` that came. Give all places of earlier runs again.
+- Both commands only read. The secrets that ork knows go to the reader, which hides them. With `--past` a copy of the session is made in a folder that only this user can read, and removed at the end.
+- A place in another form, or of a loop that does not exist, is exit `2` with nothing on stdout.
+- When ork ends by itself the last line is `{"k":"end","why":...}`. `done` and `updated` are exit `0`; `missing`, `machine` and `version` are exit `1`. When `ork-read` dies, its last line of stderr goes to stderr, and the exit is `1` without an `end`.
+- The reader is `cli/bin/ork-read` with `cli/bin/ork-read.rules.json`, else `blood/out/ork-read` with `blood/rules.json`, which `blood/build.sh` makes in a checkout. A link does not count.
 
 ### Actions
 

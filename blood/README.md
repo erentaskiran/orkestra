@@ -44,7 +44,7 @@ The results run on every x86-64 processor. `ork-read` is static and needs no lib
 {"do":"open","u":"L1/u2","path":"/a/session.jsonl","from":0,"mark":null,"cli":"claude"}
 ```
 
-[Live agent events](../docs/events.md) is its contract: the orders, the events, what is hidden and what still shows. It works within 64 MB of memory.
+`ork watch` and `ork replay` start it. [Live agent events](../docs/events.md) is its contract: the orders, the events, what is hidden and what still shows. It works within 64 MB of memory.
 
 These files give the answers, so that no one has to guess:
 

@@ -65,6 +65,8 @@ loop/issue: the stored text of the GitHub issue a task was made from, and the co
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
+loop/live: the events of the rounds and steps of loops, through ork-read (ork watch, ork replay)
+loop/livereader: the ork-read of this checkout, its rules and start, and the session files that it gets
 loop/needs: what this machine still lacks before the first loop, as one line of JSON, read only (ork setup)
 loop/notify: notifications: their text, the calls of notify.cmd, notes about failed tries
 loop/phase: the phase machine: event to next phase; pure
