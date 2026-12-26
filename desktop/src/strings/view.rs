@@ -31,7 +31,7 @@ use super::look::*;
 use super::model::{Model, Time, Work};
 use super::motion::Spring;
 use super::new_work::{self, FIRST_NEW, Project};
-use super::outbox::{Refusal, Reply};
+use super::outbox::Reply;
 use super::paint::{self, Moment, PICTURE};
 use super::pen::{Masks, Pen, Type, wrap};
 use super::places::Rows;
@@ -51,6 +51,10 @@ use ork::Setup;
 
 /// How often the folder is looked at.
 const LOOK: Duration = Duration::from_millis(250);
+/// A frame that was wanted for so long and is not drawn: nobody sees the window.
+const UNSEEN: f64 = 1.;
+/// So often the works that are over since long are looked for.
+const CLEANS: f64 = 120.;
 /// Between two frames on a machine without a graphics card.
 const SLOW_FRAME: Duration = Duration::from_millis(33);
 const FAST_ZOOM: f64 = 1.6;
@@ -154,6 +158,11 @@ pub struct Strings {
     tools: Option<Tools>,
     begin: Instant,
     last_frame: f64,
+    /// Since when a frame is wanted that was not drawn yet.
+    wants_frame: Option<f64>,
+    cleaned: f64,
+    /// The last things are done.
+    closed: bool,
     /// When a click has last prepared something.
     prepared: f64,
     /// Without a graphics card: the next frame is already on its way.
@@ -263,7 +272,7 @@ impl Strings {
         let live = wire.is_some();
         let mut hand = Hand::default();
         if live {
-            hand.remember(&kept.words, &kept.closed);
+            hand.remember(&kept);
         }
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -333,6 +342,9 @@ impl Strings {
             }),
             begin: Instant::now(),
             last_frame: 0.,
+            wants_frame: None,
+            cleaned: 0.,
+            closed: false,
             prepared: f64::NEG_INFINITY,
             waits: false,
             sleeps: false,
@@ -379,7 +391,11 @@ impl Strings {
 
     fn take(&mut self, mut news: News, window: &mut Window, cx: &mut Context<Self>) {
         self.pump_setup(window, cx);
+        // Not while a frame is drawn: a window that nobody sees draws none.
+        self.send_what_is_due();
         self.keep(cx);
+        self.look_as_often_as_seen();
+        self.forget_old_works();
         let beat = self.wire.is_some() && self.has_moved_on();
         if news.is_empty() && !beat {
             return;
@@ -396,12 +412,42 @@ impl Strings {
         self.follow();
         self.read_opened();
         self.settle_setup(window, cx);
+        self.wants_frame.get_or_insert(self.clock());
         cx.notify();
+    }
+
+    fn send_what_is_due(&mut self) {
+        if self.hand.has_something_to_send() {
+            let orders = self.with_hand(|hand, world| hand.due(world));
+            self.send(orders);
+        }
+    }
+
+    /// What waits to go out has to know the newest state, seen or not.
+    fn look_as_often_as_seen(&self) {
+        let waits = |since: f64| self.clock() - since > UNSEEN;
+        let unseen = self.wants_frame.is_some_and(waits);
+        if let Some(wire) = &self.wire {
+            wire.is_unseen(unseen && !self.hand.has_something_to_send());
+        }
+    }
+
+    fn forget_old_works(&mut self) {
+        let now = self.clock();
+        if self.wire.is_none() || now - self.cleaned < CLEANS {
+            return;
+        }
+        self.cleaned = now;
+        let end = self.end();
+        self.model.forget_old(end, self.hand.opened());
+        let here = |id: &u32| self.model.find(*id).is_some();
+        self.kept.retain(|id, _| here(id));
+        self.lines_of_merged.get_mut().retain(|id, _| here(id));
     }
 
     /// The opened work is read as ork has kept it, once it is over or when no event shows its lines.
     fn read_opened(&mut self) {
-        let (View::One(id) | View::Change(id)) = self.hand.view else {
+        let Some(id) = self.hand.opened() else {
             return;
         };
         let (Some(wire), Some(work)) = (&self.wire, self.model.find(id)) else {
@@ -437,19 +483,28 @@ impl Strings {
             self.day_of_ork = Some(day);
             self.look_for_trouble();
         }
-        for reply in news.replies {
-            match reply {
-                Reply::Refused(refusal) => self.refuse(refusal),
-                Reply::Waits(work, waiting) => self.hand.waits(work, waiting),
-                Reply::Began(id, work) => {
-                    self.hand
-                        .began(id, work, self.begin.elapsed().as_secs_f64())
-                }
-                Reply::Stands(job, stands) => {
-                    let mut projects = self.projects.iter_mut();
-                    if let Some(project) = projects.find(|p| p.job == job) {
-                        project.stands = Some(stands);
-                    }
+        news.replies.into_iter().for_each(|reply| self.hear(reply));
+    }
+
+    fn hear(&mut self, reply: Reply) {
+        match reply {
+            Reply::Taken(order) => self.hand.taken(&order),
+            Reply::Refused {
+                order,
+                why,
+                reached,
+            } => self.with_hand(|hand, world| hand.refused(&order, &why, reached, world)),
+            Reply::Slow(order) => {
+                let words = format!("ork still works on this: {}.", order.name());
+                self.with_hand(|hand, world| hand.warn(&words, world));
+            }
+            Reply::StillRuns(words) => self.with_hand(|hand, world| hand.warn(&words, world)),
+            Reply::Waits(work, waiting) => self.hand.waits(work, waiting),
+            Reply::Began(id, work) => self.hand.began(id, work, self.clock()),
+            Reply::Stands(job, stands) => {
+                let mut projects = self.projects.iter_mut();
+                if let Some(project) = projects.find(|p| p.job == job) {
+                    project.stands = Some(stands);
                 }
             }
         }
@@ -470,15 +525,22 @@ impl Strings {
     fn to_keep(&self) -> Kept {
         Kept {
             dark: self.dark,
-            words: self.hand.all_words(),
-            closed: self.hand.closed(&self.model),
+            words: self.hand.unsent_words(),
+            new: self.hand.unsent_new(&self.projects),
+            closed: self.hand.put_aside(|id| self.is_known(id)),
             setup: self.setup.guide.memory.clone(),
         }
     }
 
+    /// Before ork has said which works there are, each may be one.
+    fn is_known(&self, id: u32) -> bool {
+        let over = &self.model.past.over;
+        over.is_empty() || over.contains_key(&id) || self.model.find(id).is_some()
+    }
+
     /// Writes to the disk what has changed, away from the window. Recorded works leave no trace.
     fn keep(&mut self, cx: &mut Context<Self>) {
-        if self.wire.is_none() {
+        if self.wire.is_none() || self.closed {
             return;
         }
         if let Some(save) = self.keeper.changed(self.to_keep()) {
@@ -486,27 +548,31 @@ impl Strings {
         }
     }
 
-    /// The window goes: what could still be taken back goes out now, and all is written down.
+    /// The window goes: what could still be taken back goes out now, and what ork does not take is
+    /// written down for the next start.
     fn last_things(&mut self) {
-        let Some(wire) = self.wire.take() else {
+        if self.wire.is_none() || std::mem::replace(&mut self.closed, true) {
             return;
-        };
+        }
         let orders = self.with_hand(|hand, world| {
             let clock = world.clock + HOLD;
             hand.due(&World { clock, ..*world })
         });
-        for order in orders {
-            wire.outbox.send(&order, &self.model, self.can).ok();
+        self.send(orders);
+        // The wait for ork can be cut off from outside.
+        self.keep_now();
+        let replies = self.wire.as_mut().map(|wire| wire.outbox.close());
+        for reply in replies.into_iter().flatten() {
+            self.hear(reply);
         }
-        wire.outbox.close();
-        if let Some(save) = self.keeper.last(self.to_keep()) {
-            save.run();
-        }
+        self.keep_now();
         self.setup.end_with_window();
     }
 
-    fn refuse(&mut self, refusal: Refusal) {
-        self.with_hand(|hand, world| hand.refused(refusal.work, &refusal.why, world));
+    fn keep_now(&mut self) {
+        if let Some(save) = self.keeper.last(self.to_keep()) {
+            save.run();
+        }
     }
 
     fn follow(&mut self) {
@@ -549,7 +615,7 @@ impl Strings {
             let rows = self.rows.works().iter().copied();
             return rows.filter(|id| !asks(id)).chain(self.queue()).collect();
         }
-        let over = self.hand.ended_today(&self.model);
+        let over = self.hand.ended(&self.model);
         let mut over: Vec<u32> = over.iter().map(|w| w.id).collect();
         let mut merged = ids(&|g| g.merged);
         merged.reverse();
@@ -584,8 +650,8 @@ impl Strings {
                 .wire
                 .as_ref()
                 .map(|w| w.outbox.send(&order, &self.model, self.can));
-            if let Some(Err(refusal)) = sent {
-                self.refuse(refusal);
+            if let Some(Err(why)) = sent {
+                self.with_hand(|hand, world| hand.refused(&order, &why, true, world));
             }
         }
     }
@@ -622,6 +688,8 @@ impl Strings {
             }
         }
         self.after(view, at);
+        // What he has given is on the disk before it can get lost.
+        self.keep(cx);
         if self.hand.field.is_none() || self.hand.mode_of_time() {
             self.focus.focus(window, cx);
         }
@@ -631,6 +699,9 @@ impl Strings {
     fn after(&mut self, view: View, at: Time) {
         if self.hand.view != view {
             self.zoomed = None;
+            if let Some(id) = self.hand.opened() {
+                self.model.bring_back(id);
+            }
             self.read_opened();
         }
         self.jumped |= self.hand.at != at;

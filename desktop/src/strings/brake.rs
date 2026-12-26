@@ -2,7 +2,6 @@
 use std::collections::BTreeMap;
 
 use super::hand::{Can, Order};
-use super::look::HOLD;
 use super::model::{Model, Time, Work};
 use super::source::NEVER;
 
@@ -91,19 +90,13 @@ pub struct Held {
     pub at: Time,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Ended {
-    at: Time,
-    clock: f64,
-    sent: bool,
-}
-
 /// The brakes that are in force.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Holds {
     pub all: Option<Held>,
     one: BTreeMap<u32, Held>,
-    ended: BTreeMap<u32, Ended>,
+    /// The works that he has ended, and when.
+    ended: BTreeMap<u32, Time>,
 }
 
 impl Holds {
@@ -119,7 +112,11 @@ impl Holds {
     }
 
     pub fn ended_at(&self, work: u32) -> Option<Time> {
-        self.ended.get(&work).map(|e| e.at)
+        self.ended.get(&work).copied()
+    }
+
+    pub fn all_ended(&self) -> impl Iterator<Item = u32> {
+        self.ended.keys().copied()
     }
 
     /// Takes over what ork says. A stop that is known here already keeps its time.
@@ -183,7 +180,7 @@ impl Holds {
     }
 
     /// Makes the notch true and says what can be taken back.
-    pub fn set(&mut self, brake: Brake, can: Can, at: Time, clock: f64, model: &Model) -> String {
+    pub fn set(&mut self, brake: Brake, can: Can, at: Time, model: &Model) -> String {
         debug_assert!(brake.notches(self, can).contains(&brake.notch));
         let held = Held {
             notch: brake.notch,
@@ -197,15 +194,10 @@ impl Holds {
                 None => "letting all go on".into(),
             };
         };
-        let end = Ended {
-            at,
-            clock,
-            sent: false,
-        };
         match held {
             Some(held) if held.notch == Notch::End => {
                 self.one.remove(&work);
-                self.ended.insert(work, end);
+                self.ended.insert(work, at);
                 return format!("the end of L{work}");
             }
             Some(held) => self.one.insert(work, held),
@@ -236,16 +228,6 @@ impl Holds {
             }
         }
         orders
-    }
-
-    pub fn due(&mut self, clock: f64) -> Vec<Order> {
-        let late = self.ended.iter_mut();
-        let late = late.filter(|(_, end)| !end.sent && clock - end.clock >= HOLD);
-        let orders = late.map(|(work, end)| {
-            end.sent = true;
-            Order::End(*work)
-        });
-        orders.collect()
     }
 }
 
@@ -343,7 +325,7 @@ mod tests {
         let model = Model::default();
         let mut holds = Holds::default();
         let before = holds.clone();
-        holds.set(Brake::open(None, &before), ALL, 50., 1., &model);
+        holds.set(Brake::open(None, &before), ALL, 50., &model);
         assert_eq!(holds.all.map(|h| h.notch), Some(Notch::NoNew));
         assert_eq!(
             holds.orders_from(&before),

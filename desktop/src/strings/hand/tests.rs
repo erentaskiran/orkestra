@@ -2,7 +2,10 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::super::feed::{Feed, Folder};
+use super::super::keys::does;
 use super::super::model::Facts;
+use super::super::new_work::{Stage, Unsent};
+use super::super::say;
 use super::*;
 use crate::wire::Waiting;
 
@@ -43,7 +46,7 @@ fn world(clock: f64) -> World<'static> {
         // The last thing that anyone did was to begin a command, five minutes ago.
         end: MODEL.span().unwrap().1 + 300.,
         clock,
-        rows: &[2, 5, QUEUED, 4],
+        rows: &[2, 5, 4, QUEUED, 1],
         projects: &PROJECTS,
         page: 8,
         can: CAN,
@@ -142,6 +145,10 @@ fn in_mode(mode: Mode) -> Hand {
         }
         Mode::Day => {
             press(&mut hand, 0., &[Key::D, Key::Down]);
+        }
+        Mode::DayEnded => {
+            hand.view = View::Day;
+            hand.take(Pick::Work(4));
         }
         Mode::Weeks => {
             press(&mut hand, 0., &[Key::D, Key::D]);
@@ -359,8 +366,8 @@ fn a_begun_answer_stays_with_its_question() {
     hand.take(Pick::Ask(FILE));
     press(&mut hand, 1., &[Key::Enter]);
     let given = hand.given(DAYS).unwrap();
-    assert_eq!(given.give, Give::Words("Ağaçlar için değil".into()));
-    assert_eq!(hand.given(FILE), None);
+    assert_eq!(*given.give, Give::Words("Ağaçlar için değil".into()));
+    assert!(hand.given(FILE).is_none());
     press(&mut hand, 2., &[Key::Left]);
     assert_eq!(hand.words(DAYS), "Ağaçlar için değil");
 }
@@ -390,7 +397,7 @@ fn words_are_kept_when_the_question_goes_away() {
         notch: Notch::End,
     };
     let at = hand.at;
-    hand.holds.set(ended, CAN, at, 0., &MODEL);
+    hand.holds.set(ended, CAN, at, &MODEL);
     hand.settle(&world(1.));
     assert_eq!(hand.field, None);
     assert!(hand.said(1.).unwrap().contains("Your words are kept"));
@@ -403,7 +410,7 @@ fn nothing_is_sent_empty() {
     write(&mut hand, "  \n");
     press(&mut hand, 0., &[Key::Enter]);
     assert_eq!(hand.mode(&world(0.)), Mode::TypesWords);
-    assert!(hand.said(0.).is_some() && hand.given.is_empty());
+    assert!(hand.said(0.).is_some() && hand.given(FILE).is_none());
 }
 
 #[test]
@@ -679,8 +686,10 @@ fn whoever_comes_back_after_an_hour_sees_the_day() {
 fn a_refused_answer_stands_again() {
     let mut hand = hand();
     press(&mut hand, 0., &[Key::X, Key::Enter]);
-    hand.refused(Some(3), "L3 has moved on.", &world(9.));
-    assert_eq!(hand.ready(FILE), Some(Ready::No));
+    let orders = hand.due(&world(8.));
+    hand.refused(&orders[0], "L3 has moved on.", true, &world(9.));
+    assert_eq!(hand.ready(FILE), None, "he looks at it first");
+    assert!(!hand.lost(FILE).unwrap().again);
     assert_eq!(hand.said(9.), Some("L3 has moved on."));
 }
 
@@ -713,11 +722,11 @@ fn new_work_goes_out_after_its_time_and_comes_back_into_its_field() {
     write(&mut hand, "Print the shelves too");
     press(&mut hand, 2., &[Key::Down, Key::Enter]);
     assert_eq!(hand.field, None);
-    assert_eq!(hand.new_works().len(), 1);
+    assert_eq!(hand.new_works().count(), 1);
     assert_eq!(hand.due(&world(9.)), []);
     let words = press(&mut hand, 9., &[Key::Left]);
     assert!(words.contains(&Effect::Write("Print the shelves too".into())));
-    assert_eq!(hand.new_works(), []);
+    assert_eq!(hand.new_works().count(), 0);
     press(&mut hand, 10., &[Key::Enter]);
     let orders = hand.due(&world(18.));
     let [Order::New(new)] = &orders[..] else {
@@ -728,9 +737,10 @@ fn new_work_goes_out_after_its_time_and_comes_back_into_its_field() {
     let mut chosen = hand.clone();
     chosen.take(Pick::Work(new.id));
     assert!(chosen.is_at_ork(new.id));
-    hand.refused(Some(new.id), "GitHub cannot be reached.", &world(19.));
-    let (words, bad) = hand.new_works()[0].status(19.);
-    assert!(bad && words.starts_with("GitHub cannot"), "{words}");
+    hand.refused(&orders[0], "GitHub cannot be reached", true, &world(19.));
+    let (words, bad) = hand.status_of_new(new.id, 19.).unwrap();
+    assert!(bad);
+    assert_eq!(words, "GitHub cannot be reached. n lets you change it.");
     assert_eq!(hand.field, None, "no field takes his keys");
     let again = press(&mut hand, 20., &[Key::N]);
     assert!(again.contains(&Effect::Write("Print the shelves too".into())));
@@ -741,7 +751,7 @@ fn a_work_leaves_the_queue_after_its_time_unless_it_has_begun() {
     let mut hand = in_mode(Mode::QueuedReady);
     press(&mut hand, 1., &[Key::Enter]);
     assert!(!hand.is_queued(QUEUED, &MODEL));
-    assert_eq!(hand.due(&world(9.)), [Order::End(QUEUED)]);
+    assert_eq!(hand.due(&world(9.)), [Order::OutOfQueue(QUEUED)]);
 
     let mut hand = in_mode(Mode::QueuedReady);
     let mut model = model();
@@ -753,4 +763,310 @@ fn a_work_leaves_the_queue_after_its_time_unless_it_has_begun() {
     hand.settle(&world);
     assert_eq!(hand.said(1.), Some("It has started."));
     assert!(!hand.goes_out(QUEUED));
+}
+
+/// The world after somebody has changed something in it.
+fn after(model: &Model, clock: f64) -> World<'_> {
+    World {
+        model,
+        ..world(clock)
+    }
+}
+
+fn say_no(hand: &mut Hand, clock: f64) {
+    press(hand, clock, &[Key::X, Key::Enter]);
+}
+
+const NO: Order = Order::Answer(FILE, Give::Ready(Ready::No));
+
+#[test]
+fn an_answer_goes_out_while_he_looks_at_the_past() {
+    let mut hand = hand();
+    say_no(&mut hand, 0.);
+    hand.go_to(world(2.).end - 60., &world(2.));
+    assert!(!hand.follows);
+    assert_eq!(hand.due(&world(9.)), [NO]);
+}
+
+#[test]
+fn enter_acts_on_what_is_under_the_hand() {
+    let mut hand = hand();
+    hand.take(Pick::Work(QUEUED));
+    press(&mut hand, 0., &[Key::X]);
+    hand.take(Pick::Ask(FILE));
+    press(&mut hand, 5., &[Key::X]);
+    assert_eq!(hand.mode(&world(5.)), Mode::QuestionReady);
+    press(&mut hand, 6., &[Key::Left]);
+    assert_eq!(hand.ready(FILE), None);
+    assert!(hand.goes_out(QUEUED), "it takes back the answer alone");
+    press(&mut hand, 7., &[Key::X, Key::Enter]);
+    assert_eq!(hand.due(&world(20.)), [NO]);
+}
+
+#[test]
+fn a_work_that_starts_in_the_time_to_take_it_back_is_not_cancelled() {
+    let mut hand = in_mode(Mode::QueuedReady);
+    press(&mut hand, 1., &[Key::Enter]);
+    let mut model = model();
+    model.work(QUEUED).tell(Facts::default());
+    let mut late = hand.clone();
+    assert_eq!(late.due(&after(&model, 9.)), [], "also without a frame");
+    hand.settle(&after(&model, 3.));
+    assert_eq!(hand.said(3.), Some("It has started."));
+    assert_eq!(hand.undoes(3.), None, "there is nothing to take back");
+    assert_eq!(hand.due(&after(&model, 9.)), []);
+}
+
+#[test]
+fn his_words_are_kept_until_ork_has_said_yes() {
+    let mut hand = hand();
+    let kept = |hand: &Hand| hand.unsent_words().get(&FILE).cloned();
+    press(&mut hand, 0., &[Key::W]);
+    write(&mut hand, "A long answer of mine");
+    let words = Some("A long answer of mine".to_owned());
+    assert_eq!(kept(&hand), words, "while he writes");
+    press(&mut hand, 1., &[Key::Enter]);
+    assert_eq!(kept(&hand), words, "while he can take it back");
+    let orders = hand.due(&world(9.));
+    assert_eq!(kept(&hand), words, "while it is on its way");
+    hand.taken(&orders[0]);
+    assert_eq!(kept(&hand), None);
+}
+
+#[test]
+fn new_work_is_kept_until_ork_has_said_yes_and_the_next_window_shows_it() {
+    let mut hand = hand();
+    let stages = |hand: &Hand| -> Vec<Stage> {
+        let unsent = hand.unsent_new(&PROJECTS);
+        unsent.into_iter().map(|new| new.stage).collect()
+    };
+    press(&mut hand, 0., &[Key::N]);
+    write(&mut hand, "Print the shelves too");
+    assert_eq!(stages(&hand), [Stage::Typed]);
+    press(&mut hand, 0., &[Key::Escape]);
+    assert_eq!(stages(&hand), [Stage::Typed], "Esc throws nothing away");
+    let again = press(&mut hand, 1., &[Key::N]);
+    assert!(again.contains(&Effect::Write("Print the shelves too".into())));
+    press(&mut hand, 1., &[Key::Enter]);
+    assert_eq!(stages(&hand), [Stage::Given]);
+    let orders = hand.due(&world(9.));
+    let unsent = hand.unsent_new(&PROJECTS);
+    assert_eq!(stages(&hand), [Stage::Sent]);
+
+    let mut next = self::hand();
+    next.remember(&Kept {
+        new: unsent,
+        ..Kept::default()
+    });
+    let id = next.new_works().next().unwrap().id;
+    let (words, bad) = next.status_of_new(id, 0.).unwrap();
+    assert!(bad && words.contains("Look first"), "{words}");
+    let effects = press(&mut next, 0., &[Key::N]);
+    assert!(effects.contains(&Effect::Write("Print the shelves too".into())));
+
+    let [Order::New(new)] = &orders[..] else {
+        panic!("{orders:?}");
+    };
+    hand.began(new.id, Some(8), 10.);
+    assert_eq!(stages(&hand), []);
+}
+
+#[test]
+fn what_he_only_typed_for_new_work_stands_in_the_field_of_the_next_window() {
+    let mut hand = hand();
+    hand.remember(&Kept {
+        new: vec![Unsent {
+            text: "Half a".into(),
+            job: "web".into(),
+            stage: Stage::Typed,
+        }],
+        ..Kept::default()
+    });
+    assert_eq!(hand.new_works().count(), 0);
+    press(&mut hand, 0., &[Key::N]);
+    let Some(Field::New { text, project, .. }) = &hand.field else {
+        panic!("the field is open");
+    };
+    assert_eq!((&**text, *project), ("Half a", 1));
+}
+
+#[test]
+fn a_refusal_brings_back_only_what_was_refused() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::W]);
+    write(&mut hand, "Words that ork took");
+    press(&mut hand, 0., &[Key::Enter]);
+    let orders = hand.due(&world(9.));
+    hand.taken(&orders[0]);
+    // Hours later the pause of the same work is refused, and late comes a second no to the answer.
+    let pause = Order::Hold(FILE.work, Some(Notch::AfterStep));
+    for order in [&pause, &orders[0]] {
+        hand.refused(order, "ork says no", true, &world(9000.));
+    }
+    assert_eq!(hand.unsent_words(), BTreeMap::new());
+    assert!(hand.given(FILE).is_some());
+}
+
+#[test]
+fn an_answer_that_never_got_to_ork_goes_out_again_with_one_key() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::W]);
+    write(&mut hand, "Yes, on their own shelf");
+    press(&mut hand, 0., &[Key::Enter]);
+    let orders = hand.due(&world(9.));
+    hand.refused(&orders[0], "ork was not found.", false, &world(10.));
+    let said = hand.said(600.).expect("it stands until he presses a key");
+    assert_eq!(
+        said,
+        "Your answer to L3 did not reach ork. ork was not found."
+    );
+    assert!(hand.lost(FILE).unwrap().again);
+    press(&mut hand, 20., &[]);
+    hand.take(Pick::Ask(FILE));
+    press(&mut hand, 20.1, &[Key::Enter]);
+    assert_eq!(hand.due(&world(29.)), [], "he had not read it yet");
+    press(&mut hand, 30., &[Key::Enter]);
+    assert_eq!(hand.lost(FILE), None);
+    assert_eq!(hand.due(&world(38.)), orders);
+}
+
+#[test]
+fn what_ork_refused_stands_as_a_draft_and_not_ready() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::W]);
+    write(&mut hand, "Yes");
+    press(&mut hand, 0., &[Key::Enter]);
+    let orders = hand.due(&world(9.));
+    hand.refused(&orders[0], "It is not certain.", true, &world(10.));
+    assert_eq!(hand.mode(&world(10.)), Mode::Question);
+    assert_eq!(hand.words(FILE), "Yes");
+    assert!(hand.lost(FILE).is_some_and(|lost| !lost.again));
+    hand.take(Pick::Ask(FILE));
+    press(&mut hand, 11., &[Key::X]);
+    assert_eq!(hand.lost(FILE), None, "he does something about it");
+}
+
+#[test]
+fn a_warning_stands_until_a_key_and_nothing_small_covers_it() {
+    let mut hand = hand();
+    hand.warn("ork says no", &world(0.));
+    hand.say(&world(1.), "Something small.");
+    assert_eq!(hand.said(900.), Some("ork says no."));
+    press(&mut hand, 900., &[Key::Down]);
+    assert_eq!(hand.said(900.), None);
+}
+
+#[test]
+fn a_trouble_has_its_paper_when_the_prepared_question_is_over() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::X]);
+    let mut model = model();
+    // Answered in a terminal.
+    model.work(FILE.work).facts.asks[0].until = 1.;
+    hand.trouble = trouble(Sort::Login);
+    let world = after(&model, 5.);
+    hand.settle(&world);
+    assert_eq!(hand.ready(FILE), None);
+    hand.press(Key::Escape, &world);
+    assert_eq!(hand.mode(&world), Mode::Trouble);
+}
+
+#[test]
+fn a_refused_stop_does_not_stand_and_ork_is_believed_again() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::P, Key::Digit(3), Key::Enter]);
+    let held = hand.holds.all;
+    hand.learn(None, &[], &world(5.));
+    assert_eq!(hand.holds.all, held, "the snapshot is older than the stop");
+    let mut runs_on = hand.clone();
+    runs_on.warn("u3 could not be stopped", &world(5.));
+    assert_eq!(runs_on.holds.all, held, "ork holds all, but for one step");
+    let stop = Order::HoldAll(Some(Notch::Now));
+    hand.refused(&stop, "ork says no", true, &world(6.));
+    assert_eq!(hand.holds.all, None);
+    hand.learn(held, &[], &world(7.));
+    assert_eq!(hand.holds.all, held);
+}
+
+#[test]
+fn words_for_an_earlier_stop_are_offered_for_the_next_one() {
+    let mut hand = hand();
+    press(&mut hand, 0., &[Key::W]);
+    write(&mut hand, "A long text");
+    press(&mut hand, 0., &[Key::Escape]);
+    let mut model = model();
+    let asks = &mut model.work(FILE.work).facts.asks;
+    let mut next = asks[0].clone();
+    asks[0].until = 1.;
+    next.id.number = 1;
+    asks.push(next);
+    let world = after(&model, 5.);
+    hand.settle(&world);
+    let effects = hand.press(Key::W, &world);
+    assert_eq!(effects, [Effect::Write("A long text".into())]);
+    hand.press(Key::Enter, &World { clock: 6., ..world });
+    assert_eq!(hand.unsent_words().len(), 1, "one text, not two");
+}
+
+#[test]
+fn an_undecided_work_waits_longer_than_a_night() {
+    let mut hand = in_mode(Mode::Rows);
+    hand.at += 9. * 3600.;
+    let ids = |works: Vec<&Work>| works.iter().map(|w| w.id).collect::<Vec<_>>();
+    assert_eq!(ids(hand.undecided(&MODEL)), [4]);
+    let mut again = model();
+    again.work(4).facts.again = true;
+    assert_eq!(
+        ids(hand.ended(&again)),
+        [0; 0],
+        "a later work has its issue"
+    );
+}
+
+#[test]
+fn one_key_puts_an_ended_work_away_and_the_next_window_knows_it() {
+    let mut hand = in_mode(Mode::DayEnded);
+    press(&mut hand, 1., &[Key::X]);
+    assert!(hand.undecided(&MODEL).is_empty());
+    let kept = |hand: &Hand| hand.put_aside(|_| true);
+    assert_eq!(kept(&hand), BTreeSet::new(), "it can be taken back");
+    let mut undone = hand.clone();
+    press(&mut undone, 2., &[Key::Left]);
+    assert_eq!(undone.undecided(&MODEL).len(), 1);
+    assert_eq!(hand.due(&world(9.)), [Order::Way(4, Way::Close)]);
+    assert_eq!(kept(&hand), [4].into());
+    assert_eq!(hand.put_aside(|_| false), BTreeSet::new(), "ork forgot it");
+    let mut next = self::hand();
+    let closed = kept(&hand);
+    next.remember(&Kept {
+        closed,
+        ..Kept::default()
+    });
+    assert!(next.undecided(&MODEL).is_empty());
+}
+
+#[test]
+fn an_undo_after_the_sending_does_nothing() {
+    let mut hand = hand();
+    say_no(&mut hand, 0.);
+    // The loop of the window was late, and the time of the deed is not over by its own clock.
+    assert_eq!(hand.due(&world(8.)), [NO]);
+    hand.deeds[0].at = 1.;
+    press(&mut hand, 8.5, &[Key::Left]);
+    assert!(hand.given(FILE).is_some_and(|given| given.sent));
+    assert_eq!(hand.ready(FILE), None);
+}
+
+#[test]
+fn enter_after_a_typed_time_ends_the_typing_and_opens_nothing() {
+    let mut hand = hand();
+    let clock = crate::format::clock(MODEL.span().unwrap().0 + 700.);
+    press(&mut hand, 0., &[Key::T]);
+    for digit in clock.chars().filter(char::is_ascii_digit) {
+        hand.letter(digit, &world(5.));
+    }
+    press(&mut hand, 5.6, &[Key::Enter]);
+    assert_eq!(hand.view, View::All);
+    press(&mut hand, 5.8, &[Key::Enter]);
+    assert!(matches!(hand.view, View::One(_)), "only one Enter");
 }

@@ -1,5 +1,5 @@
 //! Finds words in everything that is known: titles, what agents said, code and commands.
-use super::model::{Model, Time, Work};
+use super::model::{Facts, Model, Time, Work};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Sort {
@@ -60,6 +60,13 @@ pub fn search(model: &Model, end: Time, words: &str) -> Found {
         });
         found.hits.append(&mut hits);
     }
+    let gone = model.past.over.iter();
+    for (id, facts) in gone.filter(|(id, _)| model.find(**id).is_none()) {
+        let at = facts.ended.unwrap_or(end);
+        let hit = title(*id, facts, at, &wanted).filter(|_| at <= end);
+        found.all += usize::from(hit.is_some());
+        found.hits.extend(hit);
+    }
     let order = |a: &Hit, b: &Hit| {
         a.sort
             .cmp(&b.sort)
@@ -92,11 +99,6 @@ fn in_work(work: &Work, end: Time, wanted: &[char]) -> Vec<Hit> {
         let line = work.bugs.iter().find(|b| b.finding == place);
         look(Sort::Bug, bug.at, line.map(|b| b.line), &bug.text);
     }
-    let title = match work.facts.issue {
-        Some(issue) => format!("{}   #{issue}", work.facts.title),
-        None => work.facts.title.clone(),
-    };
-    look(Sort::Title, work.start().unwrap_or(end), None, &title);
     for (at, text) in &work.said {
         look(
             Sort::Said,
@@ -114,10 +116,32 @@ fn in_work(work: &Work, end: Time, wanted: &[char]) -> Vec<Hit> {
     for act in work.acts.iter().filter(|a| a.is_command()) {
         look(Sort::Command, act.start, None, &act.what);
     }
+    hits.extend(title(
+        work.id,
+        &work.facts,
+        work.start().unwrap_or(end),
+        wanted,
+    ));
     for hit in &mut hits {
         cut_front(hit);
     }
     hits
+}
+
+/// A work by its title, the number of its issue or its own.
+fn title(id: u32, facts: &Facts, at: Time, wanted: &[char]) -> Option<Hit> {
+    let text = match facts.issue {
+        Some(issue) => format!("{}   #{issue}   L{id}", facts.title),
+        None => format!("{}   L{id}", facts.title),
+    };
+    Some(Hit {
+        work: id,
+        at,
+        sort: Sort::Title,
+        line: None,
+        marked: place(&text, wanted)?,
+        text,
+    })
 }
 
 /// Without regard to capitals. The four letters I of Turkish are one.
@@ -202,5 +226,25 @@ mod tests {
         );
         assert_eq!(search(&model, 2.5, "shelf").hits.len(), 1, "no future");
         assert_eq!(search(&model, 9., "s").all, 0);
+    }
+
+    #[test]
+    fn a_work_that_the_window_has_let_go_is_found_by_title_and_number() {
+        let mut model = Model::default();
+        let facts = Facts {
+            title: "Sort the shelves".into(),
+            issue: Some(733),
+            ended: Some(5.),
+            ..Facts::default()
+        };
+        model.past.over = [(402, facts)].into();
+        for words in ["shelves", "#733", "l402", "402"] {
+            let found = search(&model, 9., words);
+            let works: Vec<u32> = found.hits.iter().map(|h| h.work).collect();
+            assert_eq!((found.all, works), (1, vec![402]), "{words}");
+            assert!(found.hits[0].is_title());
+        }
+        model.bring_back(402);
+        assert_eq!(search(&model, 9., "shelves").all, 1, "not twice");
     }
 }

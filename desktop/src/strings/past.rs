@@ -1,6 +1,9 @@
 //! What ork did in the last days, from its snapshot: how long a stage usually takes, how long a work
 //! may still need, and what this day has brought.
-use super::model::Time;
+use std::collections::BTreeMap;
+
+use super::feed::facts;
+use super::model::{Facts, Time};
 use crate::format;
 use crate::model::{Day, Kind, Span, State};
 
@@ -58,6 +61,8 @@ pub struct Past {
     spend: Vec<f64>,
     /// How many works ork lets run at once.
     pub places: usize,
+    /// All works that are over, also those that the window shows nowhere until somebody looks for them.
+    pub over: BTreeMap<u32, Facts>,
 }
 
 /// A work whose brief was written by hand has no real plan stage, only some seconds of it.
@@ -97,6 +102,7 @@ impl Past {
             all: day.works.iter().map(fate).collect(),
             spend: day.spend.clone(),
             places: day.parallel.unwrap_or(0) as usize,
+            over: facts(day, |w| w.ended.is_some()).into_iter().collect(),
         }
     }
 
@@ -243,6 +249,7 @@ mod tests {
             all: Vec::new(),
             spend: Vec::new(),
             places: 0,
+            over: BTreeMap::new(),
         }
     }
 

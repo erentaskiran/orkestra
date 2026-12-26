@@ -137,7 +137,7 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
     let room = right - x;
     let (small, size) = (text(15., k), text(16., k));
     let mut y = day.top + small;
-    let ended = day.hand.ended_today(day.model);
+    let ended = day.hand.ended(day.model);
     if !ended.is_empty() {
         let kind = Type::voice(small, inks.dim);
         let next = x + pen.words("Ended without a merge", x, y, room, kind) + 24. * k;

@@ -132,6 +132,8 @@ pub enum Mode {
     /// The whole change of a work that cannot be stopped: it is over, in the past, or asks.
     ChangeStill,
     Day,
+    /// An ended work is under the hand in the day.
+    DayEnded,
     Weeks,
     Past,
     PastPage,
@@ -177,7 +179,7 @@ impl Mode {
     }
 
     #[cfg(test)]
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Rows,
         Self::Silent,
         Self::SilentReady,
@@ -195,6 +197,7 @@ impl Mode {
         Self::Change,
         Self::ChangeStill,
         Self::Day,
+        Self::DayEnded,
         Self::Weeks,
         Self::Past,
         Self::PastPage,
@@ -273,6 +276,7 @@ pub enum Do {
     ProjectUp,
     ProjectDown,
     OutOfQueue,
+    PutAway,
     PartUp,
     PartDown,
     PartEnter,
@@ -336,6 +340,7 @@ pub fn does(mode: Mode, key: Key) -> Do {
         Mode::Ended => match key {
             Key::Right => Do::Yes,
             Key::Digit(_) => Do::Choose,
+            Key::X => Do::PutAway,
             Key::Up => Do::WayUp,
             Key::Down => Do::WayDown,
             Key::P | Key::ShiftP => Nothing("it has ended"),
@@ -371,6 +376,10 @@ pub fn does(mode: Mode, key: Key) -> Do {
         Mode::Day => match key {
             Key::D => Do::Weeks,
             _ => anywhere(key),
+        },
+        Mode::DayEnded => match key {
+            Key::X => Do::PutAway,
+            _ => does(Mode::Day, key),
         },
         Mode::Weeks => match key {
             Key::Enter => Nothing("what is known of this day stands right"),
@@ -523,7 +532,10 @@ pub const SHEET: [(&str, &str); 18] = [
     ("←", "take back: what is prepared, or your last act for 8 s"),
     ("Esc", "back; never changes what the agents do"),
     ("↑ ↓", "choose; in a work: scroll"),
-    ("x", "no; in a merged work: without this piece"),
+    (
+        "x",
+        "no; put an ended work away; in a merged one: without this piece",
+    ),
     (
         "1 2 3 4",
         "choose a step of the pause, or what becomes of an ended work",
@@ -598,7 +610,7 @@ mod tests {
     }
 
     /// What each key is meant to do, as words for each state: only what differs from the rows.
-    const SPEC: [(Mode, &str); 37] = [
+    const SPEC: [(Mode, &str); 38] = [
         (Mode::Rows, ""),
         (Mode::Silent, "→ yes"),
         (
@@ -633,11 +645,11 @@ mod tests {
         ),
         (
             Mode::Ended,
-            "→ yes, 1 opt, ↑ wayUp, ↓ wayDown, p none, Shiftp none",
+            "→ yes, x putAway, 1 opt, ↑ wayUp, ↓ wayDown, p none, Shiftp none",
         ),
         (
             Mode::EndedReady,
-            "→ yes, 1 opt, ↑ wayUp, ↓ wayDown, p none, Shiftp none, ← unprepare, Enter commit, Esc unprepare",
+            "→ yes, x putAway, 1 opt, ↑ wayUp, ↓ wayDown, p none, Shiftp none, ← unprepare, Enter commit, Esc unprepare",
         ),
         (
             Mode::Merged,
@@ -656,6 +668,7 @@ mod tests {
             "↑ lensUp, ↓ lensDown, Space page, Enter nextFile, p none, Shiftp none",
         ),
         (Mode::Day, "d weeks"),
+        (Mode::DayEnded, "d weeks, x putAway"),
         (Mode::Weeks, "Enter none, Shiftp none"),
         (
             Mode::Past,
@@ -756,6 +769,7 @@ mod tests {
             Do::ProjectUp => "projectUp",
             Do::ProjectDown => "projectDown",
             Do::OutOfQueue => "prepareOut",
+            Do::PutAway => "putAway",
             Do::PartUp => "firstUp",
             Do::PartDown => "firstDown",
             Do::PartEnter => "firstDo",

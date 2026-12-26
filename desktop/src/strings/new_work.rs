@@ -1,14 +1,17 @@
 //! New work: a sentence or the number of an issue, the project in which it begins, and what the window
 //! says before and after it goes to ork.
+use serde::{Deserialize, Serialize};
+
 use super::brake::Notch;
 use super::caps::CapInks;
-use super::hand::{Can, Hand, World};
+use super::hand::{Can, Done, Hand, Step, World};
 use super::keys::Key;
 use super::look::*;
 use super::model::{Facts, Model};
 use super::pen::{Pen, Type};
 use super::question::FieldPlace;
 use super::say;
+use crate::format::sentence;
 use crate::machine::Machine;
 use crate::model::Day;
 
@@ -43,13 +46,39 @@ pub struct New {
     pub id: u32,
     pub text: String,
     pub job: String,
-    /// On the clock of the window.
-    pub at: f64,
-    pub sent: bool,
-    /// When ork had it, and the work that it made of it.
-    pub taken: Option<(f64, Option<u32>)>,
+    /// When ork had it, on the clock of the window, and the work that it made of it.
+    pub made: Option<(f64, Option<u32>)>,
     /// Why ork did not take it.
     pub wrong: Option<String>,
+}
+
+/// New work that ork does not have for sure when the window closes.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Unsent {
+    pub text: String,
+    pub job: String,
+    pub stage: Stage,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Typed,
+    Given,
+    Sent,
+}
+
+impl Stage {
+    /// Why the next window shows it in red. None for what he has only typed.
+    pub fn left(self) -> Option<&'static str> {
+        match self {
+            Self::Typed => None,
+            Self::Given => Some("This did not go to ork before the window closed."),
+            Self::Sent => {
+                Some("The window closed before ork said yes. Look first if there is such a work.")
+            }
+        }
+    }
 }
 
 impl New {
@@ -58,7 +87,7 @@ impl New {
     }
 
     pub fn is_shown(&self, model: &Model, clock: f64) -> bool {
-        self.taken.is_some_and(|(at, work)| {
+        self.made.is_some_and(|(at, work)| {
             let shown = work.is_some_and(|work| model.find(work).is_some());
             shown || clock - at > UNTIL_SHOWN
         })
@@ -76,15 +105,15 @@ impl New {
     }
 
     /// How far it is, and whether that is bad.
-    pub fn status(&self, clock: f64) -> (String, bool) {
-        let left = HOLD - (clock - self.at);
-        match (&self.wrong, self.sent) {
-            (Some(why), _) => (format!("{why} n lets you change it."), true),
-            (_, false) => (
-                format!("Goes to ork in {:.0} s", left.max(0.).ceil()),
-                false,
-            ),
-            _ if self.taken.is_some() => ("ork has it".into(), false),
+    pub fn status(&self, done: Option<&Done>, clock: f64) -> (String, bool) {
+        match (&self.wrong, done) {
+            (Some(why), _) => (format!("{} n lets you change it.", sentence(why)), true),
+            (_, Some(done)) if done.step == Step::Held => {
+                let left = HOLD - (clock - done.at);
+                let left = left.max(0.).ceil();
+                (format!("Goes to ork in {left:.0} s"), false)
+            }
+            _ if self.made.is_some() => ("ork has it".into(), false),
             _ if self.issue().is_some() => ("ork looks at the issue".into(), false),
             _ => ("ork opens the issue".into(), false),
         }
@@ -359,9 +388,7 @@ mod tests {
             id: FIRST_NEW,
             text: "#9".into(),
             job: "web".into(),
-            at: 0.,
-            sent: false,
-            taken: None,
+            made: None,
             wrong: None,
         };
         let again = try_it("9", &model, all, &[given]);
@@ -394,13 +421,11 @@ mod tests {
             id: FIRST_NEW,
             text: "x".into(),
             job: "web".into(),
-            at: 0.,
-            sent: true,
-            taken: None,
+            made: None,
             wrong: None,
         };
         assert!(!new.is_shown(&model, 900.), "ork has not answered");
-        new.taken = Some((10., Some(7)));
+        new.made = Some((10., Some(7)));
         assert!(!new.is_shown(&model, 20.) && new.is_shown(&model, 80.));
         model.work(7);
         assert!(new.is_shown(&model, 20.));

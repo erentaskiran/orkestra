@@ -225,10 +225,17 @@ pub fn facts(day: &Day, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
             red: work.failing.clone(),
             red_more: work.failing_more,
         }),
+        again: begins_again(day, work),
         findings: work.findings.clone(),
     };
     let shown = day.works.iter().filter(|w| is_shown(w));
     shown.map(|w| (w.id, of(w))).collect()
+}
+
+/// Whether a later work took up the issue of this one, wherever he told ork so.
+pub fn begins_again(day: &Day, work: &Work) -> bool {
+    let same = |w: &Work| w.id > work.id && w.issue == work.issue && w.job == work.job;
+    work.issue.is_some() && day.works.iter().any(same)
 }
 
 /// ork puts the number of the issue before a title that has no short form.

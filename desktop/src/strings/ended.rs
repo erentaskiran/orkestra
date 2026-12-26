@@ -136,7 +136,7 @@ pub fn page(
     let width = (moment.width - line - 44. * k).min(860. * k);
     for (i, way) in all.iter().enumerate() {
         let (mut ink, mut mid) = (look.on_paper, look.on_paper_mid);
-        if ready == Some(i) {
+        if ready == Some(*way) {
             pen.fill(line, top, width * let_in, row - 4. * k, look.ground);
             pen.turns.push(Turn {
                 top,

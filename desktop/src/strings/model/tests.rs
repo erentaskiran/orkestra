@@ -302,3 +302,27 @@ fn a_question_about_any_time_is_quick() {
     // Far from the target of 1 ms, which only a release build on a free machine shows.
     assert!(best < 60., "{best} ms");
 }
+
+#[test]
+fn a_work_that_is_over_since_long_goes_and_comes_back_when_somebody_looks() {
+    let mut model = Model::default();
+    let over = |ended| Facts {
+        title: "Old".into(),
+        merged: true,
+        ended: Some(ended),
+        ..Facts::default()
+    };
+    let now = 90. * 3600.;
+    for (id, ago) in [(1, 25.), (2, 23.), (3, 30.)] {
+        model.work(id).tell(over(now - ago * 3600.));
+    }
+    model.work(4).tell(Facts::default());
+    model.past.over = [(1, over(now - 25. * 3600.))].into();
+    model.forget_old(now, Some(3));
+    let ids: Vec<u32> = model.works.iter().map(|w| w.id).collect();
+    assert_eq!(ids, [2, 3, 4], "what runs and what is open stays");
+    model.bring_back(1);
+    model.bring_back(9);
+    assert_eq!(model.find(1).unwrap().facts.title, "Old");
+    assert!(model.find(9).is_none());
+}

@@ -40,6 +40,7 @@ impl Strings {
         let still = cx.reduce_motion() || slow || resized;
         let since = (now - self.last_frame).clamp(0.001, 0.05) as f32;
         self.last_frame = now;
+        self.wants_frame = None;
         let watched = !still && !self.jumped;
         let seconds = (!still).then_some(since);
         let plan = self.step(seconds, now);
@@ -452,7 +453,7 @@ impl Strings {
         let mut given = work.facts.asks.iter().filter_map(|a| self.hand.given(a.id));
         let answered = given
             .next_back()
-            .map(|given| match (&given.give, given.sent) {
+            .map(|given| match (given.give, given.sent) {
                 (Give::Ready(Ready::No), _) => Answered::No,
                 (_, false) => Answered::In(given.at + HOLD - self.clock()),
                 (_, true) => Answered::Sent,

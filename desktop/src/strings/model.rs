@@ -191,6 +191,8 @@ pub struct Facts {
     pub asks: Vec<Ask>,
     /// Why it ended without a merge.
     pub ending: Option<Ending>,
+    /// A later work has begun on the same issue.
+    pub again: bool,
     /// Where reviews found something: when, in which file and line.
     pub findings: Vec<Finding>,
 }
@@ -279,6 +281,21 @@ impl Model {
         self.works.retain(|w| w.id != id);
     }
 
+    /// Lets go of the lines and words of works that are over since long. Only the opened one stays.
+    pub fn forget_old(&mut self, now: Time, opened: Option<u32>) {
+        let old = |w: &Work| w.facts.ended.is_some_and(|end| end < now - KEPT);
+        self.works.retain(|w| !old(w) || opened == Some(w.id));
+    }
+
+    /// A work that was forgotten comes back as ork still knows it.
+    pub fn bring_back(&mut self, id: u32) {
+        if self.find(id).is_none()
+            && let Some(facts) = self.past.over.get(&id).cloned()
+        {
+            self.work(id).tell(facts);
+        }
+    }
+
     pub fn find(&self, id: u32) -> Option<&Work> {
         let place = self.works.binary_search_by_key(&id, |w| w.id).ok()?;
         Some(&self.works[place])
@@ -299,6 +316,9 @@ impl Model {
         Some((start, end))
     }
 }
+
+/// So long the window keeps every line of a work that is over, for a look back.
+const KEPT: Time = 24. * 3600.;
 
 /// `L391/u20` is work 391.
 fn work_of(unit: &str) -> Option<u32> {

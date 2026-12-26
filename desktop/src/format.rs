@@ -140,6 +140,15 @@ pub fn cut(text: &str, most: usize) -> (String, bool) {
     (format!("{}…", head[..word.unwrap_or(at)].trim_end()), true)
 }
 
+/// Words of a program as a sentence that others can follow.
+pub fn sentence(words: &str) -> String {
+    let words = words.trim();
+    match words.ends_with(['.', '!', '?', '…']) || words.is_empty() {
+        true => words.into(),
+        false => format!("{words}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -61,6 +61,9 @@ use std::borrow::Cow;
 use gpui_kit::App;
 
 pub use ask::AskId;
+#[cfg(test)]
+pub use new_work::Stage;
+pub use new_work::Unsent;
 pub use view::Strings;
 
 pub fn load_fonts(cx: &App) {

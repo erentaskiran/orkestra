@@ -1,6 +1,8 @@
-//! What the user has decided, as commands of ork, sent one after the other.
+//! What the user has decided, as commands of ork. They go out on three ways beside each other, so that a
+//! slow one holds up only what has to come after it.
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -10,20 +12,25 @@ use super::hand::{Can, Give, Order, Ready, Way};
 use super::model::{Model, Work};
 use super::new_work::Stands;
 use super::source::NEVER;
-use crate::ork::{self, Call, Trouble};
+use crate::model::State;
+use crate::ork::{self, Call, READ_LIMIT, Trouble};
 use crate::wire::{self, End, Waiting};
-
-/// ork did not do it, and says why. None is for all works.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Refusal {
-    pub work: Option<u32>,
-    pub why: String,
-}
 
 /// What came of an order.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Reply {
-    Refused(Refusal),
+    /// ork has said yes.
+    Taken(Order),
+    /// ork did not do it, and says why. `reached` is whether it ever got it.
+    Refused {
+        order: Order,
+        why: String,
+        reached: bool,
+    },
+    /// ork has it for long already and says nothing.
+    Slow(Order),
+    /// All is held back, but a step of a work goes on.
+    StillRuns(String),
     /// The agent of this work waits for this command.
     Waits(u32, Waiting),
     /// An issue of this job would stand here.
@@ -33,136 +40,241 @@ pub enum Reply {
 }
 
 struct Letter {
-    work: Option<u32>,
-    calls: Vec<Call>,
-    then: Then,
+    order: Order,
+    parts: Vec<Part>,
 }
 
-/// What the answer of ork is good for.
-enum Then {
-    /// Only whether it did it.
-    Nothing,
-    Waits,
-    Stands(String),
-    Began(u32),
+#[derive(Clone, PartialEq, Debug)]
+enum Part {
+    Call(Call),
+    /// Lets a paused work go on. A pause moves the work, so where it stands is read just before.
+    Resume(u32),
+}
+
+/// Each keeps its order, and none waits for another.
+struct Ways {
+    /// Stops and answers: they change only the state of ork.
+    acts: Sender<Letter>,
+    /// They ask GitHub, which can take long.
+    works: Sender<Letter>,
+    /// They change nothing.
+    questions: Sender<Letter>,
 }
 
 pub struct Outbox {
-    letters: Sender<Letter>,
-    /// Says nothing, and is gone when all letters are delivered.
+    ways: Option<Ways>,
+    /// Says nothing, and is gone when all acts are delivered.
     done: Receiver<()>,
+    replies: Replies,
+}
+
+/// What ork has answered. The feed reads it, and at the end the window itself.
+#[derive(Clone)]
+pub struct Replies(Arc<Mutex<Receiver<Reply>>>);
+
+impl Replies {
+    pub fn all(&self) -> Vec<Reply> {
+        let replies = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        replies.try_iter().collect()
+    }
 }
 
 /// So long the window waits for ork before it goes.
 const LAST: Duration = Duration::from_secs(20);
+/// After this time he hears that ork has not answered.
+const SLOW: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 15_000 });
 
 impl Outbox {
-    /// `find` names the ork that gets it. The replies come out of the receiver.
+    /// `find` names the ork that gets it.
     pub fn open(
-        find: impl Fn() -> Result<PathBuf, Trouble> + Send + 'static,
-    ) -> (Self, Receiver<Reply>) {
-        let (letters, inbox) = channel::<Letter>();
+        find: impl Fn() -> Result<PathBuf, Trouble> + Send + Sync + 'static,
+    ) -> (Self, Replies) {
+        let find: Arc<Find> = Arc::new(find);
         let (reply, replies) = channel();
         let (runs, done) = channel::<()>();
-        thread::spawn(move || {
-            let _runs = runs;
-            for letter in inbox {
-                if let Some(answer) = deliver(&find, &letter) {
-                    reply.send(answer).ok();
+        let way = |runs: Option<Sender<()>>| {
+            let (letters, inbox) = channel::<Letter>();
+            let (find, reply) = (find.clone(), reply.clone());
+            thread::spawn(move || {
+                let runs = runs;
+                for letter in inbox {
+                    let answers = match runs {
+                        Some(_) => in_time(&reply, &letter.order, || deliver(&*find, &letter)),
+                        None => ask(&*find, &letter).into_iter().collect(),
+                    };
+                    for answer in answers {
+                        reply.send(answer).ok();
+                    }
                 }
-            }
-        });
-        (Self { letters, done }, replies)
+            });
+            letters
+        };
+        let ways = Ways {
+            acts: way(Some(runs.clone())),
+            works: way(Some(runs)),
+            questions: way(None),
+        };
+        let replies = Replies(Arc::new(Mutex::new(replies)));
+        let outbox = Self {
+            ways: Some(ways),
+            done,
+            replies: replies.clone(),
+        };
+        (outbox, replies)
     }
 
-    /// Takes no more letters, and waits until the last one is delivered.
-    pub fn close(self) {
-        drop(self.letters);
+    /// Takes no more letters, waits until the last act is delivered and says what came of them.
+    pub fn close(&mut self) -> Vec<Reply> {
+        self.ways = None;
         self.done.recv_timeout(LAST).ok();
+        self.replies.all()
     }
 
     /// Says at once when it cannot be sent at all.
-    pub fn send(&self, order: &Order, model: &Model, can: Can) -> Result<(), Refusal> {
-        let work = work_of(order);
-        let calls = calls(order, model, can).map_err(|why| Refusal { work, why })?;
-        let then = match order {
-            Order::AskCommand(_) => Then::Waits,
-            Order::WhereTo(job) => Then::Stands(job.clone()),
-            Order::New(new) => Then::Began(new.id),
-            _ => Then::Nothing,
+    pub fn send(&self, order: &Order, model: &Model, can: Can) -> Result<(), String> {
+        let parts = parts(order, model, can)?;
+        let closed = || "The window closes.".to_owned();
+        let ways = self.ways.as_ref().ok_or_else(closed)?;
+        let way = match order {
+            Order::WhereTo(_) | Order::AskCommand(_) => &ways.questions,
+            Order::New(_) | Order::Way(..) => &ways.works,
+            Order::Answer(..)
+            | Order::HoldAll(_)
+            | Order::Hold(..)
+            | Order::End(_)
+            | Order::OutOfQueue(_)
+            | Order::EndCommand(..) => &ways.acts,
         };
-        let sent = self.letters.send(Letter { work, calls, then });
-        sent.map_err(|_| Refusal {
-            work,
-            why: "It could not be sent.".into(),
-        })
+        let order = order.clone();
+        way.send(Letter { order, parts }).map_err(|_| closed())
     }
 }
 
-fn deliver(find: &impl Fn() -> Result<PathBuf, Trouble>, letter: &Letter) -> Option<Reply> {
-    let work = letter.work;
+type Find = dyn Fn() -> Result<PathBuf, Trouble> + Send + Sync;
+
+/// Says so when it takes long.
+fn in_time<T>(reply: &Sender<Reply>, order: &Order, work: impl FnOnce() -> T) -> T {
+    let (over, waits) = channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            if waits.recv_timeout(SLOW) == Err(RecvTimeoutError::Timeout) {
+                reply.send(Reply::Slow(order.clone())).ok();
+            }
+        });
+        let result = work();
+        drop(over);
+        result
+    })
+}
+
+fn deliver(find: &Find, letter: &Letter) -> Vec<Reply> {
+    let order = || letter.order.clone();
     let mut said = String::new();
-    for call in &letter.calls {
-        match send(find, call) {
+    for part in &letter.parts {
+        let sent = match part {
+            Part::Call(call) => send(find, call, None),
+            Part::Resume(id) => resume(find, *id).and_then(|call| send(find, &call, None)),
+        };
+        match sent {
             Ok(words) => said = words,
-            // It is said again when the text itself goes out.
-            Err(_) if matches!(letter.then, Then::Stands(_)) => return None,
-            Err(why) => return Some(Reply::Refused(Refusal { work, why })),
+            Err(No { why, reached }) => {
+                let order = order();
+                return vec![Reply::Refused {
+                    order,
+                    why,
+                    reached,
+                }];
+            }
         }
     }
-    let refused = |why: &str| {
-        Reply::Refused(Refusal {
-            work,
-            why: why.into(),
-        })
+    let runs_on = wire::could_not_stop(&said).map(|words| Reply::StillRuns(words.into()));
+    let yes = match &letter.order {
+        Order::New(new) => Reply::Began(new.id, wire::new_work(&said)),
+        _ => Reply::Taken(order()),
     };
-    match &letter.then {
-        Then::Nothing => wire::could_not_stop(&said).map(refused),
-        Then::Waits => Some(match wire::waiting(&said) {
-            Some(waiting) => Reply::Waits(work?, waiting),
-            None => refused("ork did not say which command runs."),
-        }),
-        Then::Stands(job) => {
-            let (repo, public) = wire::stands(&said)?;
+    [yes].into_iter().chain(runs_on).collect()
+}
+
+/// A question that ork does not answer is no harm: where new work stands is said again when it goes out.
+fn ask(find: &Find, letter: &Letter) -> Option<Reply> {
+    let [Part::Call(call)] = &letter.parts[..] else {
+        return None;
+    };
+    let said = send(find, call, Some(READ_LIMIT));
+    match &letter.order {
+        Order::WhereTo(job) => {
+            let (repo, public) = wire::stands(&said.ok()?)?;
             Some(Reply::Stands(job.clone(), Stands { repo, public }))
         }
-        Then::Began(id) => Some(Reply::Began(*id, wire::new_work(&said))),
+        Order::AskCommand(work) => {
+            let refused = |no: No| Reply::Refused {
+                order: letter.order.clone(),
+                why: no.why,
+                reached: true,
+            };
+            let silent = || No::of("ork did not say which command runs.");
+            let waiting = said.and_then(|said| wire::waiting(&said).ok_or_else(silent));
+            Some(waiting.map_or_else(refused, |waiting| Reply::Waits(*work, waiting)))
+        }
+        _ => None,
+    }
+}
+
+/// Why ork did not do it, and whether it ever got the command.
+struct No {
+    why: String,
+    reached: bool,
+}
+
+impl No {
+    fn of(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            reached: true,
+        }
     }
 }
 
 /// What ork said, or why it did not do it.
-fn send(find: &impl Fn() -> Result<PathBuf, Trouble>, call: &Call) -> Result<String, String> {
-    let end = find().and_then(|program| ork::run(&program, call, None));
-    let end = end.map_err(|trouble| trouble.title().to_owned())?;
+fn send(find: &Find, call: &Call, limit: Option<Duration>) -> Result<String, No> {
+    let end = find().and_then(|program| ork::run(&program, call, limit));
+    let end = end.map_err(|trouble| No {
+        why: format!("{}.", trouble.title()),
+        reached: matches!(trouble, Trouble::Ended | Trouble::Slow(_)),
+    })?;
+    let said = |words: &str| match wire::trouble(1, words) {
+        Trouble::Said(words) if !words.is_empty() => Some(words),
+        _ => None,
+    };
     match wire::end_of_action(end.code, &end.stderr) {
         End::Done => Ok(end.stdout),
-        End::TooOld => Err("This ork cannot do that. Update ork.".into()),
-        End::Refused => Err(match wire::trouble(1, &end.stderr) {
-            Trouble::Said(words) if !words.is_empty() => format!("ork says no: {words}"),
-            _ => "ork says no, and not why.".into(),
-        }),
-        End::Unsure => Err(
-            "It is not certain that ork got this. Look at the work before you try again.".into(),
-        ),
+        End::TooOld => Err(No::of("This ork cannot do that. Update ork.")),
+        End::Refused => Err(No::of(match said(&end.stderr) {
+            Some(words) => format!("ork says no: {words}"),
+            None => "ork says no, and not why.".into(),
+        })),
+        End::Unsure => {
+            let why = "It is not certain that ork did this. Look at the work before you try again.";
+            let words = said(&end.stderr).map(|words| format!(" ork says: {words}"));
+            Err(No::of(format!("{why}{}", words.unwrap_or_default())))
+        }
     }
 }
 
-fn work_of(order: &Order) -> Option<u32> {
-    match order {
-        Order::HoldAll(_) | Order::WhereTo(_) => None,
-        Order::New(new) => Some(new.id),
-        Order::Answer(ask, _) => Some(ask.work),
-        Order::Hold(work, _)
-        | Order::End(work)
-        | Order::Way(work, _)
-        | Order::AskCommand(work)
-        | Order::EndCommand(work, _) => Some(*work),
-    }
+/// Only a work that is still paused goes on: one that asks something by now would take it for a yes.
+fn resume(find: &Find, id: u32) -> Result<Call, No> {
+    let day = send(find, &wire::day_call(1), Some(READ_LIMIT))?;
+    let day = wire::day(&day).map_err(|trouble| No::of(format!("{}.", trouble.title())))?;
+    let work = day.works.into_iter().find(|w| w.id == id);
+    let work = work.filter(|w| w.state == State::Paused);
+    let since = work.and_then(|w| w.since);
+    let since = since.ok_or_else(|| No::of(format!("L{id} is not paused any more.")))?;
+    Ok(wire::resume_call(id, since))
 }
 
-fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
+fn parts(order: &Order, model: &Model, can: Can) -> Result<Vec<Part>, String> {
     let find = |id: u32| model.find(id).ok_or(format!("L{id} is gone."));
-    Ok(match order {
+    let calls = match order {
         Order::Answer(id, give) => vec![answer(find(id.work)?, *id, give)?],
         Order::HoldAll(None) if can.pause_all => {
             vec![wire::resume_all_call(), wire::drain_call(false)]
@@ -173,12 +285,10 @@ fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
         }
         Order::HoldAll(Some(Notch::NoNew)) => vec![wire::drain_call(true)],
         Order::HoldAll(Some(notch)) => vec![wire::pause_all_call(*notch == Notch::Now)],
-        Order::Hold(id, None | Some(Notch::GoOn)) => {
-            vec![wire::resume_call(*id, since(find(*id)?)?)]
-        }
+        Order::Hold(id, None | Some(Notch::GoOn)) => return Ok(vec![Part::Resume(*id)]),
         Order::Hold(id, Some(Notch::Now)) => vec![wire::pause_now_call(*id)],
         Order::Hold(id, Some(_)) => vec![wire::pause_call(*id)],
-        Order::End(id) => vec![wire::cancel_call(*id)],
+        Order::End(id) | Order::OutOfQueue(id) => vec![wire::cancel_call(*id)],
         // This is done in this window alone.
         Order::Way(_, Way::Close) => Vec::new(),
         Order::Way(id, Way::Again) => {
@@ -198,7 +308,8 @@ fn calls(order: &Order, model: &Model, can: Can) -> Result<Vec<Call>, String> {
         }],
         Order::AskCommand(id) => vec![wire::waiting_call(*id)],
         Order::EndCommand(id, started) => vec![wire::end_command_call(*id, started)],
-    })
+    };
+    Ok(calls.into_iter().map(Part::Call).collect())
 }
 
 fn since(work: &Work) -> Result<i64, String> {
@@ -255,8 +366,12 @@ mod tests {
     }
 
     fn lines(order: Order, model: &Model, can: Can) -> Vec<String> {
-        let calls = calls(&order, model, can).unwrap();
-        calls.iter().map(|c| c.args.join(" ")).collect()
+        let words = |part: Part| match part {
+            Part::Call(call) => call.args.join(" "),
+            Part::Resume(id) => format!("resume L{id}"),
+        };
+        let parts = parts(&order, model, can).unwrap();
+        parts.into_iter().map(words).collect()
     }
 
     fn told(command: &str, money: Option<Money>) -> Told {
@@ -284,7 +399,7 @@ mod tests {
         );
         assert_eq!(lines(yes(Ready::No), &money, CAN), ["loop cancel L5"]);
         let other = asking(Some(told("ork loop resume L6 --allow-file a.py", None)));
-        assert!(calls(&yes(Ready::Yes), &other, CAN).is_err());
+        assert!(parts(&yes(Ready::Yes), &other, CAN).is_err());
     }
 
     #[test]
@@ -292,7 +407,7 @@ mod tests {
         let mut model = asking(Some(Told::default()));
         model.work(5).facts.asks[0].until = 9.;
         let order = Order::Answer(ID, Give::Words("yes".into()));
-        assert!(calls(&order, &model, CAN).unwrap_err().contains("gone on"));
+        assert!(parts(&order, &model, CAN).unwrap_err().contains("gone on"));
     }
 
     #[test]
@@ -309,7 +424,7 @@ mod tests {
         assert_eq!(all(Some(Notch::Now), CAN), ["loop pause --all --now"]);
         let one = |notch| lines(Order::Hold(5, notch), &model, CAN);
         assert_eq!(one(Some(Notch::AfterStep)), ["loop pause L5"]);
-        assert_eq!(one(None), ["loop resume L5 --since 77"]);
+        assert_eq!(one(None), ["resume L5"]);
         assert_eq!(
             lines(
                 Order::EndCommand(5, "2026-12-26T01:02:03.450Z".into()),
@@ -325,9 +440,7 @@ mod tests {
             id: 9,
             text: text.into(),
             job: "web".into(),
-            at: 0.,
-            sent: true,
-            taken: None,
+            made: None,
             wrong: None,
         })
     }
@@ -336,14 +449,29 @@ mod tests {
     fn a_number_and_a_sentence_become_work_in_their_own_way() {
         let mut model = asking(None);
         assert_eq!(lines(new("#738"), &model, CAN), ["issue 738 --job=web"]);
-        let calls = calls(&new("Make it fast"), &model, CAN).unwrap();
-        assert_eq!(calls[0].args, ["issue", "--new", "--job=web"]);
-        assert_eq!(calls[0].stdin.as_deref(), Some("Make it fast"));
+        let parts = parts(&new("Make it fast"), &model, CAN).unwrap();
+        let [Part::Call(call)] = &parts[..] else {
+            panic!("{parts:?}");
+        };
+        assert_eq!(call.args, ["issue", "--new", "--job=web"]);
+        assert_eq!(call.stdin.as_deref(), Some("Make it fast"));
         let again = Order::Way(5, Way::Again);
-        assert!(super::calls(&again, &model, CAN).is_err());
+        assert!(super::parts(&again, &model, CAN).is_err());
         let facts = &mut model.work(5).facts;
         (facts.issue, facts.job) = (Some(7), Some("web".into()));
         assert_eq!(lines(again, &model, CAN), ["issue 7 --job=web"]);
+    }
+
+    fn post(name: &str, script: &str) -> (Fake, Outbox) {
+        let fake = Fake::new(name, script);
+        let program = fake.program();
+        let (outbox, _) = Outbox::open(move || Ok(program.clone()));
+        (fake, outbox)
+    }
+
+    fn next(outbox: &Outbox) -> Reply {
+        let replies = outbox.replies.0.lock().unwrap();
+        replies.recv_timeout(Duration::from_secs(10)).unwrap()
     }
 
     #[test]
@@ -352,13 +480,11 @@ mod tests {
             *--dry-run) cat > /dev/null; echo '{"repo":"ada/web","public":true,"title":"x","body":"x"}';;
             *) cat > /dev/null; echo '#738 https://git.example/738'; echo 'L423 starts';;
             esac"#;
-        let fake = Fake::new("outbox-new", script);
-        let program = fake.program();
-        let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
+        let (_fake, outbox) = post("outbox-new", script);
         let model = asking(None);
         let reply = |order: Order| {
             outbox.send(&order, &model, CAN).unwrap();
-            replies.recv_timeout(Duration::from_secs(10)).unwrap()
+            next(&outbox)
         };
         let stands = Stands {
             repo: "ada/web".into(),
@@ -374,27 +500,25 @@ mod tests {
     #[test]
     fn a_no_of_ork_comes_back_with_its_words() {
         let script = "echo 'ork: L5 has moved since 77' >&2; exit 3";
-        let fake = Fake::new("outbox-no", script);
-        let program = fake.program();
-        let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
+        let (_fake, outbox) = post("outbox-no", script);
         let model = asking(None);
         outbox.send(&Order::End(5), &model, CAN).unwrap();
-        let reply = replies.recv_timeout(Duration::from_secs(10)).unwrap();
-        let why = "ork says no: L5 has moved since 77".into();
-        assert_eq!(reply, Reply::Refused(Refusal { work: Some(5), why }));
+        let no = Reply::Refused {
+            order: Order::End(5),
+            why: "ork says no: L5 has moved since 77".into(),
+            reached: true,
+        };
+        assert_eq!(next(&outbox), no);
     }
 
     #[test]
     fn the_words_go_through_stdin() {
         let script = r#"cat > "$(dirname "$0")/got"; echo "$@" > "$(dirname "$0")/args""#;
-        let fake = Fake::new("outbox-words", script);
-        let program = fake.program();
-        let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
+        let (fake, mut outbox) = post("outbox-words", script);
         let model = asking(Some(Told::default()));
         let order = Order::Answer(ID, Give::Words("Take (b). ".into()));
         outbox.send(&order, &model, CAN).unwrap();
-        outbox.close();
-        assert!(replies.try_recv().is_err());
+        assert_eq!(outbox.close(), [Reply::Taken(order)]);
         let read = |name| std::fs::read_to_string(fake.0.join(name)).unwrap();
         assert_eq!(read("got"), "Take (b).");
         assert_eq!(read("args"), "loop answer L5 --since 77\n");
@@ -409,26 +533,126 @@ mod tests {
             *) printf 'ork: L5: the command that runs now did not start at the given time; nothing is ended.\nstarted later\nmake all\n' >&2
                 exit 3;;
             esac"#;
-        let fake = Fake::new("outbox-command", script);
-        let program = fake.program();
-        let (outbox, replies) = Outbox::open(move || Ok(program.clone()));
+        let (_fake, outbox) = post("outbox-command", script);
         let model = asking(None);
         let reply = |order: Order| {
             outbox.send(&order, &model, CAN).unwrap();
-            replies.recv_timeout(Duration::from_secs(10)).unwrap()
+            next(&outbox)
         };
         let Reply::Waits(5, waiting) = reply(Order::AskCommand(5)) else {
             panic!("no command");
         };
         assert_eq!(waiting.started, "2026-12-26T01:02:03.450Z");
         assert_eq!(waiting.line, "sleep 900 &&\n  make");
-        let Reply::Refused(refusal) = reply(Order::EndCommand(5, waiting.started)) else {
+        let Reply::Refused { why, .. } = reply(Order::EndCommand(5, waiting.started)) else {
             panic!("it is another one");
         };
+        assert!(why.ends_with("nothing is ended."), "{why}");
+    }
+    /// GitHub does not answer the question where new work would stand, and ork not the work itself.
+    const HANGS: &str = r#"d="$(dirname "$0")"
+        case "$*" in issue*) cat > /dev/null; exec sleep 12;; esac
+        echo "$*" >> "$d/did""#;
+
+    #[test]
+    fn a_stop_waits_for_no_other_command() {
+        let (fake, outbox) = post("outbox-hangs", HANGS);
+        let model = Model::default();
+        let stop = Order::HoldAll(Some(Notch::Now));
+        for order in [
+            Order::WhereTo("web".into()),
+            new("Make it fast"),
+            stop.clone(),
+        ] {
+            outbox.send(&order, &model, CAN).unwrap();
+        }
+        assert_eq!(next(&outbox), Reply::Taken(stop));
+        assert!(fake.0.join("did").exists());
+        let slow = next(&outbox);
         assert!(
-            refusal.why.ends_with("nothing is ended."),
-            "{}",
-            refusal.why
+            matches!(slow, Reply::Slow(Order::New(_))),
+            "he hears that it takes long: {slow:?}"
         );
+    }
+
+    #[test]
+    fn closing_waits_for_acts_and_not_for_questions() {
+        let (fake, mut outbox) = post("outbox-closes", HANGS);
+        let (model, stop) = (Model::default(), Order::HoldAll(Some(Notch::Now)));
+        for order in [Order::WhereTo("web".into()), stop.clone()] {
+            outbox.send(&order, &model, CAN).unwrap();
+        }
+        let begin = std::time::Instant::now();
+        assert_eq!(outbox.close(), [Reply::Taken(stop)]);
+        assert!(begin.elapsed() < Duration::from_secs(8));
+        assert!(fake.0.join("did").exists());
+    }
+
+    fn why_of(name: &str, script: &str) -> (String, bool) {
+        let (_fake, outbox) = post(name, script);
+        outbox.send(&Order::End(5), &asking(None), CAN).unwrap();
+        match next(&outbox) {
+            Reply::Refused { why, reached, .. } => (why, reached),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failure_is_told_in_the_words_of_ork() {
+        let script = "echo 'ork: a process still runs after the signals' >&2; exit 1";
+        let (why, reached) = why_of("outbox-one", script);
+        assert!(why.contains("not certain") && why.contains("still runs"));
+        assert!(reached);
+    }
+
+    #[test]
+    fn what_never_got_to_ork_is_known_as_that() {
+        let (outbox, _) = Outbox::open(|| Err(Trouble::Missing));
+        let order = Order::End(5);
+        outbox.send(&order, &asking(None), CAN).unwrap();
+        let why = "ork was not found.".into();
+        let reached = false;
+        let no = Reply::Refused {
+            order,
+            why,
+            reached,
+        };
+        assert_eq!(next(&outbox), no);
+    }
+
+    #[test]
+    fn a_step_that_runs_on_does_not_make_the_stop_untrue() {
+        let script = "echo 'L2 paused; u3 (green) could not be stopped and still runs'";
+        let (_fake, outbox) = post("outbox-on", script);
+        let stop = Order::HoldAll(Some(Notch::Now));
+        outbox.send(&stop, &Model::default(), CAN).unwrap();
+        assert_eq!(next(&outbox), Reply::Taken(stop));
+        assert!(matches!(next(&outbox), Reply::StillRuns(_)));
+    }
+
+    #[test]
+    fn a_paused_work_goes_on_from_where_the_pause_has_left_it() {
+        let script = r#"d="$(dirname "$0")"
+            case "$1" in
+            snapshot) cat "$d/day";;
+            *) echo "$*" >> "$d/did";;
+            esac"#;
+        let (fake, outbox) = post("outbox-resume", script);
+        let day = |state: &str| {
+            let mut day: serde_json::Value = serde_json::from_str(wire::tests::DAY).unwrap();
+            let work = &mut day["loops"][0];
+            (work["id"], work["state"], work["since"]) = (5.into(), state.into(), 99.into());
+            std::fs::write(fake.0.join("day"), day.to_string()).unwrap();
+        };
+        let resume = Order::Hold(5, None);
+        day("paused");
+        outbox.send(&resume, &asking(None), CAN).unwrap();
+        assert_eq!(next(&outbox), Reply::Taken(resume.clone()));
+        let did = std::fs::read_to_string(fake.0.join("did")).unwrap();
+        assert_eq!(did, "loop resume L5 --since 99\n");
+        day("parked");
+        outbox.send(&resume, &asking(None), CAN).unwrap();
+        let no = next(&outbox);
+        assert!(matches!(no, Reply::Refused { .. }), "it asks now: {no:?}");
     }
 }

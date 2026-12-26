@@ -116,8 +116,8 @@ impl Strings {
 
     /// Shows what was given to ork here as a row, until ork has numbered it.
     fn show_new_works(&mut self) {
-        let new = self.hand.new_works();
-        let gone = |w: &&Work| w.id >= FIRST_NEW && !new.iter().any(|n| n.id == w.id);
+        let is_new = |id: u32| self.hand.new_works().any(|new| new.id == id);
+        let gone = |w: &&Work| w.id >= FIRST_NEW && !is_new(w.id);
         let gone: Vec<u32> = self.model.works.iter().filter(gone).map(|w| w.id).collect();
         gone.into_iter().for_each(|id| self.model.forget(id));
         for new in self.hand.new_works() {
@@ -222,11 +222,7 @@ impl Strings {
                 hand.speed = if hand.follows { 0. } else { speed };
             });
         }
-        let orders = self.with_hand(|hand, world| {
-            hand.settle(world);
-            hand.due(world)
-        });
-        self.send(orders);
+        self.with_hand(|hand, world| hand.settle(world));
         self.let_in();
         self.show_new_works();
 
@@ -407,7 +403,7 @@ impl Strings {
                 question.need = None;
             }
             if !plan.papers.iter().any(|p| p.0.ask == *id) {
-                let given = self.hand.given(*id).map(|g| &g.give);
+                let given = self.hand.given(*id).map(|g| g.give);
                 let band = self.bands.get(&id.work);
                 let onto = self.lent.get(id).zip(band);
                 let onto = onto.and_then(|(line, band)| band.place_of(*line));

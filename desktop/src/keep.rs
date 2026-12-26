@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::guide::Memory;
-use crate::strings::AskId;
+use crate::strings::{AskId, Unsent};
 
 type Words = BTreeMap<AskId, String>;
 
@@ -21,8 +21,10 @@ type Words = BTreeMap<AskId, String>;
 pub struct Kept {
     /// None follows the desktop.
     pub dark: Option<bool>,
-    /// What was written for a question and not sent.
+    /// What was written for a question and is not at ork.
     pub words: Words,
+    /// The same for new work.
+    pub new: Vec<Unsent>,
     /// Works that ended without a merge, and that nobody wants to see any more.
     pub closed: BTreeSet<u32>,
     pub setup: Memory,
@@ -43,6 +45,8 @@ struct File {
     colours: Option<String>,
     #[serde(default)]
     drafts: BTreeMap<String, Value>,
+    #[serde(default)]
+    new: BTreeMap<String, Value>,
     #[serde(default)]
     closed: BTreeMap<String, BTreeSet<u32>>,
     /// How far the setup of each state is.
@@ -113,6 +117,7 @@ impl Keeper {
         let state = state.to_string_lossy().into_owned();
         let mut file = path.as_deref().and_then(read);
         let setup = file.as_mut().and_then(|f| f.setup.remove(&state));
+        let new = file.as_mut().and_then(|f| f.new.remove(&state));
         let last = Kept {
             dark: file
                 .as_ref()
@@ -123,6 +128,9 @@ impl Keeper {
                 .unwrap_or_default(),
             setup: setup
                 .and_then(|s| serde_json::from_value(s).ok())
+                .unwrap_or_default(),
+            new: new
+                .and_then(|n| serde_json::from_value(n).ok())
                 .unwrap_or_default(),
             words: file
                 .and_then(|mut f| f.drafts.remove(&state))
@@ -196,11 +204,15 @@ impl Save {
             .recursive(true)
             .mode(0o700)
             .create(folder)?;
-        let there = read(&self.path).map(|f| (f.drafts, f.closed, f.setup));
-        let (mut drafts, mut closed, mut setup) = there.unwrap_or_default();
+        let there = read(&self.path).map(|f| (f.drafts, f.new, f.closed, f.setup));
+        let (mut drafts, mut new, mut closed, mut setup) = there.unwrap_or_default();
         match self.kept.words.is_empty() {
             true => drafts.remove(&self.state),
             false => drafts.insert(self.state.clone(), as_drafts(&self.kept.words)?),
+        };
+        match self.kept.new.is_empty() {
+            true => new.remove(&self.state),
+            false => new.insert(self.state.clone(), serde_json::to_value(&self.kept.new)?),
         };
         match self.kept.closed.is_empty() {
             true => closed.remove(&self.state),
@@ -214,6 +226,7 @@ impl Save {
         let text = serde_json::to_vec(&File {
             colours: colours.map(Into::into),
             drafts,
+            new,
             closed,
             setup,
         })?;
@@ -241,6 +254,7 @@ impl Save {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::strings::Stage;
     use std::os::unix::fs::PermissionsExt;
 
     struct Folder(PathBuf);
@@ -277,6 +291,11 @@ mod tests {
         Kept {
             dark: Some(dark),
             words: [(id(377, 0), text.into()), (id(377, 1), "two".into())].into(),
+            new: vec![Unsent {
+                text: "Make it fast".into(),
+                job: "web".into(),
+                stage: Stage::Given,
+            }],
             closed: [7].into(),
             setup: Memory::default(),
         }

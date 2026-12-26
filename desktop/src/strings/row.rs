@@ -80,8 +80,8 @@ impl Status {
             status.words = "Leaves the queue".into();
             return status;
         }
-        if let Some(new) = moment.hand.new_works().iter().find(|n| n.id == work.id) {
-            (status.words, status.red) = new.status(moment.now);
+        if let Some(new) = moment.hand.status_of_new(work.id, moment.now) {
+            (status.words, status.red) = new;
             return status;
         }
         if let Some(trouble) = moment.hand.all_stand() {

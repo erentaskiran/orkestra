@@ -1,5 +1,7 @@
 //! Reads what ork has kept of a work, when somebody opens it: what changed and what proves it.
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
@@ -8,18 +10,21 @@ use crate::model::Record;
 use crate::ork::{self, Call, READ_LIMIT, Trouble};
 use crate::wire::record::{diff_call, loose_call, record, result_call};
 
-/// Ends when nobody asks any more.
-pub fn read(find: Find) -> (Sender<u32>, Receiver<(u32, Record)>) {
+/// Ends when nobody asks any more. An ork that is `too_old` is not asked until somebody takes that back.
+pub fn read(find: Find, too_old: Arc<AtomicBool>) -> (Sender<u32>, Receiver<(u32, Record)>) {
     let (ask, asked) = channel();
     let (tell, told) = channel();
     thread::spawn(move || {
         for id in asked {
+            if too_old.load(Relaxed) {
+                continue;
+            }
             let Ok(program) = find() else {
                 continue;
             };
             match look(&program, id) {
                 Ok(record) => tell.send((id, record)).unwrap_or_default(),
-                Err(Trouble::OldOrk) => return,
+                Err(Trouble::OldOrk) => too_old.store(true, Relaxed),
                 // The page says less, and asks again when the work has moved.
                 Err(_) => {}
             }
@@ -37,17 +42,19 @@ fn look(program: &Path, id: u32) -> Result<Record, Trouble> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;
     use crate::ork::tests::Fake;
 
-    fn reader(name: &str, script: &str) -> (Fake, Sender<u32>, Receiver<(u32, Record)>) {
+    type Reader = (Sender<u32>, Receiver<(u32, Record)>, Arc<AtomicBool>);
+
+    fn reader(name: &str, script: &str) -> (Fake, Reader) {
         let fake = Fake::new(name, script);
         let program = fake.program();
-        let (ask, told) = read(Arc::new(move || Ok(program.clone())));
-        (fake, ask, told)
+        let too_old = Arc::<AtomicBool>::default();
+        let (ask, told) = read(Arc::new(move || Ok(program.clone())), too_old.clone());
+        (fake, (ask, told, too_old))
     }
 
     const LONG: Duration = Duration::from_secs(10);
@@ -59,7 +66,7 @@ mod tests {
             "diff L7") echo '{"format":1,"diff":"diff --git","missing":0}';;
             *) echo "ork: error: argument cmd: invalid choice: '$1'" >&2; exit 2;;
             esac"#;
-        let (_fake, ask, told) = reader("records-some", script);
+        let (_fake, (ask, told, _)) = reader("records-some", script);
         ask.send(7).unwrap();
         let (id, record) = told.recv_timeout(LONG).unwrap();
         assert_eq!((id, record.files.len()), (7, 1));
@@ -68,12 +75,21 @@ mod tests {
 
     #[test]
     fn an_older_ork_is_asked_only_once() {
-        let script = "echo x >> \"$(dirname \"$0\")/asked\"; echo 'invalid choice' >&2; exit 2";
-        let (fake, ask, told) = reader("records-old", script);
+        let script = r#"d="$(dirname "$0")"; echo "$*" >> "$d/asked"
+            [ -e "$d/new" ] || { echo 'invalid choice' >&2; exit 2; }
+            [ "$1" = result ] && echo '{"format":1,"files":[]}'"#;
+        let (fake, (ask, told, too_old)) = reader("records-old", script);
         ask.send(7).unwrap();
-        assert!(told.recv_timeout(LONG).is_err(), "it has ended");
-        assert!(ask.send(8).is_err());
+        while !too_old.load(Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        ask.send(8).unwrap();
+        std::fs::write(fake.0.join("new"), "").unwrap();
+        assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
         let asked = std::fs::read_to_string(fake.0.join("asked")).unwrap();
-        assert_eq!(asked, "x\n");
+        assert_eq!(asked, "result L7\n");
+        too_old.store(false, Relaxed);
+        ask.send(9).unwrap();
+        assert_eq!(told.recv_timeout(LONG).unwrap().0, 9, "ork is updated");
     }
 }

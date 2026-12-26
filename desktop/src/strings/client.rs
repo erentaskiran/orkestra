@@ -2,15 +2,16 @@
 //! and what the agents do from its live events.
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::brake::{Held, Notch};
-use super::feed::{Feed, News, facts};
+use super::feed::{Feed, News, begins_again, facts};
 use super::hand::Can;
 use super::look::DAY;
-use super::outbox::{Outbox, Reply};
+use super::outbox::{Outbox, Replies};
 use super::past::Past;
 use super::records;
 use super::watch::{Missing, Watch};
@@ -18,8 +19,12 @@ use crate::model::{Day, Kind, Record, State, Work};
 use crate::ork::{self, READ_LIMIT, Trouble};
 use crate::wire;
 
-/// The snapshot is read so often, and the many days that say how long things usually take.
+/// The snapshot is read so often, more seldom while nobody sees the window, and the many days that say how
+/// long things usually take.
 const LOOK: Duration = Duration::from_secs(2);
+const LOOK_UNSEEN: Duration = Duration::from_secs(30);
+/// Whoever comes back to the window waits no longer than this for the next look.
+const NAP: Duration = Duration::from_millis(250);
 const LOOK_BACK: Duration = Duration::from_secs(60);
 const DAYS: u32 = 2;
 const DAYS_BACK: u32 = 14;
@@ -36,7 +41,7 @@ enum Told {
 pub struct Client {
     find: Find,
     told: Receiver<Told>,
-    replies: Receiver<Reply>,
+    replies: Replies,
     retries: Receiver<()>,
     records: Receiver<(u32, Record)>,
     /// None until the first snapshot has said which works there are.
@@ -50,9 +55,15 @@ pub struct Wire {
     pub outbox: Outbox,
     retry: SyncSender<()>,
     open: Sender<u32>,
+    unseen: Arc<AtomicBool>,
 }
 
 impl Wire {
+    /// While nobody sees the window it asks ork less often.
+    pub fn is_unseen(&self, unseen: bool) {
+        self.unseen.store(unseen, Relaxed);
+    }
+
     pub fn retry(&self) {
         self.retry.try_send(()).ok();
     }
@@ -69,12 +80,18 @@ impl Client {
     ) -> (Self, Wire) {
         let find: Find = Arc::new(find);
         let (tell, told) = sync_channel(1);
-        let asks = find.clone();
-        thread::spawn(move || ask_again_and_again(&asks, &tell));
+        let (unseen, too_old) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let looks = Looks {
+            find: find.clone(),
+            tell,
+            unseen: unseen.clone(),
+            too_old: too_old.clone(),
+        };
+        thread::spawn(move || looks.again_and_again());
         let sends = find.clone();
         let (outbox, replies) = Outbox::open(move || sends());
         let (retry, retries) = sync_channel(1);
-        let (open, records) = records::read(find.clone());
+        let (open, records) = records::read(find.clone(), too_old);
         let client = Self {
             find,
             told,
@@ -89,6 +106,7 @@ impl Client {
             outbox,
             retry,
             open,
+            unseen,
         };
         (client, wire)
     }
@@ -109,7 +127,7 @@ impl Client {
         news.events = seen.events;
         if seen.again {
             news.again = true;
-            news.facts = facts(day, |w| is_shown(w, day.now));
+            news.facts = facts(day, |w| is_shown(day, w));
             self.watch = Some(watch_of(day));
         } else if watch.missing != self.missing {
             self.missing = watch.missing.clone();
@@ -123,7 +141,13 @@ impl Feed for Client {
         let mut news = News::default();
         for told in self.told.try_iter() {
             match told {
-                Told::Can(can) => news.can = Some(can),
+                // Another ork than before, which may have a live view too.
+                Told::Can(can) => {
+                    news.can = Some(can);
+                    if let Some(watch) = &mut self.watch {
+                        watch.retry();
+                    }
+                }
                 // ork answers, so the window can show that there is nothing.
                 Told::Trouble(Trouble::NoWorkYet) => {
                     news.trouble = Some(Vec::new());
@@ -134,7 +158,7 @@ impl Feed for Client {
                 }
                 Told::Day(day, many) => {
                     news.trouble = Some(Vec::new());
-                    news.facts = facts(&day, |w| is_shown(w, day.now));
+                    news.facts = facts(&day, |w| is_shown(&day, w));
                     news.past = many.then(|| Past::new(&day));
                     news.day = Some(day.clone());
                     self.day = Some(day);
@@ -142,16 +166,22 @@ impl Feed for Client {
             }
         }
         self.watch(&mut news);
-        news.replies = self.replies.try_iter().collect();
+        news.replies = self.replies.all();
         news.records = self.records.try_iter().collect();
         news
     }
 }
 
-/// A work that is over stays for the day that the window shows. One that never began left nothing.
-fn is_shown(work: &Work, now: f64) -> bool {
+/// A work that is over stays for the day that the window shows, and one that was not merged until he
+/// decides. One that never began left nothing.
+fn is_shown(day: &Day, work: &Work) -> bool {
     let began = work.spans.iter().any(|s| s.kind != Kind::Queue);
-    (began || work.ended.is_none()) && work.ended.is_none_or(|end| end > now - DAY)
+    let undecided = || work.state == State::Cancelled && !begins_again(day, work);
+    (began || work.ended.is_none()) && (is_recent(day, work) || undecided())
+}
+
+fn is_recent(day: &Day, work: &Work) -> bool {
+    work.ended.is_none_or(|end| end > day.now - DAY)
 }
 
 /// The stop for all works that ork obeys.
@@ -169,7 +199,8 @@ pub fn held(day: &Day) -> Option<Held> {
 }
 
 fn watch_of(day: &Day) -> Watch {
-    let shown = day.works.iter().filter(|w| is_shown(w, day.now));
+    let shown = day.works.iter();
+    let shown = shown.filter(|w| is_shown(day, w) && is_recent(day, w));
     let shown = shown.filter(|w| w.state != State::Queued);
     let (mut over, running): (Vec<&Work>, Vec<&Work>) = shown.partition(|w| w.ended.is_some());
     over.sort_by(|a, b| b.ended.partial_cmp(&a.ended).expect("no time is NaN"));
@@ -177,53 +208,80 @@ fn watch_of(day: &Day) -> Watch {
     Watch::new(ids(running), ids(over))
 }
 
-/// Ends when nobody listens any more.
-fn ask_again_and_again(find: &Find, tell: &SyncSender<Told>) {
-    let mut many_at: Option<Instant> = None;
-    let mut can = None;
-    loop {
-        let many = many_at.is_none_or(|at| at.elapsed() >= LOOK_BACK);
-        let told = match find().and_then(|program| {
-            if can.is_none() {
-                can = Some(());
-                let _ = tell.send(Told::Can(what_it_can(&program)));
-            }
-            let days = if many { DAYS_BACK } else { DAYS };
-            wire::day(&ork::read_with(
-                &program,
-                &wire::day_call(days),
-                READ_LIMIT,
-            )?)
-        }) {
-            Ok(day) => {
-                if many {
-                    many_at = Some(Instant::now());
+/// Reads the snapshot for as long as somebody listens.
+struct Looks {
+    find: Find,
+    tell: SyncSender<Told>,
+    unseen: Arc<AtomicBool>,
+    /// ork cannot tell what became of a work.
+    too_old: Arc<AtomicBool>,
+}
+
+impl Looks {
+    fn again_and_again(&self) {
+        let mut many_at: Option<Instant> = None;
+        // The ork that has said what it can.
+        let mut asked: Option<(PathBuf, Option<String>)> = None;
+        loop {
+            let many = many_at.is_none_or(|at| at.elapsed() >= LOOK_BACK);
+            let begin = Instant::now();
+            let program = (self.find)();
+            let day = program.clone().and_then(|program| {
+                let days = if many { DAYS_BACK } else { DAYS };
+                let call = wire::day_call(days);
+                wire::day(&ork::read_with(&program, &call, READ_LIMIT)?)
+            });
+            if let Ok(program) = program {
+                let before = asked.as_ref().and_then(|a| a.1.clone());
+                let version = day.as_ref().map_or(before, |day| day.version.clone());
+                let ork = Some((program, version));
+                if asked != ork
+                    && let Some((program, _)) = &ork
+                    && let Some(can) = what_it_can(program)
+                {
+                    asked = ork;
+                    self.too_old.store(false, Relaxed);
+                    if self.tell.send(Told::Can(can)).is_err() {
+                        return;
+                    }
                 }
-                Told::Day(Arc::new(day), many)
             }
-            Err(trouble) => Told::Trouble(trouble),
-        };
-        if tell.send(told).is_err() {
-            return;
+            let told = match day {
+                Ok(day) => {
+                    if many {
+                        many_at = Some(begin);
+                    }
+                    Told::Day(Arc::new(day), many)
+                }
+                Err(trouble) => Told::Trouble(trouble),
+            };
+            if self.tell.send(told).is_err() {
+                return;
+            }
+            let end = Instant::now();
+            while end.elapsed() < LOOK || self.unseen.load(Relaxed) && end.elapsed() < LOOK_UNSEEN {
+                thread::sleep(NAP);
+            }
         }
-        thread::sleep(LOOK);
     }
 }
 
-/// Newer commands of ork, from what it says about itself. A key without its command is not drawn.
-fn what_it_can(program: &std::path::Path) -> Can {
-    let help = |verb: &[&str]| {
-        let help = ork::read_with(program, &wire::help_call(verb), READ_LIMIT);
-        help.unwrap_or_default()
+/// Newer commands of ork, from what it says about itself. A key without its command is not drawn. None
+/// when it has not answered: that says nothing about what it can.
+fn what_it_can(program: &std::path::Path) -> Option<Can> {
+    let help = |verb: &[&str]| match ork::read_with(program, &wire::help_call(verb), READ_LIMIT) {
+        Ok(help) => Some(help),
+        Err(Trouble::OldOrk | Trouble::Said(_)) => Some(String::new()),
+        Err(_) => None,
     };
-    let pause = help(&["loop", "pause"]);
-    Can {
+    let pause = help(&["loop", "pause"])?;
+    Some(Can {
         stop_now: pause.contains("--now"),
         pause_all: pause.contains("--all"),
-        end_command: help(&["loop", "end-command"]).contains("--started"),
+        end_command: help(&["loop", "end-command"])?.contains("--started"),
         again: true,
-        sentence: help(&["issue"]).contains("--new"),
-    }
+        sentence: help(&["issue"])?.contains("--new"),
+    })
 }
 
 #[cfg(test)]
@@ -305,5 +363,53 @@ mod tests {
         let news = news_until(&mut client, said);
         assert_eq!(news.trouble.unwrap()[0], "ork cannot show its work");
         news_until(&mut client, |n| n.trouble == Some(Vec::new()));
+    }
+
+    fn day_now() -> Day {
+        wire::day(&std::fs::read_to_string(day_file()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_work_that_ended_in_the_night_is_there_in_the_morning() {
+        let mut day = day_now();
+        let place = |state| move |w: &Work| w.state == state;
+        let failed = day.works.iter().position(place(State::Cancelled)).unwrap();
+        day.works[failed].issue = Some(700);
+        day.works[failed].ended = Some(day.now - 9. * 3600.);
+        assert!(is_shown(&day, &day.works[failed]), "he has not decided");
+        let mut again = day.works[failed].clone();
+        again.id += 1000;
+        day.works.push(again);
+        assert!(!is_shown(&day, &day.works[failed]), "he has started again");
+        let merged = day.works.iter().position(place(State::Done)).unwrap();
+        day.works[merged].ended = Some(day.now - 9. * 3600.);
+        assert!(!is_shown(&day, &day.works[merged]), "nothing is to be done");
+    }
+
+    #[test]
+    fn an_updated_ork_gets_its_new_keys() {
+        let script = format!(
+            r#"d="$(dirname "$0")"; [ -e "$d/new" ] && v=9.9.9 || v=0.9.0
+            case "$*" in
+            snapshot*) sed "s/\"0.8.1\"/\"$v\"/" {};;
+            "loop pause --help") [ $v = 9.9.9 ] && echo '--now --all' || echo old;;
+            *) echo invalid choice >&2; exit 2;;
+            esac"#,
+            day_file()
+        );
+        let (fake, mut client, _wire) = client("client-update", &script);
+        let can = news_until(&mut client, |n| n.can.is_some()).can;
+        assert!(!can.unwrap().stop_now);
+        std::fs::write(fake.0.join("new"), "").unwrap();
+        let can = news_until(&mut client, |n| n.can.is_some()).can;
+        assert!(can.unwrap().stop_now);
+    }
+
+    #[test]
+    fn an_ork_that_does_not_answer_is_asked_again_what_it_can() {
+        let fake = Fake::new("client-can", "kill -9 $$");
+        assert_eq!(what_it_can(&fake.program()), None);
+        let fake = Fake::new("client-cannot", "echo 'invalid choice' >&2; exit 2");
+        assert!(!what_it_can(&fake.program()).unwrap().stop_now);
     }
 }
