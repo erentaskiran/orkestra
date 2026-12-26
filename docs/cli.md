@@ -2,14 +2,14 @@
 
 `ork --help` lists the commands. `ork <command> --help` shows the flags of one.
 
-`ork issue <n>` takes one issue, `ork issue show <n>` prints what became of it, and `ork issue take <n>` moves its claim to this machine. `ork issue watch <job> on|off` lets ork take new issues by itself, and `ork issue watch` shows what is on, see [Steering a loop](operations.md#steering-a-loop).
+`ork issue <n>` takes one issue, `ork issue show <n>` prints what became of it, and `ork issue take <n>` moves its claim to this machine. `ork issue watch <job> on|off` lets ork take new issues by itself, and `ork issue watch` shows what is on, see [Steering a loop](operations.md#steering-a-loop). `ork issue --new` opens the issue from a text, see [New work from a text](#new-work-from-a-text).
 
 | Area | Commands |
 |---|---|
 | Issues to loops, a trial for small bugs | `issue` |
 | Loops | `loops`, `loop start`, `loop enqueue`, `loop show`, `loop config`, `loop pause`, `loop resume`, `loop answer`, `loop cancel`, `loop end-command`, `loop drain`, `loop say` |
 | Runner | `loop runner`, `loop step`, `loop event` |
-| For programs | `snapshot`, `result`, `diff`, `setup` |
+| For programs | `snapshot`, `result`, `diff`, `setup`, `watch`, `replay` |
 | Your own suites | `heavy` |
 | Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
@@ -20,6 +20,30 @@
 | Landing and cleanup | `gh-login`, `land`, `pr`, `reconcile`, `clean`, `close`, `discard`, `cleanup`, `git-credential` |
 | Runs, profile, state | `run-start`, `run-note`, `run-show`, `run-end`, `config-set`, `config-show`, `status`, `log`, `handoff`, `watchdog` |
 | Runner service | `service`, `install` |
+
+## New work from a text
+
+`ork issue --new [--job=<job>]` reads a text from stdin, opens an issue with it in the repository of the job, and then does what `ork issue <n> --job=<job>` does with that issue. Without `--job` it takes the job of the current folder. It prints the number as `#<n>`, the address of the issue and the loop as `L<id>`.
+
+```sh
+ork issue --new --job=rate-limit < idea.txt
+```
+
+- The first line is the title, the rest the body. One line alone is both. Title and body go out as they are; only empty lines at the start and end of the body are dropped.
+- ork adds nothing to the text. When the title or the body holds anything that `ork snapshot` hides, such as a token, nothing is opened.
+- The same text for the same repository within 10 minutes after the issue was opened opens no second issue: ork goes on with the first one and says that it was opened already. When ork is killed, or GitHub's answer is lost, right after the opening, a second call can open a second issue.
+- It works where `ork issue <n>` works, which is GitHub only.
+
+`ork issue --new --dry-run` opens nothing and prints one line of JSON: `{"repo": "<owner/name>", "public": true|false|null, "title": "...", "body": "..."}`. `public` is null when GitHub does not tell the visibility. `--dry-run` goes only with `--new`.
+
+| Code | Meaning for `issue --new` |
+|---|---|
+| `0` | The issue is open and its loop is queued, or the dry run printed its line. |
+| `1` | GitHub did not answer, or did not take the issue. |
+| `2` | Wrong arguments, an empty text, an empty first line, or a title of more than 200 characters with nothing below it. |
+| `3` | Refused: the text holds a secret, or `ork issue <n>` refuses the job or the issue. |
+
+When the issue is open and the loop cannot be made, ork names `#<n>` and the command `ork issue <n> --job=<job>` that goes on with it, and ends with the code of that command.
 
 ## For programs
 
@@ -138,8 +162,26 @@ The keys of `ork diff`:
 | `budget` | `{round_usd, loop_usd, daily_usd}`, `null` for no limit. |
 | `queued` | The loops that a runner would work on: not done, cancelled, parked or paused. |
 | `repos` | Rows `{job, repo, landing, suite, setup, ready}` for the jobs in draft, next or open that have a repository, the oldest first. `ready` is true when the job is not a draft and its newest preflight passed. |
+| `live` | `{ok, why, text}`: whether `ork watch` and `ork replay` have a reader that works. `why` is `null` when `ok`, else `missing` (there is no `ork-read`), `machine` (it cannot be started on this machine) or `version` (it does not fit this ork or its rules, also when it gives no answer to them). `text` is the path of the reader, or a sentence that says what is wrong. It is not in `needs`: without a reader a setup is still complete. |
 
 A call takes well under a second plus the question of `gh` to GitHub, but up to 2 minutes when programs hang, so a window must not wait for it.
+
+### Live events
+
+`ork watch [L<id> ...] [--from <place>[,...]] [--past <place>[,...]]` prints what the agents of the loops do, one JSON object per line. [Live agent events](events.md) describes the lines.
+
+- It follows all loops that run: `running` or one of the `waiting:` states. Loops, rounds and session files that come later are followed too, within 2 seconds. With `L<id>` it follows only those loops.
+- A loop that it follows is told to its end, also when it ends, parks or is paused, and goes on when it runs again. A loop that had ended before the watch saw it comes only when `--from` names it.
+- It goes on until its stdout is closed or it gets SIGTERM or SIGINT.
+
+`ork replay L<id> [--past <place>[,...]]` prints the events of all rounds and steps of one loop, running or ended, in the order of their numbers, and ends.
+
+- `--from` goes on behind each place, which is the `at` of an event. Of a loop that is named there, units with a smaller number than the newest one named do not come, unless they are named too; units with a greater number come whole. `L1/u2:0:-` is the start of that unit.
+- `--past` leaves out the one line that begins at each place and prints a `gap` with `skipped` in its stead. So a line on which the reader dies does not hide the rest: give the last `at` that came. Give all places of earlier runs again.
+- Both commands only read. The secrets that ork knows go to the reader, which hides them. With `--past` a copy of the session is made in a folder that only this user can read, and removed at the end.
+- A place in another form, or of a loop that does not exist, is exit `2` with nothing on stdout.
+- When ork ends by itself the last line is `{"k":"end","why":...}`. `done` and `updated` are exit `0`; `missing`, `machine` and `version` are exit `1`. When `ork-read` dies, its last line of stderr goes to stderr, and the exit is `1` without an `end`.
+- The reader is `cli/bin/ork-read` with `cli/bin/ork-read.rules.json`, else `blood/out/ork-read` with `blood/rules.json`, which `blood/build.sh` makes in a checkout. A link does not count.
 
 ### Actions
 

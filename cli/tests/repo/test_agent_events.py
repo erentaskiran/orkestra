@@ -15,10 +15,15 @@ from orkloop.guards import guards
 
 
 DATA = os.path.join(harness.ROOT, "blood", "tests")
-KINDS = {"hello", "end", "say", "call", "done", "test", "use", "plan", "gap", "sum"}
+KINDS = {"hello", "end", "say", "call", "done", "test", "use", "plan", "gap", "sum", "unit"}
+OF_ORK = [{"k": "unit", "u": "L1/u2", "t": 1767323045, "is": "start", "role": "green", "model": "opus"},
+          {"k": "unit", "u": "L1/u2", "t": 1767323106, "is": "end", "role": "green", "outcome": "ok", "usd": 0.5},
+          {"k": "test", "u": "L1/u4", "t": 1767323106, "by": "ork", "ran": 3, "bad": 1, "skip": 0, "names": ["t.a"]},
+          {"k": "gap", "u": "L1/u2", "at": "L1/u2:10:-", "why": "skipped"},
+          {"k": "end", "why": "done"}]
 HEADING = "Keys of every event"
-ROW = re.compile(r"^\| `([\w.\[\]]+)` \| (text|number|number or null|flag|list|object) \| (required|optional) \| *(\d*) *\|", re.M)
-TYPES = {"text": str, "number": (int, float), "number or null": (int, float, type(None)), "flag": bool, "list": list, "object": dict}
+ROW = re.compile(r"^\| `([\w.\[\]]+)` \| (text|word|word or null|number|number or null|flag|list|object) \| (required|optional) \| *(\d*) *\|", re.M)
+TYPES = {"text": str, "word": str, "word or null": (str, type(None)), "number": (int, float), "number or null": (int, float, type(None)), "flag": bool, "list": list, "object": dict}
 
 
 def strings(value):
@@ -50,7 +55,7 @@ class AgentEvents(unittest.TestCase):
         self.expected = {os.path.basename(os.path.dirname(path)): [json.loads(x) for x in self.fill(harness.read_file(path)).splitlines()]
                          for path in glob.glob(os.path.join(DATA, "sessions", "*", "events.jsonl"))}
         self.assertTrue(self.expected, "no expected events in blood/tests/sessions")
-        self.all = [e for events in self.expected.values() for e in events] + [json.loads(read("sum.json")), {"k": "end"}]
+        self.all = [e for events in self.expected.values() for e in events] + [json.loads(read("sum.json")), {"k": "end"}, *OF_ORK]
 
     def fill(self, text):
         return re.sub(r"\{\{x\*(\d+)\}\}", lambda m: "x" * int(m[1]), text)
@@ -63,6 +68,8 @@ class AgentEvents(unittest.TestCase):
         rows = {**self.rows[HEADING], **self.rows[kind]}
         if kind in ("hello", "end", "sum"):
             rows = {**{key: rows[key] for key in (("k", "u") if kind == "sum" else ("k",))}, **self.rows[kind]}
+        if kind == "unit" or kind == "test" and event.get("by") == "ork":
+            rows = {key: row for key, row in rows.items() if key not in ("at", "id")}
         given = list(members(event))
         out = [f"{key} is missing" for key, (_, need, _) in rows.items() if need == "required" and key.isidentifier() and key not in event]
         for key, value in given:
