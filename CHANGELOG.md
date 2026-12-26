@@ -25,8 +25,8 @@ What you will notice:
 
 ### Added
 
-- **The desktop window (x86-64),** as `.deb`, `.rpm` and `.tar.gz`; `SHA256SUMS` covers all files of the release. One line stands for now. Left of it each line of code is a string that leaves `main` and comes back when it is merged; right of it stand the works in words, first those that need you. You answer with a number, `Enter` or your own words, give a new work with one sentence, look into a work while it runs, go back in time, and stop one or all. Each act can be taken back for 8 seconds. See docs/desktop.md. (#713, #719, #772)
-- **A setup** in it: system packages, Claude Code, the Claude token, Git and GitHub, the first repository, the runner and the first work. The package brings ork along, and the window installs it. (#723, #742, #772)
+- **The desktop window (x86-64),** as `.deb`, `.rpm` and `.tar.gz`; `SHA256SUMS` covers all files of the release. One line stands for now. Left of it each line of code is a string that leaves `main` and comes back when it is merged; right of it stand the works in words, first those that need you. You answer with a number, `Enter` or your own words, give a new work with one sentence, look into a work while it runs, go back in time, and stop one or all. Each act can be taken back for 8 seconds. See docs/desktop.md. (#713, #719, #772, #780)
+- **A setup** in it: system packages, Claude Code, the Claude token, Git and GitHub, the first repository, the runner and the first work. The package brings ork along, and the window installs it. (#723, #742, #772, #780)
 - **`ork watch` and `ork replay`** tell what the agents do, one JSON object per line: words, calls, changed lines, tests. Known secrets are hidden. They need `ork-read`, which the packages bring; it is written in Blood, and `blood/build.sh` makes it in a checkout. See docs/events.md. (#751, #752, #767, #775)
 - **`ork issue --new`** opens an issue from a text and starts the work. (#771)
 - **`ork result` and `ork diff`** show after the merge what a loop changed and what proves it. ork keeps the commits of a loop, so git no longer deletes them. (#758, #764)
