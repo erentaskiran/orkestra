@@ -28,7 +28,7 @@ LOOP = {"id", "job", "repo", "title", "short", "issue", "issue_url", "state", "p
         "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
 STOP = {"reason", "detail", "questions", "about", "wants", "command"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",
-            "lessons", "promises", "held"}
+            "lessons", "promises", "held", "paused"}
 KEYS_MESSAGE = ("the keys of the answer changed: snapshot.FORMAT goes up when a key goes away or changes its meaning; "
                 "it does not go up when a key is added")
 
@@ -137,7 +137,7 @@ class SnapshotState(Snapshot):
         self.assertEqual(set(loops[2]), LOOP | {"limits", "stop"}, KEYS_MESSAGE)
         self.assertEqual(set(loops[2]["stop"]), STOP, KEYS_MESSAGE)
         self.assertEqual(set(loops[1]["stages"]["build"]), {"work_s", "usd", "from", "to"}, KEYS_MESSAGE)
-        self.assertEqual(set(loops[1]["step"]), {"role", "model", "since"}, KEYS_MESSAGE)
+        self.assertEqual(set(loops[1]["step"]), {"role", "model", "since", "can_end"}, KEYS_MESSAGE)
         self.assertEqual(set(out["health"]), {"runner", "runner_since", "check", "check_failed", "drain", "notify"},
                          KEYS_MESSAGE)
         self.assertEqual(set(out["limits"]), {"parallel", "heavy", "daily_usd", "min_mem_gb", "min_disk_gb"},
@@ -147,7 +147,8 @@ class SnapshotState(Snapshot):
                          KEYS_MESSAGE)
         self.assertEqual(out["promises"], [{"id": "s.1", "text": "p", "ask": "add", "why": "because"}])
         one = self.snap("L1")
-        self.assertEqual(set(one), LOOP | {"limits", "format", "now", "held", "units", "notes", "request"}, KEYS_MESSAGE)
+        self.assertEqual(set(one), LOOP | {"limits", "format", "now", "held", "paused", "units", "notes", "request"},
+                         KEYS_MESSAGE)
         self.assertEqual(set(one["units"][0]), {"seq", "kind", "role", "stage", "model", "started", "ended", "outcome",
                                                "usd", "error"}, KEYS_MESSAGE)
         self.assertEqual((out["format"], one["format"], out["now"]), (1, 1, NOW))
@@ -213,7 +214,7 @@ class SnapshotState(Snapshot):
         self.assertEqual(loop["stages"]["build"], {"work_s": 150, "usd": 2.0, "from": NOW - 800, "to": NOW - 550})
         self.assertEqual(loop["stages"]["plan"], {"work_s": 100, "usd": 1.0, "from": NOW - 1000, "to": NOW - 900})
         self.assertEqual(loop["stages"]["check"], {"work_s": 40, "usd": 0.0, "from": NOW - 40, "to": NOW})
-        self.assertEqual(loop["step"], {"role": "verify", "model": None, "since": NOW - 40})
+        self.assertEqual(loop["step"], {"role": "verify", "model": None, "since": NOW - 40, "can_end": True})
 
     def runner(self, pid, tick):
         self.sql("DELETE FROM events WHERE kind='runner-start'")

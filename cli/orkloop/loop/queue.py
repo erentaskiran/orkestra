@@ -7,7 +7,7 @@ import os
 import re
 import sys
 
-from . import control, store
+from . import control, store, systemd
 from ..attempt import tree
 from ..attempt.prepare import path_problems
 from ..guards import proof
@@ -15,7 +15,7 @@ from ..state import briefs, core, schema
 from ..round.prompt import loop_brief_check
 from ..state.config import GATE_KEYS, loop_config, loop_sets
 from ..state.core import Refused, Usage
-from ..step import proofrun
+from ..step import proofrun, steps
 
 
 def args_loop_enqueue(ls):
@@ -28,8 +28,13 @@ def args_loop_enqueue(ls):
 
 
 def args_loop_pause(ls):
-    y = ls.add_parser("pause", help="start no new unit of a loop; its running unit finishes")
-    y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_pause)
+    y = ls.add_parser("pause", help="start no new unit of a loop; its running unit finishes (--now: it is ended)")
+    y.add_argument("loop", nargs="?", help="L<id>")
+    y.add_argument("--all", action="store_true", help="every running or waiting loop, and start no queued loop (until"
+                   " ork loop resume --all)")
+    y.add_argument("--now", action="store_true", help="end the running unit at once, unless it pushes, merges or"
+                   " changes the loop's git state")
+    y.set_defaults(f=cmd_loop_pause)
 
 
 def loop_id(text):
@@ -63,6 +68,35 @@ def drain_flag():
 
 def draining():
     return os.path.exists(drain_flag())
+
+
+def pause_all_flag():
+    return os.path.join(core.STATE, "loops", "pause-all")
+
+
+def held_all():
+    """{since, now} while `ork loop pause --all` holds, else None."""
+    try:
+        with open(pause_all_flag(), errors="replace") as f:
+            since, _, form = f.read().strip().partition(" ")
+    except FileNotFoundError:
+        return None
+    return {"since": int(since) if since.isdecimal() and len(since) <= 18 else None, "now": form == "now"}
+
+
+def holding():
+    """Whether a drain or `pause --all` keeps queued and parked loops from going on by themselves."""
+    return draining() or held_all() is not None
+
+
+def hold_all(now):
+    had = held_all()
+    since = had["since"] if had and had["since"] is not None else int(store.loop_clock())
+    path = pause_all_flag()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(f"{path}.new", "w") as f:
+        f.write(f"{since} {'now' if now or had and had['now'] else 'finish'}")
+    os.replace(f"{path}.new", path)
 
 
 def restored():
@@ -124,7 +158,7 @@ def loop_begin(c, lid):
 def loop_promote(c, lid):
     """The tick's start of a queued loop (design §15: new loops by queue priority)."""
     loop = c.execute("SELECT state FROM loops WHERE id=?", (lid,)).fetchone()
-    if loop and loop["state"] == "queued":
+    if loop and loop["state"] == "queued" and held_all() is None:
         loop_begin(c, lid)
 
 
@@ -262,15 +296,80 @@ def cmd_loop_enqueue(a):
     tell_busy(job)
 
 
+def pause_one(c, loop, by_all):
+    c.execute("UPDATE loops SET state='paused', heavy_since=NULL, held_all=?, updated=? WHERE id=?",
+              ("1" if by_all else None, core.now(), loop["id"]))
+    core.event(c, loop["job"], f"L{loop['id']}", "paused", f"was {loop['state']}")
+
+
+def open_unit(c, lid):
+    return c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NULL AND unit IS NOT NULL ORDER BY seq DESC",
+                     (lid,)).fetchone()
+
+
+def fate(c, u, now):
+    """What becomes of the open unit u (or None) of a paused loop; "cut" is marked on the unit before systemd is asked,
+    so that the tick knows an ended unit whatever moment this command stops at."""
+    if u is None:
+        return "none"
+    if u["ending"] == "gone":
+        return "gone"
+    if (store.loop_read(u["dir"], "rc") or "").strip():
+        return "done"
+    if not now or not steps.may_cut(u["kind"], u["role"]):
+        return "finishes"
+    c.execute("UPDATE loop_units SET ending='asked' WHERE id=?", (u["id"],))
+    return "cut"
+
+
+def end_unit(u):
+    """Ask systemd to end unit u, outside of the state lock; True when none of its processes is left."""
+    gone, refused = systemd.loop_end(u["unit"], u["dir"], u["started"])
+    if gone or refused:
+        with core.locked():
+            c = schema.db()
+            c.execute("UPDATE loop_units SET ending=? WHERE id=? AND outcome IS NULL",
+                      ("gone" if gone else None, u["id"]))
+            c.commit()
+    return gone
+
+
+def pause_line(lid, u, what, now):
+    ref = f"L{lid} paused"
+    if what == "none":
+        return f"{ref}; no unit runs"
+    name = f"u{u['seq']} ({u['role']})"
+    if what == "cut" and not end_unit(u):
+        return f"{ref}; {name} could not be stopped and still runs; give ork loop pause L{lid} --now again"
+    if what in ("cut", "gone"):
+        return f"{ref}; ended {name}; what it changed and did not hand over stays in the worktree"
+    if what == "done":
+        return f"{ref}; {name} is done already and finishes: the runner collects its result"
+    return f"{ref}; {name}{' must not be cut and' if now else ''} finishes"
+
+
 def cmd_loop_pause(a):
-    """Q6: no new unit of the loop starts; its running unit finishes and is collected (tick.loop_tick)."""
+    """Q6: no new unit of the loop starts; its running unit finishes and is collected (tick.loop_tick), or with --now is
+    ended. --all does so for every loop and holds the queue until `ork loop resume --all`."""
+    if bool(a.loop) == a.all:
+        raise Usage("ork loop pause needs a loop id or --all, not both")
     with core.locked():
         c = schema.db()
-        loop = get_loop(c, a.loop)
-        if loop["state"] not in control.LIVE_STATES:
-            raise Refused(f"L{loop['id']} is {loop['state']}; only a running or waiting loop can be paused")
-        c.execute("UPDATE loops SET state='paused', heavy_since=NULL, updated=? WHERE id=?",
-                  (core.now(), loop["id"]))
-        core.event(c, loop["job"], f"L{loop['id']}", "paused", f"was {loop['state']}")
+        if a.all:
+            hold_all(a.now)
+            loops = c.execute("SELECT * FROM loops WHERE state NOT IN ('done', 'cancelled') ORDER BY id").fetchall()
+            loops = [x for x in loops if x["state"] in control.LIVE_STATES
+                     or a.now and x["state"] == "paused" and open_unit(c, x["id"])]
+        else:
+            loops = [get_loop(c, a.loop)]
+            if loops[0]["state"] not in (*control.LIVE_STATES, *(("paused",) if a.now else ())):
+                raise Refused(f"L{loops[0]['id']} is {loops[0]['state']}; only a running or waiting loop can be paused")
+        found = []
+        for loop in loops:
+            if loop["state"] != "paused":
+                pause_one(c, loop, a.all)
+            u = open_unit(c, loop["id"])
+            found.append((loop["id"], u, fate(c, u, a.now)))
         c.commit()
-    print(f"L{loop['id']} paused")
+    for lid, u, what in found:
+        print(pause_line(lid, u, what, a.now) if a.all or a.now else f"L{lid} paused", flush=True)
