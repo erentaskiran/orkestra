@@ -50,14 +50,18 @@ from .forge.gh_login import args_gh_login
 from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
+from .loop.loose import args_loose
 from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
+from .loop.endcommand import args_loop_end_command
 from .loop.issue import args_issue
 from .loop.listing import args_loop_show, args_loops
+from .loop.live import args_live
 from .loop.needs import args_setup
 from .loop.post import args_loop_event, args_loop_say, args_memory_accept, args_memory_list, args_memory_reject
 from .loop.queue import args_loop_enqueue, args_loop_pause
 from .loop.service import args_loop_runner
 from .loop.service_switch import args_service
+from .loop.result import args_result
 from .loop.snapshot import args_snapshot
 from .loop.tick import args_loop_start
 from .loop.versions import args_install
@@ -188,13 +192,17 @@ def main(argv=None):
     args_loop_resume(ls)
     args_loop_answer(ls)
     args_loop_cancel(ls)
+    args_loop_end_command(ls)
     args_loop_drain(ls)
     args_loop_say(ls)
     args_loop_event(ls)
     args_loops(s)
     args_snapshot(s)
+    args_live(s)
+    args_result(s)
     args_setup(s)
     args_heavy(s)
+    args_loose(s)
     args_service(s)
     args_install(s)
     x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")

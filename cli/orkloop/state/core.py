@@ -173,8 +173,8 @@ def lock_name(key="state"):
 
 
 @contextlib.contextmanager
-def locked(key="state"):
-    """"state" guards short database updates; a repo path guards git changes in that
+def locked(key="state", wait=True):
+    """Without wait a lock that is held raises BlockingIOError. "state" guards short database updates; a repo path guards git changes in that
     repo (worktrees, merges, pushes, cleanup). Lock order: a repo lock before the state lock,
     never a repo lock while the state lock is held. Most long checks (ACCEPT, suite) run unlocked;
     cmd_land and cmd_close hold the repo lock across them. The state lock stops every loop and command, and a
@@ -183,7 +183,7 @@ def locked(key="state"):
     reading of its result (forge/pull.pr_merge)."""
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, lock_name(key)), "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 

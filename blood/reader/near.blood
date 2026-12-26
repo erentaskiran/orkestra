@@ -1,0 +1,264 @@
+/// The second net: near the name of a secret every word that looks like one is hidden, whatever stands between them.
+///
+/// The rules in `names.blood` know how a value is written beside its name. This step knows nothing of that. It takes the
+/// line of each name, the next line, and the JSON object around it, and judges each word there by its look alone.
+/// The name of a login counts too: `-u name:x` and `://name:x@`.
+namespace orkread
+
+/// For each small letter the letters that hardly ever follow it, bit 0 for `a`: together with the letter under
+/// 0.04 % of the pairs in English words and in public code.
+priv const RARE: [u32; 26] = [0x2014281, 0x2e9b6ec, 0x2e1b26a, 0x2e996e6, 0x2000680, 0x3e1b6ce, 0x3e9962e, 0x2e5b6ee, 0x1410380
+    0x3efffff, 0x3fbf6ee, 0x2c336e2, 0x2eb2eec, 0x2c10280, 0x3010280, 0x2e1366e, 0x3efffff, 0x2c10280
+    0x2a3026a, 0x2a12642, 0x3f14680, 0x3ffbeee, 0x3f99e6e, 0x3f77eeb, 0x3f146ea, 0x3ffbeee]
+
+priv const RARE_PAIR: u64 = 8
+priv const NEW_CASE: u64 = 5
+priv const DIGIT_BESIDE_LETTER: u64 = 6
+priv const ODD_SIGN: u64 = 6
+priv const SIGN_OF_CODE: u64 = 3
+/// What each letter costs, so that only a dense place gets many points.
+priv const LETTER_COST: u64 = 2
+/// A run of letters and digits this long with capitals, small letters and digits.
+priv const THREE_KINDS: u64 = 8
+/// Longest JSON object that is looked at.
+priv const OBJECT_MOST: u64 = 4000
+
+@inline(always)
+priv fn is_odd_sign(c: u32) -> bool { c < 0x80 && has(b"!@#$%^&*~?+|;\\\"'`", [c.to_u8()]) }
+
+/// Two signs that stand together in code and in Markdown; the same sign twice is one too.
+@inline(always)
+priv fn is_pair_of_code(a: u32, b: u32) -> bool {
+    if a == b { return true }
+    if a >= 0x80 || b >= 0x80 { return false }
+    let x: u8 = a.to_u8()
+    let y: u8 = b.to_u8()
+    if x == '$' { return y == '(' || y == '{' }
+    if x == '?' { return y == ',' }
+    if x == ',' { return y == '?' }
+    if x == '*' { return y == '.' || y == '/' }
+    if x == '/' { return y == '*' }
+    x == ']' && y == '('
+}
+
+/// 1 for a small letter, 2 for a capital, 3 for a digit, 4 for a sign, 5 for a letter of another alphabet.
+@overflow(wrap)
+priv fn kind_of(c: u32) -> u8 {
+    if c < 0x80 {
+        let b: u8 = c.to_u8()
+        return if is_lower8(b) { 1 } else if is_upper8(b) { 2 } else if is_digit8(b) { 3 } else { 4 }
+    }
+    if c >= 0xc0 && c < 0x250 {
+        if c < 0x100 { return if c < 0xdf { 2 } else { 1 } }
+        return if c % 2 == 0 { 2 } else { 1 }
+    }
+    if is_word(c) { 5 } else { 4 }
+}
+
+@inline(always) @overflow(wrap)
+priv fn is_rare(a: u32, b: u32) -> bool {
+    if a >= 0x80 || b >= 0x80 { return false }
+    let x: u32 = (a | 0x20).wrapping_sub(0x61)
+    let y: u32 = (b | 0x20).wrapping_sub(0x61)
+    x < 26 && y < 26 && (RARE[x.to_u64()] >> y) & 1 == 1
+}
+
+/// Whether `v` looks like a secret: letters that no word has beside each other, changes between capitals, small letters,
+/// digits and signs in one dense place, three kinds of letters in one run, or words such as `Blue-Harbor`.
+@overflow(wrap)
+priv fn looks_secret(g: Gate, v: [u8]) -> bool {
+    if v.len() < g.near_least || letters(v) < g.near_least { return false }
+    let points: u64 = 0
+    let last: u8 = 0
+    let before_: u32 = 0
+    // How many of the same kind stand in a row.
+    let row: u64 = 0
+    let run: u64 = 0
+    let seen: u8 = 0
+    // 1 behind a capital, 2 behind a word with one, 3 behind such a word and a sign; 10 more if one stood in front.
+    let title: u64 = 0
+    let at: u64 = 0
+    while at < v.len() {
+        let l = letter_at(v, at)
+        at += std.num.max(l.len, 1)
+        let k: u8 = kind_of(l.c)
+        if last != 0 {
+            let add: u64 = 0
+            if k == 4 { add = if last == 4 && is_pair_of_code(before_, l.c) { 0 } else if is_odd_sign(l.c) { ODD_SIGN } else { SIGN_OF_CODE } }
+            else if last <= 2 && k <= 2 {
+                if last == 1 && k == 2 { add = NEW_CASE }
+                else if is_rare(before_, l.c) { add = RARE_PAIR }
+                else if last == 2 && k == 1 && row > 2 { add = NEW_CASE }
+            } else if last != 4 && k != last { add = DIGIT_BESIDE_LETTER }
+            points = if points + add > LETTER_COST { points + add - LETTER_COST } else { 0 }
+            if points >= g.near_score { return true }
+        }
+        if k <= 3 {
+            run += 1
+            seen |= 1u8 << k
+            if run >= THREE_KINDS && seen == 0b1110 { return true }
+        } else { run = 0; seen = 0 }
+        if k == 2 { title = if title % 10 == 3 { 11 } else { 1 } }
+        else if k == 1 {
+            if title == 11 { return true }
+            title = if title % 10 == 1 || title % 10 == 2 { 2 } else { 0 }
+        } else if k == 4 && l.c < 0x80 && has(b"-_=+!@#$%^&*~", [l.c.to_u8()]) { title = if title == 2 || title == 3 { 3 } else { 0 } }
+        else { title = 0 }
+        row = if k == last { row + 1 } else { 1 }
+        last = k
+        before_ = l.c
+    }
+    false
+}
+
+/// A quote between two words, and not one that is a letter of a password: a sign of code or nothing stands beside it.
+@overflow(wrap)
+priv fn parts_words(d: [u8], at: u64) -> bool {
+    let a: u8 = if at == 0 { ' ' } else { d[at - 1] }
+    let b: u8 = byte_at(d, at + 1)
+    a <= ' ' || b <= ' ' || has(b"=([{,:<>\\+-|\"'`)]}.", [a]) || has(b")]},:;.\\+\"'`=>|", [b])
+}
+
+@inline(always)
+priv fn is_front(c: u8) -> bool { c == '=' || c == ':' || c == '(' || c == '[' || c == '{' || c == '<' || c == ',' || c == '*' || c == '|' || c == '&' || c == '!' || c == '$' }
+
+@overflow(wrap)
+priv fn judge(d: [u8], g: Gate, from0: u64, to0: u64, mut p: Patch, mut out: std.bytes.Bytes) {
+    let from: u64 = from0
+    let to: u64 = to0
+    while from < to && is_front(d[from]) { from += 1 }
+    if byte_at(d, from) == '~' && byte_at(d, from + 1) == '/' { from = std.num.min(from + 2, to) }
+    while to > from && is_tail(d[to - 1]) { to -= 1 }
+    if from < to && looks_secret(g, d[from..to]) { p.put(d, from, to, HIDDEN, mut out) }
+}
+
+/// Judges what stands in the word `from..to` behind the last name in it. `next` is the first name that can be in it.
+@overflow(wrap)
+priv fn judge_word(d: [u8], g: Gate, from0: u64, to: u64, names: Vec<Range>, mut next: u64, mut p: Patch, mut out: std.bytes.Bytes) {
+    let from: u64 = from0
+    while next < names.len() && names[next].to <= from { next += 1 }
+    while next < names.len() && names[next].from < to {
+        from = std.num.min(names[next].to, to)
+        while from < to && is_name8(d[from]) { from += 1 }
+        while next < names.len() && names[next].from < from { next += 1 }
+    }
+    judge(d, g, from, to, mut p, mut out)
+}
+
+// ---- where a name stands ----
+
+/// The places of logins: `-u name:x`, also as `-su`, and `://name:x@`, and of `sudo -S`, which reads a password.
+@overflow(wrap)
+priv fn find_logins(d: [u8], mut marks: Vec<u64>) {
+    let curl: bool = has(d, b"curl ")
+    let sign: [u8] = b" -u"
+    if curl { sign = b" -" }
+    let at: u64 = find(d, 0, sign)
+    while at < d.len() {
+        let i: u64 = at + 2
+        while is_letter8(byte_at(d, i)) && i - at < 10 && d[i] != 'u' { i += 1 }
+        at += 2
+        if byte_at(d, i) == 'u' {
+            i += 1
+            if byte_at(d, i) == ' ' || byte_at(d, i) == '=' { i += 1 }
+            if is_quote(byte_at(d, i)) { i += 1 }
+            let from: u64 = i
+            while is_name8(byte_at(d, i)) && i - from < NAME_MOST { i += 1 }
+            if i > from && byte_at(d, i) == ':' { marks.push(from) }
+        }
+        at = find(d, at, sign)
+    }
+    at = find(d, 0, b"://")
+    while at < d.len() {
+        let i: u64 = at + 3
+        let colon: bool = false
+        while i < d.len() && i - at < 400 && d[i] > ' ' && d[i] != '/' && d[i] != '@' { colon = colon || d[i] == ':'; i += 1 }
+        if colon && byte_at(d, i) == '@' { marks.push(at) }
+        at = find(d, at + 3, b"://")
+    }
+    at = find(d, 0, b"sudo -S")
+    while at < d.len() { marks.push(at); at = find(d, at + 7, b"sudo -S") }
+}
+
+priv struct Object { at: u64, named: bool }
+
+/// Adds each JSON object that holds one of the places in `marks` itself, not in an object within it.
+@overflow(wrap)
+priv fn find_objects(d: [u8], marks: Vec<u64>, mut found: Vec<Range>) {
+    let open: Vec<Object> = []
+    let next: u64 = 0
+    let at: u64 = d.find_byte(0, d.len(), '{')
+    while at < d.len() {
+        let c: u8 = d[at]
+        if c == '{' || c == '}' {
+            while next < marks.len() && marks[next] < at {
+                if open.len() > 0 { open[open.len() - 1].named = true }
+                next += 1
+            }
+            if c == '{' { open.push(Object { at, named: false }) }
+            else if open.len() > 0 {
+                let o = open.pop() ?? break
+                if o.named && at - o.at <= OBJECT_MOST {
+                    let i: u64 = skip_blank(d, o.at + 1)
+                    if quote_at(d, i).mark != 0 { found.push(Range { from: o.at, to: at }) }
+                }
+            }
+        }
+        at += 1
+    }
+}
+
+/// The lines of the places in `marks` with the line behind each.
+@overflow(wrap)
+priv fn find_lines(d: [u8], marks: Vec<u64>, mut found: Vec<Range>) {
+    // Where the last line begins that was taken.
+    let tail: u64 = 0
+    for m in marks {
+        let n: u64 = found.len()
+        if n > 0 && m < tail { continue }
+        let end: u64 = line_end(d, m)
+        let more: u64 = line_end(d, end + 1)
+        if n > 0 && m <= found[n - 1].to { found[n - 1].to = more }
+        else {
+            let from: u64 = m
+            while from > 0 && d[from - 1] != '\n' { from -= 1 }
+            found.push(Range { from, to: more })
+        }
+        tail = std.num.min(end + 1, d.len())
+    }
+}
+
+/// Hides each word near a name that looks like a secret.
+@overflow(wrap)
+priv fn drop_near(d: [u8], g: Gate, mut out: std.bytes.Bytes) -> bool {
+    let names: Vec<Range> = []
+    let marks: Vec<u64> = []
+    let k = next_keyword(d, g, 0, true)
+    while k.from < d.len() {
+        // `jwt` can stand by chance in a password, and there it is no name.
+        if names_secret(g, d[k.from..k.to]) { names.push(k) }
+        marks.push(k.from)
+        k = next_keyword(d, g, k.to, true)
+    }
+    find_logins(d, mut marks)
+    if marks.len() == 0 { return false }
+    marks.sort()
+    let places: Vec<Range> = []
+    find_lines(d, marks, mut places)
+    find_objects(d, marks, mut places)
+    places.sort_by { a, b => a.from.cmp(b.from) }
+    let p = Patch { done: 0, hit: false }
+    let next: u64 = 0
+    let at: u64 = 0
+    for place in places {
+        at = std.num.max(at, place.from)
+        while at < place.to {
+            if d[at] <= ' ' { at += 1; continue }
+            let from: u64 = at
+            while at < place.to && d[at] > ' ' && !((is_quote(d[at]) || d[at] == '`') && parts_words(d, at)) && !(d[at] == '[' && starts(d, at, HIDDEN)) { at += 1 }
+            if at > from { judge_word(d, g, from, at, names, mut next, mut p, mut out) }
+            if at < place.to && d[at] > ' ' { at += if d[at] == '[' { HIDDEN.len() } else { 1 } }
+        }
+    }
+    p.end(d, mut out)
+}

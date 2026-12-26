@@ -23,8 +23,8 @@ from ..state.core import Refused, Usage
 
 def held_round(c, u):
     """The round a commit or collect step follows: the last round before it."""
-    r = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND seq<? ORDER BY seq DESC LIMIT 1",
-                  (u["loop"], u["seq"])).fetchone()
+    r = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND seq<? AND outcome IS NOT 'ended'"
+                  " ORDER BY seq DESC LIMIT 1", (u["loop"], u["seq"])).fetchone()
     if r is None:
         raise Usage(f"L{u['loop']} u{u['seq']}: no round before this step")
     return r

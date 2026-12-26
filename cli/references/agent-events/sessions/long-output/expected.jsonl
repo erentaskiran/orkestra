@@ -1,3 +1,0 @@
-{"kind":"hello","format":1,"rules":1}
-{"kind":"call","time":"2030-01-06T10:00:00Z","id":"made-up-call-1","tool":"Bash","command":"python3 build/print_report.py","description":"Print the invented report"}
-{"kind":"done","time":"2030-01-06T10:00:01Z","id":"made-up-call-1","ok":true,"output":"{{x*3969}}\nDone: the report has 12 parts."}

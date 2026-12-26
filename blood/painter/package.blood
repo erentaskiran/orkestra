@@ -1,0 +1,5 @@
+Package {
+    name: "orkpaint"
+    caps: []
+    ffi: Ffi { symbols: ["orkpaint_*"] }
+}

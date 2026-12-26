@@ -1,0 +1,3 @@
+{"k":"hello","v":1,"reader":"0.1.0","rules":0}
+{"k":"call","t":1893924000.0,"id":"p-call-1","do":"run","cmd":"python3 build/print_report.py","for":"Print the invented report","u":"L1/u2","at":"L1/u2:230:3903130443"}
+{"k":"done","t":1893924001.0,"id":"p-call-1","do":"run","ok":true,"s":1.0,"out":"{{x*1000}}\n[...]\n{{x*2969}}\nDone: the report has 12 parts.","left":296031,"u":"L1/u2","at":"L1/u2:300404:3903130443"}

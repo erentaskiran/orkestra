@@ -1,4 +1,5 @@
 """Systemctl calls and the state of a unit's scope."""
+import contextlib
 import glob
 import os
 import re
@@ -40,6 +41,36 @@ def loop_stop(unit, D):
         if store.loop_read(D, "rc"):
             break
     return False
+
+
+def loop_end(unit, D, started):
+    """End U.scope and the command scopes of a step, by SIGKILL when a stop takes longer than one systemctl call waits.
+    (True when none of them is left, True when systemd refused to stop a unit that still runs)."""
+    scopes = [unit, *(f"{unit}-{os.path.basename(d)}" for d in sorted(glob.glob(os.path.join(glob.escape(D), "c[0-9]*"))))]
+    known, hung = False, False
+    try:
+        known = loop_stop(unit, D)
+        for name in scopes[1:]:
+            loop_systemctl("stop", f"{name}.scope")
+    except (OSError, subprocess.SubprocessError):
+        hung = True
+        for name in scopes:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                loop_systemctl("kill", "--signal=SIGKILL", f"{name}.scope")
+    try:
+        for n in range(STOP_TRIES):
+            if n:
+                time.sleep(0.1)
+            if all(loop_scope(name)[0] is False for name in scopes):
+                break
+        else:
+            return False, not (known or hung)
+        if known or hung or store.loop_read(D, "rc"):
+            return True, False
+        grace = float(LOOP_KEYS["loop.launch_grace_s"][0])
+        return store.loop_clock() - store.loop_epoch(started) >= grace and not loop_waiting_job(unit), False
+    except (OSError, subprocess.SubprocessError):
+        return False, False
 
 
 def loop_waiting_job(unit):

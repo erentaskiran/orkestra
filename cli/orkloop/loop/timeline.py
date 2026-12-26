@@ -11,7 +11,7 @@ from .phase import STAGES
 from .store import epoch
 
 
-UNIT_ENDS = ("unit-end", "unit-lost", "timeout", "invalid-result", "budget-hit")
+UNIT_ENDS = ("unit-end", "unit-lost", "timeout", "invalid-result", "budget-hit", "unit-ended")
 KINDS = ("unit-start", *UNIT_ENDS, "phase", "parked", "resumed", "auto-resumed", "paused", "heavy-wait",
          "admission-wait", "provider-wait", "provider-hold")
 RED_EDGES = {("challenge", "brief"), ("verify", "green"), ("verify", "judge"), ("review", "green"),
@@ -50,7 +50,7 @@ def spans(loop, units, events, end):
             break
         u, start, stop = timed[i]
         usd = _usd(u["usd"])
-        bad = u["outcome"] not in (None, "ok", "provider-limit")
+        bad = u["outcome"] not in (None, "ok", "provider-limit", "ended")
         kind = STAGES.get(u["phase"])
         if i in looks:
             pieces.append(_piece(looks[i][0], start, stop, looks[i][1], usd=usd))

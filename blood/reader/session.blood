@@ -1,0 +1,824 @@
+/// One session file of the claude CLI, line by line, to the events of format 1.
+///
+/// Only the fields that are named here leave. Every text passes `Gate.cut` or `Gate.hide`.
+namespace orkread
+
+/// Most letters of each text in one event.
+priv const SAY: u64 = 4000
+priv const CMD: u64 = 1000
+priv const OUT: u64 = 4000
+priv const HUNK: u64 = 12000
+priv const SHORT: u64 = 200
+priv const PATH: u64 = 300
+/// Calls without a result that are remembered. Far more than one agent has at once.
+priv const CALLS_MOST: u64 = 4096
+/// Longest id that is remembered, in bytes. A longer one is a call that nobody knows.
+priv const ID_MOST: u64 = 256
+/// Different unknown kinds that are told, each once, and how many bytes tell them apart.
+priv const ODD_MOST: u64 = 256
+/// Background jobs of closed calls that are remembered.
+priv const JOBS_MOST: u64 = 4096
+/// Jobs times the length of an input.
+priv const JOB_WORK_MOST: u64 = 0x1000_0000
+
+@derive(Copy)
+priv enum Do { Read, Edit, Run, Find, Agent, Answer, Plan, Other }
+
+priv fn do_name(d: Do) -> [u8] {
+    match d {
+        .Read => b"read"
+        .Edit => b"edit"
+        .Run => b"run"
+        .Find => b"find"
+        .Agent => b"agent"
+        .Answer => b"answer"
+        .Plan => b"plan"
+        .Other => b"other"
+    }
+}
+
+priv fn do_of(name: [u8]) -> Do {
+    if name.eq(b"Bash") || name.eq(b"Monitor") { return .Run }
+    if name.eq(b"Edit") || name.eq(b"Write") || name.eq(b"NotebookEdit") { return .Edit }
+    if name.eq(b"Read") { return .Read }
+    if name.eq(b"Grep") || name.eq(b"Glob") || name.eq(b"ToolSearch") { return .Find }
+    if name.eq(b"Agent") || name.eq(b"Task") { return .Agent }
+    if name.eq(b"StructuredOutput") { return .Answer }
+    if name.eq(b"TodoWrite") { return .Plan }
+    .Other
+}
+
+/// Time in hundredths of a second since 1970. `NO_TIME` if a line has none.
+priv const NO_TIME: i64 = -1
+
+/// An open call: its result may come much later.
+priv struct Call { id: Vec<u8>, what: Do, at: i64, closed: bool, later: bool }
+
+priv struct Job { id: Vec<u8>, closed: bool }
+
+/// What a summary counts. `cells` are second, kind, how often.
+pub struct Sum {
+    priv use_in: u64
+    priv cached: u64
+    priv made: u64
+    priv cells: Vec<Cell>
+    priv files: std.BTreeSet<Vec<u8>>
+    priv add: u64
+    priv del: u64
+    priv edits_done: bool
+    priv last_test: Option<(u64, u64)>
+}
+
+@derive(Copy)
+priv struct Cell { second: i64, kind: u8 }
+
+pub fn Sum.new() -> Sum {
+    Sum { use_in: 0, cached: 0, made: 0, cells: [], files: std.BTreeSet.new(), add: 0, del: 0, edits_done: false, last_test: .None }
+}
+
+/// What all files share: the rules, the output and room to work in.
+pub struct Desk {
+    pub gate: Gate
+    pub closed: Closed
+    pub out: std.bytes.Bytes
+    /// Count only: nothing is written and nothing needs to be hidden.
+    pub counting: bool
+    priv text: std.bytes.Bytes
+    priv more: std.bytes.Bytes
+    priv word: std.bytes.Bytes
+}
+
+pub fn Desk.new() -> Desk {
+    Desk {
+        gate: Gate.new(), closed: Closed.new(), out: std.bytes.Bytes.new(), counting: false
+        text: std.bytes.Bytes.new(), more: std.bytes.Bytes.new(), word: std.bytes.Bytes.new()
+    }
+}
+
+/// Keeps only what a later line needs, so it doesn't grow with the file.
+pub struct Session {
+    priv calls: Vec<Call>
+    priv message: Vec<u8>
+    priv odd: Vec<Vec<u8>>
+    /// What a background job prints later is as closed as the call that started it.
+    priv jobs: Vec<Job>
+    pub sum: Sum
+}
+
+pub fn Session.new() -> Session { Session { calls: [], message: [], odd: [], jobs: [], sum: Sum.new() } }
+
+// ---- closed calls ----
+
+/// Members of an input that hold text of the agent and no place.
+priv const TEXTS: [[u8]; 13] = [b"content", b"old_string", b"new_string", b"new_source", b"prompt", b"text", b"body", b"message", b"query", b"description", b"todos", b"edits", b"subject"]
+
+/// Whether a string of the input names a closed place or is a command that prints secrets.
+/// Each member counts, whatever the tool calls it.
+@overflow(wrap)
+priv fn closed_input(mut k: Desk, d: [u8], v: Range, search: bool) -> bool fails { LineError } {
+    if v.to == 0 || d[v.from] != '{' { return false }
+    let w = walk(d, v)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        let name: [u8] = d[m.key.from..m.key.to]
+        if is_exactly_one_of(name, TEXTS) || (search && name.eq(b"pattern")) { continue }
+        let command: bool = name.eq(b"command") || name.eq(b"cmd") || name.eq(b"script") || name.eq(b"code")
+        // The strings of a list or of an object in it, without its keys.
+        let at: u64 = m.value.from
+        while at < m.value.to {
+            if d[at] != '"' { at += 1; continue }
+            let e: u64 = string_end(d, at + 1, m.value.to)
+            if e == BAD { fail .Unreadable }
+            let next: u64 = skip_space(d, e, m.value.to)
+            if !(next < m.value.to && d[next] == ':') {
+                k.text.clear()
+                read_string(d, Range { from: at, to: e }, mut k.text)?
+                if command { if closed_command(k, k.text) { return true } }
+                else if names_closed_place(k.closed, k.text) { return true }
+            }
+            at = e
+        }
+    }
+    false
+}
+
+@inline(always)
+priv fn is_job8(c: u8) -> bool { is_word8(c) || c == '-' }
+
+/// Whether the input names a background job of a call that was closed, or of one that was open.
+@overflow(wrap)
+priv fn Session.names_job(s: Session, input: [u8], closed: bool) -> bool {
+    // Too much to look for: then it is as if a closed job were named.
+    if s.jobs.len() * input.len() > JOB_WORK_MOST { return closed }
+    let any: bool = closed && s.jobs.len() > 0 && names_any_job(input)
+    for j in s.jobs {
+        if j.closed != closed { continue }
+        if closed && any { return true }
+        let at: u64 = find(input, 0, j.id)
+        while at < input.len() {
+            let e: u64 = at + j.id.len()
+            if (at == 0 || !is_job8(input[at - 1])) && !is_job8(byte_at(input, e)) { return true }
+            at = find(input, e, j.id)
+        }
+    }
+    false
+}
+
+/// Whether the input names the outputs of jobs by a pattern: `/tmp/tasks/*.output`, `$D/*.output`, `/tmp/tasks`.
+@overflow(wrap)
+priv fn names_any_job(input: [u8]) -> bool {
+    let at: u64 = find(input, 0, b".output")
+    while at < input.len() {
+        let i: u64 = at
+        while i > 0 && at - i < NAME_MOST && (is_job8(input[i - 1]) || has(b"*?[]{},$", [input[i - 1]])) { i -= 1 }
+        for c in input[i..at] { if !is_job8(c) { return true } }
+        at = find(input, at + 7, b".output")
+    }
+    at = find(input, 0, b"/tasks")
+    while at < input.len() {
+        let i: u64 = at + 6
+        if !is_job8(byte_at(input, i)) {
+            if byte_at(input, i) == '/' { i += 1 }
+            if !(is_job8(byte_at(input, i)) || byte_at(input, i) == '.') { return true }
+        }
+        at = find(input, at + 6, b"/tasks")
+    }
+    false
+}
+
+/// Remembers the job that a call started. `text` is its result, which can name it as `ID: b12`.
+/// One without a known name stays unknown, and the output of an unknown job is never shown.
+@overflow(wrap)
+priv fn Session.keep_job(mut s: Session, d: [u8], job: Range, closed: bool, text: [u8]) fails { LineError } {
+    let id = std.bytes.Bytes.new()
+    if job.to != 0 && d[job.from] == '"' { read_string(d, job, mut id)? }
+    if id.len() == 0 {
+        let at: u64 = find(text, 0, b"ID: ")
+        if at == text.len() { return }
+        let to: u64 = at + 4
+        while to < text.len() && is_job8(text[to]) { to += 1 }
+        id.push_bytes(text[at + 4..to])
+    }
+    if id.len() == 0 || id.len() > ID_MOST { return }
+    if s.jobs.len() >= JOBS_MOST { let _ = try s.jobs.remove(0) }
+    s.jobs.push(Job { id: id.into_vec(), closed })
+}
+
+// ---- writing events ----
+
+/// The time of a line, rounded as `round(x, 2)` of a double: `x.xx5` goes to where the nearest double lies.
+@overflow(wrap)
+priv fn hundredths(ms: i64) -> i64 {
+    let c: i64 = ms / 10
+    let rest: i64 = ms % 10
+    if rest != 5 { return if rest > 5 { c + 1 } else { c } }
+    let x: f64 = ms.to_f64() / 1000.0
+    // Under 2^31 seconds and over 2^30 a double counts in steps of 2^-22.
+    let steps: u64 = (x * 4_194_304.0).to_u64()
+    let there: u64 = steps * 1000
+    let here: u64 = ms.to_u64() * 4_194_304
+    if there > here { c + 1 } else if there < here { c } else { c + c % 2 }
+}
+
+@overflow(wrap)
+priv fn put_seconds(mut out: std.bytes.Bytes, t: i64) {
+    if t == NO_TIME { out.push_bytes(b"null"); return }
+    out.push_i64(t / 100)
+    out.push_byte('.')
+    let r: i64 = t % 100
+    out.push_i64(r / 10)
+    if r % 10 != 0 { out.push_i64(r % 10) }
+}
+
+priv fn put_number(mut out: std.bytes.Bytes, name: [u8], n: u64) {
+    out.push_bytes(name)
+    out.push_u64(n)
+}
+
+/// `{"k":"say","t":1.5`
+priv fn open_event(mut out: std.bytes.Bytes, kind: [u8], t: i64) {
+    out.push_bytes(b"{\"k\":\"")
+    out.push_bytes(kind)
+    out.push_bytes(b"\",\"t\":")
+    put_seconds(mut out, t)
+}
+
+/// A member whose text is hidden and cut to `most` letters, without saying what is missing.
+priv fn put_short(mut k: Desk, name: [u8], most: u64) {
+    k.gate.hide(mut k.text, false)
+    k.out.push_bytes(name)
+    write_string(first_letters(k.text, most), mut k.out)
+}
+
+/// A member whose text is hidden and cut, then `left`.
+priv fn put_text(mut k: Desk, name: [u8], most: u64, tail: u64, left_at_least: u64, shell: bool) {
+    let left: u64 = std.num.max(k.gate.cut(mut k.text, most, tail, shell), left_at_least)
+    k.out.push_bytes(name)
+    write_string(k.text, mut k.out)
+    if left > 0 { put_number(mut k.out, b",\"left\":", left) }
+}
+
+/// What stands for a JSON value: the text of a string, else as it is written.
+priv fn take_text(d: [u8], v: Range, mut out: std.bytes.Bytes) fails { LineError } {
+    out.clear()
+    if is_falsy(d, v) { return }
+    if d[v.from] == '"' { read_string(d, v, mut out)? } else { out.push_bytes(d[v.from..v.to]) }
+}
+
+/// Missing, `null`, `false`, `0`, `""`, `[]` or `{}`.
+@overflow(wrap)
+priv fn is_falsy(d: [u8], v: Range) -> bool {
+    if v.to == 0 { return true }
+    let c: u8 = d[v.from]
+    if c == 'n' || c == 'f' { return true }
+    if c == '"' { return v.to - v.from == 2 }
+    if c == '[' || c == '{' { return skip_space(d, v.from + 1, v.to) == v.to - 1 }
+    c == '0' && v.to - v.from == 1
+}
+
+/// A number as JSON writes it. One goes to the output as it stands, so nothing else may pass here.
+@overflow(wrap)
+priv fn is_number(d: [u8], v: Range) -> bool {
+    if v.to == 0 || v.to - v.from > 32 { return false }
+    let i: u64 = v.from
+    if d[i] == '-' { i += 1 }
+    let whole: u64 = digits_end(d, i, v.to)
+    if whole == i || (d[i] == '0' && whole > i + 1) { return false }
+    i = whole
+    if i < v.to && d[i] == '.' {
+        let e: u64 = digits_end(d, i + 1, v.to)
+        if e == i + 1 { return false }
+        i = e
+    }
+    if i < v.to && d[i] | 0x20 == 'e' {
+        i += 1
+        if i < v.to && (d[i] == '+' || d[i] == '-') { i += 1 }
+        let e: u64 = digits_end(d, i, v.to)
+        if e == i { return false }
+        i = e
+    }
+    i == v.to
+}
+
+@overflow(wrap)
+priv fn digits_end(d: [u8], at: u64, end: u64) -> u64 {
+    let i: u64 = at
+    while i < end && is_digit8(d[i]) { i += 1 }
+    i
+}
+
+@overflow(wrap)
+priv fn whole_number(d: [u8], v: Range) -> u64 {
+    if v.to == 0 { return 0 }
+    let n = number_at(d[0..v.to], v.from)
+    if n.to == v.to { n.n } else { 0 }
+}
+
+/// The last eight letters of an id.
+priv fn put_id(mut out: std.bytes.Bytes, id: [u8]) {
+    out.push_bytes(b",\"id\":")
+    write_string(last_letters(id, 8), mut out)
+}
+
+// ---- lines ----
+
+/// What a whole line has in common.
+priv struct Frame { t: i64, sub: bool, cwd: Range }
+
+/// Kinds that hold nothing for the window, from the first bytes of the line.
+priv fn is_silent(l: [u8]) -> bool {
+    if starts(l, 0, b"{\"parentUuid\"") {
+        let head: [u8] = l[0..std.num.min(l.len(), 400)]
+        return has(head, b"\"attachment\":{\"type\":\"")
+    }
+    if !starts(l, 0, b"{\"type\":\"") { return false }
+    let e: u64 = l.find_byte(9, l.len(), '"')
+    e < l.len() && is_known(l[9..e]) && !is_read(l[9..e])
+}
+
+priv fn is_read(t: [u8]) -> bool { t.eq(b"assistant") || t.eq(b"user") || t.eq(b"system") }
+
+priv fn is_known(t: [u8]) -> bool {
+    is_read(t) || t.eq(b"attachment") || t.eq(b"api-request-blob") || t.eq(b"api-request-route") || t.eq(b"atis-latch")
+        || t.eq(b"api-request") || t.eq(b"last-prompt") || t.eq(b"call-started") || t.eq(b"tools-used") || t.eq(b"queue-operation")
+        || t.eq(b"api-request-shape") || t.eq(b"cost-state") || t.eq(b"pr-link") || t.eq(b"summary")
+}
+
+/// Reads one line and writes its events. Each ends with `tail`, which names the unit and the place.
+pub fn Session.feed(mut s: Session, mut k: Desk, l: [u8], tail: [u8]) {
+    if is_silent(l) { return }
+    let start: u64 = k.out.len()
+    let why: [u8] = try { s.read(mut k, l, tail)?; b"" } catch {
+        LineError.Unreadable => b"unreadable"
+        LineError.Odd => b"odd"
+    }
+    if why.len() == 0 { return }
+    k.out.truncate(start)
+    if k.counting { return }
+    k.out.push_bytes(b"{\"k\":\"gap\",\"why\":\"")
+    k.out.push_bytes(why)
+    put_number(mut k.out, b"\",\"bytes\":", l.len())
+    k.out.push_bytes(tail)
+}
+
+@overflow(wrap)
+priv fn Session.read(mut s: Session, mut k: Desk, d: [u8], tail: [u8]) fails { LineError } {
+    if !std.bytes.is_valid_utf8(d) { fail .Unreadable }
+    let from: u64 = skip_space(d, 0, d.len())
+    let empty: u64 = 0
+    if first_key(d, from, d.len(), mut empty) == BAD { fail .Unreadable }
+    let w = Walk { at: skip_space(d, from + 1, d.len()), end: d.len() }
+    let stop: u64 = empty
+    let kind = NONE
+    let time = NONE
+    let message = NONE
+    let result = NONE
+    let subtype = NONE
+    let f = Frame { t: NO_TIME, sub: false, cwd: NONE }
+    while stop == 0 {
+        let m = member(d, w.at, w.end)
+        if m.next == BAD { fail .Unreadable }
+        let n: u64 = m.key.to - m.key.from
+        if n == 4 { if is_text(d, m.key, b"type") { kind = m.value } }
+        else if n == 3 { if is_text(d, m.key, b"cwd") { f.cwd = m.value } }
+        else if n == 7 {
+            if is_text(d, m.key, b"message") { message = m.value }
+            else if is_text(d, m.key, b"subtype") { subtype = m.value }
+        }
+        else if n == 9 { if is_text(d, m.key, b"timestamp") { time = m.value } }
+        else if n == 11 { if is_text(d, m.key, b"isSidechain") { f.sub = !is_falsy(d, m.value) } }
+        else if n == 13 { if is_text(d, m.key, b"toolUseResult") { result = m.value } }
+        w.at = m.next
+        if m.last { stop = m.next }
+    }
+    if skip_space(d, stop, d.len()) != d.len() { fail .Unreadable }
+    f.t = read_time(d, time)
+    if is_string(d, kind, b"assistant") { s.said(mut k, d, message, f, tail)?; return }
+    if is_string(d, kind, b"user") { s.answered(mut k, d, message, result, f, tail)?; return }
+    if is_string(d, kind, b"system") {
+        let compact: bool = is_string(d, subtype, b"compact_boundary")
+        if !k.counting && (compact || is_string(d, subtype, b"api_error")) {
+            open_event(mut k.out, b"gap", f.t)
+            if compact { k.out.push_bytes(b",\"why\":\"compacted\"") } else { k.out.push_bytes(b",\"why\":\"retry\"") }
+            k.out.push_bytes(tail)
+        }
+        return
+    }
+    k.text.clear()
+    if kind.to == 0 || d[kind.from] == 'n' { k.text.push_bytes(b"None") } else { take_text(d, kind, mut k.text)? }
+    if is_known(k.text) { return }
+    let start: [u8] = k.text.view_range(0, std.num.min(k.text.len(), ID_MOST))
+    for o in s.odd { if start.eq(o) { return } }
+    if s.odd.len() >= ODD_MOST { return }
+    s.odd.push(start.to_vec())
+    if k.counting { return }
+    open_event(mut k.out, b"gap", f.t)
+    k.out.push_bytes(b",\"why\":\"unknown\"")
+    put_short(mut k, b",\"name\":", 40)
+    k.out.push_bytes(tail)
+}
+
+priv fn read_time(d: [u8], v: Range) -> i64 {
+    let ms: i64 = parse_time(d, v.from, v.to)
+    if ms == 0 { NO_TIME } else { hundredths(ms) }
+}
+
+/// The members of a block that some event needs.
+@derive(Copy)
+priv struct Block { kind: Range, text: Range, id: Range, name: Range, input: Range, content: Range, failed: Range }
+
+priv fn read_block(d: [u8], v: Range) -> Block fails { LineError } {
+    let b = Block { kind: NONE, text: NONE, id: NONE, name: NONE, input: NONE, content: NONE, failed: NONE }
+    let w = walk(d, v)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        if is_text(d, m.key, b"type") { b.kind = m.value }
+        else if is_text(d, m.key, b"text") { b.text = m.value }
+        else if is_text(d, m.key, b"id") || is_text(d, m.key, b"tool_use_id") { b.id = m.value }
+        else if is_text(d, m.key, b"name") { b.name = m.value }
+        else if is_text(d, m.key, b"input") { b.input = m.value }
+        else if is_text(d, m.key, b"content") { b.content = m.value }
+        else if is_text(d, m.key, b"is_error") { b.failed = m.value }
+    }
+    b
+}
+
+/// A line of the agent: what it says, what it calls, the tokens of the message.
+priv fn Session.said(mut s: Session, mut k: Desk, d: [u8], message: Range, f: Frame, tail: [u8]) fails { LineError } {
+    let content = NONE
+    let usage = NONE
+    let id = NONE
+    let w = walk(d, message)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        if is_text(d, m.key, b"content") { content = m.value }
+        else if is_text(d, m.key, b"usage") { usage = m.value }
+        else if is_text(d, m.key, b"id") { id = m.value }
+    }
+    if !is_falsy(d, content) {
+        let i = items(d, content)?
+        while i.at != BAD {
+            let b = read_block(d, i.item(d)?)?
+            if is_string(d, b.kind, b"text") {
+                if b.text.to == 0 { fail .Odd }
+                k.text.clear()
+                read_string(d, b.text, mut k.text)?
+                if skip_blank(k.text, 0) == k.text.len() { continue }
+                s.sum.note(f.t, 's')
+                if k.counting { continue }
+                open_event(mut k.out, b"say", f.t)
+                put_text(mut k, b",\"text\":", SAY, 0, 0, false)
+                if f.sub { k.out.push_bytes(b",\"sub\":1") }
+                k.out.push_bytes(tail)
+            } else if is_string(d, b.kind, b"tool_use") { s.called(mut k, d, b, f, tail)? }
+        }
+    }
+    if is_falsy(d, usage) { return }
+    k.text.clear()
+    if !is_null(d, id) { read_string(d, id, mut k.text)? }
+    // The message comes in several lines, each with the same count.
+    if k.text.view_of().eq(s.message) { return }
+    s.message = if k.text.len() <= ID_MOST { k.text.view_of().to_vec() } else { [] }
+    let new_in: u64 = 0
+    let cached: u64 = 0
+    let made: u64 = 0
+    let u = walk(d, usage)?
+    while u.at != BAD {
+        let m = u.next(d)?
+        if is_text(d, m.key, b"input_tokens") || is_text(d, m.key, b"cache_creation_input_tokens") { new_in = new_in.wrapping_add(whole_number(d, m.value)) }
+        else if is_text(d, m.key, b"cache_read_input_tokens") { cached = whole_number(d, m.value) }
+        else if is_text(d, m.key, b"output_tokens") { made = whole_number(d, m.value) }
+    }
+    s.sum.use_in = s.sum.use_in.wrapping_add(new_in)
+    s.sum.cached = s.sum.cached.wrapping_add(cached)
+    s.sum.made = s.sum.made.wrapping_add(made)
+    if k.counting { return }
+    open_event(mut k.out, b"use", f.t)
+    put_number(mut k.out, b",\"in\":", new_in)
+    put_number(mut k.out, b",\"cached\":", cached)
+    put_number(mut k.out, b",\"made\":", made)
+    k.out.push_bytes(tail)
+}
+
+/// The members of a call's input that some event needs.
+@derive(Copy)
+priv struct Input { path: Range, command: Range, why: Range, offset: Range, pattern: Range, todos: Range, later: bool }
+
+priv fn read_input(d: [u8], v: Range) -> Input fails { LineError } {
+    let i = Input { path: NONE, command: NONE, why: NONE, offset: NONE, pattern: NONE, todos: NONE, later: false }
+    if is_falsy(d, v) { return i }
+    let file = NONE
+    let path = NONE
+    let pattern = NONE
+    let query = NONE
+    let w = walk(d, v)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        if is_text(d, m.key, b"file_path") { file = m.value }
+        else if is_text(d, m.key, b"path") { path = m.value }
+        else if is_text(d, m.key, b"command") { i.command = m.value }
+        else if is_text(d, m.key, b"description") { i.why = m.value }
+        else if is_text(d, m.key, b"offset") { i.offset = m.value }
+        else if is_text(d, m.key, b"pattern") { pattern = m.value }
+        else if is_text(d, m.key, b"query") { query = m.value }
+        else if is_text(d, m.key, b"todos") { i.todos = m.value }
+        else if is_text(d, m.key, b"run_in_background") { i.later = !is_falsy(d, m.value) }
+    }
+    i.path = if is_falsy(d, file) { path } else { file }
+    i.pattern = if is_falsy(d, pattern) { query } else { pattern }
+    i
+}
+
+priv fn Session.called(mut s: Session, mut k: Desk, d: [u8], b: Block, f: Frame, tail: [u8]) fails { LineError } {
+    if b.name.to == 0 || b.id.to == 0 { fail .Odd }
+    let i = read_input(d, b.input)?
+    k.word.clear()
+    read_string(d, b.name, mut k.word)?
+    let what: Do = do_of(k.word)
+    let id = std.bytes.Bytes.new()
+    read_string(d, b.id, mut id)?
+
+    let closed: bool = !(what is .Answer | .Plan) && closed_input(mut k, d, b.input, k.word.view_of().eq(b"Grep"))? || s.names_job(d[b.input.from..b.input.to], true)
+    if k.word.view_of().eq(b"BashOutput") || k.word.view_of().eq(b"TaskOutput") { closed = closed || !s.names_job(d[b.input.from..b.input.to], false) }
+    take_text(d, i.path, mut k.more)?
+    s.remember(Call { id: id.view_of().to_vec(), what, at: f.t, closed, later: i.later })
+    match what {
+        .Read | .Find => s.sum.note(f.t, 'r')
+        .Run => s.sum.note(f.t, 'c')
+        .Edit => {
+            s.sum.note(f.t, 'e')
+            if k.counting {
+                let _ = s.sum.files.insert(k.more.view_of().to_vec())
+            }
+        }
+        _ => {}
+    }
+    if k.counting { return }
+    if what is .Plan { put_plan(mut k, d, i.todos, f.t, tail)?; return }
+
+    open_event(mut k.out, b"call", f.t)
+    put_id(mut k.out, id)
+    k.out.push_bytes(b",\"do\":\"")
+    k.out.push_bytes(do_name(what))
+    k.out.push_byte('"')
+    if f.sub { k.out.push_bytes(b",\"sub\":1") }
+    if what is .Run {
+        // The text of a closed command can hold what it writes to the closed place.
+        if closed { k.out.push_bytes(b",\"closed\":1") } else {
+            take_text(d, i.command, mut k.text)?
+            put_text(mut k, b",\"cmd\":", CMD, 0, 0, true)
+        }
+        if !is_falsy(d, i.why) {
+            take_text(d, i.why, mut k.text)?
+            put_short(mut k, b",\"for\":", SHORT)
+        }
+    } else if k.more.len() > 0 {
+        put_path(mut k, d, f.cwd)?
+        // Only a number may pass here without the gate.
+        if is_number(d, i.offset) && !is_falsy(d, i.offset) {
+            k.out.push_bytes(b",\"line\":")
+            k.out.push_bytes(d[i.offset.from..i.offset.to])
+        }
+    } else if what is .Find {
+        take_text(d, i.pattern, mut k.text)?
+        put_short(mut k, b",\"what\":", SHORT)
+    } else if what is .Agent {
+        take_text(d, i.why, mut k.text)?
+        put_short(mut k, b",\"for\":", SHORT)
+    } else if what is .Other {
+        k.text.clear()
+        k.text.push_bytes(k.word)
+        put_short(mut k, b",\"name\":", 40)
+    }
+    k.out.push_bytes(tail)
+}
+
+/// The path in `k.more`, without the folder that the agent works in.
+priv fn put_path(mut k: Desk, d: [u8], cwd: Range) fails { LineError } {
+    take_text(d, cwd, mut k.word)?
+    let from: u64 = 0
+    let n: u64 = k.word.len()
+    if n > 0 && starts(k.more, 0, k.word) && k.more.len() > n && k.more.byte(n) == '/' { from = n + 1 }
+    k.text.clear()
+    k.text.push_bytes(k.more.view_range(from, k.more.len()))
+    put_short(mut k, b",\"path\":", PATH)
+}
+
+priv fn put_plan(mut k: Desk, d: [u8], todos: Range, t: i64, tail: [u8]) fails { LineError } {
+    open_event(mut k.out, b"plan", t)
+    k.out.push_bytes(b",\"items\":[")
+    let n: u64 = 0
+    if !is_falsy(d, todos) {
+        let i = items(d, todos)?
+        while i.at != BAD && n < 50 {
+            let v = i.item(d)?
+            if n > 0 { k.out.push_byte(',') }
+            n += 1
+            take_text(d, field(d, v, b"content")?, mut k.text)?
+            put_short(mut k, b"{\"text\":", SHORT)
+            take_text(d, field(d, v, b"status")?, mut k.text)?
+            put_short(mut k, b",\"is\":", 40)
+            k.out.push_byte('}')
+        }
+    }
+    k.out.push_byte(']')
+    k.out.push_bytes(tail)
+}
+
+priv fn Session.remember(mut s: Session, move c: Call) {
+    if c.id.len() > ID_MOST { return }
+    for i in 0..s.calls.len() { if s.calls[i].id.view_of().eq(c.id) { s.calls[i] = move c; return } }
+    // The oldest is dropped: its result is then of an unknown call, and closed.
+    if s.calls.len() >= CALLS_MOST { let _ = try s.calls.remove(0) }
+    s.calls.push(move c)
+}
+
+/// The members of `toolUseResult` that some event needs.
+@derive(Copy)
+priv struct Detail { patch: Range, kind: Range, content: Range, file: Range, saved: Range, job: Range }
+
+priv fn read_detail(d: [u8], v: Range) -> Detail fails { LineError } {
+    let r = Detail { patch: NONE, kind: NONE, content: NONE, file: NONE, saved: NONE, job: NONE }
+    if v.to == 0 || d[v.from] != '{' { return r }
+    let w = walk(d, v)?
+    while w.at != BAD {
+        let m = w.next(d)?
+        if is_text(d, m.key, b"structuredPatch") { r.patch = m.value }
+        else if is_text(d, m.key, b"type") { r.kind = m.value }
+        else if is_text(d, m.key, b"content") { r.content = m.value }
+        else if is_text(d, m.key, b"file") { r.file = m.value }
+        else if is_text(d, m.key, b"persistedOutputSize") { r.saved = m.value }
+        else if is_text(d, m.key, b"backgroundTaskId") || is_text(d, m.key, b"agentId") { r.job = m.value }
+    }
+    r
+}
+
+/// A line with the results of calls. A prompt is a user line too; nothing of it leaves.
+priv fn Session.answered(mut s: Session, mut k: Desk, d: [u8], message: Range, result: Range, f: Frame, tail: [u8]) fails { LineError } {
+    if message.to == 0 { fail .Odd }
+    let content = field(d, message, b"content")?
+    if content.to == 0 || d[content.from] != '[' { return }
+    let r = read_detail(d, result)?
+    let i = items(d, content)?
+    while i.at != BAD {
+        let b = read_block(d, i.item(d)?)?
+        if !is_string(d, b.kind, b"tool_result") { continue }
+        if b.id.to == 0 { fail .Odd }
+        k.word.clear()
+        read_string(d, b.id, mut k.word)?
+        let what: Do = .Other
+        let since: i64 = NO_TIME
+        let closed: bool = true
+        let later: bool = false
+        for n in 0..s.calls.len() {
+            if s.calls[n].id.view_of().eq(k.word) {
+                let c = s.calls.remove(n) ?? break
+                what = c.what
+                since = c.at
+                closed = c.closed
+                later = c.later
+                break
+            }
+        }
+        let good: bool = is_falsy(d, b.failed)
+        if !good { s.sum.note(f.t, 'x') }
+        if !k.counting {
+            open_event(mut k.out, b"done", f.t)
+            put_id(mut k.out, k.word)
+            k.out.push_bytes(b",\"do\":\"")
+            k.out.push_bytes(do_name(what))
+            k.out.push_bytes(b"\",\"ok\":")
+            if good { k.out.push_bytes(b"true,\"s\":") } else { k.out.push_bytes(b"false,\"s\":") }
+            if f.t == NO_TIME || since == NO_TIME { k.out.push_bytes(b"null") }
+            else if f.t <= since { k.out.push_byte('0') }
+            else { put_seconds(mut k.out, f.t - since) }
+        }
+        if later || r.job.to != 0 {
+            take_output(d, b.content, mut k.text)?
+            s.keep_job(d, r.job, closed, k.text)?
+        }
+        if closed {
+            if !k.counting { k.out.push_bytes(b",\"closed\":1"); k.out.push_bytes(tail) }
+            continue
+        }
+        if what is .Edit && r.patch.to != 0 && d[r.patch.from] == '[' {
+            s.edited(mut k, d, r)?
+        } else if what is .Read && r.file.to != 0 && d[r.file.from] == '{' {
+            if !k.counting {
+                let n = field(d, r.file, b"numLines")?
+                k.out.push_bytes(b",\"lines\":")
+                if is_number(d, n) { k.out.push_bytes(d[n.from..n.to]) } else { k.out.push_bytes(b"null") }
+            }
+        } else if what is .Run | .Find | .Other || !good {
+            take_output(d, b.content, mut k.text)?
+            let tests: Option<TestRun> = if what is .Run { read_tests(k.text) } else { .None }
+            if k.counting {
+                if tests is .Some(x) { s.sum.last_test = .Some((x.ran, x.bad)); s.sum.note(f.t, if x.bad > 0 { 'T' } else { 't' }) }
+                continue
+            }
+            k.more.clear()
+            // The names are places in the text, which `put_text` changes.
+            if tests is .Some(x) { put_tests(mut k.more, x, k.text, mut k.gate) }
+            put_text(mut k, b",\"out\":", OUT, OUT * 3 / 4, whole_number(d, r.saved), false)
+            if k.more.len() > 0 {
+                k.out.push_bytes(tail)
+                open_event(mut k.out, b"test", f.t)
+                put_id(mut k.out, k.word)
+                k.out.push_bytes(k.more)
+            }
+        }
+        if !k.counting { k.out.push_bytes(tail) }
+    }
+}
+
+priv fn put_tests(mut out: std.bytes.Bytes, x: TestRun, s: [u8], mut g: Gate) {
+    put_number(mut out, b",\"by\":\"agent\",\"ran\":", x.ran)
+    put_number(mut out, b",\"bad\":", x.bad)
+    put_number(mut out, b",\"skip\":", x.skip)
+    out.push_bytes(b",\"names\":[")
+    let name = std.bytes.Bytes.new()
+    for i in 0..x.names.len() {
+        if i > 0 { out.push_byte(',') }
+        name.clear()
+        name.push_bytes(s[x.names[i].from..x.names[i].to])
+        g.hide(mut name, false)
+        write_string(first_letters(name, SHORT), mut out)
+    }
+    out.push_byte(']')
+}
+
+/// The text of a result: a string, or the `text` of its parts, one below the other.
+priv fn take_output(d: [u8], v: Range, mut out: std.bytes.Bytes) fails { LineError } {
+    out.clear()
+    if v.to != 0 && d[v.from] == '"' { read_string(d, v, mut out)?; return }
+    if is_falsy(d, v) { return }
+    let i = items(d, v)?
+    let first: bool = true
+    while i.at != BAD {
+        let p = i.item(d)?
+        if d[p.from] != '{' { continue }
+        if !first { out.push_byte('\n') }
+        first = false
+        let t = field(d, p, b"text")?
+        if !is_falsy(d, t) { read_string(d, t, mut out)? }
+    }
+}
+
+/// The changed lines of an edit, or all lines of a new file.
+priv fn Session.edited(mut s: Session, mut k: Desk, d: [u8], r: Detail) fails { LineError } {
+    let add: u64 = 0
+    let del: u64 = 0
+    k.text.clear()
+    let first: bool = true
+    let i = items(d, r.patch)?
+    while i.at != BAD {
+        let h = i.item(d)?
+        let old = field(d, h, b"oldStart")?
+        let new = field(d, h, b"newStart")?
+        if !is_number(d, old) || !is_number(d, new) { fail .Odd }
+        if !first { k.text.push_byte('\n') }
+        first = false
+        k.text.push_bytes(b"@@ ")
+        k.text.push_bytes(d[old.from..old.to])
+        k.text.push_byte(' ')
+        k.text.push_bytes(d[new.from..new.to])
+        k.text.push_byte('\n')
+        let l = items(d, field(d, h, b"lines")?)?
+        let more: bool = false
+        while l.at != BAD {
+            if more { k.text.push_byte('\n') }
+            more = true
+            let at: u64 = k.text.len()
+            read_string(d, l.item(d)?, mut k.text)?
+            if k.text.len() > at {
+                if k.text.byte(at) == '+' { add += 1 } else if k.text.byte(at) == '-' { del += 1 }
+            }
+        }
+    }
+    if first && is_string(d, r.kind, b"create") {
+        take_text(d, r.content, mut k.more)?
+        k.text.push_bytes(b"@@ 0 1\n")
+        let at: u64 = 0
+        loop {
+            let e: u64 = k.more.view_of().find_byte(at, k.more.len(), '\n')
+            if add > 0 { k.text.push_byte('\n') }
+            k.text.push_byte('+')
+            k.text.push_bytes(k.more.view_range(at, e))
+            add += 1
+            if e == k.more.len() { break }
+            at = e + 1
+        }
+    }
+    s.sum.add += add
+    s.sum.del += del
+    s.sum.edits_done = true
+    if k.counting { return }
+    put_number(mut k.out, b",\"add\":", add)
+    put_number(mut k.out, b",\"del\":", del)
+    put_text(mut k, b",\"diff\":", HUNK, 0, 0, false)
+}
+
+// ---- summary ----
+
+@inline(always)
+priv fn Sum.note(mut s: Sum, t: i64, kind: u8) { if t > 0 { s.cells.push(Cell { second: t / 100, kind }) } }

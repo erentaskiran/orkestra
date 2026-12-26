@@ -1,6 +1,6 @@
 # Repository layout
 
-Each product has a folder of its own with its code and its tests. `cli/` is the command, `desktop/` the window.
+Each product has a folder of its own with its code and its tests. `cli/` is the command, `desktop/` the window, `blood/` its fast parts.
 
 ```text
 orkestra/
@@ -21,7 +21,6 @@ orkestra/
 │   │   └── step/             work between rounds: start, commit, verify, trial, sync, land
 │   ├── references/           what the code reads
 │   │   ├── loop-roles.md     role instructions for ork loop rounds (orkestra-loop-v1)
-│   │   ├── agent-events/     rules and made-up test data of the live agent events (docs/events.md)
 │   │   └── loop-schemas/     JSON schemas for loop round results and CLI JSON output
 │   └── tests/                stdlib test suite: cli/tests/<folder>/test_<module>.py for cli/orkloop/<folder>/<module>.py
 │       ├── harness.py        what the test files share; cost.json limits ork calls and new processes per class
@@ -31,6 +30,10 @@ orkestra/
 ├── desktop/                  the window, in Rust; NOTES.md says how it is built
 │   ├── src/ & tests/         its code and tests
 │   └── package/              .deb, .rpm and .tar.gz: contents, menu entry, icon, build and trial in containers
+├── blood/                    the fast parts of the window, in Blood; README.md says how they are built
+│   ├── reader/ & painter/    ork-read, which turns session files into events, and the library that draws the time view
+│   ├── join/                 the Rust crate around the painter
+│   └── tests/                tests of ork-read, and the answers it has to give
 ├── skills/                   optional skills for chat agents
 │   ├── orkestra/
 │   │   ├── SKILL.md          interactive orchestrator skill (/orkestra)
@@ -50,7 +53,8 @@ orkestra/
 │   ├── ratchet.py            runs ruff at a base commit and now, names what got worse
 │   ├── check_comments.py     fails on comment lines in the code
 │   ├── check_code.py         checks of our own for the Python code, each for a defect we had
-│   └── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
+│   ├── version.py            VERSION and CHANGELOG.md checks, version bump, release notes
+│   └── archive.sh            the .tar.gz of a release: the commit and the reader of blood/
 ├── docs/                     the manual
 ├── install.sh                requirement checker and symlink installer
 ├── ruff.toml                 lint rules for ruff

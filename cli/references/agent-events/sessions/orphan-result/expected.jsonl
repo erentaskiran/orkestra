@@ -1,3 +1,0 @@
-{"kind":"hello","format":1,"rules":1}
-{"kind":"say","time":"2030-01-05T10:00:00Z","text":"A result comes without its call."}
-{"kind":"done","time":"2030-01-05T10:00:01Z","id":"made-up-call-9","withheld":true}

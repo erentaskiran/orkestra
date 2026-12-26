@@ -2,8 +2,9 @@
 import json
 import re
 
-from . import collect
+from . import asked, collect
 from ..attempt import states
+from ..brief import render
 from ..claims import claims
 from ..loop import listing, post, store
 from ..loop.phase import MOST_CHALLENGES
@@ -197,7 +198,7 @@ def from_land(c, loop):
     head and with the approval still there: its pass leads back to land. After any other phase, such as a contract or a
     review a person resumed the loop in, an acceptance judges the head again."""
     last = c.execute("SELECT dir, role, outcome FROM loop_units WHERE loop=? AND role NOT IN ('review', 'collect',"
-                     " 'proofs') ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+                     " 'proofs') AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
     if not last or (last["role"], last["outcome"]) != ("land", "ok"):
         return False
     verdict = collect.loop_json(store.loop_read(last["dir"], "out.json") or "") or {}
@@ -293,10 +294,14 @@ def recorded(c, loop, u, result, ev, st):
         comment.add(c, lid, "question" if ev == "question" else "no")
     if ev in NOT_PASSED and loop["attempt"]:
         states.unapprove(c, loop["attempt"], lid, f"{ev} in L{lid} u{seq} at {(loop['verified_head'] or '-')[:12]}")
+    if ev == "brief-done" or role == "contract":
+        short = render.short_title(result.get("short"))
+        if short is not None:
+            c.execute("UPDATE loops SET short=? WHERE id=?", (short, lid))
     author = f"{role}@{u['model']}"
     if ev == "question":
-        for q in result.get("questions") or ():
-            dossier_add(c, lid, "Open questions", author, q, u["id"])
+        for q, entry in asked.pairs(result):
+            dossier_add(c, lid, "Open questions", author, asked.block(q, entry), u["id"])
     elif ev == "brief-done":
         made = json.loads(store.loop_read(u["dir"], BRIEF_FILE))
         path = briefs.brief_file(loop["job"], loop["n"], made["text"])

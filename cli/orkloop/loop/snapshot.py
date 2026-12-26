@@ -15,9 +15,10 @@ from . import admission, alive, notify, outcome, queue, stops, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
-from ..round import collect, launch
+from ..round import asked, collect, launch
 from ..sandbox import check
 from ..state import core, integrity
+from ..step import steps
 
 
 FORMAT = 1
@@ -95,13 +96,23 @@ def answer(path, lid, days):
     c = connect()
     try:
         c.execute("BEGIN")
-        prof = {k: str(v) for k, v in store.loop_profile(c).items() if v is not None}
+        prof = profile(c)
         now = store.loop_clock()
         out = overview(c, prof, now, days) if lid is None else detail(c, now, lid)
     finally:
         c.close()
     hidden = secrets(prof)
-    return hide({"format": FORMAT, "now": now, "held": held(), **out}, hidden)
+    return hide({"format": FORMAT, "now": now, "held": held(), "paused": queue.held_all(), **out}, hidden)
+
+
+def profile(c):
+    return {k: str(v) for k, v in store.loop_profile(c).items() if v is not None}
+
+
+def would_hide(c, *texts):
+    """Whether ork snapshot would hide anything in one of the texts."""
+    hidden = secrets(profile(c))
+    return any(hide_text(text, hidden) != text for text in texts)
 
 
 def held():
@@ -176,7 +187,7 @@ def loops(c, ids, now, keep=None):
             newest[x["loop"]] = x["sha"]
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
-                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config,"
+                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config, l.short,"
                 " l.failing, l.findings"
                 " FROM loops l"
                 " LEFT JOIN tasks t ON t.job=l.job AND t.n=l.n"
@@ -209,7 +220,8 @@ def loop_object(c, r, units, events, parked, link, now, newest):
     step = None
     if opened and not ended_loop:
         u = opened[-1]
-        step = {"role": u["role"], "model": u["model"], "since": store.epoch(u["started"])}
+        step = {"role": u["role"], "model": u["model"], "since": store.epoch(u["started"]),
+                "can_end": steps.may_cut(u["kind"], u["role"])}
     issue, title = issue_of(r["issue"], r["title"])
     state = r["state"] if isinstance(r["state"], str) else ""
     repo = r["repo"] if isinstance(r["repo"], str) and r["repo"] else None
@@ -217,7 +229,7 @@ def loop_object(c, r, units, events, parked, link, now, newest):
     pr = r["pr"]
     out = {"id": r["id"], "job": r["job"],
            "repo": os.path.basename(os.path.normpath(repo)) if repo else r["job"],
-           "title": title, "issue": issue,
+           "title": title, "short": r["short"], "issue": issue,
            "issue_url": f"{web[0]}/issues/{issue}" if web and issue is not None else None,
            "state": r["state"], "phase": r["phase"], "stage": STAGES.get(r["phase"]),
            "stages": stage_sums(units, now), "step": step, "created": store.epoch(r["created"]),
@@ -278,18 +290,18 @@ def stop(reason, parked, units):
         text = ""
     elif reason:
         text = text.removeprefix(f"{reason}: ")
-    return {"reason": reason, "detail": text, "questions": questions(units) if reason == "question" else []}
+    pairs = questions(units) if reason == "question" else []
+    return {"reason": reason, "detail": text, "questions": [q for q, _ in pairs], "choices": [x for _, x in pairs]}
 
 
 def questions(units):
-    """The questions in the result of the loop's last round, [] when that result is gone or unreadable."""
+    """asked.pairs of the result of the loop's last round, [] when that result is gone or unreadable."""
     rounds = [u for u in units if u["kind"] == "round"]
     if not rounds:
         return []
     try:
         result = collect.loop_json(store.loop_read(rounds[-1]["dir"], "out.json") or "") or {}
-        asked = (result.get("structured_output") or {}).get("questions")
-        return [q for q in asked if isinstance(q, str)] if isinstance(asked, list) else []
+        return asked.pairs(result.get("structured_output") or {})
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return []
 

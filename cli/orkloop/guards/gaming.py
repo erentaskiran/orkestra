@@ -5,8 +5,8 @@ from collections import Counter
 
 from ..state import briefs
 from ..step import steps
-from .guards import (ADVISORY_TRIPWIRES, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, match_globs, skip_hits,
-                     suppression_hits, tripwires)
+from .guards import (ADVISORY_TRIPWIRES, SECRET_PATTERNS, SKIP_KINDS, SUPPRESSION_KINDS, TRIPWIRES, _diff_lines, cancelling, match_globs,
+                     skip_hits, suppression_hits, tripwires)
 
 
 def has_conflict_marker(data):
@@ -52,6 +52,81 @@ def base_only_files(wt, since, base, head):
     return diff_names(wt, fork, base) - diff_names(wt, base, head)
 
 
+class MergedBase:
+    """What a merged base holds of the files of head, for a diff since..head: a line in the same file of the base (under
+    its old name too, when the branch renamed it before or after since) is not one that the loop wrote."""
+
+    def __init__(self, wt, since, head, base):
+        self.wt, self.base = wt, base
+        self.fork = steps.step_git(wt, "merge-base", since, base).strip()
+        self.in_base = _since_paths(wt, base, head)
+        self.in_since = _since_paths(wt, since, head)
+        self.in_fork = _since_paths(wt, self.fork, since)
+        self._lines = {}
+
+    def _read(self, sha, path):
+        if (sha, path) not in self._lines:
+            self._lines[sha, path] = Counter(_blob(self.wt, sha, path).split("\n")) if path else Counter()
+        return self._lines[sha, path]
+
+    def _at_fork(self, path):
+        old = self.in_since.get(path, path)
+        return self.in_fork.get(old, old)
+
+    def lines(self, path):
+        return frozenset(self._counts(path))
+
+    def _counts(self, path):
+        """How often the file of path at the base holds each line."""
+        held = Counter()
+        for name in {path, self.in_base.get(path), self._at_fork(path)}:
+            held |= self._read(self.base, name)
+        return held
+
+    def gone(self, path, texts):
+        """How many of texts, lines of the file of path at since that head no longer has, the base removed or changed."""
+        by_base = self._read(self.fork, self._at_fork(path)) - self._counts(path)
+        return (Counter(texts) & by_base).total()
+
+
+QUOTED = ("-c", "core.quotePath=true")
+
+
+def _tree_blobs(wt, sha):
+    """The object id of each file of the commit sha, by its path as git quotes it."""
+    entries = (e.split("\t") for e in steps.step_git(wt, *QUOTED, "ls-tree", "-r", sha).split("\n") if e)
+    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
+
+
+def _staged_blobs(wt):
+    """The (path as git quotes it, object id) of each staged file that differs from HEAD, without submodules."""
+    raw = steps.step_git(wt, *QUOTED, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d")
+    entries = (e.split("\t") for e in raw.split("\n") if e)
+    return [(path, meta.split()[3]) for meta, path in entries if meta.split()[1] != "160000"]
+
+
+def merge_secret_hits(wt, theirs):
+    """The known key formats in the staged lines that neither the branch nor the merged commit theirs has in the same
+    file, under its old name too when the other side renamed it. Files are read by object id and matched by their quoted
+    path, so that a name that is not UTF-8 hides nothing."""
+    fork = steps.step_git(wt, "merge-base", "HEAD", theirs).strip()
+    sides = [(_tree_blobs(wt, sha), _since_paths(wt, fork, other, quoted=True))
+             for sha, other in (("HEAD", theirs), (theirs, "HEAD"))]
+    hits = []
+    for path, oid in _staged_blobs(wt):
+        found = [(n, line, label) for n, line in enumerate(_read_oid(wt, oid).split("\n"), 1)
+                 for label, rx in SECRET_PATTERNS if rx.search(line)]
+        if not found:
+            continue
+        held = set()
+        for blobs, names in sides:
+            for name in {path, names.get(path)} & blobs.keys():
+                held.update(_read_oid(wt, blobs[name]).split("\n"))
+        where = "a file" if any(rx.search(path) for _label, rx in SECRET_PATTERNS) else path
+        hits += [f"{label} at line {n} of {where}" for n, line, label in found if line not in held]
+    return hits
+
+
 GAMING_DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                "--src-prefix=a/", "--dst-prefix=b/", "-M")
 ALLOW_IDS = {**{k: ("suppression",) for k in SUPPRESSION_KINDS}, **{k: ("skip",) for k in SKIP_KINDS},
@@ -94,9 +169,12 @@ def _added_lines(diff):
     return added
 
 
-def _since_paths(wt, since, head):
-    """Each path of since..head as it is at head, mapped to its path at since (None when added)."""
-    parts = steps.step_git(wt, "diff", "--name-status", "-z", "-M", "--no-ext-diff", f"{since}..{head}").split("\0")
+def _since_paths(wt, since, head, quoted=False):
+    """Each path of since..head as it is at head, mapped to its path at since (None when added). quoted gives the paths
+    as git quotes them."""
+    git, form = (QUOTED, ()) if quoted else ((), ("-z",))
+    text = steps.step_git(wt, *git, "diff", "--name-status", *form, "-M", "--no-ext-diff", f"{since}..{head}")
+    parts = re.split(r"[\t\n]", text) if quoted else text.split("\0")
     out, i = {}, 0
     while i + 1 < len(parts):
         if parts[i].startswith("R") and i + 2 < len(parts):
@@ -108,57 +186,71 @@ def _since_paths(wt, since, head):
     return out
 
 
+def _read_oid(wt, oid):
+    return steps.step_git(wt, "cat-file", "blob", oid)
+
+
 def _blob(wt, sha, path):
     return steps.step_git(wt, "cat-file", "blob", f"{sha}:{path}", check=False)
 
 
-def _tripwire_counts(path, src, globs):
-    full = tripwires(path, src, match_globs(path, globs), range(1, src.count("\n") + 2))
-    return Counter((tid, detail) for tid, _line, detail in full)
+def _tripwire_lines(path, src, globs):
+    lines = src.split("\n")
+    full = tripwires(path, src, match_globs(path, globs), range(1, len(lines) + 1))
+    return [((tid, detail), lines[n - 1]) for tid, n, detail in full]
 
 
-def _file_tripwires(wt, since, head, path, old, globs, added):
+def _file_tripwires(wt, since, head, path, old, globs, added, merged):
     """The (id, line, detail) tripwire hits of one file at head on added lines, less the hits of the same id and
-    detail that the file had at since (under its old path): the last ones in line order are kept."""
+    detail that the file had at since (under its old path): the last ones in line order are kept. With a merged base,
+    a hit in a line of that base does not count, and a line that the base removed cancels no other hit."""
     src = _blob(wt, head, path)
-    hits = tripwires(path, src, match_globs(path, globs), added)
+    lines, held = src.split("\n"), merged.lines(path) if merged else frozenset()
+    hits = [h for h in tripwires(path, src, match_globs(path, globs), added) if lines[h[1] - 1] not in held]
     if not hits:
         return []
-    net = _tripwire_counts(path, src, globs)
-    if old is not None:
-        net.subtract(_tripwire_counts(old, _blob(wt, since, old), globs))
+    now = _tripwire_lines(path, src, globs)
+    before = _tripwire_lines(old, _blob(wt, since, old), globs) if old is not None else []
+    new, gone = Counter(now) - Counter(before), Counter(before) - Counter(now)
     out = []
     for key in sorted({(tid, detail) for tid, _line, detail in hits}):
         mine = [h for h in hits if (h[0], h[2]) == key]
-        out += mine[len(mine) - min(max(0, net[key]), len(mine)):]
+        fresh = [line for k, line in new.elements() if k == key]
+        old = [line for k, line in gone.elements() if k == key]
+        brought = sum(1 for line in fresh if line in held)
+        net = len(fresh) - brought - cancelling(len(old), merged.gone(path, old) if merged else 0, brought)
+        out += mine[len(mine) - min(max(0, net), len(mine)):]
     return sorted(out, key=lambda h: (h[0], h[1]))
 
 
-def _tripwire_hits(wt, since, head, globs, added):
+def _tripwire_hits(wt, since, head, globs, added, merged):
     names = _since_paths(wt, since, head)
     quoted, hits = [], []
     for path in sorted(p for p in added if p.endswith(".py")):
         if path in names:
-            hits += [(path, *h) for h in _file_tripwires(wt, since, head, path, names[path], globs, added[path])]
+            hits += [(path, *h) for h in _file_tripwires(wt, since, head, path, names[path], globs, added[path],
+                                                             merged)]
         else:
             quoted.append(f"tripwires not run on a path git quotes: {path}")
     return quoted, sorted(hits, key=lambda h: (h[0], h[1], h[2]))
 
 
-def _hit_lists(wt, since, head, globs, diff):
-    quoted, tws = _tripwire_hits(wt, since, head, globs, _added_lines(diff))
-    skips = [h for h in skip_hits(diff) if match_globs(h[0], globs)]
-    sups = [h for h in suppression_hits(diff) if h[0].endswith((".py", ".pyi"))]
+def _hit_lists(wt, since, head, globs, diff, merged):
+    quoted, tws = _tripwire_hits(wt, since, head, globs, _added_lines(diff), merged)
+    skips = [h for h in skip_hits(diff, merged) if match_globs(h[0], globs)]
+    sups = [h for h in suppression_hits(diff, merged) if h[0].endswith((".py", ".pyi"))]
     seen = {(p, line) for p, line, _kind in skips}
     return quoted, [h for h in tws if h[1] != "TW4" or (h[0], h[2]) not in seen], sups, skips
 
 
-def gaming_problems(wt, since, head, globs, text, ignore, advisory):
+def gaming_problems(wt, since, head, globs, text, ignore, advisory, base=None):
     """The test-gaming problems of the diff since..head: tripwires and suppression and skip markers that green
     added, less the hits the base had and the ones an `ALLOW: <id> <path>` brief line covers; each names the line
-    that would allow it. TW6 hits are appended to advisory, never returned."""
+    that would allow it. TW6 hits are appended to advisory, never returned. base is the base that was merged since the
+    loop began, else None."""
     diff = steps.step_git(wt, *GAMING_DIFF, f"{since}..{head}")
-    quoted, tws, sups, skips = _hit_lists(wt, since, head, globs, diff)
+    merged = MergedBase(wt, since, head, base) if base else None
+    quoted, tws, sups, skips = _hit_lists(wt, since, head, globs, diff, merged)
     allows = allow_lines(text)
     advisory += [f"tripwire {t}: {p}:{n} {d}" for p, t, n, d in tws if t in ADVISORY_TRIPWIRES and p not in ignore]
     out = quoted + [f"tripwire {t}: {p}:{n} {d}{allow_hint(p, t)}" for p, t, n, d in tws

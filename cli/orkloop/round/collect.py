@@ -294,6 +294,15 @@ def loop_unit_gone(u, prof):
     return systemd.memory_outcome(u["dir"], "lost", systemd.loop_lost_error(u))
 
 
+def unit_gone(u, prof):
+    """loop_unit_gone, with ("ended", None) for a unit that `ork loop pause --now` asked systemd to end: at once when
+    the command saw it gone."""
+    if u["ending"] == "gone":
+        return "ended", None
+    gone = loop_unit_gone(u, prof)
+    return ("ended", None) if gone and u["ending"] else gone
+
+
 def loop_collect(c, lid, prof):
     """Reconcile and collect loop L<id>'s open units (design §15): steps go to after.step_collect_unit; a round
     with D/rc -> classify (§4), validate (L4), advance; a round without rc -> loop_unit_gone. Before the round's
@@ -304,10 +313,13 @@ def loop_collect(c, lid, prof):
             continue
         D, rc, result, usd, tokens, r = u["dir"], store.loop_read(u["dir"], "rc"), None, 0.0, 0, None
         if not (rc or "").strip():
-            gone = loop_unit_gone(u, prof)
+            gone = unit_gone(u, prof)
             if gone is None:
                 continue
             outcome, err = gone
+            if outcome == "ended":
+                r = loop_json(store.loop_read(u["dir"], "out.json") or "")
+                usd, tokens = loop_usage(r)
         else:
             code = int(rc) if rc.strip().lstrip("-").isdigit() else None
             outcome, r, err = classify_round(store.loop_read(D, "out.json"), store.loop_read(D, "err.log"), code)
@@ -323,6 +335,8 @@ def loop_collect(c, lid, prof):
                     result = mutation.leak_filter(c, loop, u, r)
                     if u["role"] == "review":
                         result = take_findings(c, loop, u, r, result)
+            if u["ending"] and outcome != "ok":
+                outcome, err = "ended", None
         row = c.execute("SELECT * FROM loops WHERE id=?", (lid,)).fetchone()
         job = row["job"]
         file_denied, other_denied = loop_denials(r)
@@ -351,10 +365,12 @@ def loop_collect(c, lid, prof):
                    u["id"]))
         c.execute("UPDATE loops SET usd=COALESCE(usd, 0)+?, tokens=COALESCE(tokens, 0)+?,"
                   " total_rounds=COALESCE(total_rounds, 0)+?, updated=? WHERE id=?",
-                  (usd, tokens, 0 if outcome == "provider-limit" else 1, core.now(), lid))
+                  (usd, tokens, 0 if outcome in ("provider-limit", "ended") else 1, core.now(), lid))
         kind = {"lost": "unit-lost", "timeout": "timeout", "invalid": "invalid-result",
-                "budget-hit": "budget-hit"}.get(outcome, "unit-end")
+                "budget-hit": "budget-hit", "ended": "unit-ended"}.get(outcome, "unit-end")
         core.event(c, job, f"L{lid}", kind, f"u{u['seq']} {u['role']} {outcome}" + (f": {core.tail(err, 3)}" if err else ""))
+        if outcome == "ended":
+            continue
         loop_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
 
 

@@ -17,6 +17,15 @@ from ..sandbox.isolation import git_safe_args, step_bwrap_argv
 
 
 STEP_SLICE = "orksteps.slice"
+STEP_CUT = {"start": False, "commit": False, "collect": False, "setup": False, "redcheck": True, "verify": True,
+            "proofs": True, "land": False, "trial": True, "sync": False, "briefcheck": True, "wrong": True,
+            "loose": True}
+
+
+def may_cut(kind, role):
+    """Whether `ork loop pause --now` ends a loop's unit: every round, and the steps of STEP_CUT that neither push nor
+    merge nor change the loop's worktree, branch or git state."""
+    return kind == "round" or STEP_CUT.get(role, False)
 
 
 def step_git(cwd, *args, check=True):
@@ -57,19 +66,23 @@ def step_timeout(cfg):
     return int(float(cfg["loop.step_timeout_min"]) * 60)
 
 
-def unit_launch(cfg, lid, seq, kind, record):
-    """Launch step unit u<seq> of loop L<lid> (L0 for a post step, None for a recheck): make its D anew and its cache
+def unit_launch(cfg, lid, seq, kind, record, owner=None):
+    """Launch step unit u<seq> of loop L<lid> (L0 for a post step, None for a recheck, or owner for a trial
+    of ork loose): make its D anew and its cache
     dirs, write the empty prompt.txt, call record(D, unit) to write the caller's rows and commit, then start the
     supervisor detached in orksteps.slice."""
     D = dirs.loop_unit_paths(lid, seq)[0]
-    unit, t = dirs.unit_name(f"{dirs.owner(lid)}-u{seq}"), step_timeout(cfg)
+    if owner:
+        D = os.path.join(os.path.abspath(core.STATE), "loops", owner, f"u{seq}")
+    owner = owner or dirs.owner(lid)
+    unit, t = dirs.unit_name(f"{owner}-u{seq}"), step_timeout(cfg)
     env = step_env(cfg, lid)
     dirs.fresh_unit_dir(D)
     for k in ("TMPDIR", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache"):
         os.makedirs(env[k], exist_ok=True)
     with open(os.path.join(D, "prompt.txt"), "w"):
         pass
-    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", dirs.owner(lid), kind, "--unit", str(seq)]
+    argv = [sys.executable, core.ORK_SCRIPT, "loop", "step", owner, kind, "--unit", str(seq)]
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope", f"--slice={STEP_SLICE}",
             f"--unit={unit}", "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg),
             *launch.loop_wrapper(env, D, D, cfg["loop.timeout_bin"], t, argv)]
@@ -129,14 +142,16 @@ def step_due(c, loop):
     is in phase verify with an attempt."""
     if loop["phase"] == "land" and loop["attempt"]: return trial_mod.land_due(c, loop)
     if loop["phase"] == "sync" and loop["attempt"]: return sync.sync_due(c, loop)
-    last = c.execute("SELECT * FROM loop_units WHERE loop=? ORDER BY seq DESC LIMIT 1", (loop["id"],)).fetchone()
+    last = c.execute("SELECT * FROM loop_units WHERE loop=? AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                     (loop["id"],)).fetchone()
     if step_retry(loop, last) and not after.red_refused(last):
         return last["role"], last
-    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' ORDER BY seq DESC LIMIT 1",
-                    (loop["id"],)).fetchone()
+    rnd = c.execute("SELECT * FROM loop_units WHERE loop=? AND kind='round' AND outcome IS NOT 'ended' ORDER BY seq"
+                    " DESC LIMIT 1", (loop["id"],)).fetchone()
     marks = ",".join("?" * len(redphase.ROUND_SETUP_PHASES))
     before = c.execute(f"SELECT * FROM loop_units WHERE loop=? AND NOT (kind='step' AND role='setup' AND phase IN ({marks}))"
-                       " ORDER BY seq DESC LIMIT 1", (loop["id"], *redphase.ROUND_SETUP_PHASES)).fetchone()
+                       " AND outcome IS NOT 'ended' ORDER BY seq DESC LIMIT 1",
+                       (loop["id"], *redphase.ROUND_SETUP_PHASES)).fetchone()
     held = rnd and (before["id"] == rnd["id"]
                     or (collect.loop_json(store.loop_read(before["dir"], "out.json") or "") or {}).get("event") == "pass")
     kind = held and launch.round_step(c, loop, rnd)
@@ -170,7 +185,7 @@ def step_command(ctx, k, kind, trial, command, junit_dir=None):
                          bwrap=os.environ.get("ORK_BWRAP", "bwrap"))
     srun = [os.environ.get("ORK_SYSTEMD_RUN", "systemd-run"), "--user", "--scope",
             f"--slice={cfg['admission.slice']}", f"--unit={u['unit']}-c{k}", "-p", f"BindsTo={u['unit']}.scope",
-            "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg),
+            "-p", f"RuntimeMaxSec={t + 60}", *systemd.memory_args(cfg), *ctx.get("props", ()),
             *launch.loop_wrapper(step_env(cfg, ctx["loop"]["id"]), Dk, trial, cfg["loop.timeout_bin"], t,
                                 bw + [command])]
     subprocess.run(srun, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

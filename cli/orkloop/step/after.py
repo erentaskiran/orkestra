@@ -138,26 +138,30 @@ def step_collect_unit(c, lid, u, prof):
     max(D/peak, D/c<k>/peak) (design §7.4)."""
     D, rc, result = u["dir"], (store.loop_read(u["dir"], "rc") or "").strip(), None
     if not rc:
-        gone = collect.loop_unit_gone(u, prof)
+        gone = collect.unit_gone(u, prof)
         if gone is None:
             return
         outcome, err = gone
-        for k in range(1, 100):
-            if not os.path.isdir(os.path.join(D, f"c{k}")):
-                break
-            systemd.loop_systemctl("stop", f"{u['unit']}-c{k}.scope")
     else:
         result = collect.loop_json(store.loop_read(D, "out.json") or "")
         outcome, err = steps.unit_outcome(D, rc, True)
         if outcome == "ok" and result["event"] == "provider-limit":
             outcome = "provider-limit"
+        if u["ending"] and outcome != "ok":
+            outcome, err = "ended", None
+    if not rc or outcome == "ended":
+        for k in range(1, 100):
+            if not os.path.isdir(os.path.join(D, f"c{k}")):
+                break
+            systemd.loop_systemctl("stop", f"{u['unit']}-c{k}.scope")
     peak = step_peak(D)
     c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
               (outcome, store.loop_ts(store.loop_clock()), peak or None, err or None, u["id"]))
     job = c.execute("SELECT job FROM loops WHERE id=?", (lid,)).fetchone()["job"]
-    kind = {"lost": "unit-lost", "timeout": "timeout"}.get(outcome, "unit-end")
+    kind = {"lost": "unit-lost", "timeout": "timeout", "ended": "unit-ended"}.get(outcome, "unit-end")
     verdict = f" {result['event']}" if outcome == "ok" else ""
     detail = (result or {}).get("detail") if outcome == "ok" else err
     core.event(c, job, f"L{lid}", kind, f"u{u['seq']} step {u['role']} {outcome}{verdict}"
                + (f": {core.tail(detail, 3)}" if detail else ""))
-    step_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)
+    if outcome != "ended":
+        step_after(c, lid, c.execute("SELECT * FROM loop_units WHERE id=?", (u["id"],)).fetchone(), outcome, result)

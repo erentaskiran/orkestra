@@ -1,6 +1,9 @@
 {
   "type": "object",
   "properties": {
+    "short": {
+      "type": "string"
+    },
     "status": {
       "type": "string",
       "enum": [
@@ -86,6 +89,22 @@
       "items": {
         "type": "string",
         "minLength": 1
+      }
+    },
+    "choices": {
+      "items": {
+        "properties": {
+          "answers": {
+            "items": {
+              "properties": {
+                "text": {},
+                "cost": {}
+              }
+            }
+          },
+          "advised": {},
+          "why": {}
+        }
       }
     },
     "reason": {

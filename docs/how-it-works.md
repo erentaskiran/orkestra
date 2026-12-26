@@ -94,6 +94,8 @@ Findings of which none blocks go on with the loop as open findings, and so do th
 
 When `green` changed nothing and `verify` finds the same again, ork repeats `verify` instead of `green`, unless the next `green` would run on a stronger model, or somebody wrote a note or changed a setting or the task in between, or a judge ruled. A repeated `verify` counts as a blocked round.
 
+When the base was merged into the branch since the loop began, what only that merge brought is not held against the loop. A suppression, a skip, a tripwire or a use that `verify` calls tampering does not count in a line that the same file of the merged base has. A protected file or test file that is as git merges the two sides without a conflict is no change of `green`. A file that was renamed counts as the same file.
+
 With `loop.trial_suite=ci` the job's suite is left to the checks of the pull request.
 
 **`review`** (read-only round). Checks the diff against the criteria and looks for tests that were gamed. It must also judge a suite failure that went away on the next run, and failed GitHub checks that passed after the rerun.
@@ -120,7 +122,7 @@ Two more ways through:
 - The part of a step that needs `ork.db`, git and the forge runs outside `bwrap`, also with a clean environment.
 - Rounds and commands run in the systemd slice `ork.slice`, the steps around them in `orksteps.slice`. What is running survives a restart of the runner.
 - A round gets the agent token through a file descriptor. It never stands in a command line, a systemd property or the journal.
-- `ork` refuses every command that changes state when a round calls it. ork also notices when a round changes `.git/config`, and stops a diff that holds the agent token or a known format of a GitHub, Anthropic or AWS key or a private key. Other secrets it does not recognise.
+- `ork` refuses every command that changes state when a round calls it. ork also notices when a round changes `.git/config`, and stops a diff that holds the agent token or a known format of a GitHub, Anthropic or AWS key or a private key. Other secrets it does not recognise. While a merge of the base is in progress, a key format does not count in a line that the same file has in the merged base or on the branch. The agent token is still searched in the whole diff. A refusal then leaves the merge in progress.
 
 ## Test-first mode
 

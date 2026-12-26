@@ -1,0 +1,6 @@
+Package {
+    name: "orkread"
+    entry: "orkread.main"
+    caps: [.Fs, .Stdio, .Env]
+    ffi: Ffi { symbols: ["poll"] }
+}
