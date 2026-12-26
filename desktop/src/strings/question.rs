@@ -2,18 +2,19 @@
 //! makes it true the paper closes onto it.
 use gpui_kit::Hsla;
 
-use super::ask::{Ask, Extract, Money, NO, Told};
+use super::ask::{Ask, Decision, Extract, Money, NO, Told};
 use super::caps::{CapInks, Click};
-use super::hand::{Give, Pick, Ready};
+use super::hand::{Give, Lost, Pick, Ready};
 use super::keys::Key;
 use super::line::Turn;
 use super::look::*;
 use super::model::Time;
 use super::motion::{Spring, ease, mix};
 use super::paint::blend;
-use super::pen::{Pen, Type};
+use super::pen::{Pen, Type, wrap};
 use super::say;
 use crate::format;
+use crate::model::Answer;
 
 /// The place of exactly that what is let in. The line goes round it.
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +37,12 @@ pub struct Question {
     steps: Spring,
     /// The most height that it can get, and what its words need.
     pub most: f32,
+    /// The same when its words need it: then the works below it have only a few lines.
+    pub most_of_words: f32,
     pub need: Option<f32>,
+    /// The first line of its words in sight, and how many are below the last one.
+    first: usize,
+    below: usize,
     slot: Option<Slot>,
     /// It is answered and closes, with what was let in, and onto this height of the window.
     closes: Option<Close>,
@@ -58,7 +64,13 @@ pub struct Now<'a> {
     /// The keys answer this one.
     pub on: bool,
     pub past: bool,
+    /// It lies in the page of its work, where the arrows move its words.
+    pub page: bool,
     pub ready: Option<Ready>,
+    /// The numbered answers that he has chosen.
+    pub picks: &'a [usize],
+    /// ork does not have the answer that he gave.
+    pub lost: Option<&'a Lost>,
     /// The user writes his own words, and so many lines of them.
     pub writes: Option<usize>,
     /// What he has written before.
@@ -90,13 +102,16 @@ impl Question {
             let_in: still,
             steps: still,
             most: 0.,
+            most_of_words: 0.,
             need: None,
+            first: 0,
+            below: 0,
             slot: None,
             closes: None,
         }
     }
 
-    pub fn go(&mut self, top: f32, height: f32, open: bool, most: f32) {
+    pub fn go(&mut self, top: f32, height: f32, open: bool, (most, most_of_words): (f32, f32)) {
         let open = f32::from(u8::from(open));
         if self.shown.at < GONE {
             self.top.jump(top);
@@ -105,6 +120,7 @@ impl Question {
         }
         self.closes = None;
         self.most = most;
+        self.most_of_words = most_of_words;
         self.top.goal = top;
         self.height.goal = height;
         self.open.goal = open;
@@ -119,6 +135,10 @@ impl Question {
                     ready: *ready,
                     onto,
                 }),
+                Some(Give::Picks(..)) => Some(Close {
+                    ready: Ready::Yes,
+                    onto,
+                }),
                 _ => None,
             };
         } else if let Some(close) = &mut self.closes {
@@ -129,9 +149,20 @@ impl Question {
 
     /// Its words need another height than it has, so there has to be one more frame.
     pub fn wants_room(&self) -> bool {
-        let need = self.need.map(|need| need.min(self.most));
+        let need = self.need.map(|need| need.min(self.most_of_words));
         let open = self.open.goal > 0. && self.shown.goal > 0.;
         open && need.is_some_and(|need| (need - self.height.goal).abs() > 0.5)
+    }
+
+    /// Moves words that have not all room. False when there is nothing to move.
+    pub fn scroll(&mut self, by: i32) -> bool {
+        let open = self.open.goal > 0. && self.shown.goal > 0.;
+        let to = self.first as i32 + by.clamp(-(self.first as i32), self.below as i32);
+        let moves = open && to != self.first as i32;
+        if moves {
+            self.first = to as usize;
+        }
+        moves
     }
 
     pub fn is_gone(&self) -> bool {
@@ -254,7 +285,11 @@ impl Question {
         let kind = Type::voice(text(18., k), inks.ink).strong();
         pen.words(&self.name(), x, middle - k, room, kind);
         let kind = Type::voice(size, inks.mid);
-        pen.words(&self.title, x, middle + size * 1.25, room, kind);
+        let base = middle + size * 1.25;
+        match now.lost {
+            Some(lost) => _ = not_at_ork(pen, lost, x, base, room, inks),
+            None => _ = pen.words(&self.title, x, base, room, kind),
+        }
     }
 
     fn waits(&self, at: Time) -> String {
@@ -280,19 +315,42 @@ impl Question {
         pen.words(&self.title, x, y, room, kind);
         y += small * 1.6;
         y += 4. * k;
-        let kind = Type::voice(text(18., k), inks.mid);
-        y = pen.paragraph(&told.why, x, y + 4. * k, room.min(820. * k), 4, kind) + 2. * k;
-
         // The keys are always in sight: what stands above them gets the room that is left.
         let lines = now.writes.map_or(0, |n| n - 1) as f32;
         let mut foot = small * if now.width < 1300. { 6.4 } else { 4.6 };
         foot += lines * text(18., k) * 1.4;
+        if now.lost.is_some() {
+            foot += small * 1.8;
+        }
+        let count = told.choices.len();
+        let which = now.picks.len().min(count.saturating_sub(1));
+        let decision = told.choices.get(which);
+        let answers = decision.map(|d| Answers::of(pen, d, room.min(820. * k)));
+        let things = match (&told.file, told.money, &answers) {
+            (Some(file), ..) if !file.rows.is_empty() => 130. * k,
+            (Some(_), ..) => 40. * k,
+            (_, Some(_), _) => 100. * k,
+            (.., Some(answers)) => answers.height,
+            _ => 0.,
+        };
+        let words = match decision {
+            Some(decision) if count > 1 => {
+                format!("{} of {count}. {}", which + 1, decision.question)
+            }
+            Some(decision) => decision.question.clone(),
+            None => told.why.clone(),
+        };
+        let end = top + self.most_of_words - foot - things - small * 1.7;
+        y = self.words(pen, &words, x, y + 4. * k, room.min(820. * k), end, inks) + 2. * k;
         let left = top + self.most - y - foot;
         self.slot = None;
         if let Some(file) = &told.file {
             y = self.file(pen, file, now, y, left, inks);
         } else if let Some(money) = told.money {
             y = self.money(pen, money, now, y, inks);
+        } else if let Some(answers) = &answers {
+            let pick = now.picks.get(which).copied();
+            y = self.answers(pen, answers, pick, now, y, inks);
         }
         // Where the paper closes when nothing exact is let in.
         if let Some(slot) = &mut self.slot {
@@ -302,6 +360,94 @@ impl Question {
         let (end, field) = self.foot(pen, &told, now, x, y, inks);
         self.need = Some(end - top + 4. * k);
         field
+    }
+
+    /// As many lines of the question as have room above `end`. Returns the base after them.
+    fn words(
+        &mut self,
+        pen: &mut Pen,
+        words: &str,
+        x: f32,
+        y: f32,
+        room: f32,
+        end: f32,
+        inks: Inks,
+    ) -> f32 {
+        let kind = Type::voice(text(18., pen.scale), inks.mid);
+        let row = kind.size * PARAGRAPH_ROW;
+        let lines = wrap(pen.window, words, kind, room, usize::MAX);
+        let fit = (((end - y) / row).floor().max(2.) as usize).min(lines.len());
+        self.first = self.first.min(lines.len() - fit);
+        self.below = lines.len() - fit - self.first;
+        let mut base = y;
+        for (i, line) in lines.iter().enumerate().skip(self.first).take(fit) {
+            let goes_on = i + 1 == self.first + fit && self.below > 0;
+            let end = if goes_on { "…" } else { "" };
+            pen.words(&format!("{line}{end}"), x, base, f32::INFINITY, kind);
+            base += row;
+        }
+        base
+    }
+
+    /// The answers below each other, each with its number and what it costs.
+    fn answers(
+        &mut self,
+        pen: &mut Pen,
+        answers: &Answers,
+        pick: Option<usize>,
+        now: Now,
+        top: f32,
+        inks: Inks,
+    ) -> f32 {
+        let k = pen.scale;
+        let (x, right) = (now.line + GUTTER * k, now.width - MARGIN * k);
+        let width = (right - now.line).min(GUTTER * k + 820. * k);
+        let mut top = top;
+        for (place, answer) in answers.all.iter().enumerate() {
+            let mine = pick == Some(place);
+            let (mut ink, mut mid) = (inks.ink, inks.mid);
+            if mine {
+                ink = self.lets(pen, now, top, answer.height, width, inks);
+                mid = blend(inks.mid, pen.look.mid, ease(self.let_in.at * 1.6 - 0.2));
+            }
+            let (large, small) = (text(18., k), text(15., k));
+            let mut y = top + large * 1.35;
+            let number = (place + 1).to_string();
+            pen.words(
+                &number,
+                x,
+                y,
+                f32::INFINITY,
+                Type::code(text(15., k), ink).strong(),
+            );
+            let left = x + ANSWER_AT * k;
+            for line in &answer.text {
+                pen.words(
+                    line,
+                    left,
+                    y,
+                    f32::INFINITY,
+                    Type::voice(large, ink).strong(),
+                );
+                y += large * PARAGRAPH_ROW;
+            }
+            y -= large * PARAGRAPH_ROW - small * 1.5;
+            for line in &answer.cost {
+                pen.words(line, left, y, f32::INFINITY, Type::voice(small, mid));
+                y += small * PARAGRAPH_ROW;
+            }
+            if now.on && self.closes.is_none() {
+                let click = Click::Key(Key::Digit(place + 1));
+                pen.places.add(now.line, top, width, answer.height, click);
+            }
+            top += answer.height;
+        }
+        let kind = Type::voice(text(15., k), inks.dim);
+        for line in &answers.advice {
+            pen.words(line, x, top + kind.size * 1.4, f32::INFINITY, kind);
+            top += kind.size * PARAGRAPH_ROW;
+        }
+        top + 6. * k
     }
 
     /// The wanted line between its neighbours.
@@ -442,6 +588,7 @@ impl Question {
         let right = now.width - MARGIN * k;
         let small = text(15., k);
         let after = small * 1.4;
+        let mut y = y;
         let caps = CapInks {
             key: inks.ink,
             words: inks.mid,
@@ -479,6 +626,19 @@ impl Question {
             }
             return (base + after, Some(place));
         }
+        if let Some(lost) = now.lost {
+            not_at_ork(pen, lost, x, y, right - x, inks);
+            y += small * 1.8;
+            // Nothing else is drawn as prepared for words of his own.
+            if lost.again && now.ready.is_none() && now.on {
+                let keys = [
+                    (Key::Enter, "send it again"),
+                    (Key::W, "change your words"),
+                    (Key::Left, "do not send it"),
+                ];
+                return (pen.caps(&keys, x, y, right, caps).1 + after, None);
+            }
+        }
         if let Some(ready) = now.ready {
             let no = ready == Ready::No;
             let effect = match (ready, told.money) {
@@ -494,7 +654,14 @@ impl Question {
             let base = pen.paragraph(&effect, x, y, right - x, 2, kind);
             let more = told.money.map(|m| format!("${} more", m.step));
             let mut keys = vec![
-                (Key::Enter, if no { "say no" } else { "do it" }),
+                (
+                    Key::Enter,
+                    match (now.lost, no) {
+                        (Some(_), _) => "send it again",
+                        (_, true) => "say no",
+                        _ => "do it",
+                    },
+                ),
                 (Key::Left, "take it back"),
             ];
             match ready {
@@ -525,7 +692,16 @@ impl Question {
             None => "your own words".into(),
         };
         let mut keys: Vec<(Key, &str)> = Vec::new();
-        if let Some(file) = &told.file {
+        let many = told.choices.get(now.picks.len());
+        let many = many.map_or(0, |d| d.choice.answers.len());
+        let numbers: Vec<Key> = (1..=many).map(Key::Digit).collect();
+        if let Some((last, rest)) = numbers.split_last() {
+            keys.extend(rest.iter().map(|key| (*key, "")));
+            keys.push((*last, "choose"));
+            if !now.picks.is_empty() {
+                keys.push((Key::Left, "the question before"));
+            }
+        } else if let Some(file) = &told.file {
             let new = file.rows.iter().filter(|r| r.0 == '+').count();
             let words = match (file.rows.len(), new) {
                 (0, _) => "allow this file",
@@ -541,9 +717,81 @@ impl Question {
         }
         keys.push((Key::X, "no, end it"));
         keys.push((Key::W, &mine));
+        match (self.below > 0, now.page) {
+            (true, true) => keys.push((Key::Down, "read on")),
+            (true, false) => keys.push((Key::Enter, "read all")),
+            (false, _) => {}
+        }
         let base = pen.caps(&keys, x, y, right, caps).1;
         (base + after, None)
     }
+}
+
+/// From the number of an answer to its words.
+const ANSWER_AT: f32 = 28.;
+
+/// The answers of a question, cut into lines.
+struct Answers {
+    all: Vec<Lines>,
+    /// Which one the agent would take, and why.
+    advice: Vec<String>,
+    height: f32,
+}
+
+struct Lines {
+    text: Vec<String>,
+    cost: Vec<String>,
+    height: f32,
+}
+
+impl Answers {
+    fn of(pen: &Pen, decision: &Decision, room: f32) -> Self {
+        let k = pen.scale;
+        let (large, small) = (text(18., k), text(15., k));
+        let ink = pen.look.ink;
+        let lines = |words: &str, kind, room| wrap(pen.window, words, kind, room, usize::MAX);
+        let choice = &decision.choice;
+        let of_one = |answer: &Answer| {
+            let room = room - ANSWER_AT * k;
+            let text = lines(&answer.text, Type::voice(large, ink).strong(), room);
+            let cost = answer.cost.as_deref().unwrap_or_default();
+            let cost = lines(cost, Type::voice(small, ink), room);
+            let height = text.len() as f32 * large * PARAGRAPH_ROW
+                + cost.len() as f32 * small * PARAGRAPH_ROW
+                + 12. * k;
+            Lines { text, cost, height }
+        };
+        let all: Vec<Lines> = choice.answers.iter().map(of_one).collect();
+        let why = choice.why.as_deref().unwrap_or_default();
+        let advice = choice
+            .advised
+            .map(|n| format!("The agent would take {}. {why}", n + 1));
+        let advice = lines(
+            advice.as_deref().unwrap_or_default(),
+            Type::voice(small, ink),
+            room,
+        );
+        let height = all.iter().map(|a| a.height).sum::<f32>()
+            + advice.len() as f32 * small * PARAGRAPH_ROW
+            + 6. * k;
+        Self {
+            all,
+            advice,
+            height,
+        }
+    }
+}
+
+/// Why the answer that he gave is not true.
+fn not_at_ork(pen: &mut Pen, lost: &Lost, x: f32, base: f32, room: f32, inks: Inks) {
+    let (k, size) = (pen.scale, text(15., pen.scale));
+    pen.cross(x + 5. * k, base - size * 0.32, 4. * k, inks.red);
+    let words = match lost.again {
+        true => "Your answer did not reach ork.",
+        false => &lost.why,
+    };
+    let kind = Type::voice(size, inks.red).strong();
+    pen.words(words, x + 18. * k, base, room - 18. * k, kind);
 }
 
 #[derive(Clone, Copy)]

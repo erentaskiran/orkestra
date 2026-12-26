@@ -154,8 +154,8 @@ pub struct Room<'a> {
     pub shut: bool,
     /// Something is to be repaired, and says so above all.
     pub trouble: bool,
-    /// The field for new work stands above the rows.
-    pub new_work: bool,
+    /// The field for new work stands above the rows, and is so high.
+    pub new_work: Option<f32>,
 }
 
 #[derive(Default)]
@@ -174,6 +174,8 @@ pub struct Plan {
     pub new_work: Option<f32>,
     /// The most that an open paper can get.
     pub paper_most: f32,
+    /// The same for one whose words need more: the works below it shrink to a few lines.
+    pub most_of_words: f32,
     /// The first row in sight, and how many are above and below.
     pub first: usize,
     pub above: usize,
@@ -231,10 +233,10 @@ pub fn plan(room: &Room) -> Plan {
     let no_papers = no_rows || over.is_some();
     let papers = if no_papers { &[] } else { papers };
     let share = match view {
-        View::Day => PAPER_OF_DAY,
-        View::One(_) => PAPER_OF_ONE,
-        _ if rows.len() > 8 => PAPER_OF_MANY,
-        _ => PAPER,
+        View::Day => (PAPER_OF_DAY, 1.),
+        View::One(_) => (PAPER_OF_ONE, WORDS_OF_ONE),
+        _ if rows.len() > 8 => (PAPER_OF_MANY, 1.),
+        _ => (PAPER, 1.),
     };
     let mut first = plan.top + ABOVE_ROWS * k;
     if room.trouble {
@@ -242,9 +244,9 @@ pub fn plan(room: &Room) -> Plan {
         plan.trouble = Some((first, height));
         first += height + 14. * k;
     }
-    if room.new_work {
+    if let Some(field) = room.new_work {
         plan.new_work = Some(first);
-        first += NEW_WORK * k;
+        first += field + NEW_WORK * k;
     }
     let after = plan.papers(papers, share, first);
     if view == View::Day {
@@ -285,20 +287,26 @@ impl Plan {
     }
 
     /// Lays the papers and returns where the rows begin.
-    fn papers(&mut self, papers: &[Paper], share: f32, mut top: f32) -> f32 {
+    fn papers(
+        &mut self,
+        papers: &[Paper],
+        (share, share_of_words): (f32, f32),
+        mut top: f32,
+    ) -> f32 {
         let k = self.scale;
         let strip = (STRIP * k).max(STRIP_LEAST);
         // Some rows stay in sight, however many questions wait.
         let others = papers.len().saturating_sub(1) as f32 * (strip + 2. * k);
         let rows = 3. * (ROW_LOWEST * k).max(ROW_LEAST) + 24. * k;
         let room = self.bottom - top;
-        self.paper_most = (room * share).min(room - others - rows);
+        self.most_of_words = ((room - others) * share_of_words).min(room - others - rows);
+        self.paper_most = (room * share).min(self.most_of_words);
         for paper in papers {
             let height = match paper.open {
                 true => paper
                     .need
                     .unwrap_or(self.paper_most * 0.8)
-                    .min(self.paper_most),
+                    .min(self.most_of_words),
                 false => strip,
             };
             self.papers.push((*paper, top, height));
@@ -516,7 +524,7 @@ mod tests {
             finds: false,
             shut: false,
             trouble: false,
-            new_work: false,
+            new_work: None,
         })
     }
 
@@ -554,7 +562,7 @@ mod tests {
                             finds: false,
                             shut: false,
                             trouble: false,
-                            new_work: false,
+                            new_work: None,
                         });
                         let mut rows = rows(&plan);
                         rows.retain(|r| r.2 != Pose::Paper);
@@ -654,7 +662,7 @@ mod tests {
                 finds: false,
                 shut: false,
                 trouble: false,
-                new_work: false,
+                new_work: None,
             })
         };
         let before = rows(&lay(&guests));

@@ -386,7 +386,7 @@ impl Hand {
             .reduce(f64::min)
     }
 
-    fn say(&mut self, world: &World, words: impl Into<String>) {
+    pub fn say(&mut self, world: &World, words: impl Into<String>) {
         self.tell(words.into(), world, false);
     }
 
@@ -438,10 +438,17 @@ impl Hand {
         let Some(on) = self.at_stake(world) else {
             return;
         };
-        if let (On::Ask(ask), Some(What::Answer(Give::Words(_)))) = (on, self.acts.ready(on)) {
+        if let On::Ask(ask) = on {
             self.lost.remove(&ask);
         }
-        self.acts.unprepare(on);
+        // Of several answers only the last one goes back.
+        if let Some(What::Answer(Give::Picks(mut picks, _))) = self.acts.unprepare(on)
+            && picks.pop().is_some()
+            && !picks.is_empty()
+        {
+            self.acts
+                .prepare(on, What::Answer(Give::Picks(picks, None)));
+        }
     }
 
     fn commit(&mut self, world: &World) {
@@ -453,6 +460,9 @@ impl Hand {
         };
         match (on, what) {
             (On::Queued(id), _) => self.take_out(id, world),
+            (On::Ask(_), What::Answer(Give::Picks(_, None))) => {
+                self.say(world, "One more question is open. Choose its answer too.");
+            }
             (On::Ask(_), What::Answer(give)) => {
                 if let Some(ask) = self.asked(world) {
                     self.give(ask, give, world);

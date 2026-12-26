@@ -323,10 +323,10 @@ fn answer(work: &Work, id: AskId, give: &Give) -> Result<Call, String> {
         .filter(|a| a.until == NEVER)
         .ok_or(format!("L{} has gone on without this answer.", work.id))?;
     let since = since(work)?;
+    if let Some(words) = give.words() {
+        return Ok(wire::answer_call(work.id, since, words.trim().into()));
+    }
     let usd = match (give, ask.told.money) {
-        (Give::Words(words), _) => {
-            return Ok(wire::answer_call(work.id, since, words.trim().into()));
-        }
         (Give::Ready(Ready::No), _) => return Ok(wire::cancel_call(work.id)),
         (Give::Ready(Ready::Steps(n)), Some(money)) => {
             Some(f64::from(money.spent + n * money.step))

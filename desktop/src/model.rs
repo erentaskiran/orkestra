@@ -98,10 +98,27 @@ pub struct Stop {
     pub words: String,
     pub detail: String,
     pub questions: Vec<String>,
+    /// For each question the answers that the agent sees. None for an open one.
+    pub choices: Vec<Option<Choice>>,
     /// What it needs to go on, as far as ork can say it as data.
     pub wants: Vec<Want>,
     /// The words of the command that lets in all of it.
     pub command: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Choice {
+    pub answers: Vec<Answer>,
+    /// The place of the answer that the agent would take, and why.
+    pub advised: Option<usize>,
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Answer {
+    pub text: String,
+    /// What this way costs or loses.
+    pub cost: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

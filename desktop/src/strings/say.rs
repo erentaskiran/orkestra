@@ -84,6 +84,24 @@ pub fn doing(work: &Work, at: Time) -> Doing {
     }
 }
 
+/// The same in so few words that they always have room in a row of one line.
+pub fn short(stage: &str) -> &str {
+    match stage {
+        "ork runs all tests" => "runs all tests",
+        "Waits for the tests at GitHub" => "tests at GitHub",
+        "Waits for a free place" => "waits for place",
+        "Paused after its step" => "paused",
+        "Writes the plan and its test" => "writes the plan",
+        "Checks the plan for mistakes" => "checks the plan",
+        "Repairs what was found" => "repairs",
+        "Compares the code with the plan" => "compares",
+        "Between two steps" => "between steps",
+        "Waits until you let all go on (p)" => "waits for your p",
+        "Goes on with your answer" => "goes on",
+        _ => stage,
+    }
+}
+
 fn deed(work: &Work, since: Time, at: Time) -> (String, bool) {
     let Some(act) = work.act(at).filter(|a| a.start >= since) else {
         return Default::default();
@@ -503,8 +521,8 @@ pub fn with_ended((first, second): (String, String), ended: usize) -> [String; 3
         return [first, second, String::new()];
     }
     let third = match second.is_empty() {
-        true => format!("{} ended.", number(ended)),
-        false => format!("{} ended.", number(ended).to_lowercase()),
+        true => format!("{} not merged.", number(ended)),
+        false => format!("{} not merged.", number(ended).to_lowercase()),
     };
     let second = match second.strip_suffix('.') {
         Some(second) => format!("{second},"),
@@ -599,9 +617,12 @@ mod tests {
         };
         assert_eq!(
             ended(("", "Seven at work."), 3)[1..],
-            ["Seven at work,", "three ended."]
+            ["Seven at work,", "three not merged."]
         );
-        assert_eq!(ended(("One needs you.", ""), 1)[1..], ["", "One ended."]);
+        assert_eq!(
+            ended(("One needs you.", ""), 1)[1..],
+            ["", "One not merged."]
+        );
         assert_eq!(says(0, 6), "Nothing needs you. Six at work.");
         assert_eq!(says(1, 0), "One needs you. ");
         assert_eq!(says(3, 40), "Three need you. 40 at work.");

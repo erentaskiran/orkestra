@@ -1,12 +1,14 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use super::super::ask::Decision;
 use super::super::feed::{Feed, Folder};
 use super::super::keys::does;
 use super::super::model::Facts;
 use super::super::new_work::{Stage, Unsent};
 use super::super::say;
 use super::*;
+use crate::model::{Answer, Choice};
 use crate::wire::Waiting;
 
 /// A work that waits for its start.
@@ -1069,4 +1071,68 @@ fn enter_after_a_typed_time_ends_the_typing_and_opens_nothing() {
     assert_eq!(hand.view, View::All);
     press(&mut hand, 5.8, &[Key::Enter]);
     assert!(matches!(hand.view, View::One(_)), "only one Enter");
+}
+
+/// A model whose newest question has two decisions, the first with three answers.
+fn decisions() -> Model {
+    let mut model = model();
+    let decision = |question: &str, answers: &[&str]| Decision {
+        question: question.into(),
+        choice: Choice {
+            answers: answers
+                .iter()
+                .map(|text| Answer {
+                    text: (*text).into(),
+                    cost: None,
+                })
+                .collect(),
+            advised: Some(1),
+            why: None,
+        },
+    };
+    let asks = &mut model.work(DAYS.work).facts.asks;
+    asks[0].told.choices = vec![
+        decision("When?", &["Now.", "Later.", "Never."]),
+        decision("Who?", &["He.", "She."]),
+    ];
+    model
+}
+
+#[test]
+fn numbered_answers_go_out_when_each_question_has_one() {
+    let model = decisions();
+    let world = |clock| World {
+        model: &model,
+        ..world(clock)
+    };
+    let mut hand = hand();
+    hand.take(Pick::Ask(DAYS));
+    let press = |hand: &mut Hand, clock, key| hand.press(key, &world(clock));
+    press(&mut hand, 1., Key::Digit(4));
+    assert_eq!(hand.said(1.), Some("There are only 3 answers."));
+    press(&mut hand, 2., Key::Digit(3));
+    press(&mut hand, 2.5, Key::Enter);
+    assert!(hand.given(DAYS).is_none(), "the second question is open");
+    press(&mut hand, 3., Key::Left);
+    assert_eq!(hand.picks(DAYS), [0; 0]);
+    // → takes what the agent advises.
+    press(&mut hand, 4., Key::Right);
+    press(&mut hand, 5., Key::Digit(2));
+    press(&mut hand, 5.5, Key::Digit(1));
+    assert_eq!(
+        (hand.picks(DAYS), hand.ready(DAYS)),
+        (&[1, 0][..], Some(Ready::Yes))
+    );
+    press(&mut hand, 6., Key::Enter);
+    let orders = hand.due(&world(6.1 + HOLD));
+    let [Order::Answer(DAYS, give)] = &orders[..] else {
+        panic!("{orders:?}");
+    };
+    assert_eq!(give.words(), Some("When?\nLater.\n\nWho?\nHe."));
+    let kept = hand.unsent_words();
+    assert_eq!(
+        kept.get(&DAYS).map(String::as_str),
+        give.words(),
+        "until ork has it"
+    );
 }

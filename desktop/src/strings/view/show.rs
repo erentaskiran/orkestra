@@ -4,6 +4,7 @@ use std::time::Duration;
 use gpui_kit::{App, Context, Window, WindowAppearance};
 
 use super::super::brake::{Notch, step_start};
+use super::super::caps::CapInks;
 use super::super::day::{self, Day};
 use super::super::frame::Beside;
 use super::super::hand::Page as Stands;
@@ -18,6 +19,13 @@ use super::super::space::{Plan, Pose, View};
 use super::super::{change, change_page, find_page, row, trouble, weeks};
 use super::*;
 use crate::model::Kind;
+
+/// How many lines the field needs for these words, as many as it can get.
+fn lines_of(window: &Window, words: &str, kind: Type, room: f32) -> usize {
+    let lines = words.split('\n');
+    let lines = lines.map(|l| wrap(window, l, kind, room, LINES_OF_FIELD).len().max(1));
+    lines.sum::<usize>().clamp(1, LINES_OF_FIELD)
+}
 
 /// One frame, before it is drawn.
 pub(super) struct Frame {
@@ -298,12 +306,15 @@ impl Strings {
         if self.hand.view == View::Page {
             self.draw_page(&mut pen, plan);
         }
+        let mut lines_of_new = self.lines_of_new;
         if let Some(Field::New { .. }) = &self.hand.field {
             let top = match self.hand.view {
                 View::Page => self.setup.drawn.end + 10. * k,
                 _ => plan.new_work.unwrap_or(plan.top),
             };
-            field = Some(self.draw_new(&mut pen, axis.line, top)).or(field);
+            let (place, lines) = self.draw_new(&mut pen, axis.line, top);
+            field = Some(place);
+            lines_of_new = lines;
         }
         let end = self.head(&mut pen);
         if plan.trouble.is_some()
@@ -344,12 +355,16 @@ impl Strings {
             self.field_place = field;
             cx.notify();
         }
-        if self.questions.values().any(|q| q.wants_room()) || self.setup.drawn.height.is_nan() {
+        if std::mem::replace(&mut self.lines_of_new, lines_of_new) != lines_of_new
+            || self.questions.values().any(|q| q.wants_room())
+            || self.setup.drawn.height.is_nan()
+        {
             cx.notify();
         }
     }
 
-    fn draw_new(&self, pen: &mut Pen, line: f32, top: f32) -> FieldPlace {
+    /// Where the field goes, and how many lines it has now.
+    fn draw_new(&self, pen: &mut Pen, line: f32, top: f32) -> (FieldPlace, usize) {
         let Some(Field::New {
             text,
             project,
@@ -369,7 +384,11 @@ impl Strings {
         };
         let typed = (&**text, *project, wrong.as_deref());
         let (x, right) = (line + GUTTER * pen.scale, self.size.0 - MARGIN * pen.scale);
-        new_work::draw(pen, &self.hand, &world, typed, x, top, right)
+        let size = new_work::size_and_height(pen.scale, 1).0;
+        let kind = Type::voice(size, pen.look.ink);
+        let lines = lines_of(pen.window, text, kind, right - x - size);
+        let place = new_work::draw(pen, &self.hand, &world, typed, x, top, right, lines);
+        (place, lines)
     }
 
     fn show_day(&self, pen: &mut Pen, plan: &Plan, all: &[(&Band, &Work, Moment)]) {
@@ -413,6 +432,11 @@ impl Strings {
             let base = plan.bottom + 30. * k;
             pen.words("any key ends this", MARGIN * k, base, f32::INFINITY, kind);
         }
+    }
+
+    /// ork can begin, and has nothing to do or to show.
+    fn is_empty(&self) -> bool {
+        self.loaded && self.model.works.is_empty() && self.hand.field.is_none()
     }
 
     /// Those that run and do not wait for him.
@@ -562,7 +586,16 @@ impl Strings {
         if let Some((top, height)) = plan.free.filter(|_| one.is_none()) {
             let base = top + text(TITLE, k).max(24. * k).min(height / 2. + 6. * k);
             let kind = Type::voice(text(16., k), pen.look.dim.opacity(shown));
-            pen.words("A free place", x, base, right - x, kind);
+            match self.is_empty() {
+                true => {
+                    let inks = CapInks {
+                        key: pen.look.ink.opacity(shown),
+                        words: pen.look.mid.opacity(shown),
+                    };
+                    pen.cap(Key::N, "give it the first work", x, base, inks);
+                }
+                false => _ = pen.words("A free place", x, base, right - x, kind),
+            }
         }
         if plan.unseen > 0 {
             let words = format!("{} more at work.", plan.unseen);
@@ -616,9 +649,7 @@ impl Strings {
             let k = super::super::space::scale(self.size.0, self.size.1);
             let kind = Type::voice(text(18., k), gpui_kit::black()).strong();
             let room = self.size.0 - line - (GUTTER + 2. * MARGIN) * k;
-            let lines = self.hand.words(id).split('\n');
-            let lines = lines.map(|l| wrap(window, l, kind, room, 9).len().max(1));
-            lines.sum::<usize>().clamp(1, LINES_OF_FIELD)
+            lines_of(window, self.hand.words(id), kind, room)
         });
         Now {
             at: self.hand.at,
@@ -626,7 +657,10 @@ impl Strings {
             line,
             on: asked && self.hand.brake.is_none(),
             past: !self.hand.follows,
+            page: self.hand.view == View::One(id.work),
             ready: self.hand.ready(id),
+            picks: self.hand.picks(id),
+            lost: self.hand.lost(id),
             writes,
             words: self.hand.words(id),
             error: self.hand.said(self.clock()),

@@ -32,7 +32,7 @@ pub fn draw(
     let all = rows(work, moment.at);
     let (files, added, deleted) = sums(&all);
     let mut words = match files {
-        0 => "Nothing is changed yet.".to_owned(),
+        0 => nothing(work, moment),
         _ => format!(
             "The whole change: {}, +{added} −{deleted}",
             format::count(files, "file", "files")
@@ -47,15 +47,18 @@ pub fn draw(
     if work.merged(moment.at) {
         y = checks(pen, work, x, y, right, inks);
     }
-    let mut keys = vec![(Key::Down, "scroll")];
+    let height = (23. * k).max(17.);
+    let end = bottom + 40. * k;
+    let mut keys = Vec::new();
+    if y + small * 2. + all.len() as f32 * height > end {
+        keys.push((Key::Down, "scroll"));
+    }
     if files > 1 {
         keys.push((Key::Enter, "next file"));
     }
     keys.push((Key::Escape, "back"));
     let top = pen.caps(&keys, x, y + 4. * k, right, inks.caps()).1 + small;
 
-    let height = (23. * k).max(17.);
-    let end = bottom + 40. * k;
     let page = ((end - top) / height).floor().max(1.) as usize;
     let first = top_line.at;
     let code = work.code(moment.at);
@@ -158,6 +161,26 @@ pub fn draw(
         pen.fill(moment.width - 14. * k, from, 4. * k, high, inks.dim);
     }
     page
+}
+
+/// Why no change stands here. Without the live events nobody knows that there is none.
+fn nothing(work: &Work, moment: Moment) -> String {
+    let over = work.merged(moment.at) || moment.hand.failed(work);
+    if over {
+        return match work.record {
+            Some(_) => "ork kept no change of this work.".into(),
+            None => "ork has not told what this work changed.".into(),
+        };
+    }
+    if !work.units.is_empty() {
+        return "Nothing is changed yet.".into();
+    }
+    let elsewhere = work
+        .facts
+        .pull
+        .map(|pull| format!(" It is in the pull request #{pull}; Ctrl+I has the address."));
+    let elsewhere = elsewhere.unwrap_or_default();
+    format!("ork does not show the change of a running work yet.{elsewhere}")
 }
 
 /// The checks of the forge by name, with a full box for each that passed.

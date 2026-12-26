@@ -107,6 +107,8 @@ pub struct Strings {
     words: Entity<TextareaState>,
     finder: Entity<InputState>,
     field_place: Option<FieldPlace>,
+    /// How many lines the field for new work has.
+    lines_of_new: usize,
     _listens: Vec<Subscription>,
 
     bands: BTreeMap<u32, Band>,
@@ -220,11 +222,7 @@ impl Strings {
         .detach();
         #[cfg(feature = "measure")]
         super::measure::run(window, cx);
-        let words = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, LINES_OF_FIELD)
-                .placeholder("Your answer, in your words")
-        });
+        let words = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, LINES_OF_FIELD));
         let finder = cx.new(|cx| InputState::new(window, cx));
         let this = cx.entity().downgrade();
         let listens = vec![
@@ -304,6 +302,7 @@ impl Strings {
             words,
             finder,
             field_place: None,
+            lines_of_new: 1,
             _listens: listens,
             bands: BTreeMap::new(),
             lines_of_merged: RefCell::default(),
@@ -474,7 +473,14 @@ impl Strings {
             self.trouble = trouble;
         }
         if let Some(missing) = news.missing {
-            self.missing = missing;
+            // Nothing is wrong with it, so he hears it once.
+            if missing == Some(Missing::OldOrk) {
+                let update = self.setup.guide.update(&self.setup.home);
+                let how = update.map_or("", |_| " Ctrl+K updates it.");
+                let words = format!("Live code needs a newer ork.{how}");
+                self.with_hand(|hand, world| hand.say(world, words));
+            }
+            self.missing = missing.filter(|m| *m != Missing::OldOrk);
         }
         if let Some(can) = news.can {
             self.can = can;
@@ -676,7 +682,8 @@ impl Strings {
                 Effect::Repair(sort) => self.repair(sort, window, cx),
                 Effect::Send(order) => self.send(vec![order]),
                 Effect::Lines(by) => {
-                    if let View::One(id) = self.hand.view
+                    if !self.scroll_question(by.signum() * 2)
+                        && let View::One(id) = self.hand.view
                         && let Some(band) = self.bands.get_mut(&id)
                     {
                         band.scroll(by as f32);
@@ -696,6 +703,13 @@ impl Strings {
         cx.notify();
     }
 
+    /// In the page of a work, while its question has more words than room.
+    fn scroll_question(&mut self, by: i32) -> bool {
+        let asked = self.asked.filter(|_| self.hand.opened().is_some());
+        let question = asked.and_then(|id| self.questions.get_mut(&id));
+        question.is_some_and(|question| question.scroll(by))
+    }
+
     fn after(&mut self, view: View, at: Time) {
         if self.hand.view != view {
             self.zoomed = None;
@@ -708,18 +722,18 @@ impl Strings {
     }
 
     fn begin_field(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Field::Find { .. } | Field::New { .. }) = self.hand.field {
-            let hint = match self.hand.field {
-                Some(Field::New { .. }) => new_work::hint(self.can),
-                _ => "",
-            };
+        if let Some(Field::Find { .. }) = self.hand.field {
             self.finder.update(cx, |field, cx| {
-                field.set_placeholder(hint, window, cx);
                 field.set_value(words, window, cx);
                 field.focus(window, cx);
             });
         } else {
+            let hint = match self.hand.field {
+                Some(Field::New { .. }) => new_work::hint(self.can),
+                _ => "Your answer, in your words",
+            };
             self.words.update(cx, |field, cx| {
+                field.set_placeholder(hint, window, cx);
                 field.set_value(words, window, cx);
                 field.focus(window, cx);
             });
@@ -910,7 +924,10 @@ impl Strings {
         }
         match self.hand.view {
             View::One(id) => {
-                if let Some(band) = self.bands.get_mut(&id) {
+                let by = (-notches * 3.).round() as i32;
+                if !(right && self.scroll_question(by))
+                    && let Some(band) = self.bands.get_mut(&id)
+                {
                     band.scroll(-notches * 3.);
                 }
             }
@@ -965,18 +982,21 @@ impl Strings {
         let size = px(place.size);
         Some(match &self.hand.field {
             Some(Field::Line(_)) => return None,
-            Some(Field::Find { .. } | Field::New { .. }) => area.child(
+            Some(Field::Find { .. }) => area.child(
                 Input::new(&self.finder)
-                    .aria_label("Find, or new work")
+                    .aria_label("Find")
                     .appearance(false)
                     .text_size(size)
                     .line_height(size * 1.4)
                     .h(size * 1.5)
                     .px_0(),
             ),
-            _ => area.child(
+            field => area.child(
                 Textarea::new(&self.words)
-                    .aria_label("Your answer")
+                    .aria_label(match field {
+                        Some(Field::New { .. }) => "New work",
+                        _ => "Your answer",
+                    })
                     .appearance(false)
                     .text_size(size)
                     .line_height(size * 1.4)

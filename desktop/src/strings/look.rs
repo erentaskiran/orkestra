@@ -263,10 +263,12 @@ pub const PAPER: f32 = 0.74;
 /// The paper of a trouble, and the least that its words need in a small window.
 pub const TROUBLE: f32 = 262.;
 pub const TROUBLE_LEAST: f32 = 190.;
-/// The field for new work with its words, above the rows.
-pub const NEW_WORK: f32 = 168.;
+/// The words under the field for new work, above the rows.
+pub const NEW_WORK: f32 = 136.;
 pub const PAPER_OF_MANY: f32 = 0.6;
 pub const PAPER_OF_ONE: f32 = 0.5;
+/// In an opened work, when the words of the question need more.
+pub const WORDS_OF_ONE: f32 = 0.64;
 pub const PAPER_OF_DAY: f32 = 0.72;
 /// A row of code in the opened work, in the chosen and in a merged one.
 pub const ROW_OPEN: f32 = 23.;
@@ -289,6 +291,8 @@ pub const AROUND_MOST: f32 = 16.;
 /// The column of the titles in rows of one line, in parts of the room: as wide as the longest title,
 /// within these limits.
 pub const TITLES: [f32; 2] = [0.4, 0.72];
+/// Room for the short state and the time beside the title, in sizes of the letters.
+pub const STATE_AND_TIME: f32 = 15.5;
 /// Height of the words above the code until they are drawn once, and the size of the title.
 pub const HEAD_BEFORE_ANY: f32 = 150.;
 pub const TITLE: f32 = 19.;

@@ -17,8 +17,10 @@ use crate::model::Day;
 
 /// From here on the numbers belong to new works that ork has not numbered yet.
 pub const FIRST_NEW: u32 = u32::MAX - 100_000;
-/// ork takes no longer title.
+/// ork takes no longer title. With more lines below it the first one can have any length.
 const LONGEST: usize = 200;
+/// From here on he sees how many letters he has.
+const COUNTED: usize = 160;
 /// Nobody can work with fewer letters than this.
 const LEAST: usize = 12;
 /// So long a work that ork has made can be missing in its snapshot.
@@ -96,7 +98,7 @@ impl New {
     /// What its row shows before ork has numbered it.
     pub fn facts(&self) -> Facts {
         Facts {
-            title: self.text.clone(),
+            title: self.text.lines().next().unwrap_or_default().to_owned(),
             job: Some(self.job.clone()),
             issue: self.issue(),
             queued: Some(usize::MAX),
@@ -185,7 +187,7 @@ pub fn check<'a>(
     given: &[New],
 ) -> Result<(String, &'a Project), String> {
     let project = project.ok_or("ork knows no project with issues yet. Ctrl+K adds one.")?;
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = tidy(text);
     if text.is_empty() {
         return Err("Write something first, or close with Esc.".into());
     }
@@ -210,11 +212,28 @@ pub fn check<'a>(
     if !world.can.sentence {
         return Err(ONLY_NUMBERS.into());
     }
-    match text.chars().count() {
-        ..LEAST => Err("Too short: say in one sentence what it should do.".into()),
-        LONGEST.. => Err(format!("Too long: ork takes at most {LONGEST} letters.")),
-        _ => Ok((text, project)),
+    let letters = text.chars().count();
+    if letters < LEAST {
+        return Err("Too short: say in one sentence what it should do.".into());
     }
+    if letters_of_one_line(&text).is_some_and(|n| n > LONGEST) {
+        return Err(format!(
+            "One line can have {LONGEST} letters. Make a short first line, and put the rest below it with Shift Enter."
+        ));
+    }
+    Ok((text, project))
+}
+
+/// Without blanks at the ends of its lines and empty lines around them.
+fn tidy(text: &str) -> String {
+    let lines: Vec<&str> = text.trim().lines().map(str::trim_end).collect();
+    lines.join("\n")
+}
+
+/// None when more lines stand below the first one.
+fn letters_of_one_line(text: &str) -> Option<usize> {
+    let text = text.trim();
+    (!text.contains('\n')).then(|| text.chars().count())
 }
 
 const ONLY_NUMBERS: &str =
@@ -278,7 +297,14 @@ fn who_reads(text: &str, project: &Project, can: Can) -> String {
     }
 }
 
+/// The size of the letters in the field, and the height of so many lines of it.
+pub fn size_and_height(scale: f32, lines: usize) -> (f32, f32) {
+    let large = text(26., scale);
+    (large, large * (1.5 + 1.4 * lines.saturating_sub(1) as f32))
+}
+
 /// The words under the field, and where the field itself goes.
+#[expect(clippy::too_many_arguments, reason = "the place of the words")]
 pub fn draw(
     pen: &mut Pen,
     hand: &Hand,
@@ -287,22 +313,35 @@ pub fn draw(
     x: f32,
     top: f32,
     right: f32,
+    lines: usize,
 ) -> FieldPlace {
     let k = pen.scale;
     let look = pen.look;
-    let (large, small) = (text(26., k), text(15., k));
+    let small = text(15., k);
+    let (large, height) = size_and_height(k, lines);
     let place = FieldPlace {
         left: x,
         top,
         width: right - x,
         size: large,
     };
-    let mut y = top + large * 1.5 + small * 1.2;
+    let mut y = top + height + small * 1.2;
+    let mut right_of_words = right;
+    if let Some(letters) = letters_of_one_line(text_typed).filter(|n| *n >= COUNTED) {
+        let color = if letters > LONGEST {
+            look.red
+        } else {
+            look.mid
+        };
+        let kind = Type::voice(small, color).strong();
+        let words = format!("{letters} of {LONGEST}");
+        right_of_words = pen.words_to(&words, right, y, kind) - 20. * k;
+    }
     if let Some(project) = world.projects.get(project) {
         let kind = Type::voice(small, look.ink).strong();
         let next = x + pen.words(&format!("in {}", project.name), x, y, right - x, kind) + 20. * k;
         let kind = Type::voice(small, look.dim);
-        pen.words(&starts(world, hand), next, y, right - next, kind);
+        pen.words(&starts(world, hand), next, y, right_of_words - next, kind);
     }
     y += small * 1.6;
     let (words, kind) = match (wrong, world.projects.get(project)) {
@@ -316,8 +355,7 @@ pub fn draw(
             Type::voice(small, look.mid),
         ),
     };
-    pen.words(&words, x, y, right - x, kind);
-    y += small * 2.;
+    y = pen.paragraph(&words, x, y, right - x, 2, kind) + small * 0.5;
     let mut keys = vec![(Key::Enter, "put it in the queue"), (Key::Escape, "close")];
     if world.projects.len() > 1 {
         keys.insert(1, (Key::Down, "another project"));
@@ -375,10 +413,16 @@ mod tests {
         };
         let ok = |text: &str| try_it(text, &model, all, &[]);
         assert_eq!(ok(" 738 "), Ok("#738".into()));
-        assert_eq!(ok("Make the  tests fast"), Ok("Make the tests fast".into()));
+        assert_eq!(
+            ok(" Make the tests fast\n"),
+            Ok("Make the tests fast".into())
+        );
         assert!(ok("").unwrap_err().starts_with("Write something"));
         assert!(ok("faster").unwrap_err().starts_with("Too short"));
-        assert!(ok(&"long ".repeat(50)).unwrap_err().starts_with("Too long"));
+        let long = "long ".repeat(50);
+        assert!(ok(&long).unwrap_err().starts_with("One line can have 200"));
+        let with_more = format!("{long}\n\nAnd why.");
+        assert!(ok(&with_more).unwrap().ends_with("long\n\nAnd why."));
         assert_eq!(ok("#627"), Err("L400 works on #627 already.".into()));
         assert_eq!(ok("728"), Err("#728 is merged already, as L402.".into()));
         assert_eq!(try_it("#9", &model, old, &[]), Ok("#9".into()));

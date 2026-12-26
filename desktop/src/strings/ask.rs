@@ -2,7 +2,7 @@
 use super::model::Time;
 use super::source::NEVER;
 use crate::format;
-use crate::model::{Kind, May, Span, Stop, Thing, Want};
+use crate::model::{Choice, Kind, May, Span, Stop, Thing, Want};
 
 /// One question of a work: each of its stops is one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -27,10 +27,19 @@ pub struct Told {
     pub why: String,
     pub file: Option<Extract>,
     pub money: Option<Money>,
+    /// The questions of this stop, when each has answers to choose from.
+    pub choices: Vec<Decision>,
     /// What happens after a yes.
     pub yes: String,
     /// The words of the command of ork that makes the yes true.
     pub command: Vec<String>,
+}
+
+/// One of the questions of a stop, with its answers.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Decision {
+    pub question: String,
+    pub choice: Choice,
 }
 
 /// The place in a file that the work wants to change.
@@ -71,6 +80,31 @@ pub fn asks(work: u32, spans: &[Span], stop: Option<&Stop>) -> Vec<Ask> {
     stops.enumerate().map(ask).collect()
 }
 
+/// None of them when one question is open: his words then have to answer all.
+fn decisions(stop: &Stop) -> Vec<Decision> {
+    let choices = stop.choices.iter().flatten();
+    let all = stop.questions.iter().zip(choices);
+    let all: Vec<Decision> = all
+        .filter(|(_, choice)| !choice.answers.is_empty())
+        .map(|(question, choice)| Decision {
+            question: question.clone(),
+            choice: choice.clone(),
+        })
+        .collect();
+    let has_all = stop.asks && all.len() == stop.questions.len();
+    if has_all { all } else { Vec::new() }
+}
+
+/// A question in one text, with its answers.
+fn with_answers(question: &str, choice: Option<&Choice>) -> String {
+    let answers = choice.into_iter().flat_map(|c| &c.answers).enumerate();
+    let answers = answers.map(|(i, answer)| {
+        let cost = answer.cost.iter().map(|cost| format!(" {cost}"));
+        format!(" ({}) {}{}", i + 1, answer.text, cost.collect::<String>())
+    });
+    question.to_owned() + &answers.collect::<String>()
+}
+
 impl Told {
     /// A question of which only the words of ork are known.
     fn plain(stop: Option<&Stop>) -> Self {
@@ -78,13 +112,47 @@ impl Told {
         let why = stop.map(|s| match s.questions.as_slice() {
             [] if s.detail.is_empty() => s.words.clone(),
             [] => format!("{} {}", s.words, s.detail),
-            questions => questions.join(" "),
+            questions => {
+                let answers = |place: usize| s.choices.get(place).and_then(Option::as_ref);
+                let words = questions.iter().enumerate();
+                let words = words.map(|(i, words)| with_answers(words, answers(i)));
+                words.collect::<Vec<_>>().join(" ")
+            }
         });
+        let choices = stop.map(decisions).unwrap_or_default();
+        let wants = match (asks, choices.is_empty()) {
+            (true, true) => "an answer",
+            (true, false) => "a decision",
+            (false, _) => "help",
+        };
         Self {
-            wants: if asks { "an answer" } else { "help" }.into(),
+            wants: wants.into(),
             why: why.unwrap_or_else(|| "ork did not keep the words of this question.".into()),
+            yes: if choices.is_empty() {
+                ""
+            } else {
+                "It goes on with this answer."
+            }
+            .into(),
+            choices,
             ..Self::default()
         }
+    }
+
+    /// The answer in words, when he has chosen one for each question.
+    pub fn decided(&self, picks: &[usize]) -> Option<String> {
+        if picks.len() != self.choices.len() {
+            return None;
+        }
+        let all = self.choices.iter().zip(picks);
+        let lines = all.map(|(decision, pick)| {
+            let answer = &decision.choice.answers[*pick].text;
+            match self.choices.len() {
+                1 => answer.clone(),
+                _ => format!("{}\n{answer}", decision.question),
+            }
+        });
+        Some(lines.collect::<Vec<_>>().join("\n\n"))
     }
 
     /// A question with what ork says that it needs, as far as one answer can give it.
@@ -188,6 +256,7 @@ mod tests {
             words: "It stopped.".into(),
             detail: String::new(),
             questions: Vec::new(),
+            choices: Vec::new(),
             wants,
             command: command.map(|c| c.split(' ').map(Into::into).collect()),
         }
@@ -240,6 +309,7 @@ mod tests {
             words: "It asks.".into(),
             detail: String::new(),
             questions: vec!["May films stand here?".into()],
+            choices: Vec::new(),
             wants: Vec::new(),
             command: None,
         };
@@ -250,5 +320,43 @@ mod tests {
         assert!(asks[0].told.why.contains("did not keep"));
         assert_eq!((asks[1].id.number, asks[1].until), (1, NEVER));
         assert!(asks[1].told.file.is_none());
+    }
+
+    #[test]
+    fn a_question_with_answers_is_a_decision() {
+        let choice = |texts: [&str; 2]| Choice {
+            answers: texts
+                .map(|text| crate::model::Answer {
+                    text: text.into(),
+                    cost: Some("Costs a day.".into()),
+                })
+                .into(),
+            advised: Some(1),
+            why: None,
+        };
+        let stop = |choices| Stop {
+            asks: true,
+            brief: String::new(),
+            words: String::new(),
+            detail: String::new(),
+            questions: vec!["Where?".into(), "When?".into()],
+            choices,
+            wants: Vec::new(),
+            command: None,
+        };
+        let both = [["Here.", "There."], ["Now.", "Later."]].map(|c| Some(choice(c)));
+        let told = Told::of(3, &stop(both.clone().into()), 0.);
+        assert_eq!((&*told.wants, told.choices.len()), ("a decision", 2));
+        assert_eq!(told.decided(&[1]), None);
+        let words = told.decided(&[1, 0]);
+        assert_eq!(words.as_deref(), Some("Where?\nThere.\n\nWhen?\nNow."));
+
+        // With an open question beside it only words can answer, and he still reads the answers.
+        let told = Told::of(3, &stop(vec![both[0].clone(), None]), 0.);
+        assert!(told.choices.is_empty() && told.wants == "an answer");
+        assert_eq!(
+            told.why,
+            "Where? (1) Here. Costs a day. (2) There. Costs a day. When?"
+        );
     }
 }

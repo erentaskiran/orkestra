@@ -36,7 +36,7 @@ impl Missing {
             Self::NotOnThisMachine => "The live view does not run on this machine",
             Self::DoesNotFit => "The live view does not fit this ork",
             Self::Stopped(_) => "The live view stopped",
-            Self::OldOrk => "This ork is too old for the live view",
+            Self::OldOrk => "Live code needs a newer ork",
         }
     }
 
@@ -50,7 +50,7 @@ impl Missing {
             }
             Self::DoesNotFit => "Install orkestra-desktop again.",
             Self::Stopped(_) => "Your agents work on.",
-            Self::OldOrk => "Update ork.",
+            Self::OldOrk => "",
         }
     }
 

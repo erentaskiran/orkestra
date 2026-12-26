@@ -243,6 +243,8 @@ impl Strings {
         let brake = self.hand.brake;
         let mut rows = self.rows.works().to_vec();
         rows.append(&mut self.queue());
+        let new_work =
+            self.hand.view == View::All && matches!(self.hand.field, Some(Field::New { .. }));
         let plan = plan(&Room {
             width: self.size.0,
             height: self.size.1,
@@ -258,8 +260,10 @@ impl Strings {
             first: self.first_row,
             finds: matches!(self.hand.field, Some(Field::Find { .. })),
             trouble: self.hand.trouble_here().is_some(),
-            new_work: self.hand.view == View::All
-                && matches!(self.hand.field, Some(Field::New { .. })),
+            new_work: new_work.then(|| {
+                let scale = super::super::space::scale(self.size.0, self.size.1);
+                new_work::size_and_height(scale, self.lines_of_new).1
+            }),
             shut: brake.is_some_and(|b| b.one.is_none() && b.notch == Notch::NoNew),
         });
         self.first_row = plan.first;
@@ -393,7 +397,8 @@ impl Strings {
                 }
             }
             if let Some(question) = self.questions.get_mut(&id) {
-                question.go(*top, *height, paper.open, plan.paper_most);
+                let most = (plan.paper_most, plan.most_of_words);
+                question.go(*top, *height, paper.open, most);
             }
         }
         let resized = self.need_of != self.size;

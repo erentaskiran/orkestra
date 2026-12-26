@@ -233,7 +233,8 @@ pub fn row(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, part: f32, t
 /// The column of the titles in rows of one line. Names give way last.
 fn column(pen: &Pen, moment: Moment, size: f32, room: f32) -> f32 {
     let longest = moment.titles * size + 10. * pen.scale;
-    longest.clamp(room * TITLES[0], room * TITLES[1])
+    let most = (room * TITLES[1]).min(room - STATE_AND_TIME * size);
+    longest.min(most).max(room * TITLES[0])
 }
 
 /// Its place still belongs to a work that is over.
@@ -336,7 +337,11 @@ fn one_line(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, status: &St
             while all.len() > 1 && pen.width(&all.join(", "), Type::voice(size, inks.dim)) > left {
                 all.pop();
             }
-            all.join(", ")
+            let words = all.join(", ");
+            match pen.width(&words, Type::voice(size, inks.dim)) > left {
+                true => say::short(&words).to_owned(),
+                false => words,
+            }
         }
     };
     let color = match status {

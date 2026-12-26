@@ -60,8 +60,39 @@ impl Hand {
     pub fn ready(&self, ask: AskId) -> Option<Ready> {
         match self.acts.ready(On::Ask(ask))? {
             What::Answer(Give::Ready(ready)) => Some(*ready),
+            What::Answer(Give::Picks(_, Some(_))) => Some(Ready::Yes),
             _ => None,
         }
+    }
+
+    /// The answers that he has chosen so far, one for each question of the stop from the first on.
+    pub fn picks(&self, ask: AskId) -> &[usize] {
+        match self.acts.ready(On::Ask(ask)) {
+            Some(What::Answer(Give::Picks(picks, _))) => picks,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn choose_answer(&mut self, digit: usize, world: &World) {
+        let Some(ask) = self.asked(world) else {
+            return;
+        };
+        let decisions = &ask.told.choices;
+        if decisions.is_empty() {
+            return self.say(world, "This question has no numbered answers.");
+        }
+        let mut picks = self.picks(ask.id).to_vec();
+        // The last one is chosen anew, until Enter.
+        picks.truncate(decisions.len() - 1);
+        let many = decisions[picks.len()].choice.answers.len();
+        if digit > many {
+            return self.say(world, format!("There are only {many} answers."));
+        }
+        picks.push(digit - 1);
+        let words = ask.told.decided(&picks);
+        self.lost.remove(&ask.id);
+        let what = What::Answer(Give::Picks(picks, words));
+        self.acts.prepare(On::Ask(ask.id), what);
     }
 
     /// What he has written for this question, or for an earlier one of the same work that is over.
@@ -129,6 +160,16 @@ impl Hand {
         let Some(ask) = self.asked(world) else {
             return;
         };
+        let next = self
+            .picks(ask.id)
+            .len()
+            .min(ask.told.choices.len().max(1) - 1);
+        if let Some(decision) = ask.told.choices.get(next) {
+            return match decision.choice.advised {
+                Some(advised) => self.choose_answer(advised + 1, world),
+                None => self.say(world, "Choose one of the answers with its number."),
+            };
+        }
         let ready = match (&ask.told, self.ready(ask.id)) {
             (Told { money: Some(_), .. }, Some(Ready::Steps(n))) => {
                 Ready::Steps((n + 1).min(STEPS_OF_MONEY))
@@ -173,7 +214,7 @@ impl Hand {
             }
             Give::Ready(_) if ask.told.file.is_some() => format!("the line for {name}"),
             Give::Ready(Ready::Steps(_)) => format!("the money for {name}"),
-            Give::Ready(_) => format!("the answer to {name}"),
+            _ => format!("the answer to {name}"),
         };
         if let Give::Words(_) = give {
             let first = AskId {
@@ -193,7 +234,9 @@ impl Hand {
     /// His answer is taken back, and stands as it was.
     pub(super) fn take_back_answer(&mut self, ask: AskId, give: Give) {
         match give {
-            Give::Ready(_) => _ = self.acts.prepare(On::Ask(ask), What::Answer(give)),
+            Give::Ready(_) | Give::Picks(..) => {
+                self.acts.prepare(On::Ask(ask), What::Answer(give));
+            }
             Give::Words(words) => _ = self.words.insert(ask, words),
         }
         self.open = Some(ask);
@@ -206,8 +249,8 @@ impl Hand {
     /// ork does not have his answer: the question stands again and says so. Only what never got there
     /// can go out again with one key; after all else he should look first.
     pub(super) fn lose_answer(&mut self, ask: AskId, give: Give, why: &str, again: bool) {
-        if let Give::Words(words) = &give {
-            self.words.insert(ask, words.clone());
+        if let Some(words) = give.words() {
+            self.words.insert(ask, words.to_owned());
         }
         if again {
             self.acts.prepare(On::Ask(ask), What::Answer(give));
@@ -222,10 +265,10 @@ impl Hand {
     pub fn unsent_words(&self) -> BTreeMap<AskId, String> {
         let mut all = self.words.clone();
         for (on, done) in self.acts.all_done() {
-            if let (On::Ask(ask), What::Answer(Give::Words(words))) = (on, &done.what)
-                && done.step < Step::Taken
+            if let (On::Ask(ask), What::Answer(give)) = (on, &done.what)
+                && let Some(words) = give.words().filter(|_| done.step < Step::Taken)
             {
-                all.insert(ask, words.clone());
+                all.insert(ask, words.to_owned());
             }
         }
         all.retain(|_, text| !text.trim().is_empty());

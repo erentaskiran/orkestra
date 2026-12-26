@@ -44,7 +44,19 @@ pub enum Ready {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Give {
     Ready(Ready),
+    /// The numbers of the answers that he has chosen, from 0, and what they say when they are all.
+    Picks(Vec<usize>, Option<String>),
     Words(String),
+}
+
+impl Give {
+    /// What goes to the agent as his words.
+    pub fn words(&self) -> Option<&str> {
+        match self {
+            Self::Words(words) | Self::Picks(_, Some(words)) => Some(words),
+            _ => None,
+        }
+    }
 }
 
 /// What can become of a work that has ended.

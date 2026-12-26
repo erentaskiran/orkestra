@@ -7,8 +7,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::lack::{Cause, Held, Lack, Room};
 use crate::model::{
-    Change, Day, Detail, Health, Kind, Least, May, Pause, Span, State, Step, Stop, Thing, Unit,
-    Want, Work,
+    Answer, Change, Choice, Day, Detail, Health, Kind, Least, May, Pause, Span, State, Step, Stop,
+    Thing, Unit, Want, Work,
 };
 use crate::ork::{Call, Trouble};
 use crate::secret::Secret;
@@ -376,9 +376,26 @@ struct WireStop {
     reason: String,
     detail: String,
     questions: Vec<String>,
+    /// Only a newer ork has them. The question stands also without them.
+    #[serde(default)]
+    choices: serde_json::Value,
     #[serde(default)]
     wants: Vec<WireWant>,
     command: Option<String>,
+}
+
+/// Answers to one question.
+#[derive(Deserialize)]
+struct WireChoice {
+    answers: Vec<WireAnswer>,
+    advised: Option<usize>,
+    why: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireAnswer {
+    text: String,
+    cost: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -688,9 +705,24 @@ fn stop(s: WireStop) -> Stop {
         words,
         detail: s.detail,
         questions: s.questions,
+        choices: choices(s.choices),
         wants: s.wants.into_iter().filter_map(want).collect(),
         command: s.command.as_deref().and_then(shell_words),
     }
+}
+
+fn choices(value: serde_json::Value) -> Vec<Option<Choice>> {
+    let all: Vec<Option<WireChoice>> = serde_json::from_value(value).unwrap_or_default();
+    let choice = |c: WireChoice| Choice {
+        answers: c
+            .answers
+            .into_iter()
+            .map(|WireAnswer { text, cost }| Answer { text, cost })
+            .collect(),
+        advised: c.advised,
+        why: c.why,
+    };
+    all.into_iter().map(|c| c.map(choice)).collect()
 }
 
 /// None for a file without its name.
@@ -1023,6 +1055,39 @@ pub mod tests {
         let last = work.spans.last().unwrap();
         assert_eq!(last.kind, Kind::You);
         assert_eq!(last.end, None);
+    }
+
+    #[test]
+    fn reads_the_answers_beside_their_questions() {
+        let with = |choices: &str| {
+            let there = "allow only 200 from now on?\"]";
+            assert!(DAY.contains(there));
+            let text = DAY.replacen(there, &format!("{there},\"choices\":{choices}"), 1);
+            let day = day(&text).unwrap();
+            find(&day, 377).stop.as_ref().unwrap().choices.clone()
+        };
+        let one = r#"{"answers":[{"text":"The order.","cost":null},{"text":"Each gift.",
+            "cost":"A day."}],"advised":0,"why":"It is simple."}"#;
+        let choices = with(&format!("[{one},null,null]"));
+        assert_eq!(choices.len(), 3);
+        let first = choices[0].as_ref().unwrap();
+        assert_eq!(first.answers[1].cost.as_deref(), Some("A day."));
+        assert_eq!(
+            (first.advised, first.why.as_deref()),
+            (Some(0), Some("It is simple."))
+        );
+        assert!(
+            with("\"new\"").is_empty(),
+            "the question stands without them"
+        );
+        assert!(
+            find(&day(DAY).unwrap(), 377)
+                .stop
+                .as_ref()
+                .unwrap()
+                .choices
+                .is_empty()
+        );
     }
 
     #[test]

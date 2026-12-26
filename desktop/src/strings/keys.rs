@@ -312,7 +312,7 @@ pub fn does(mode: Mode, key: Key) -> Do {
         Mode::Question => match key {
             Key::Right => Do::Yes,
             Key::X => Do::No,
-            Key::Digit(_) => Nothing("it has no numbered answers"),
+            Key::Digit(_) => Do::Choose,
             Key::W => Do::Words,
             _ => anywhere(key),
         },
@@ -538,7 +538,7 @@ pub const SHEET: [(&str, &str); 18] = [
     ),
     (
         "1 2 3 4",
-        "choose a step of the pause, or what becomes of an ended work",
+        "choose an answer, a step of the pause, or what becomes of an ended work",
     ),
     ("w", "answer in your own words"),
     ("p", "pause or stop all; Shift p: only the chosen work"),
@@ -625,18 +625,18 @@ mod tests {
             Mode::SilentPageReady,
             "→ none, ← unprepare, Enter commit, Esc unprepare, ↑ lensUp, ↓ lensDown, p pauseOne, Shiftp pauseOne",
         ),
-        (Mode::Question, "→ yes, x no, w words"),
+        (Mode::Question, "→ yes, x no, 1 opt, w words"),
         (
             Mode::QuestionReady,
-            "→ yes, x no, w words, ← unprepare, Enter commit, Esc unprepare",
+            "→ yes, x no, 1 opt, w words, ← unprepare, Enter commit, Esc unprepare",
         ),
         (
             Mode::QuestionPage,
-            "→ yes, x no, w words, ↑ lensUp, ↓ lensDown, p none, Shiftp none",
+            "→ yes, x no, 1 opt, w words, ↑ lensUp, ↓ lensDown, p none, Shiftp none",
         ),
         (
             Mode::QuestionPageReady,
-            "→ yes, x no, w words, ← unprepare, Enter commit, Esc unprepare, \
+            "→ yes, x no, 1 opt, w words, ← unprepare, Enter commit, Esc unprepare, \
              ↑ lensUp, ↓ lensDown, p none, Shiftp none",
         ),
         (

@@ -171,7 +171,10 @@ impl Hand {
             Do::NextFile => self.next_file(world),
             Do::Yes => self.yes(world),
             Do::No => self.no(world),
-            Do::Choose => self.choose(key, world),
+            Do::Choose => match (key, self.asked(world)) {
+                (Key::Digit(digit), Some(_)) => self.choose_answer(digit, world),
+                _ => self.choose(key, world),
+            },
             Do::Unready => self.unready(world),
             Do::Commit => self.commit(world),
             Do::Words => self.begin_words(world, effects),
