@@ -1,7 +1,6 @@
 __pycache__/
 *.pyc
 desktop/target/
-blood/cache/
 blood/join/target/
 blood/out/
 /cli/bin/
