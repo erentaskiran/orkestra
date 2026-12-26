@@ -30,7 +30,8 @@ pub struct Status {
     pub strong: bool,
     pub red: bool,
     pub bad: bool,
-    /// How long it is at it, and how long that usually takes when this is much longer.
+    /// How long it is at it. When all its times at this together are much longer than usual, they, and
+    /// how long that usually is.
     pub time: Option<Time>,
     pub usual: Option<Time>,
     /// It goes on only until its step ends.
@@ -387,7 +388,7 @@ fn two_lines(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, status: &S
         let down = if size > text(20., k) { 4. * k } else { 0. };
         wide = right - pen.words_to(&say::length(time), right, base + down, kind);
         if let Some(usual) = status.usual {
-            let words = format!("usual {}", say::length(usual));
+            let words = format!("in all, usual {}", say::length(usual));
             let kind = Type::voice(text(15., k), inks.mid);
             let apart = if down > 0. {
                 text(16., k) * 1.55

@@ -122,7 +122,7 @@ fn at_work(
         let kind = if slow { kind.strong() } else { kind };
         next += pen.words(&say::length(time), next, y, right - next, kind) + 12. * k;
         if let Some(usual) = status.usual {
-            let words = format!("usual {}", say::length(usual));
+            let words = format!("in all, usual {}", say::length(usual));
             pen.words(&words, next, y, right - next, Type::voice(size, inks.mid));
         }
     }

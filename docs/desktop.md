@@ -28,9 +28,36 @@ tar xf orkestra-desktop-*-linux-x86_64.tar.gz && orkestra-desktop-*/install   # 
 
 The menu then has the entry **ork**. The packages also bring what `ork loop` needs from the system: git, Python, `bubblewrap`, `socat` and `curl`, and a Vulkan driver for the window. The archive goes to `~/.local/lib/orkestra-desktop`, needs no root, and prints a command when something is missing. Where the desktop gives a window no title bar, as GNOME does, the window draws its own: drag it to move, click it twice to maximise. When no window comes, start the program in a terminal; it says why.
 
-The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` and "Show the setup of ork" opens it again. [Setup](setup.md) has the same without the window.
+The first start opens the setup when ork has no work on this machine yet: seven steps from the system packages to the first task. The window installs the ork that it brought into `~/.local`, but not when it finds another one; then it says which. It asks before anything that costs money, and shows commands that need `sudo` for you to run. Later, `Ctrl+K` opens the page of ork itself, with each of these steps. [Setup](setup.md) has the same without the window.
 
 For an update, do the same with the newer file. The window does not look for updates. When it brings a newer ork than the one it installed, it offers that in a line at the top. It may be open meanwhile; the next start is the new one. The archive replaces and removes only what it made itself: it stops and names the files when `~/.local/lib/orkestra-desktop` has others or changed ones in it, and keeps and names a menu entry or icon that you changed.
+
+## Use it
+
+The upright line is now, and the time stands on it. To its left the past flows as a river: each string is a line of code from the second it was written, and it gets heavier with each test, check and review that it survives. To its right stand the words: what each work does now, and its newest lines in the same weight. A merged work bends down into `main`, the ground, where its picture stays for 8 hours. Yellow was written just now, red has failed or ended, and the one dark field, or bright one in the dark colours, is a question that needs you.
+
+Everything works with keys, and each key that is drawn can be clicked. What you give goes to ork after 8 seconds; until then `←` takes it back.
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | choose a work; in a work: scroll |
+| `Enter` | do what is prepared, else open what is chosen; in a work: its whole change |
+| `Esc` | back; it never changes what the agents do |
+| `→` `x` `w` | prepare yes, no, or your own words for a question |
+| `1` to `9` | choose an answer, a step of the pause, or what becomes of a work that ended |
+| `←` | take back what is prepared, or what you did in the last 8 seconds |
+| `n` | new work: a sentence or the number of an issue |
+| `x` | take a waiting work out of the queue; put an ended one away |
+| `p`, `Shift+p` | pause or stop all works, or only the chosen one |
+| `d` | the day, and once more the last two weeks |
+| `f` `t` | find code, words, titles or a number; go to a time |
+| `PgUp` `PgDn` `Space` | the event before, the next one; play the past |
+| `Ctrl+I` | in a work: what it was told, and its steps |
+| `Ctrl+K` | ork itself: login, runner, projects, colours |
+| `Ctrl+T` `Ctrl+Q` | dark or light; close the window |
+| `?` | these keys |
+
+The wheel goes through time on the left and through the list on the right; `Ctrl` and the wheel show more or less time.
 
 ## Licences
 
