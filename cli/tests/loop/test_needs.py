@@ -23,7 +23,7 @@ from orkloop.state.config import LOOP_KEYS, LOOP_ROLES
 
 NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
 IDS = ["git", "bwrap", "userns", "socat", "timeout", "systemd", "claude", "identity", "curl", "memory", "disk"]
-TOP = {"format", "version", "path", "needs", "token", "github", "runner", "budget", "queued", "repos"}
+TOP = {"format", "version", "path", "needs", "token", "github", "runner", "budget", "queued", "repos", "live"}
 NEED = {"id", "ok", "text", "fix"}
 TOKEN = {"set", "since", "refused", "text"}
 GITHUB = {"gh", "login", "text", "fix"}
