@@ -481,6 +481,9 @@ fn follow(
 /// So many lines wait for the window. Then the pipe fills, and ork waits.
 const LINES_THAT_WAIT: usize = 4096;
 
+/// It can write errors for days, and only its last words count.
+const MOST_ERRORS: u64 = 1 << 20;
+
 /// A command that never ends by itself and says one thing per line. Unlike `Live` it writes into a
 /// pipe: it can run for days, and it has nothing to finish when the window goes.
 pub struct Stream {
@@ -522,6 +525,9 @@ impl Stream {
 
     /// The lines since the last time, at most as many as can wait.
     pub fn lines(&mut self) -> Vec<String> {
+        if self.errors.metadata().is_ok_and(|m| m.len() > MOST_ERRORS) {
+            self.errors.set_len(0).ok();
+        }
         let mut lines = Vec::new();
         while lines.len() < LINES_THAT_WAIT {
             match self.lines.try_recv() {
@@ -694,6 +700,16 @@ pub mod tests {
         assert_eq!(fake.read(), Err(Trouble::OldOrk));
         let fake = Fake::new("killed", "kill -9 $$");
         assert_eq!(fake.read(), Err(Trouble::Ended));
+    }
+
+    #[test]
+    fn an_answer_without_an_end_is_cut() {
+        let fake = Fake::new("ork-endless", "exec head -c 70000000 /dev/zero");
+        let end = run(&fake.program(), &wire::day_call(1), None).unwrap();
+        assert_eq!(end.stdout.len() as u64, MOST_BYTES);
+        let live = start(&fake, wire::day_call(1));
+        let end = all(&live).1.unwrap();
+        assert!(end.stdout.len() as u64 <= MOST_BYTES + 8192);
     }
 
     #[test]

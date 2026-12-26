@@ -2,6 +2,8 @@
 mod ork;
 mod show;
 mod stage;
+#[cfg(test)]
+mod tests;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -178,16 +180,18 @@ pub struct Strings {
 impl Strings {
     /// The recorded works of a folder, or without one those of ork as they are now.
     pub fn open(folder: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let keeper = Keeper::open(program::env);
         if let Some(folder) = folder {
-            return Self::new(Folder::new(folder), None, window, cx);
+            return Self::new(Folder::new(folder), None, keeper, window, cx);
         }
         let (client, wire) = Client::open(program::here);
-        Self::new(client, Some(wire), window, cx)
+        Self::new(client, Some(wire), keeper, window, cx)
     }
 
     fn new(
         mut feed: impl Feed,
         wire: Option<Wire>,
+        keeper: Keeper,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -265,7 +269,6 @@ impl Strings {
             }),
         ];
         let still = Spring::new(0.);
-        let keeper = Keeper::open(program::env);
         let kept = keeper.kept().clone();
         let live = wire.is_some();
         let mut hand = Hand::default();

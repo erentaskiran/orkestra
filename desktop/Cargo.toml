@@ -27,6 +27,10 @@ async-signal = "0.2"
 # The painter of the far lines, a library in Blood. Its build takes ORK_BLOOD, the compiler, or ORK_PAINT_DIR, a folder with the finished library.
 ork-hot = { path = "../blood/join" }
 
+[dev-dependencies]
+# A window without a screen.
+gpui-kit = { version = "1.1", default-features = false, features = ["test-support"] }
+
 [features]
 # Lets a script press keys in the window and take pictures of it. Not for normal use.
 drive = ["gpui-kit/driver-in-release"]

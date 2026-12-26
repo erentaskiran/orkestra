@@ -297,7 +297,7 @@ impl Watch {
         seen.events.append(&mut events);
         match step {
             Step::Runs => return,
-            Step::Over => {}
+            Step::Over => self.rests_until = Some(now + REST),
             Step::Gone(missing) => self.missing = Some(missing),
             Step::Fell(words) => self.suspect(words, now),
         }

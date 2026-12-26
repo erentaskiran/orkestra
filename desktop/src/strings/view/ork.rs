@@ -35,7 +35,7 @@ pub(super) struct Setup {
     /// The ork that is in use, and the systemd unit that starts the other one.
     found: Option<PathBuf>,
     other_unit: Option<String>,
-    live: Option<Live>,
+    pub(super) live: Option<Live>,
     /// Only there while its step is open.
     token: Option<(Entity<InputState>, Subscription)>,
     repo: [Entity<InputState>; 3],
@@ -50,7 +50,7 @@ pub(super) struct Setup {
     detail: Option<(u32, Option<Detail>)>,
     /// The step that was open when the lines were last put in order, and since when he can read it.
     wide: Option<Step>,
-    wide_since: Instant,
+    pub(super) wide_since: Instant,
     /// Which of the things to choose is under the hand.
     item: usize,
     scrolled: f32,
@@ -606,7 +606,7 @@ impl Strings {
         self.setup.wide_since.elapsed() < NO_YES_BEFORE
     }
 
-    fn do_it(&mut self, does: Does, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn do_it(&mut self, does: Does, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let costs = matches!(
             does,

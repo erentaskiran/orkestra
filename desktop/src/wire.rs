@@ -117,10 +117,11 @@ pub fn stands(said: &str) -> Option<(String, Option<bool>)> {
 
 /// The number of the work that ork has made, from its words.
 pub fn new_work(said: &str) -> Option<u32> {
-    let words = said.split(|c: char| !c.is_ascii_alphanumeric());
-    words
-        .filter_map(|w| w.strip_prefix('L')?.parse().ok())
-        .next()
+    let mut words = said.split_whitespace();
+    words.find_map(|word| {
+        let word = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+        word.strip_prefix('L')?.parse().ok()
+    })
 }
 
 pub fn drain_call(on: bool) -> Call {

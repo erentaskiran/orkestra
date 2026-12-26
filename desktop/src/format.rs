@@ -196,7 +196,4 @@ mod tests {
         assert_eq!(cut("çöğü", 2), ("çö…".into(), true));
         assert_eq!(cut("one two three", 9).0, "one two…");
     }
-
-    #[test]
-    fn no_price_for_nothing() {}
 }
