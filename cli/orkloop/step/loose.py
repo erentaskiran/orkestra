@@ -338,7 +338,7 @@ def trial(c, loop, unit, D, by):
     with a stored trial, or "run", which replaces it."""
     os.nice(19 - os.nice(0))
     with open(os.path.join(D, PID), "w") as f:
-        f.write(str(os.getpid()))
+        f.write(f"{os.getpid()} {places.pid_start(os.getpid())}")
     prof = store.loop_profile(c)
     most = int(store.loop_live(prof, "loop.loose_max_pieces"))
     limit = float(store.loop_live(prof, "loop.loose_max_min"))

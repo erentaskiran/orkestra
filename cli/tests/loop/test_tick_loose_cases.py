@@ -2,6 +2,7 @@
 """Further cases of ork loose (#757) beside test_tick_loose.py.
 Run: python3 -I cli/tests/loop/test_tick_loose_cases.py -v"""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import harness
 import orkfork
 from orkloop import cli
 from orkloop.loop import byhand, places
+from orkloop.state import core
 from orkloop.step import loose
 
 COLD_STARTS = 1, "--run has to wait for its place as a process while the test ticks beside it"
@@ -223,6 +225,37 @@ class Trials(harness.MergeClock, harness.SyncBase):
             if bound and any(self.accept in w for w in call["command"]):
                 self.assertIn(bound.removesuffix(".scope"), scopes, call)
             scopes.add(call["unit"].removesuffix(".scope"))
+
+    def test_a_tick_does_not_wait_for_the_lock_of_a_landing(self):
+        self.merged()
+        self.orks(["config-set", "loop.loose_check", "on"])
+        self.block(True)
+        pid = self.blocked()
+        left = self.trial_dirs()
+        self.assertEqual(len(left), 1)
+
+        def open_units():
+            return self.sql("SELECT id FROM loop_units WHERE role='loose' AND outcome IS NULL")
+        lock = os.path.join(self.env["ORK_STATE"], core.lock_name(self.repo))
+        self.assertTrue(os.path.exists(lock))
+        with open(lock, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            entry = self.waiting_entry()
+            self.tick(post=False)
+            self.assertEqual((self.gone(pid), open_units(), self.trial_dirs()), (True, [], left))
+            os.remove(entry)
+            self.advance(40)
+            self.tick(post=False)
+            self.assertEqual(len(open_units()), 1)
+            self.until(lambda: len(self.trial_dirs()) == 2, "the next trial at the lock")
+            self.waiting_entry()
+            self.tick(post=False)
+            self.assertEqual((open_units(), len(self.trial_dirs())), ([], 2))
+        self.tick(post=False)
+        self.assertEqual(self.trial_dirs(), [])
+        self.assertNotIn(os.path.join(self.env["ORK_STATE"], "trial"),
+                         harness.run("git", "-C", self.repo, "worktree", "list"))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='loose'"), [(1,)])
 
     def test_a_trial_that_fails_as_a_whole_stands_in_nobody_s_way(self):
         self.merged()

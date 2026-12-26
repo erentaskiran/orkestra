@@ -101,14 +101,15 @@ def stop_commands(unit, D):
             systemd.loop_systemctl("stop", f"{unit}-c{k}.scope")
 
 
-def sweep(repo, D):
-    """Remove the worktrees that the ended trial process of D left."""
-    pid = (store.loop_read(D, trial.PID) or "").strip()
-    if not pid.isdigit():
+def sweep(repo, D, wait=True):
+    """Remove the worktrees that the ended trial process of D left, but none of a later process with its number.
+    Without wait a held repo lock raises BlockingIOError."""
+    pid, _, began = (store.loop_read(D, trial.PID) or "").strip().partition(" ")
+    if not pid.isdigit() or str(places.pid_start(pid)) not in ("None", began):
         return
     root = os.path.join(os.path.abspath(core.STATE), "trial")
     for path in glob.glob(os.path.join(glob.escape(root), f"p{pid}-*")):
-        with core.locked(repo):
+        with core.locked(repo, wait):
             trial_step.drop_trial(repo, os.path.join(path, "wt"))
         shutil.rmtree(path, ignore_errors=True)
 
@@ -151,23 +152,46 @@ def item_of(u):
     return collect_mod.loop_json(store.loop_read(u["dir"], trial.ITEM) or "") or {}
 
 
-def close(c, u, outcome, error):
-    """Clean up after an ended trial unit and keep only its row."""
+def swept(c, u):
+    """Remove the worktrees of an ended trial unit; False when a landing or another command holds the repo lock."""
+    if not os.path.exists(os.path.join(u["dir"], trial.PID)):
+        return True
     job = c.execute("SELECT j.repo FROM loops l JOIN jobs j ON j.id=l.job WHERE l.id=?",
                     (item_of(u).get("loop"),)).fetchone()
     if job:
         try:
-            sweep(job["repo"], u["dir"])
+            sweep(job["repo"], u["dir"], wait=False)
+        except BlockingIOError:
+            return False
         except (core.Failed, OSError) as e:
             print(f"loose: worktrees left: {e}", file=sys.stderr)
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(u["dir"], trial.PID))
+    return True
+
+
+def tidy(c):
+    """Clean up after the ended trial units and keep only the row of the last one. A tick never waits for a repo lock,
+    which a landing can hold for long: a unit whose worktree has to stay for now keeps its row until a later tick."""
+    ended = c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND role=? AND outcome IS NOT NULL ORDER BY id DESC",
+                      (places.LOOSE,)).fetchall()
+    old = [u for n, u in enumerate(ended) if swept(c, u) and n]
+    if not old:
+        return
+    with core.locked():
+        for u in old:
+            shutil.rmtree(u["dir"], ignore_errors=True)
+            c.execute("DELETE FROM loop_units WHERE id=?", (u["id"],))
+        c.commit()
+
+
+def close(c, u, outcome, error):
+    """Store the end of a trial unit, then clean up after it."""
     with core.locked():
         c.execute("UPDATE loop_units SET outcome=?, ended=?, peak_bytes=?, error=? WHERE id=?",
                   (outcome, store.loop_ts(store.loop_clock()), step_peak(u["dir"]) or None, error, u["id"]))
-        for r in c.execute("SELECT * FROM loop_units WHERE loop IS NULL AND role=? AND id<?",
-                           (places.LOOSE, u["id"])).fetchall():
-            shutil.rmtree(r["dir"], ignore_errors=True)
-            c.execute("DELETE FROM loop_units WHERE id=?", (r["id"],))
         c.commit()
+    tidy(c)
 
 
 def collect_unit(c, prof):
@@ -188,6 +212,7 @@ def collect_unit(c, prof):
 
 
 def collect(c, prof):
+    guard(c, tidy)
     guard(c, collect_unit, prof)
 
 
