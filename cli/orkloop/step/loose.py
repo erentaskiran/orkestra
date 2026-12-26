@@ -65,10 +65,8 @@ def read(c, loop):
 
 
 def public(lid, state):
-    """What ork loose prints: pieces is None until a piece has a result."""
+    """What ork loose prints: pieces is None for a loop that was not tried."""
     found = state and state["pieces"]
-    if found is not None and not state["done"] and all(p["result"] is None for p in found):
-        found = None
     return {"loop": lid, "done": bool(state and state["done"]),
             "pieces": None if found is None else [{k: p[k] for k in PUBLIC} for p in found]}
 
@@ -363,6 +361,8 @@ def trial(c, loop, unit, D, by):
     have = {(p["file"], *p["lines"]): p for p in state["pieces"] or ()}
     globs = [g.strip() for g in cfg["loop.test_globs"].split(",") if g.strip()]
     state["pieces"] = [have.get((p["file"], *p["lines"]), p) for p in split(repo, old, new, globs)]
+    if not kept.save():
+        return state
     accept = c.execute("SELECT accept FROM tasks WHERE job=? AND n=?", (loop["job"], loop["n"])).fetchone()
     red = redphase.red_result(c, loop["id"]) if loop["red_head"] else None
     shown = [t["id"] for t in (red or {}).get("tests") or () if not t["hidden"]]

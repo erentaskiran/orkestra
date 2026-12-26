@@ -257,6 +257,26 @@ class Trials(harness.MergeClock, harness.SyncBase):
                          harness.run("git", "-C", self.repo, "worktree", "list"))
         self.assertEqual(self.sql("SELECT COUNT(*) FROM loop_units WHERE role='loose'"), [(1,)])
 
+    def test_a_trial_stopped_before_its_first_result_lists_every_piece(self):
+        self.merged()
+        self.assertEqual(self.loose(), {"loop": 1, "done": False, "pieces": None})
+        self.orks(["config-set", "loop.loose_check", "on"])
+        self.block(True)
+        blocked = os.path.join(self.d, "blocked")
+        want = {"loop": 1, "done": False,
+                "pieces": [{"file": "src/calc.py", "lines": [1, 1], "result": None, "tests": [], "why": ""}]}
+        for where, accept in (("the full run", f"echo $$ > {shlex.quote(blocked)}; exec sleep 600"),
+                              ("the first piece", self.accept)):
+            with self.subTest(where=where):
+                self.sql("UPDATE tasks SET accept=? WHERE job='j' AND n=1", accept)
+                pid = self.blocked()
+                os.remove(blocked)
+                entry = self.waiting_entry()
+                self.tick(post=False)
+                self.assertTrue(self.gone(pid))
+                self.assertEqual(self.loose(), want)
+                os.remove(entry)
+
     def test_a_trial_that_fails_as_a_whole_stands_in_nobody_s_way(self):
         self.merged()
         for table, change in (("loops", "id=2, attempt='x'"), ("attempts", "id='x', head='" + "0" * 40 + "'")):

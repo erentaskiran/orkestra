@@ -120,7 +120,7 @@ All three are profile settings that are read when they are needed, so a change a
 {"loop": 7, "done": true, "pieces": [{"file": "src/calc.py", "lines": [8, 10], "result": "loose", "tests": [], "why": ""}]}
 ```
 
-- `pieces` is `null` for a loop that was not tried. It lists the pieces in the order of `git diff`.
+- `pieces` is `null` for a loop that was not tried. Once a trial has begun, it lists every piece in the order of `git diff`, also while the trial is stopped.
 - `done` is `true` once every piece has its result.
 - `lines` is the first and last line in the merged file that the piece changed or added; where lines were only removed, it is the line after which they stood. Line `0` means the top of the file, or a file that was deleted.
 - `tests` names what failed without a `held` piece: the `ACCEPT` command or test ids.
