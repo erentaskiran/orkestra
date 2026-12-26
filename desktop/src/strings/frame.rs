@@ -240,6 +240,7 @@ pub fn stages(pen: &mut Pen, axis: Axis, fold: &Fold, work: &Work, at: Time, par
     let base = (TOP - 14.) * k;
     let strong = Type::voice(text(14., k), pen.look.mid.opacity(part)).strong();
     let quiet = Type::voice(text(14., k), pen.look.dim.opacity(part));
+    let before_clock = axis.line - 50. * k;
     let mut right = 0.;
     let mut last = "";
     let past = work.facts.spans.partition_point(|s| s.start <= at);
@@ -259,21 +260,30 @@ pub fn stages(pen: &mut Pen, axis: Axis, fold: &Fold, work: &Work, at: Time, par
         let from = axis.x(fold.drawn(span.start)).max(MARGIN * k);
         let to = axis.x(fold.drawn(end));
         let wide = pen.width(name, strong);
-        if from < right + 10. * k || from + wide > axis.line - 50. * k {
+        if from < right + 10. * k || from + wide > before_clock {
             continue;
         }
         pen.words(name, from, base, f32::INFINITY, strong);
         right = from + wide;
         last = name;
         if to - from > wide + 100. * k {
-            let mut words = say::length(end - span.start);
-            if span.usd > 0. {
-                words += &format!("  {}", format::money(span.usd));
-            }
             right += 10. * k;
-            right += pen.words(&words, right, base, to - right, quiet);
+            let room = to.min(before_clock) - right;
+            let words = time_and_money(end - span.start, span.usd, |words| {
+                pen.width(words, quiet) <= room
+            });
+            right += pen.words(&words, right, base, f32::INFINITY, quiet);
         }
     }
+}
+
+/// As much of it as has room; the money goes first.
+fn time_and_money(time: Time, usd: f64, has_room: impl Fn(&str) -> bool) -> String {
+    let time = say::length(time);
+    let both = format!("{time}  {}", format::money(usd));
+    let all = [(usd > 0.).then_some(both), Some(time)];
+    let mut fits = all.into_iter().flatten().filter(|words| has_room(words));
+    fits.next().unwrap_or_default()
 }
 
 /// How thick the ground is after so many works: each adds something, and the first ones most.
@@ -460,5 +470,14 @@ mod tests {
             [0., 1000., 3000., 9000., 9e4].map(step),
             [300., 900., 1800., 3600., 10800.]
         );
+    }
+
+    #[test]
+    fn what_has_no_room_before_the_clock_is_left_out_and_the_money_first() {
+        let words = |usd, room| time_and_money(120., usd, |words| words.len() <= room);
+        assert_eq!(words(0.4, 12), "2 min  $0.40");
+        assert_eq!(words(0.4, 11), "2 min");
+        assert_eq!(words(0.4, 4), "");
+        assert_eq!(words(0., 12), "2 min");
     }
 }
