@@ -25,8 +25,9 @@ from orkloop.state import core, schema
 NOW = calendar.timegm((2026, 6, 15, 12, 0, 0))
 ZONE = "UTC-3"
 LOOP = {"id", "job", "repo", "title", "short", "issue", "issue_url", "state", "phase", "stage", "stages", "step", "created",
-        "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans"}
-STOP = {"reason", "detail", "questions", "about", "wants", "command"}
+        "started", "ended", "since", "usd", "rounds", "wait", "pr", "pr_url", "spans",
+        "failing", "failing_more", "ended_why", "findings"}
+STOP = {"reason", "detail", "questions", "choices", "about", "wants", "command"}
 OVERVIEW = {"format", "now", "version", "health", "limits", "spend", "today_usd", "loops", "recent", "claims",
             "lessons", "promises", "held", "paused"}
 KEYS_MESSAGE = ("the keys of the answer changed: snapshot.FORMAT goes up when a key goes away or changes its meaning; "
@@ -326,10 +327,12 @@ class SnapshotState(Snapshot):
         self.put_file(os.path.join(self.unit_dir(1, 1), "out.json"), json.dumps(result))
         [loop] = self.snap()["loops"]
         self.assertEqual(loop["stop"], {"reason": "question", "detail": "which colour?",
-                                        "questions": ["which colour?"], "about": "unknown", "wants": [],
+                                        "questions": ["which colour?"], "choices": [None], "about": "unknown",
+                                        "wants": [],
                                         "command": None})
         shutil.rmtree(self.unit_dir(1, 1))
-        self.assertEqual(self.snap("L1")["stop"]["questions"], [])
+        gone = self.snap("L1")["stop"]
+        self.assertEqual((gone["questions"], gone["choices"]), ([], []))
 
     def test_claims_and_lessons(self):
         for kind, state in (("issue", "confirmed-pending"), ("issue", "proposed"), ("task", "proposed"),

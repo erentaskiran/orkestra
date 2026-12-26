@@ -19,7 +19,7 @@ from ..round import collect, inputs, launch
 from ..state import briefs, core
 from ..guards.guards import changed_protected, match_globs, parse_junit
 from ..sandbox.isolation import git_safe_args, worktree_pointer_ok
-from .failure import failure_text
+from .failure import failing_names, failure_text
 
 
 SUITE_FILE = "suite.json"
@@ -49,6 +49,45 @@ def _blockers(result):
 def trial(repo, lid, sha, name=""):
     """start.trial_worktree, for tdd's hidden and mutation runs."""
     return start.trial_worktree(repo, lid, sha, name)
+
+
+def trial_merge(repo, lid, ours, theirs):
+    """What git itself makes of the merge of theirs into ours, in a trial worktree: ({path: (mode, object)} of the paths
+    without a conflict, the set of the paths with one)."""
+    with trial(repo, lid, ours, "-merge") as t:
+        p = subprocess.run(["git", *git_safe_args(), "-C", t, "-c", "user.name=ork", "-c", "user.email=ork@localhost",
+                            "merge", "--no-ff", "--no-commit", "--no-rerere-autoupdate", theirs],
+                           capture_output=True, encoding="utf-8", errors="replace")
+        clean, conflicted = {}, set()
+        for entry in filter(None, steps.step_git(t, "ls-files", "-s", "-z").split("\0")):
+            (mode, obj, stage), path = entry.split("\t", 1)[0].split(), entry.split("\t", 1)[1]
+            if stage == "0":
+                clean[path] = (mode, obj)
+            else:
+                conflicted.add(path)
+        if p.returncode and not conflicted:
+            raise core.Failed(f"trial merge of {theirs[:12]} into {ours[:12]} failed: {core.tail(p.stdout + p.stderr)}")
+    return clean, conflicted
+
+
+def _tree(wt, sha):
+    entries = filter(None, steps.step_git(wt, "ls-tree", "-r", "-z", "--full-tree", sha).split("\0"))
+    return {path: (head.split()[0], head.split()[2]) for head, path in (e.split("\t", 1) for e in entries)}
+
+
+def unmerged_by_green(wt, repo, lid, since, base, head):
+    """(dropped, touched) for a base merged after since: dropped holds the paths that head has as git merges since and
+    base without a conflict, and those in conflict that head left as the base has them; touched the paths that the base
+    changed and head does not have as git merged them. Both are empty when since holds base already."""
+    fork = steps.step_git(wt, "merge-base", since, base, check=False).strip()
+    if not fork or fork == base:
+        return set(), set()
+    clean, conflicted = trial_merge(repo, lid, since, base)
+    now = _tree(wt, head)
+    paths = gaming.diff_names(wt, since, head) | gaming.diff_names(wt, fork, base)
+    kept = {p for p in paths if p not in conflicted and now.get(p) == clean.get(p)}
+    dropped = kept | (gaming.base_only_files(wt, since, base, head) & conflicted)
+    return dropped, gaming.diff_names(wt, fork, base) - kept
 
 
 def _git_run(wt):
@@ -185,8 +224,14 @@ def step_verify(c, ctx):
     if foreign:
         problems.append("commit(s) in base..HEAD not made by ork (L8): " + ", ".join(foreign))
     since = loop["red_head"] or at["base_sha"]
-    drop = gaming.base_only_files(wt, since, at["base_sha"], head)
-    changed = sorted(gaming.diff_names(wt, since, head) - drop)
+    merged = at["base_sha"] if steps.step_git(wt, "rev-list", "--min-parents=2", "-n1",
+                                              f"{at['base_sha']}..{head}").strip() else None
+    if merged:
+        drop, touched = unmerged_by_green(wt, repo, lid, since, at["base_sha"], head)
+    else:
+        drop, touched = gaming.base_only_files(wt, since, at["base_sha"], head), set()
+    guarded = _globs(cfg["loop.test_globs"]) + _globs(cfg["loop.protected_globs"])
+    changed = sorted((gaming.diff_names(wt, since, head) | set(changed_protected(touched, guarded))) - drop)
     task = c.execute("SELECT brief, brief_text, accept FROM tasks WHERE job=? AND n=?",
                      (loop["job"], loop["n"])).fetchone()
     text = task["brief_text"]
@@ -215,13 +260,13 @@ def step_verify(c, ctx):
     problems += briefing.changed_fixed(c, wt, lid, at["base_sha"], head)
     outside = [p for p in scoped if text and not briefs.in_scope(p, briefs.brief_paths(text))]
     refused = sorted({*bad, *outside, *beyond, *briefing.changed_fixed(c, wt, lid, at["base_sha"], head, paths=True)})
-    problems += [p for p in t12.t12_problems(c, ctx, since, head)
+    problems += [p for p in t12.t12_problems(c, ctx, since, head, merged)
                  if not any(p.startswith(f"{t12.TAMPERED_T12}{d}: ") for d in drop)]
     marked = gaming.conflict_marker_files(wt, steps.step_git(wt, "diff", "--name-only", "-z", f"{at['base_sha']}..{head}").split("\0"))
     if marked:
         problems.append("conflict markers left in: " + ", ".join(marked))
     advisory = []
-    problems += gaming.gaming_problems(wt, since, head, _globs(cfg["loop.test_globs"]), text, drop, advisory)
+    problems += gaming.gaming_problems(wt, since, head, _globs(cfg["loop.test_globs"]), text, drop, advisory, merged)
     visible, cmd = {}, cfg["loop.suite_junit_cmd"]
     red = redphase.red_result(c, lid) if loop["red_head"] else None
     shown = [t for t in (red or {}).get("tests") or () if not t["hidden"]]
@@ -273,6 +318,7 @@ def step_verify(c, ctx):
         if core.get_attempt(c, at["id"])["state"] == "merged":
             raise core.Refused(f"{at['id']} is merged already; ork loop resume L{lid} --phase land ends the loop")
         c.execute("UPDATE attempts SET head=? WHERE id=?", (head, at["id"]))
+        proofrun.record_failing(c, lid, _failing(c, lid, ctx, visible, problems, [t["id"] for t in shown]))
         tampered = [p for p in problems if p.startswith((mutation.TAMPERED, t12.TAMPERED_T12))]
         if tampered:
             core.event(c, loop["job"], f"L{lid}", "tampered", f"u{u['seq']} verify: " + "; ".join(tampered))
@@ -296,6 +342,20 @@ def step_verify(c, ctx):
         return {"event": "verify-pass", "detail": f"head {head}; "
                 + (" and ".join(ran) + " passed" if ran else "no ACCEPT or SUITE to run") + proved}
     return {"event": "verify-pass", "detail": f"head {head}; {len(visible)} test(s) passed{proved}"}
+
+
+def _failing(c, lid, ctx, visible, problems, new):
+    """The ids of the tests that failed in this verify and not on the base; [] for a green run, None when something
+    failed that cannot be named."""
+    runs = ctx.pop("failed_runs", [])
+    if not problems:
+        return []
+    named = None if None in runs else proofrun.names_not_on_base(c, lid, [t for run in runs for t in run], new)
+    if named is None:
+        return None
+    red = proofrun.base_tests(c, lid, new)[1]
+    reported = [t for t, o in visible.items() if o in ("failed", "error") and t not in red]
+    return list(dict.fromkeys([*named, *reported])) or None
 
 
 RAN_ZERO = re.compile(r"^Ran 0 tests\b.*$", re.M)
@@ -323,8 +383,9 @@ def _suite_accept(c, ctx, repo, head, accept, ran):
             ran.append(name)
             d = os.path.join(ctx["unit"]["dir"], f"c{k}")
             if rc != 0:
-                out.append(failure_text(f"{name} failed", rc, cmd, (store.loop_read(d, "out.json") or "")
-                                        + (store.loop_read(d, "err.log") or "")))
+                printed = (store.loop_read(d, "out.json") or "") + (store.loop_read(d, "err.log") or "")
+                ctx.setdefault("failed_runs", []).append(failing_names(rc, printed))
+                out.append(failure_text(f"{name} failed", rc, cmd, printed))
                 continue
             for fname in ("out.json", "err.log"):
                 m = RAN_ZERO.search(store.loop_read(d, fname) or "")

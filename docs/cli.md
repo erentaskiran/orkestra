@@ -11,6 +11,7 @@
 | Runner | `loop runner`, `loop step`, `loop event` |
 | For programs | `snapshot`, `result`, `diff`, `setup`, `watch`, `replay` |
 | Your own suites | `heavy` |
+| What no test holds | `loose` |
 | Agent token | `token` |
 | Claims and memory | `claim list`, `claim approve`, `claim refuse`, `memory list`, `memory accept`, `memory reject` |
 | Plans | `plan-new`, `plan-set`, `plan-move`, `plans`, `plan-show`, `decide`, `note`, `note-close`, `program-new`, `program-show`, `followups` |
@@ -60,6 +61,28 @@ When the issue is open and the loop cannot be made, ork names `#<n>` and the com
 - `recent` holds the loops that ended today, or in the last `N` days with `--days N`. A call with many days costs more, so it is not for every 2 seconds.
 - `held`, one key at the top of both answers, says why no loop starts. It is `{since, why}` while the last tick of the runner refused a start, for example for too little free memory or disk: `since` is the time in epoch seconds of the first refused tick in a row, `why` is the limit with the measured value. It is `null` when no refusal stands. `since` is `null` when it cannot be read, and `why` may then be empty or unclear.
 - `min_mem_gb` and `min_disk_gb` in `limits` are the minimums of free memory and free disk, in GB, that a start needs: `admission.min_mem_gb` and `admission.min_disk_gb`. Without a setting, also with `unset`, they are the defaults `6` and `20`. They are `null` when the stored value is no number.
+
+### Failing tests, why a loop ended and findings
+
+Every loop, in both answers, has `failing`, `failing_more`, `ended_why` and `findings`.
+
+- `failing` holds the ids of the tests that failed in the last run by ork (verify, or the trial on the newest base) of the newest commit that ork made in the loop, at most 50; `failing_more` is how many are left out. Tests that already failed on the base are not in it. `failing` is `[]` when that run was green. It is `null`, and `failing_more` with it, when ork has not run tests on that commit, refused the work before a test ran, or cannot name everything that failed. Ids come from a JUnit report or from the output of unittest and pytest.
+- `ended_why` is one sentence of at most 200 characters about what stopped a parked or cancelled loop, with the number of the limit and, when known, how many tests still fail. It is `null` for all other loops.
+- `findings` holds the blocking findings of the reviews of the loop, the newest first, at most 20. A finding that ork dismissed because its proof did not check is not in it. It is `[]` when no review was accepted, and `null` when one was but nothing of what it said is recorded.
+
+A row of `findings` is `{round, at, text, file, line, repaired}`: `round` is the `seq` of the review round as in `units`, `at` its end in epoch seconds and `text` the sentence of the reviewer. `file` and `line` are the place at the reviewed commit; both are `null` when the reviewer gave none, or the file is not in the change or has no such line. `repaired` is the time, in epoch seconds, by which a later review no longer held the finding: the end of the last work round before that review, else the end of that review. It is `null` while the newest review holds the finding or no later review has ended.
+
+### Questions and their answers
+
+The `stop` of a parked loop has `questions`, a list of texts, and `choices`, a list of the same length and order with the answers that the round sees for each question. `questions` is empty when the stop has no question or the result of the round cannot be read, and `choices` is then empty too.
+
+An entry of `choices` is `null` for a question without answers: an open one, one whose answers break the limits below, or one of an older loop. Otherwise it is `{answers, advised, why}`:
+
+- `answers`: 1 to 4 of `{text, cost}`. `text` is the answer in one sentence; `cost` says what that way costs or loses, or is `null`.
+- `advised`: the number, counted from 0, of the answer that the round would take, or `null`.
+- `why`: why it would take that one, or `null`.
+
+`text`, `cost` and `why` have at most 200 letters on one line. The answer to a question is still a text, with `ork loop say` or `ork loop answer`.
 
 ### Limits of a loop and what a stop wants
 
@@ -197,6 +220,7 @@ A program acts with these commands. Their exit codes are those of the table [Exi
 | to pause every loop | `ork loop pause --all` | Also with `--now`. No queued loop starts and no parked loop goes on by itself. |
 | to end that | `ork loop resume --all` | Resumes only the loops that `pause --all` has paused. A drain stays on. |
 | to cancel a loop | `ork loop cancel L<id>` | The attempt is kept and the worktree stays. |
+| to cancel a loop only as you last saw it | `ork loop cancel L<id> [--queued] [--since <n>]` | With `--queued`, `ork loop cancel` cancels only a loop that has not started: no step or round of it ever began. `<n>` is `since` of the loop in `ork snapshot`; with `--since <n>` it cancels only a loop that has not moved since. With both, both must hold. A refusal ends with exit `3` and changes nothing. |
 | to end a command that hangs in a round | `ork loop end-command L<id> [--started <time>] [--yes]` | Ends only the command that the agent waits for, and the round goes on. Without `--yes`, `ork loop end-command` changes nothing and prints the command line, secrets hidden, with `started <time>`. With `--started <time>`, as printed, it ends nothing when another command runs by then. Exit `3` when no round or no command runs, or when ork cannot tell which processes belong to the command; `1` when a process still runs after the signals. |
 | to start no queued loop | `ork loop drain` | Running loops go on. |
 | to start queued loops again | `ork loop drain --off` | Lifts the drain. |

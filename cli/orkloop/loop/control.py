@@ -52,6 +52,9 @@ def args_loop_answer(ls):
 def args_loop_cancel(ls):
     y = ls.add_parser("cancel", help="stop a loop's running unit; attempt kept, loop cancelled, worktree stays")
     y.add_argument("loop", help="L<id>"); y.set_defaults(f=cmd_loop_cancel, move=states.move)
+    y.add_argument("--queued", action="store_true", help="cancel only a loop that has not started: no unit of it ever"
+                   " began")
+    y.add_argument("--since", type=int, help="the loop's `since` of ork snapshot; refused when the loop has moved")
 
 
 def args_loop_drain(ls):
@@ -264,11 +267,9 @@ def cmd_loop_resume(a):
     with core.locked(), contextlib.closing(schema.db()) as c:
         loop = queue.get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
-        if a.since is not None:
-            ends = [u["ended"] for u in c.execute("SELECT ended FROM loop_units WHERE loop=?", (lid,))]
-            if a.since != store.since(loop["updated"], ends):
-                raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
-                              " answer or resume it")
+        if a.since is not None and store.has_moved(c, loop, a.since):
+            raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
+                          " answer or resume it")
         if a.allow_file is not None and loop["state"] not in ("paused", "parked"):
             raise Refused(f"{ref} is {loop['state']}; --allow-file works only on a paused or parked loop, and nothing"
                           " is changed")
@@ -430,13 +431,19 @@ def cmd_loop_answer(a):
 
 def cmd_loop_cancel(a):
     """Q6: the loop is cancelled and its attempt kept (design §14) in one commit, so no tick retries the unit
-    that is stopped next; the worktree and dossier stay. a.move is states.move (FLOW rules)."""
+    that is stopped next; the worktree and dossier stay. a.move is states.move (FLOW rules). --queued and --since
+    are looked at under the same lock as the change, so no start comes between them."""
     with core.locked():
         c = schema.db()
         loop = queue.get_loop(c, a.loop)
         lid, ref = loop["id"], f"L{loop['id']}"
         if loop["state"] in ("done", "cancelled"):
             raise Refused(f"{ref} is {loop['state']}")
+        if a.queued and c.execute("SELECT 1 FROM loop_units WHERE loop=?", (lid,)).fetchone():
+            raise Refused(f"{ref} has started, so --queued does not cancel it")
+        if a.since is not None and store.has_moved(c, loop, a.since):
+            raise Refused(f"{ref} has moved since {a.since}; look at it again (ork loop show {ref}) before you"
+                          " cancel it")
         c.execute("UPDATE loops SET state='cancelled', heavy_since=NULL, updated=? WHERE id=?", (core.now(), lid))
         c.execute("DELETE FROM loop_queue WHERE job=? AND n=?", (loop["job"], loop["n"]))
         detail = f"was {loop['phase']}/{loop['state']}"

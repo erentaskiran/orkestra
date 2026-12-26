@@ -88,6 +88,54 @@ A process that needs more memory than the limit is killed, often without a messa
 
 An agent session whose tools have a time limit starts it in the background, because the wait counts too.
 
+## Which changed lines no test holds
+
+After a merge, ork can find the changed lines that no test of the loop notices. It splits the merged change into pieces, one for each hunk of `git diff`, undoes one piece at a time and runs the tests again. You then have to read only the pieces that nothing noticed.
+
+```bash
+ork config-set loop.loose_check on     # the runner tries each merged loop by itself
+ork loose L<id>                        # print the result
+ork loose L<id> --run                  # try the loop now
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `loop.loose_check` | `off` | `on` or `off`: the runner tries merged loops |
+| `loop.loose_max_pieces` | `50` | the most pieces tried per loop |
+| `loop.loose_max_min` | `60` | the most minutes of test runs per loop |
+
+All three are profile settings that are read when they are needed, so a change also applies to loops that exist.
+
+**When it runs.** The runner starts a trial after everything else, when admission allows it and a place of `loop.max_heavy` is free. The trial runs at the lowest priority. It stops at once when a loop or an `ork heavy` waits for a place or for memory, and goes on later; pieces that have a result are not run again. The setting reaches every merged loop whose trial is not done, also loops that were merged before you turned it on, newest first. A trial that ends three times without any new result is not started again, and neither is one whose merged commits git no longer has. `ork loose L<id> --run` still reaches each of them.
+
+**`--run`** tries the loop now, also with the setting off and without a runner, and replaces an older result. It waits for a place in the queue of `ork heavy`; without one after 60 minutes it ends with exit `75`. A loop that is not merged is refused with exit `3`.
+
+**Which tests run.** The task's `ACCEPT` and, for a loop with a red round, the visible tests that this round wrote, taken from the report of `loop.suite_junit_cmd`. Each run is in a fresh worktree after `SETUP`, in the step sandbox without network, with the limits of `verify`. The full change is run first. The trial costs no tokens and pushes nothing.
+
+**Which lines are pieces.** Files that match `loop.test_globs` are left out, and so are documents, which are the files ending in `.md`, `.markdown`, `.rst` or `.adoc`, and no others. Hunks with only blank lines or comment lines are left out too; ork knows the comments of common languages by the ending of the file and takes any other line for code. Renames without changed lines, mode changes and binary files have no pieces.
+
+**The output** is one JSON object:
+
+```json
+{"loop": 7, "done": true, "pieces": [{"file": "src/calc.py", "lines": [8, 10], "result": "loose", "tests": [], "why": ""}]}
+```
+
+- `pieces` is `null` for a loop that was not tried. Once a trial has begun, it lists every piece in the order of `git diff`, also while the trial is stopped.
+- `done` is `true` once every piece has its result.
+- `lines` is the first and last line in the merged file that the piece changed or added; where lines were only removed, it is the line after which they stood. Line `0` means the top of the file, or a file that was deleted.
+- `tests` names what failed without a `held` piece: the `ACCEPT` command or test ids.
+- `why` says why a piece is `unclear` or `left-out`.
+- `result` is `null` for a piece that was not tried yet, else one of:
+
+| `result` | Meaning |
+|---|---|
+| `held` | a test that passes with the full change failed without the piece |
+| `loose` | no test failed without the piece |
+| `unclear` | ork could not tell: a time limit, the undo does not apply, or the tests fail also with the piece in place |
+| `left-out` | over `loop.loose_max_pieces` or `loop.loose_max_min` |
+
+`held` means that a test noticed the piece, not that the piece is right. `loose` means that none of these tests noticed it; another test of the project may.
+
 ## What needs you
 
 A loop parks, with a `park_reason`, when it meets

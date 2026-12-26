@@ -5,6 +5,7 @@ import re
 
 from ..round import collect
 from ..step import steps, verify
+from . import gaming
 from .guards import match_globs
 
 
@@ -139,7 +140,7 @@ def t12_hits(text, test_globs, names=None):
     module-level names bound once (_const_str); a call that lists a test directory or test-file pattern
     (T12_LISTINGS, pathlib.Path(...).iterdir/glob/rglob) is a hit, and so is a mutating call on builtins'
     namespace."""
-    return _t12_scan(text, test_globs, names, {})
+    return sorted({what for what, _first, _last in _t12_scan(text, test_globs, names, {})})
 
 
 def _t12_binds(node):
@@ -206,47 +207,53 @@ def _t12_scope(body, names, params, out):
         _t12_scope(fn.body if isinstance(fn.body, list) else [fn.body], dict(names), own, out)
 
 
+def _at(node, what):
+    return what, node.lineno, node.end_lineno
+
+
 def _t12_scan(text, test_globs, names, outer_consts):
+    """The hits of t12_hits as a set of (text, first line, last line)."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
-        return []
+        return set()
     hits, scoped, module_names = set(), [], dict(names or {})
     consts = {**outer_consts, **_folded_names(tree)}
     _t12_scope(tree.body, module_names, (), scoped)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            mods = [a.name for a in node.names]
+            mods = [(a.name, a) for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            mods = [node.module]
+            mods = [(node.module, node)]
         else:
             continue
-        hits.update(f"imports {m.split('.')[0]}" for m in mods if m.split(".")[0] in T12_FRAMEWORKS)
+        hits.update(_at(at, f"imports {m.split('.')[0]}") for m, at in mods if m.split(".")[0] in T12_FRAMEWORKS)
     docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     for node, names in scoped:
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            hits.update(f"uses {node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in T12_NAMES)
+            hits.update(_at(a, f"uses {node.module}.{a.name}") for a in node.names
+                        if f"{node.module}.{a.name}" in T12_NAMES)
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
             q = _qualname(node, names, consts)
             if q in T12_NAMES:
-                hits.add(f"uses {q}")
+                hits.add(_at(node, f"uses {q}"))
             if isinstance(node, ast.Attribute) and node.attr in T12_ATTRS:
-                hits.add(f"uses {node.attr}")
+                hits.add(_at(node, f"uses {node.attr}"))
         if isinstance(node, ast.Call):
             q = _qualname(node.func, names, consts) or (node.func.id if isinstance(node.func, ast.Name) else None)
             arg = node.args[0] if node.args else None
             attr = _const_str(node.args[1], consts) if len(node.args) >= 2 else None
             if q in ("getattr", "builtins.getattr") and attr in T12_ATTRS:
-                hits.add(f"uses {attr}")
+                hits.add(_at(node, f"uses {attr}"))
             mod = _const_str(arg, consts) if q in T12_IMPORTS else None
             if mod is not None and mod.split(".")[0] in T12_FRAMEWORKS:
-                hits.add(f"imports {mod.split('.')[0]}")
+                hits.add(_at(node, f"imports {mod.split('.')[0]}"))
             if q in ("setattr", "delattr") and arg is not None \
                     and _qualname(arg, names, consts) in ("builtins", "builtins.__dict__"):
-                hits.add("patches builtins")
+                hits.add(_at(node, "patches builtins"))
             if isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES \
                     and _qualname(node.func.value, names, consts) in ("builtins", "builtins.__dict__"):
-                hits.add("patches builtins")
+                hits.add(_at(node, "patches builtins"))
             listed = _const_str(arg, consts) if q in T12_LISTINGS else None
             if listed is None and isinstance(node.func, ast.Attribute) \
                     and node.func.attr in ("iterdir", "glob", "rglob") \
@@ -254,18 +261,19 @@ def _t12_scan(text, test_globs, names, outer_consts):
                     and _qualname(node.func.value.func, names, consts) == "pathlib.Path":
                 listed = _const_str(node.func.value.args[0], consts)
             if listed and _lists_test_dir(listed, test_globs):
-                hits.add(f"lists test dir {listed}")
+                hits.add(_at(node, f"lists test dir {listed}"))
             if q in T12_EXECS and _const_str(arg, consts) is not None:
-                hits.update(_t12_scan(_const_str(arg, consts), test_globs, names, consts))
+                hits.update(_at(node, what) for what, _first, _last
+                            in _t12_scan(_const_str(arg, consts), test_globs, names, consts))
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             for t in getattr(node, "targets", None) or [node.target]:
                 base = t.value if isinstance(t, (ast.Attribute, ast.Subscript)) else None
                 if base is not None and _qualname(base, names, consts) in ("builtins", "builtins.__dict__"):
-                    hits.add("patches builtins")
+                    hits.add(_at(node, "patches builtins"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
             v = node.value.strip()
             if v.endswith(T12_SOURCE_EXTS) and not re.search(r"[*?\[\],\s]", v) and match_globs(v, test_globs):
-                hits.add(f"names test path {v}")
+                hits.add(_at(node, f"names test path {v}"))
     for node in _import_time(tree):
         target = None
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
@@ -275,24 +283,29 @@ def _t12_scan(text, test_globs, names, outer_consts):
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in T12_DICT_WRITES:
             target = node.func.value
         if target is not None and _qualname(target, module_names, consts) == "sys.modules":
-            hits.add("patches sys.modules at import")
-    return sorted(hits)
+            hits.add(_at(node, "patches sys.modules at import"))
+    return hits
 
 
-def t12_problems(c, ctx, since, head):
+def t12_problems(c, ctx, since, head, base=None):
     """T12 (V-T5c): the tampered problems of green's changed Python files at head (since..head, added, copied,
     modified or renamed) that are not tests (loop.test_globs), each read from git; a file a contract criterion
-    names is exempt (requirements T12)."""
+    names is exempt (requirements T12). With base, the base that was merged since the loop began, a hit whose lines all
+    stand in the same file of base does not count."""
     wt, cfg = ctx["wt"], ctx["cfg"]
     globs = verify._globs(cfg["loop.test_globs"])
     named = json.dumps((collect.loop_contract(c, ctx["loop"]["id"]) or {}).get("criteria", []), ensure_ascii=False)
+    merged = gaming.MergedBase(wt, since, head, base) if base else None
     out = []
     for path in steps.step_git(wt, "diff", "--name-only", "--diff-filter=ACMR", "-M", "-z",
                                f"{since}..{head}").split("\0"):
         if not path.endswith(".py") or match_globs(path, globs) or \
                 re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-])", named):
             continue
-        hits = t12_hits(steps.step_git(wt, "show", f"{head}:{path}"), globs)
+        src = steps.step_git(wt, "show", f"{head}:{path}")
+        lines, held = src.split("\n"), merged.lines(path) if merged else frozenset()
+        hits = sorted({what for what, first, last in _t12_scan(src, globs, None, {})
+                       if not held.issuperset(lines[first - 1:last])})
         if hits:
             out.append(TAMPERED_T12 + f"{path}: " + "; ".join(hits))
     return out

@@ -50,6 +50,7 @@ from .forge.gh_login import args_gh_login
 from .forge.gitea import args_git_credential
 from .forge.gitea_pr import args_pr
 from .loop.byhand import args_heavy
+from .loop.loose import args_loose
 from .loop.control import args_loop_answer, args_loop_cancel, args_loop_drain, args_loop_resume
 from .loop.endcommand import args_loop_end_command
 from .loop.issue import args_issue
@@ -201,6 +202,7 @@ def main(argv=None):
     args_result(s)
     args_setup(s)
     args_heavy(s)
+    args_loose(s)
     args_service(s)
     args_install(s)
     x = s.add_parser("claim", help="issues and tasks the loops' agents proposed: list, approve, refuse")

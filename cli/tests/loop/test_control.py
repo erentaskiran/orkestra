@@ -155,7 +155,7 @@ class Lifecycle(harness.Queue):
             return True
         with mock.patch.dict(os.environ, self.env), mock.patch.object(core, "STATE", self.env["ORK_STATE"]), \
                 mock.patch.object(control.systemd, "loop_stop", stop), contextlib.redirect_stdout(io.StringIO()):
-            control.cmd_loop_cancel(argparse.Namespace(loop="L1", move=states.move))
+            control.cmd_loop_cancel(argparse.Namespace(loop="L1", move=states.move, queued=False, since=None))
         self.assertEqual(free, ["cancelled"])
 
     def test_cancel_leaves_a_merged_attempt(self):

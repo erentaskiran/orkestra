@@ -11,11 +11,11 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 
-from . import admission, alive, notify, queue, stops, store, timeline
+from . import admission, alive, notify, outcome, queue, stops, store, timeline
 from .phase import STAGES
 from ..claims import claims
 from ..forge import gitea
-from ..round import collect, launch
+from ..round import asked, collect, launch
 from ..sandbox import check
 from ..state import core, integrity
 from ..step import steps
@@ -181,11 +181,14 @@ def detail(c, now, lid):
 
 def loops(c, ids, now, keep=None):
     """The Loop objects of ids, in the order of ids; keep, when given, gets their unit rows."""
-    rows, units, parked, events = {}, {}, {}, {}
+    rows, units, parked, events, newest = {}, {}, {}, {}, {}
     for group in groups(ids):
+        for x in c.execute(f"SELECT loop, sha FROM loop_commits WHERE loop IN ({marks(group)}) ORDER BY rowid", group):
+            newest[x["loop"]] = x["sha"]
         for r in c.execute(
                 "SELECT l.id, l.job, l.n, l.phase, l.state, l.usd, l.total_rounds, l.park_reason, l.created,"
-                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config, l.short"
+                " l.updated, t.title, i.number AS issue, a.pr, j.repo, j.landing, l.blocked_rounds, l.attempt, l.config, l.short,"
+                " l.failing, l.findings"
                 " FROM loops l"
                 " LEFT JOIN tasks t ON t.job=l.job AND t.n=l.n"
                 " LEFT JOIN issue_runs i ON i.job=l.job AND i.n=l.n"
@@ -205,11 +208,12 @@ def loops(c, ids, now, keep=None):
             if e["kind"] == "parked":
                 parked[e["ref"]] = e["detail"]
     link = linker()
-    return [loop_object(c, rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now)
+    return [loop_object(c, rows[lid], units.get(lid, []), events.get(f"L{lid}", []), parked.get(f"L{lid}"), link, now,
+                        newest.get(lid))
             for lid in ids]
 
 
-def loop_object(c, r, units, events, parked, link, now):
+def loop_object(c, r, units, events, parked, link, now, newest):
     ended_loop = r["state"] in ENDED
     since = store.since(r["updated"], [u["ended"] for u in units])
     opened = [u for u in units if u["ended"] is None]
@@ -235,6 +239,9 @@ def loop_object(c, r, units, events, parked, link, now):
            "wait": state[len("waiting:"):] if state.startswith("waiting:") else None,
            "pr": pr, "pr_url": f"{web[0]}/{web[1]}/{pr}" if web and pr is not None else None,
            "spans": timeline.spans(r, units, events, since if ended_loop else None)}
+    failing, more = outcome.failing_of(r["failing"], newest)
+    out.update(failing=failing, failing_more=more, ended_why=outcome.ended_why(r, failing, more),
+               findings=outcome.findings_of(r["findings"], units))
     if not ended_loop:
         cfg = stops.frozen(r["config"])
         out["limits"] = None if cfg is None else stops.rows(r, cfg, units, out["rounds"],
@@ -283,18 +290,18 @@ def stop(reason, parked, units):
         text = ""
     elif reason:
         text = text.removeprefix(f"{reason}: ")
-    return {"reason": reason, "detail": text, "questions": questions(units) if reason == "question" else []}
+    pairs = questions(units) if reason == "question" else []
+    return {"reason": reason, "detail": text, "questions": [q for q, _ in pairs], "choices": [x for _, x in pairs]}
 
 
 def questions(units):
-    """The questions in the result of the loop's last round, [] when that result is gone or unreadable."""
+    """asked.pairs of the result of the loop's last round, [] when that result is gone or unreadable."""
     rounds = [u for u in units if u["kind"] == "round"]
     if not rounds:
         return []
     try:
         result = collect.loop_json(store.loop_read(rounds[-1]["dir"], "out.json") or "") or {}
-        asked = (result.get("structured_output") or {}).get("questions")
-        return [q for q in asked if isinstance(q, str)] if isinstance(asked, list) else []
+        return asked.pairs(result.get("structured_output") or {})
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return []
 

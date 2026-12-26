@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 
-from . import alive, backup, heavy, issue_end, places, post, postfolders, queue, recheck, resume, start as start_mod, store, takeback, waits
+from . import alive, backup, heavy, issue_end, loose, places, post, postfolders, queue, recheck, resume, start as start_mod, store, takeback, waits
 from . import answer as answer, comment as comment, issue_watch as issue_watch
 from ..claims import claimflow
 from ..round import launch
@@ -273,7 +273,8 @@ def loop_tick():
     works is missing (resume.probe). Over-limit round loops are parked before
     admission and before the start caps are applied. A started loop's first unit is its start step.
     Claim-verify rounds are collected after the loops' units, and held claims of ended loops released (I4),
-    before the post step starts. The very last start is a check of a built promise (recheck.start, #432)."""
+    before the post step starts. The last starts are a check of a built promise (recheck.start, #432) and, after it, the trial of a
+    merged loop (loose.tick_end, #757), which also ends here when something waits."""
     c = schema.db()
     since = TOLD.get("since", c.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
     try:
@@ -286,6 +287,7 @@ def loop_tick():
         post_guard(c, post.post_collect, prof)
         postfolders.prune(c)
         recheck.collect(c, prof)
+        loose.collect(c, prof)
         tick_guard(c, "claims", claimflow.verify_collect, prof)
         tick_guard(c, "claims", claimflow.release)
         for lid in queued_loops(c):
@@ -309,6 +311,7 @@ def loop_tick():
             line, mark = closed
             tick_guard(c, "gate-notice", gate_notice, mark)
             print(line, file=sys.stderr)
+            loose.guard(c, loose.give_way, prof, None)
             return
         for lid in [] if stop_new else resume.due(c):
             tick_guard(c, "resume", resume.run, lid)
@@ -395,7 +398,10 @@ def loop_tick():
             loop_guard(c, lid, launch.loop_start_next, prof)
             starts += seq(lid) != before
         if starts < max_starts and not out.get("refused"):
+            checking = recheck.open_unit(c)
             recheck.start(c, prof, meas, starts)
+            starts += not checking and recheck.open_unit(c) is not None
+        loose.tick_end(c, prof, meas, starts, out.get("refused"))
         refused(c, prof, out.get("refused"))
     finally:
         with contextlib.suppress(sqlite3.Error):

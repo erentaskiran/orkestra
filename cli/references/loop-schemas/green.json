@@ -16,6 +16,22 @@
         "minLength": 1
       }
     },
+    "choices": {
+      "items": {
+        "properties": {
+          "answers": {
+            "items": {
+              "properties": {
+                "text": {},
+                "cost": {}
+              }
+            }
+          },
+          "advised": {},
+          "why": {}
+        }
+      }
+    },
     "needs_files": {
       "type": "array",
       "items": {
