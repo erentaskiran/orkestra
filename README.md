@@ -84,7 +84,7 @@ ork issue 42 --job rate-limit           # an open issue that you opened
 ork issue --new --job rate-limit < bug.txt   # or: open the issue from a text, first line = title
 ```
 
-`ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. In the window, `n` does the same: type a sentence or the number of an issue. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
+In the window, `n` does both: type the number of an issue, or a sentence. `ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
 
 Run `ork loops` in a second terminal to see what the loop is doing, or open the [desktop window](docs/desktop.md). To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 
