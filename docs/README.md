@@ -11,7 +11,7 @@ Start with the [quick start](../README.md#quick-start). These pages hold the det
 | [Landing](landing.md) | GitHub pull requests, Gitea, local merges |
 | [Specs and promises](specs.md) | Outcomes that must still hold after later merges |
 | [CLI](cli.md) | Every command by area, and the exit codes |
-| [Desktop window](desktop.md) | Installing and removing the app |
+| [Desktop window](desktop.md) | Installing, using and removing the app, with all keys |
 | [Live agent events](events.md) | The format of what an agent does, and what keeps secrets out of it |
 | [Interactive skill](interactive-skill.md) | `/orkestra` and `/orkestra-setup` for chat agents |
 | [Limits](limits.md) | Known gaps |

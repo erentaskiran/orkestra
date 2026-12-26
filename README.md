@@ -81,9 +81,10 @@ When the job lands with GitHub pull requests, a small bug needs no task text. or
 
 ```bash
 ork issue 42 --job rate-limit           # an open issue that you opened
+ork issue --new --job rate-limit < bug.txt   # or: open the issue from a text, first line = title
 ```
 
-`ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
+`ork issue` only queues the loop; the runner (`ork loop runner`) does the work. It asks on the issue when something is unclear, goes on after your answer, and comments there when the change is merged. `ork issue watch rate-limit on` takes your new issues by itself. In the window, `n` does the same: type a sentence or the number of an issue. This is a trial; see [Operations](docs/operations.md#steering-a-loop).
 
 Run `ork loops` in a second terminal to see what the loop is doing, or open the [desktop window](docs/desktop.md). To run it as a background service, see [docs/setup.md](docs/setup.md); for a longer task written in a text file (`--brief`), see [docs/specs.md#example](docs/specs.md#example).
 
@@ -102,12 +103,13 @@ Agents run in a bubblewrap sandbox without your home directory. By default, spen
 ## Limits
 
 - Linux with systemd and the `claude` CLI only.
-- Used almost only on this repository: 199 of its first 261 merged pull requests came from its own loops, and only 3 loops have finished on another repository ([how counted](docs/numbers.md)).
+- Used almost only on this repository: 345 of its first 428 merged pull requests came from its own loops, and only 3 loops have finished on another repository ([how counted](docs/numbers.md)).
 - Only as good as your tests: without a suite you trust, its judgment has little to stand on.
 - Does not recover from every failure, and has known gaps; see [docs/limits.md](docs/limits.md).
 
 ## Documentation
 
+- [Desktop window](docs/desktop.md): install it, read it, and all keys.
 - [How it works](docs/how-it-works.md): stages, sandboxing and review checks.
 - [Configuration](docs/configuration.md): models, spend caps and runner settings.
 - [Operations](docs/operations.md): waiting, stopping and what needs your input.
