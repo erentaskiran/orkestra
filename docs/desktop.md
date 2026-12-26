@@ -34,9 +34,14 @@ For an update, do the same with the newer file. The window does not look for upd
 
 ## Use it
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/window-inside-dark.png">
+  <img src="images/window-inside-light.png" alt="The window with one work open, called Search finds words with a typo. Left of the line of now its lines of code run as strings from its plan on: thin while they are written, heavier after the tests, with a red cross where the review found a bug and two yellow strings that repair it. Right of the line stand its state, 8 tests pass, its cost, 6.50 dollars, and the code itself. Above it another work waits for a decision, and below it three more are at work.">
+</picture>
+
 The upright line is now, and the time stands on it. To its left the past flows as a river: each string is a line of code from the second it was written, and it gets heavier with each test, check and review that it survives. To its right stand the words: what each work does now, and its newest lines in the same weight. A merged work bends down into `main`, the ground, where its picture stays for 8 hours. Yellow was written just now, red has failed or ended, and the one dark field, or bright one in the dark colours, is a question that needs you.
 
-Everything works with keys, and each key that is drawn can be clicked. What you give goes to ork after 8 seconds; until then `←` takes it back.
+Everything works with keys, and each key that is drawn can be clicked. What you give goes to ork after 8 seconds; until then `←` takes it back. Only a pause or a stop goes out at once; `←` then lets the works go on.
 
 | Key | Does |
 |---|---|
@@ -44,7 +49,7 @@ Everything works with keys, and each key that is drawn can be clicked. What you 
 | `Enter` | do what is prepared, else open what is chosen; in a work: its whole change |
 | `Esc` | back; it never changes what the agents do |
 | `→` `x` `w` | prepare yes, no, or your own words for a question |
-| `1` to `9` | choose an answer, a step of the pause, or what becomes of a work that ended |
+| `1` to `4` | choose an answer, a step of the pause, or what becomes of a work that ended |
 | `←` | take back what is prepared, or what you did in the last 8 seconds |
 | `n` | new work: a sentence or the number of an issue |
 | `x` | take a waiting work out of the queue; put an ended one away |
