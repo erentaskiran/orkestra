@@ -49,6 +49,7 @@ forge/issues: GitHub issues through gh: one issue, a new one, all open ones of t
 forge/pull: GitHub pull requests through gh: checks and merge
 guards/gaming: what a diff may not do: conflict markers, tripwires, skips, suppressions
 guards/guards: the pure checks: JUnit outcomes, hidden-test markers, protected globs, secrets, tripwires
+guards/pieces: the hunks of a merged change as pieces of code: comment lines, line numbers, the undo (ork loose)
 guards/proof: what a proof run showed, the PROOF lines of a brief, the records of a proof
 guards/t12: the scan for tests that read the hidden tests or the test environment
 loop/admission: memory, disk, CPU slice and budget: whether a unit may start; no loop state
@@ -65,6 +66,7 @@ loop/issue: the stored text of the GitHub issue a task was made from, and the co
 loop/issue_end: frees the claim of an issue once its loop is done or cancelled, and tries again while origin refuses
 loop/issue_new: opens an issue with a text on stdin and takes it into the queue (ork issue --new)
 loop/issue_watch: takes new issues of a repository into the queue by itself while that is on (ork issue watch)
+loop/loose: ork loose, and the start, giving way and collecting of the runner's trial
 loop/listing: what a loop looks like from outside (ork loops, ork loop show) and its paths
 loop/live: the events of the rounds and steps of loops, through ork-read (ork watch, ork replay)
 loop/livereader: the ork-read of this checkout, its rules and start, and the session files that it gets
@@ -125,6 +127,7 @@ step/commit: the commit step, and the collect that step/proofrun builds on
 step/failure: the excerpt of a failed test run that a green round gets
 step/kinds: the table of step kinds and ork loop step
 step/land: the land step
+step/loose: the trial of ork loose: the merged change, its pieces and the test runs
 step/mergerecord: the record of what a loop's merged pull request changed: commits, files, diff, checks
 step/mutation: hidden runs, mutation score, canaries, leak filter
 step/proofrun: promise proofs in the loop, the proofs step, quote checks, and the collect step (its step_collect is the one in step/kinds)

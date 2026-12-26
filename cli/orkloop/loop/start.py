@@ -93,6 +93,8 @@ def recent_units(c, prof):
                     "reserve_gb": admission.reserve_for(u["kind"], u["role"], history[u["repo"]], default)})
     own = [dict(r) for r in c.execute("SELECT kind, role, started, peak_bytes FROM loop_units WHERE loop IS NULL AND role=?"
                                       " ORDER BY id", (places.RECHECK,))]
+    own += [dict(r) for r in c.execute("SELECT kind, role, started, peak_bytes FROM loop_units WHERE loop IS NULL"
+                                       " AND role=? AND outcome IS NULL", (places.LOOSE,))]
     return out + [{"started_s_ago": now - loop_epoch(u["started"]),
                    "reserve_gb": admission.reserve_for(u["kind"], u["role"], [r for r in own if r["peak_bytes"]], default)}
                   for u in own if now - loop_epoch(u["started"]) < settle]

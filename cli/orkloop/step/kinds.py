@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from . import briefing, land, proofrun, recheck, redphase, sync, trial, verify
+from . import briefing, land, loose, proofrun, recheck, redphase, sync, trial, verify
 from ..loop import post, store
 from ..state import core, schema
 from ..loop.post import profile_cfg
@@ -15,14 +15,14 @@ from .steps import loop_common
 
 def args_loop_step(ls):
     y = ls.add_parser("step", help="run one step unit of a loop (the runner launches it in orksteps.slice)")
-    y.add_argument("loop", help="L<id>, or R for a recheck"); y.add_argument("kind", choices=sorted(STEP_KINDS))
+    y.add_argument("loop", help="L<id>, or R for a recheck, loose for a trial"); y.add_argument("kind", choices=sorted(STEP_KINDS))
     y.add_argument("--unit", type=int, required=True, help="the step's seq (its unit dir u<seq>)")
     y.set_defaults(f=cmd_step)
 
 
 def cmd_step(a):
-    """`ork loop step`: the post and recheck kinds here (their units belong to no loop), every other kind in steps."""
-    names = {"post": ("L0", "0"), "recheck": ("R",)}.get(a.kind)
+    """`ork loop step`: the post, recheck and loose kinds here (their units belong to no loop), every other kind in steps."""
+    names = {"post": ("L0", "0"), "recheck": ("R",), "loose": ("loose",)}.get(a.kind)
     if names is None:
         return cmd_loop_step(a)
     if a.loop not in names:
@@ -38,7 +38,7 @@ def cmd_step(a):
 STEP_KINDS = {"start": step_start, "commit": step_commit, "collect": proofrun.step_collect,
               "setup": redphase.step_setup, "redcheck": redphase.step_redcheck, "verify": verify.step_verify,
               "proofs": proofrun.step_proofs, "land": land.step_land, "trial": trial.step_trial,
-              "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck,
+              "sync": sync.step_sync, "post": post.step_post, "recheck": recheck.step_recheck, "loose": loose.step_loose,
               "briefcheck": briefing.step_briefcheck, "wrong": briefing.step_wrong}
 
 
