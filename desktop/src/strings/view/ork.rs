@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardItem, Context, Entity, PathPromptOptions, Subscription, Window, div, px};
+use gpui_kit::{
+    App, ClipboardItem, Context, Entity, PathPromptOptions, Subscription, Window, div, px,
+};
 
 use super::super::folders::{self, Folder};
 use super::super::hand::Page as Stands;
@@ -37,6 +39,7 @@ pub(super) struct Setup {
     /// Only there while its step is open.
     token: Option<(Entity<InputState>, Subscription)>,
     repo: [Entity<InputState>; 3],
+    work: [Entity<InputState>; 2],
     folders: Vec<Folder>,
     own_folder: bool,
     no_chooser: bool,
@@ -68,6 +71,7 @@ impl Setup {
             live: None,
             token: None,
             repo: Line::OF_REPO.map(&mut field),
+            work: Line::OF_WORK.map(&mut field),
             folders: Vec::new(),
             own_folder: false,
             no_chooser: false,
@@ -86,8 +90,9 @@ impl Setup {
         match line {
             Line::Token => self.token.as_ref().map(|(field, _)| field),
             line => {
-                let place = Line::OF_REPO.iter().position(|l| *l == line)?;
-                self.repo.get(place)
+                let repo = Line::OF_REPO.into_iter().zip(&self.repo);
+                let mut all = repo.chain(Line::OF_WORK.into_iter().zip(&self.work));
+                all.find(|(of, _)| *of == line).map(|(_, field)| field)
             }
         }
     }
@@ -143,7 +148,7 @@ impl Strings {
         day.is_some_and(|d| !d.works.is_empty() || d.spend.iter().any(|&usd| usd > 0.))
     }
 
-    fn scene(&self) -> Scene<'_> {
+    fn scene(&self, cx: &App) -> Scene<'_> {
         let setup = &self.setup;
         let copied = setup
             .copied
@@ -160,6 +165,10 @@ impl Strings {
             has_work: self.has_work(),
             folders: &setup.folders,
             own_folder: setup.own_folder,
+            first: setup
+                .work
+                .each_ref()
+                .map(|f| f.read(cx).value().to_string()),
             copied: copied.map(|(text, _)| text.as_str()),
             no_chooser: setup.no_chooser,
             took: doing.map_or(0., |d| d.since.elapsed().as_secs_f64()),
@@ -172,10 +181,10 @@ impl Strings {
         }
     }
 
-    fn page_now(&self) -> Page {
+    fn page_now(&self, cx: &App) -> Page {
         match &self.setup.detail {
             Some((id, detail)) => {
-                let copied = self.scene().copied.map(ToOwned::to_owned);
+                let copied = self.scene(cx).copied.map(ToOwned::to_owned);
                 super::super::told::page(
                     self.model.find(*id),
                     self.work_of_day(*id),
@@ -183,7 +192,7 @@ impl Strings {
                     copied.as_deref(),
                 )
             }
-            None => start::page(&self.scene()),
+            None => start::page(&self.scene(cx)),
         }
     }
 
@@ -246,7 +255,7 @@ impl Strings {
         if wide != self.setup.wide {
             self.open_step(wide, window, cx);
         }
-        self.hand.page = self.stands();
+        self.hand.page = self.stands(cx);
         cx.notify();
     }
 
@@ -266,6 +275,7 @@ impl Strings {
             Some(Step::Token) => self.new_token_field(window, cx),
             Some(Step::Repo) => self.take_up_repo(window, cx),
             Some(Step::Work) if self.can_begin() => self.press(Key::N, window, cx),
+            Some(Step::Work) => self.do_it(Does::Write(Line::Change), window, cx),
             _ => {}
         }
     }
@@ -278,11 +288,11 @@ impl Strings {
             .is_some_and(|r| r.uses_github())
     }
 
-    fn stands(&self) -> Stands {
+    fn stands(&self, cx: &App) -> Stands {
         let guide = &self.setup.guide;
         let by_itself = guide.opened_by_itself() && self.setup.detail.is_none();
         match self.setup.wide {
-            _ if self.page_now().stops => Stands::Runs,
+            _ if self.page_now(cx).stops => Stands::Runs,
             _ if !by_itself => Stands::Opened,
             Some(Step::Work) if self.can_begin() => Stands::Ready,
             _ => Stands::First,
@@ -494,13 +504,24 @@ impl Strings {
     pub(super) fn part(&mut self, what: Do, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Field::Line(line)) = self.hand.field {
             self.leave_line(window, cx);
-            return self.after_line(line, window, cx);
+            if what == Do::PartEnter {
+                return self.after_line(line, window, cx);
+            }
         }
-        let choices = self.page_now().choices();
+        let choices = self.page_now(cx).choices();
         let last = choices.len().saturating_sub(1);
         match what {
-            Do::PartUp => self.setup.item = self.setup.item.min(last).saturating_sub(1),
-            Do::PartDown => self.setup.item = (self.setup.item + 1).min(last),
+            Do::PartUp | Do::PartDown => {
+                let here = self.setup.item.min(last);
+                self.setup.item = match what {
+                    Do::PartUp => here.saturating_sub(1),
+                    _ => (here + 1).min(last),
+                };
+                // A line that is chosen takes letters at once.
+                if let Some(does @ Does::Write(_)) = self.chosen_part(cx) {
+                    self.do_it(does, window, cx);
+                }
+            }
             Do::PartOut => self.leave_page(window, cx),
             _ => {
                 if let Some(place) = choices.get(self.setup.item.min(last)) {
@@ -511,10 +532,39 @@ impl Strings {
         cx.notify();
     }
 
+    fn chosen_part(&self, cx: &App) -> Option<Does> {
+        let page = self.page_now(cx);
+        let choices = page.choices();
+        let item = self.setup.item.min(choices.len().saturating_sub(1));
+        page.parts.get(*choices.get(item)?)?.does.clone()
+    }
+
+    /// Letters go into the line that is chosen, and with "another folder" into the one it opens.
+    /// False where nothing takes them.
+    pub(super) fn type_into_page(
+        &mut self,
+        letters: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = self.hand.view == View::Page && self.hand.field.is_none();
+        let line = match self.chosen_part(cx).filter(|_| open) {
+            Some(Does::Write(line)) => line,
+            Some(Does::AnotherFolder) => Line::Folder,
+            _ => return false,
+        };
+        self.setup.own_folder |= line == Line::Folder;
+        self.do_it(Does::Write(line), window, cx);
+        if let Some(field) = self.setup.field(line).cloned() {
+            field.update(cx, |f, cx| f.insert(letters.to_owned(), window, cx));
+        }
+        true
+    }
+
     /// The part of the page under the mouse.
     pub(super) fn click_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_line(window, cx);
-        let choices = self.page_now().choices();
+        let choices = self.page_now(cx).choices();
         if let Some(item) = choices.iter().position(|p| *p == place) {
             self.setup.item = item;
             self.do_part(place, window, cx);
@@ -535,12 +585,14 @@ impl Strings {
             Line::Folder => self.do_it(Does::Write(Line::Suite), window, cx),
             Line::Suite => self.do_it(Does::Write(Line::Prepare), window, cx),
             Line::Prepare => self.do_it(Does::MakeRepo, window, cx),
+            Line::Change => self.do_it(Does::Write(Line::Proof), window, cx),
+            Line::Proof => self.do_it(Does::GiveFirst, window, cx),
         }
     }
 
     fn do_part(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         let does = self
-            .page_now()
+            .page_now(cx)
             .parts
             .get(place)
             .and_then(|p| p.does.clone());
@@ -567,12 +619,12 @@ impl Strings {
             Does::Copy(text) => self.copy(text, cx),
             Does::Write(line) => {
                 let place = self
-                    .page_now()
+                    .page_now(cx)
                     .parts
                     .iter()
                     .position(|p| p.does == Some(Does::Write(line)));
                 let item = self
-                    .page_now()
+                    .page_now(cx)
                     .choices()
                     .iter()
                     .position(|p| Some(*p) == place);
@@ -630,6 +682,11 @@ impl Strings {
             }
             Does::ChooseFolder => self.choose_folder(window, cx),
             Does::MakeRepo => self.make_repo(window, cx),
+            Does::GiveFirst => {
+                let [change, proof] = self.scene(cx).first;
+                let call = self.setup.guide.give_first(&change, &proof);
+                self.launch(call, window, cx);
+            }
             Does::TurnRunner(on) => {
                 let call = self.setup.guide.turn(on);
                 self.launch(call, window, cx);
@@ -746,7 +803,7 @@ impl Strings {
     }
 
     pub(super) fn draw_page(&mut self, pen: &mut Pen, plan: &super::super::space::Plan) {
-        let page = self.page_now();
+        let page = self.page_now(pen.cx);
         let choices = page.choices();
         let chosen = choices.get(self.setup.item.min(choices.len().saturating_sub(1)));
         let k = pen.scale;

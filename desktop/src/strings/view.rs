@@ -761,8 +761,9 @@ impl Strings {
         let key = match (event.keystroke.key.as_str(), &self.hand.field) {
             ("enter", _) => Key::Enter,
             ("escape", _) => Key::Escape,
-            ("up", Some(Field::Find { .. } | Field::New { .. })) => Key::Up,
-            ("down", Some(Field::Find { .. } | Field::New { .. })) => Key::Down,
+            (_, Some(Field::Words(_))) => return false,
+            ("up", _) => Key::Up,
+            ("down", _) => Key::Down,
             _ => return false,
         };
         self.press(key, window, cx);
@@ -777,6 +778,12 @@ impl Strings {
                 "k" => self.show_ork(None, window, cx),
                 "t" => self.next_theme(window, cx),
                 "i" => self.show_told(window, cx),
+                "v" => {
+                    let there = cx.read_from_clipboard().and_then(|item| item.text());
+                    if let Some(text) = there {
+                        self.type_into_page(text.trim(), window, cx);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -789,6 +796,10 @@ impl Strings {
             return;
         }
         let letter = stroke.key_char.as_deref();
+        let writes = letter.filter(|l| !l.trim().is_empty() && !l.contains(char::is_control));
+        if writes.is_some_and(|letter| self.type_into_page(letter, window, cx)) {
+            return;
+        }
         if self.hand.mode_of_time() {
             match (stroke.key.as_str(), letter.and_then(|l| l.chars().next())) {
                 ("backspace", _) => self.hand.delete(),

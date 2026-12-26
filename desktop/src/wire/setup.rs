@@ -252,19 +252,16 @@ pub fn said(stdout: &str, stderr: &str) -> String {
     bare.unwrap_or(text).to_string()
 }
 
-/// The lines with which a person starts the first work in a terminal. `ork` is how that ork is
-/// called there.
-pub fn first_work(repo: &Repo, ork: &str) -> Vec<String> {
-    let job = &repo.job;
-    if repo.uses_github() {
-        return vec![format!("{ork} issue 42 --job {job}")];
-    }
-    vec![
-        format!(
-            "{ork} task-add {job} 1 --title \"What to change\" --accept \"A command that proves it\""
-        ),
-        format!("{ork} loop start {job} 1"),
-    ]
+/// Adds the first work to a job and starts it.
+pub fn first_work_calls(job: &str, change: &str, proof: &str) -> [Call; 2] {
+    let add = [
+        "task-add".to_string(),
+        job.into(),
+        "1".into(),
+        option("title", change),
+        option("accept", proof),
+    ];
+    [Call::new(add), Call::new(["loop", "start", job, "1"])]
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ pub enum Task {
     Token,
     Login,
     Repo,
+    First,
     TurnOn,
     TurnOff,
 }
@@ -63,6 +64,7 @@ impl Task {
             Task::Token => Some(Step::Token),
             Task::Login => Some(Step::Git),
             Task::Repo => Some(Step::Repo),
+            Task::First => Some(Step::Work),
             Task::TurnOn | Task::TurnOff => Some(Step::Runner),
         }
     }
@@ -77,6 +79,8 @@ pub struct Doing {
     pub code: Option<String>,
     pub stopping: bool,
     making: Option<Making>,
+    /// Follows when the one that runs has done it.
+    then: Option<Call>,
 }
 
 impl Doing {
@@ -346,8 +350,39 @@ impl Guide {
             code: None,
             stopping: false,
             making,
+            then: None,
         });
         Some(call)
+    }
+
+    /// Gives ork its first work where no issue can carry it: what to change, and the command that
+    /// succeeds only when that is done.
+    pub fn give_first(&mut self, change: &str, proof: &str) -> Option<Call> {
+        let job = self.machine.as_ref()?.first_ready()?.job.clone();
+        let text = match (change.trim(), proof.trim()) {
+            ("", _) => "Say what ork should change.",
+            (_, "") => "Name a command that succeeds only when it is done.",
+            (change, proof) => {
+                let calls = wire::first_work_calls(&job, change, proof);
+                let [add, start] = calls;
+                let call = self.begin(Task::First, add, None)?;
+                self.doing.as_mut()?.then = Some(start);
+                return Some(call);
+            }
+        };
+        self.refuse(Task::First, text);
+        None
+    }
+
+    /// Something is wrong before any command runs.
+    fn refuse(&mut self, task: Task, text: &'static str) {
+        let outcome = Outcome {
+            good: false,
+            text,
+            ork: String::new(),
+            refused: false,
+        };
+        self.outcomes.insert(task, outcome);
     }
 
     pub fn install(&mut self) -> Option<Call> {
@@ -416,15 +451,7 @@ impl Guide {
                 self.begin(Task::Repo, call, Some(making))
             }
             Err(text) => {
-                self.outcomes.insert(
-                    Task::Repo,
-                    Outcome {
-                        good: false,
-                        text,
-                        ork: String::new(),
-                        refused: false,
-                    },
-                );
+                self.refuse(Task::Repo, text);
                 None
             }
         }
@@ -462,6 +489,11 @@ impl Guide {
                 return After::Run(call);
             }
         }
+        let good = matches!(&got, Ok(out) if out.code == Some(0));
+        if let Some(call) = doing.then.take_if(|_| good) {
+            self.doing = Some(doing);
+            return After::Run(call);
+        }
         let testing = doing.is_testing();
         let (code, ork) = match got {
             Ok(out) => (out.code, wire::said(&out.stdout, &out.stderr)),
@@ -494,6 +526,8 @@ impl Guide {
             (Task::Repo, Some(0)) => "The tests passed.",
             (Task::Repo, _) if testing => "ork cannot work here yet. This is what it found:",
             (Task::Repo, _) => "ork did not take this repository.",
+            (Task::First, Some(0)) => "ork has the work.",
+            (Task::First, _) => "ork did not take this work.",
             (Task::TurnOn, Some(0)) => "The runner is on.",
             (Task::TurnOn, _) => "The runner is not on.",
             (Task::TurnOff, Some(0)) => "ork has done this:",
@@ -723,6 +757,30 @@ mod tests {
         guide.end(out(1, "PREFLIGHT FAILED\n- the suite fails"));
         let outcome = guide.outcome(Task::Repo).unwrap();
         assert!(!outcome.good && outcome.ork.contains("the suite fails"));
+    }
+
+    #[test]
+    fn the_first_work_is_added_and_then_started() {
+        let mut guide = with(done());
+        assert!(guide.give_first("A dark mode", " ").is_none());
+        assert!(!guide.outcome(Task::First).unwrap().good);
+        let job = guide.machine.as_ref().unwrap().first_ready().unwrap();
+        let start = format!("loop start {} 1", job.job);
+        let call = guide.give_first("--help", "npm test").unwrap();
+        assert!(
+            call.args.contains(&"--title=--help".into()),
+            "{:?}",
+            call.args
+        );
+        let After::Run(call) = guide.end(out(0, "")) else {
+            panic!("the work is only added");
+        };
+        assert_eq!(call.args.join(" "), start);
+        assert!(matches!(guide.end(out(0, "")), After::Over(false)));
+        assert!(guide.outcome(Task::First).unwrap().good);
+        guide.give_first("A dark mode", "npm test");
+        assert!(matches!(guide.end(out(1, "no")), After::Over(_)));
+        assert_eq!(guide.outcome(Task::First).unwrap().ork, "no");
     }
 
     #[test]

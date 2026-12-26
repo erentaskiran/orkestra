@@ -19,10 +19,13 @@ pub enum Line {
     Folder,
     Suite,
     Prepare,
+    Change,
+    Proof,
 }
 
 impl Line {
     pub const OF_REPO: [Self; 3] = [Self::Folder, Self::Suite, Self::Prepare];
+    pub const OF_WORK: [Self; 2] = [Self::Change, Self::Proof];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -30,6 +33,8 @@ impl Line {
             Self::Folder => "Folder of a git repository",
             Self::Suite => "Command that runs the tests",
             Self::Prepare => "Command that prepares a fresh copy, if one is needed",
+            Self::Change => "What ork should change",
+            Self::Proof => "Command that succeeds only when it is done",
         }
     }
 
@@ -39,6 +44,8 @@ impl Line {
             Self::Folder => "~/code/myapp",
             Self::Suite => "npm test",
             Self::Prepare => "npm ci",
+            Self::Change => "The list of books can be sorted by author",
+            Self::Proof => "npm test -- sort",
         }
     }
 }
@@ -59,6 +66,7 @@ pub enum Does {
     AnotherFolder,
     ChooseFolder,
     MakeRepo,
+    GiveFirst,
     TurnRunner(bool),
     Install,
     Update,
@@ -215,6 +223,8 @@ pub struct Scene<'a> {
     pub folders: &'a [Folder],
     /// He writes the folder and the commands himself.
     pub own_folder: bool,
+    /// What he has written for the first work.
+    pub first: [String; 2],
     pub copied: Option<&'a str>,
     /// This desktop gave no window to choose a folder.
     pub no_chooser: bool,
@@ -517,20 +527,26 @@ fn first_work(scene: &Scene, machine: &Machine) -> Page {
         None => String::new(),
     };
     let then = format!("{}{limit}", what_ork_does(repo));
-    let page = Page::new("The tests pass.");
+    let page = Page::new("All is ready.").says("The tests pass. What should ork do first?");
     if repo.uses_github() {
-        return page.says("What should ork do first?").small(then);
+        return page.small(then);
     }
-    let ork = in_terminal(scene.found.unwrap_or(Path::new("")), ork::env);
-    let lines = wire::first_work(repo, &ork).join("\n");
-    page.says(format!(
-        "All is ready. Say in a terminal what ork should change in {}, and name a command that succeeds only when it is done:",
-        repo.job
-    ))
-    .code(&lines, scene)
-    .says(then)
-    .enter("copy it")
-    .small("This window shows the work as soon as ork has it.")
+    let guide = scene.guide;
+    if guide.is_doing(Task::First).is_some() {
+        return busy("Gives the work to ork", scene);
+    }
+    let page = Line::OF_WORK.into_iter().fold(page, Page::line);
+    let page = page.row("Give it to ork", "", Does::GiveFirst);
+    let page = came_of(page, guide, Task::First).small(then);
+    let [change, proof] = &scene.first;
+    if change.trim().is_empty() || proof.trim().is_empty() {
+        return page;
+    }
+    let (job, change, proof) = (&repo.job, change.trim(), proof.trim());
+    page.small("Then this window runs these two commands:")
+        .quote(format!(
+            "ork task-add {job} 1 --title=\"{change}\" --accept=\"{proof}\"\nork loop start {job} 1"
+        ))
 }
 
 /// Which ork this is, how each step stands, and what can be changed about it.

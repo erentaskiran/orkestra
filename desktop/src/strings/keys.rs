@@ -429,7 +429,12 @@ pub fn does(mode: Mode, key: Key) -> Do {
             Key::Down => Do::ProjectDown,
             _ => typing(key),
         },
-        Mode::TypesWords | Mode::TypesLine => typing(key),
+        Mode::TypesLine => match key {
+            Key::Up => Do::PartUp,
+            Key::Down => Do::PartDown,
+            _ => typing(key),
+        },
+        Mode::TypesWords => typing(key),
         Mode::Queued => match key {
             Key::Enter => Nothing("it has no page yet"),
             Key::X => Do::OutOfQueue,
@@ -695,7 +700,7 @@ mod tests {
             "← unprepare, Enter commit, Esc unprepare, x none",
         ),
         (Mode::TypesNew, "types, ↑ projectUp, ↓ projectDown"),
-        (Mode::TypesLine, "types"),
+        (Mode::TypesLine, "types, ↑ firstUp, ↓ firstDown"),
         (
             Mode::First,
             "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown",
