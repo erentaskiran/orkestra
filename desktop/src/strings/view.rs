@@ -3,6 +3,7 @@ mod ork;
 mod show;
 mod stage;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -106,6 +107,8 @@ pub struct Strings {
     _listens: Vec<Subscription>,
 
     bands: BTreeMap<u32, Band>,
+    /// The edition of each merged work and how many lines it has.
+    lines_of_merged: RefCell<BTreeMap<u32, (u64, usize)>>,
     /// The works that have a place of ork, or had it last.
     rows: Rows,
     river: River,
@@ -295,6 +298,7 @@ impl Strings {
             field_place: None,
             _listens: listens,
             bands: BTreeMap::new(),
+            lines_of_merged: RefCell::default(),
             rows: Rows::default(),
             river: River::default(),
             questions: BTreeMap::new(),

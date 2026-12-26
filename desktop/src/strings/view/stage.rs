@@ -1,4 +1,6 @@
 //! Moves everything on by one frame: where each work, paper and scale wants to be, and how far it is.
+use std::collections::BTreeSet;
+
 use super::super::brake::Notch;
 use super::super::hand::{Give, Ready};
 use super::super::more::Ask;
@@ -32,7 +34,7 @@ impl Strings {
                 queued: self.hand.is_queued(w.id, &self.model),
                 merged,
                 failed: self.hand.failed(w),
-                lines: w.code(at).lines.iter().filter(|id| w.own(**id)).count(),
+                lines: self.lines_of(w),
                 ended: self
                     .river
                     .landing(w.id)
@@ -52,6 +54,24 @@ impl Strings {
         };
         guests.sort_by(|a, b| time(a).total_cmp(&time(b)));
         guests
+    }
+
+    /// How many lines of its own stand in it now. A merged one keeps them until ork tells more of it.
+    fn lines_of(&self, work: &Work) -> usize {
+        let at = self.hand.at;
+        let count = || {
+            let lines = work.code(at).lines;
+            lines.iter().filter(|id| work.own(**id)).count()
+        };
+        if !work.merged(at) {
+            return count();
+        }
+        let mut merged = self.lines_of_merged.borrow_mut();
+        let known = merged.entry(work.id).or_insert((work.edition, 0));
+        if known.1 == 0 || known.0 != work.edition {
+            *known = (work.edition, count());
+        }
+        known.1
     }
 
     /// Gives the works that run a place, and keeps the row of one that is over until another needs it.
@@ -134,8 +154,13 @@ impl Strings {
     /// How far a work has come: one that asks, is stopped or has ended stands still there.
     pub(super) fn reached(&self, work: &Work) -> Time {
         let at = self.hand.at;
-        let asks = self.asks().into_iter().filter(|a| a.id.work == work.id);
-        let asked = asks.map(|a| a.from).min_by(Time::total_cmp);
+        let asked = match work.facts.asks.is_empty() {
+            true => None,
+            false => {
+                let asks = self.asks().into_iter().filter(|a| a.id.work == work.id);
+                asks.map(|a| a.from).min_by(Time::total_cmp)
+            }
+        };
         let stopped = self.hand.holds.stands_at(work, at);
         let trouble = self.hand.all_stand().map(|t| t.from);
         [asked, stopped, trouble, work.facts.ended]
@@ -275,11 +300,14 @@ impl Strings {
             let band = self.bands.entry(*id).or_insert_with(|| Band::new(*id));
             band.go(*spot, plan.scale);
         }
+        let is_row = |spot: &Spot| matches!(spot, Spot::Row { .. });
+        let rows = plan.spots.iter().filter(|(_, spot)| is_row(spot));
+        let rows: BTreeSet<u32> = rows.map(|(id, _)| *id).collect();
+        let here: BTreeSet<u32> = plan.spots.iter().map(|(id, _)| *id).collect();
         for (id, band) in &mut self.bands {
-            let mut mine = plan.spots.iter().filter(|s| s.0 == *id).peekable();
-            if mine.peek().is_none() {
+            if !here.contains(id) {
                 band.leave();
-            } else if !mine.any(|(_, spot)| matches!(spot, Spot::Row { .. })) {
+            } else if !rows.contains(id) {
                 band.leave_row();
             }
         }
