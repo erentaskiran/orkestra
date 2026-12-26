@@ -51,6 +51,21 @@ class HiddenPlace(Seen, harness.Tdd):
         self.assertEqual([self.leaks(text) for text in shown], [[]] * len(shown))
 
 
+class FailedProof(Seen, harness.Proofs, harness.Flow):
+    def test_the_tests_that_a_proof_names_at_the_head(self):
+        self.started()
+        self.sql("UPDATE tasks SET accept='true' WHERE job='j' AND n=1")
+        self.sql("UPDATE jobs SET suite='true' WHERE id='j'")
+        self.take_suite()
+        self.scenario("green", [harness.green(1), {"hang": True}])
+        self.cover("printf 'FAILED tests/test_x.py::test_x - boom\\n1 failed in 0.1s\\n'; exit 1")
+        self.drive(7)
+        loop = self.loop()
+        self.assertEqual((loop["failing"], loop["failing_more"]), (["tests/test_x.py::test_x"], 0), self.rounds()[-1:])
+
+    rounds = harness.Flow.rounds
+
+
 class Unchanged(Seen, harness.Land):
     rounds = harness.Flow.rounds
 

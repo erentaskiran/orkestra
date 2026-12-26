@@ -12,7 +12,7 @@ from ..round import collect, inputs
 from ..state import core
 from ..round.prompt import review_verdict
 from ..state.config import expected_checks
-from .failure import failure_text, not_on_base
+from .failure import failing_names, failure_text, not_on_base
 
 
 CHECKS_FILE = "checks.json"
@@ -135,6 +135,7 @@ def proofs_head(c, ctx, repo, head, proofs):
             out.append(mutation.TAMPERED + "the environment (.venv, node_modules, target) changed during the proof of " + pid)
         word = proof_mod.result(rc, text)
         if word != "passed":
+            ctx.setdefault("failed_runs", []).append(failing_names(rc, text))
             out.append(failure_text(f"the proof of {pid} {PROOF_FAULTS[word]} at the head", rc, cmd, text))
     return out
 
