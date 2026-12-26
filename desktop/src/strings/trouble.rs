@@ -8,6 +8,7 @@ use super::say;
 use crate::lack::{Cause, Held, Room, gb};
 use crate::machine::Machine;
 use crate::model::{Day, Kind, Span, State, Work};
+use crate::ork;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sort {
@@ -74,7 +75,8 @@ pub fn all(day: &Day, machine: Option<&Machine>, before: &[Trouble]) -> Vec<Trou
     let open: Vec<&Work> = day.works.iter().filter(open).collect();
     let runs = open.iter().any(|w| w.state == State::Running);
     let mut all: Vec<(Sort, Time, String)> = Vec::new();
-    if machine.is_some_and(|m| m.token.refused) {
+    let refused = machine.is_some_and(|m| m.token.refused);
+    if refused {
         let why = "It does not take the token of ork any more.";
         all.push((Sort::Login, day.now, why.into()));
     }
@@ -95,7 +97,10 @@ pub fn all(day: &Day, machine: Option<&Machine>, before: &[Trouble]) -> Vec<Trou
                 since,
                 lacks(
                     held,
-                    "The command ork clean removes the folders of works that are merged.",
+                    &format!(
+                        "The command {} clean removes the folders of works that are merged.",
+                        ork::called()
+                    ),
                 ),
             ),
             Room::Memory => (
@@ -105,7 +110,9 @@ pub fn all(day: &Day, machine: Option<&Machine>, before: &[Trouble]) -> Vec<Trou
             ),
         });
     }
-    all.extend(claude_is_away(&open).map(|(from, why)| (Sort::Claude, from, why)));
+    // Claude does answer: it says no to the token.
+    let away = claude_is_away(&open).filter(|_| !refused);
+    all.extend(away.map(|(from, why)| (Sort::Claude, from, why)));
     let uses_github = |m: &&Machine| m.repos.iter().any(|r| r.ready && r.uses_github());
     if let Some(machine) = machine.filter(uses_github)
         && !machine.github.login
@@ -382,5 +389,10 @@ mod tests {
                 .words(1)
                 .starts_with("It takes no more work until 14:20. One work stopped")
         );
+        let mut machine = crate::machine::tests::done();
+        machine.token.refused = true;
+        let found = all(&day, Some(&machine), &[]);
+        let sorts: Vec<Sort> = found.iter().map(|t| t.sort).collect();
+        assert_eq!(sorts, [Sort::Login], "it has answered: no");
     }
 }

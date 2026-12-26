@@ -31,7 +31,9 @@ The packages of the window and the archive of a release bring `ork-read`; the wi
     python3 -I blood/tests/test_build.py
     cd blood/join && ORK_PAINT_DIR="$PWD/../out" cargo test
 
-Needs Linux on x86-64, `curl`, `tar`, Clang 16 or newer, and Rust for the last line. The compiler and the C library go to `blood/cache`, the results to `blood/out`; `build.sh OUT CACHE` takes other folders. Nothing else on the machine changes. The build runs the unit tests first. Each build unpacks the checked files into a new folder `work.*` beside them; it deletes none, so delete old ones yourself.
+You need this only to change the code here, or to give a checkout of ork its reader; the archive of a release brings `ork-read`.
+
+Needs Linux on x86-64, `curl`, `tar`, Clang 16 or newer (the packages `clang` and `lld`; `clang-16` beside an older one is enough), and Rust for the last line. The compiler and the C library go to `~/.cache/orkestra/blood` (below `$XDG_CACHE_HOME` when that is set), the results to `blood/out`; `build.sh OUT CACHE` takes other folders. The cache has to be outside of the checkout: Blood refuses one inside. Nothing else on the machine changes. The build runs the unit tests first. Each build unpacks the checked files into a new folder `work.*` beside them; it deletes none, so delete old ones yourself.
 
 The results run on every x86-64 processor. `ork-read` is static and needs no library of the system.
 

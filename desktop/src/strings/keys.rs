@@ -457,6 +457,7 @@ pub fn does(mode: Mode, key: Key) -> Do {
             Key::Up => Do::PartUp,
             Key::Down => Do::PartDown,
             Key::Enter => Do::PartEnter,
+            Key::Help => Do::Sheet,
             _ => Nothing("ork has no project yet"),
         },
         Mode::FirstRuns => match key {
@@ -466,6 +467,7 @@ pub fn does(mode: Mode, key: Key) -> Do {
         Mode::FirstReady => match key {
             Key::Enter | Key::N => Do::New,
             Key::Escape => Do::PartOut,
+            Key::Help => Do::Sheet,
             _ => Nothing("there is no work yet"),
         },
         Mode::Itself => match key {
@@ -538,19 +540,16 @@ fn typing(key: Key) -> Do {
 }
 
 /// The sheet with the keys: what each does, in the fewest words.
-pub const SHEET: [(&str, &str); 18] = [
+pub const SHEET: [(&str, &str); 20] = [
     ("→", "yes, allow: prepares the answer"),
     ("Enter", "do it; or go in"),
     ("←", "take back: what is prepared, or your last act for 8 s"),
     ("Esc", "back; never changes what the agents do"),
     ("↑ ↓", "choose; in a work: scroll"),
-    (
-        "x",
-        "no; put an ended work away; in a merged one: without this piece",
-    ),
+    ("x", "no; put away what ended; leave out this piece"),
     (
         "1 2 3 4",
-        "choose an answer, a step of the pause, or what becomes of an ended work",
+        "choose an answer, how far to pause, or what comes next",
     ),
     ("w", "answer in your own words"),
     ("p", "pause or stop all; Shift p: only the chosen work"),
@@ -562,6 +561,8 @@ pub const SHEET: [(&str, &str); 18] = [
     ("Space", "in the past: play, stop"),
     ("Ctrl+I", "in a work: what it was told, and its steps"),
     ("Ctrl+K", "ork itself: login, runner, projects, colours"),
+    ("Ctrl+T", "dark or light"),
+    ("Ctrl+Q", "close the window"),
     ("?", "these keys"),
 ];
 
@@ -710,13 +711,16 @@ mod tests {
         (Mode::TypesLine, "types, ↑ firstUp, ↓ firstDown"),
         (
             Mode::First,
-            "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown",
+            "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown, ? sheet",
         ),
         (Mode::FirstRuns, "nothing, Esc firstOut"),
-        (Mode::FirstReady, "nothing, Enter new, n new, Esc firstOut"),
+        (
+            Mode::FirstReady,
+            "nothing, Enter new, n new, Esc firstOut, ? sheet",
+        ),
         (
             Mode::Itself,
-            "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown, Esc firstOut",
+            "nothing, Enter firstDo, ↑ firstUp, ↓ firstDown, Esc firstOut, ? sheet",
         ),
         (Mode::ComingBack, "film, → filmAct, x filmAct, w filmAct"),
     ];

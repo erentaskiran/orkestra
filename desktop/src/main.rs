@@ -18,10 +18,21 @@ use std::path::PathBuf;
 use async_signal::{Signal, Signals};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, Bounds, KeyBinding, Menu, MenuItem, Pixels, Size, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
 };
 
 gpui_kit::actions!(ork, [Quit]);
+
+/// How large the window opens: with some room around it on every screen.
+fn first_size(screens: impl Iterator<Item = Size<Pixels>>) -> Size<Pixels> {
+    screens.fold(size(px(1320.), px(840.)), |fits, screen| {
+        size(
+            fits.width.min(screen.width - px(60.)),
+            fits.height.min(screen.height - px(100.)),
+        )
+    })
+}
 
 /// The version of the repository. That in Cargo.toml says nothing.
 pub const VERSION: &str = include_str!("../../VERSION").trim_ascii();
@@ -95,7 +106,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1320.), px(840.)),
+                first_size(cx.displays().iter().map(|d| d.bounds().size)),
                 cx,
             ))),
             window_min_size: Some(size(px(960.), px(600.))),
@@ -120,4 +131,23 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_opens_no_larger_than_a_screen() {
+        let opens = |screens: &[(f32, f32)]| {
+            let screens = screens.iter().map(|(w, h)| size(px(*w), px(*h)));
+            first_size(screens)
+        };
+        assert_eq!(opens(&[]), size(px(1320.), px(840.)));
+        assert_eq!(opens(&[(2560., 1440.)]), size(px(1320.), px(840.)));
+        assert_eq!(
+            opens(&[(2560., 1440.), (1280., 800.)]),
+            size(px(1220.), px(700.))
+        );
+    }
 }

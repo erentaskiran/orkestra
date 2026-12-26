@@ -215,6 +215,11 @@ pub fn says_token_is_written(said: &str) -> bool {
     said.starts_with("the token is in ")
 }
 
+/// Whether ork needs another token first, which this window can give it.
+pub fn asks_for_token(said: &str) -> bool {
+    said.contains("with `ork token`")
+}
+
 /// Whether `plan-new` was refused because the name is taken.
 pub fn says_exists(stderr: &str, job: &str) -> bool {
     last_line(stderr) == format!("job {job} exists")

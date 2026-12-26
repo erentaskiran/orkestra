@@ -13,7 +13,7 @@ from ..state import core
 
 FORMAT = 1
 READERS = (("cli/bin/ork-read", "cli/bin/ork-read.rules.json"), ("blood/out/ork-read", "blood/rules.json"))
-WHY = {"missing": "there is no ork-read; blood/build.sh builds it in a checkout",
+WHY = {"missing": "there is no ork-read: the archive of a release brings it, and in a checkout blood/build.sh builds it",
        "machine": "ork-read cannot be started on this machine",
        "version": "ork-read and its rules do not fit this ork",
        "silent": "ork-read gave no answer to the rules: this reader and these rules do not fit together"}

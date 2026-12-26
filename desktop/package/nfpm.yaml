@@ -13,6 +13,9 @@ contents:
   - src: app
     dst: /usr/lib/orkestra-desktop
     type: tree
+  - src: /usr/lib/orkestra-desktop/orkestra-desktop
+    dst: /usr/bin/orkestra-desktop
+    type: symlink
   - src: orkestra.desktop
     dst: /usr/share/applications/orkestra.desktop
   - src: orkestra.svg

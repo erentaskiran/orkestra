@@ -47,6 +47,8 @@ pub struct News {
     pub trouble: Option<Vec<String>>,
     /// That trouble is only that ork has no work yet.
     pub no_work_yet: bool,
+    /// That trouble is that ork is too old to tell its work.
+    pub old_ork: bool,
     /// Why nobody can see what the agents do.
     pub missing: Option<Option<Missing>>,
     pub can: Option<Can>,

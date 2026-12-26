@@ -106,7 +106,7 @@ impl Trouble {
                 path.display()
             ),
             Trouble::CannotStart(_) => {
-                "Run ork in a terminal and see what it says. It needs Python 3.10 or newer.".into()
+                format!("Run {} in a terminal and see what it says. It needs Python 3.10 or newer.", called())
             }
             Trouble::NoPython => "ork is written in Python and needs version 3.10 or newer. Install the package python3 with the package manager of your system.".into(),
             Trouble::Slow(limit) => format!(
@@ -115,7 +115,7 @@ impl Trouble {
                 format_args!("{} {}", called(), if *limit == SETUP_LIMIT { "setup" } else { "loops" })
             ),
             Trouble::Ended => "The machine may be out of memory. The window tries again by itself.".into(),
-            Trouble::OldOrk => "Update ork. This window needs ork snapshot with the spans of each loop, and ork loop answer.".into(),
+            Trouble::OldOrk => "The window can show what ork does only after an update of ork. Your works go on without the window.".into(),
             Trouble::NewFormat => "Update this window. It does not know the format that ork writes now.".into(),
             Trouble::Broken(_) => {
                 format!("Run {} snapshot in a terminal and see what it prints. A wrapper around ork must print nothing of its own.", called())
@@ -164,6 +164,45 @@ const INSTALLED: &str = ".local/share/orkestra-cli";
 pub fn is_installed_by_us(path: &Path, home: &Path) -> bool {
     let real = |p: &Path| fs::canonicalize(p).unwrap_or(p.to_path_buf());
     home.is_absolute() && real(path).starts_with(real(&home.join(INSTALLED)))
+}
+
+/// How an ork came to this machine, which decides how it gets newer.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Origin {
+    /// `ork install` put it there.
+    Package,
+    /// Git did. With the unit of its runner, where a file names it.
+    Checkout {
+        top: PathBuf,
+        unit: Option<String>,
+    },
+    Unknown,
+}
+
+/// A wrapper does not say which ork it starts. Then it is taken for one that lies in a usual place.
+pub fn origin(found: &Path, home: &Path) -> Origin {
+    let script = |p: &Path| p.canonicalize().ok().filter(|p| p.ends_with("ork.py"));
+    let of = |script: PathBuf| {
+        if is_installed_by_us(&script, home) {
+            return Some(Origin::Package);
+        }
+        let top = script.parent()?.parent()?;
+        // A checkout can have both, and the unit names one of them.
+        let scripts = ["cli/ork.py", "scripts/ork.py"].map(|s| top.join(s));
+        let unit = |s: &PathBuf| unit_that_starts(&s.to_string_lossy(), home);
+        top.join(".git").exists().then(|| Origin::Checkout {
+            top: top.into(),
+            unit: scripts.iter().find_map(unit),
+        })
+    };
+    let origin = match script(found) {
+        Some(script) => of(script),
+        None => usual_places(home)
+            .iter()
+            .filter_map(|p| script(p))
+            .find_map(of),
+    };
+    origin.unwrap_or(Origin::Unknown)
 }
 
 /// The ork that came in the package with this program, beside its real path.
@@ -981,6 +1020,43 @@ pub mod tests {
         assert_eq!(in_package(&app), None);
         fs::write(app.with_file_name("ork/cli/ork.py"), "").unwrap();
         assert!(in_package(&app).is_some());
+    }
+
+    #[test]
+    fn the_way_an_ork_came_is_found() {
+        let fake = Fake::new("origin", "");
+        let home = fake.0.clone();
+        let file = |path: &str, text: &str| {
+            let path = home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path.canonicalize().unwrap()
+        };
+        let wrapper = file(".local/bin/ork", "");
+        assert_eq!(origin(&wrapper, &home), Origin::Unknown);
+        let unpacked = file("orkestra-v0.8.1/scripts/ork.py", "");
+        assert_eq!(origin(&unpacked, &home), Origin::Unknown);
+        let ork = file(".local/share/orkestra-src/scripts/ork.py", "");
+        file(".local/share/orkestra-src/.git/HEAD", "");
+        let checkout = |unit: Option<&str>| Origin::Checkout {
+            top: ork.parent().unwrap().parent().unwrap().into(),
+            unit: unit.map(Into::into),
+        };
+        assert_eq!(origin(&ork, &home), checkout(None));
+        let unit = format!(
+            "[Service]\nExecStart=/usr/bin/python3 {} loop runner\n",
+            ork.display()
+        );
+        file(".config/systemd/user/ork-loop-runner.service", &unit);
+        let known = checkout(Some("ork-loop-runner.service"));
+        assert_eq!(origin(&wrapper, &home), known);
+        file(".local/share/orkestra-src/cli/ork.py", "");
+        assert_eq!(origin(&wrapper, &home), known);
+        file(".local/share/orkestra-cli/0.9.0/cli/ork.py", "");
+        let versions = home.join(INSTALLED);
+        std::os::unix::fs::symlink("0.9.0", versions.join("current")).unwrap();
+        assert_eq!(origin(&wrapper, &home), Origin::Package);
+        assert_eq!(origin(&ork, &home), known);
     }
 
     #[test]
