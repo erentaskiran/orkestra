@@ -1,0 +1,70 @@
+{
+ "asks": [
+  {
+   "loop": 3,
+   "from": 1798201340,
+   "wants": "a decision",
+   "why": "May films stand on the shelf for books?",
+   "first": "First, because it was asked first.",
+   "choice": [
+    [
+     "Yes",
+     "One shelf holds both."
+    ],
+    [
+     "No, a shelf of their own",
+     "Books and films stay apart."
+    ]
+   ],
+   "yes": "It goes on with this answer.",
+   "no": "It decides this itself."
+  },
+  {
+   "loop": 3,
+   "from": 1798201340,
+   "wants": "one more file",
+   "why": "This list names every shelf, and this work may not change the list.",
+   "first": "It has a second question.",
+   "file": {
+    "path": "shelves.py",
+    "rows": [
+     [
+      " ",
+      "shelves = {"
+     ],
+     [
+      " ",
+      "    \"books\": 1,"
+     ],
+     [
+      "+",
+      "    \"films\": 1,"
+     ],
+     [
+      " ",
+      "}"
+     ]
+    ]
+   },
+   "yes": "It may add this one line, nothing else.",
+   "all": "Every work may add its own line to this list.",
+   "no": "The work ends. Its branch stays, nothing is merged.",
+   "ends": true,
+   "met": [
+    [
+     "L1",
+     "today 14:51",
+     "waited 2 min"
+    ]
+   ]
+  }
+ ],
+ "ends": {
+  "4": {
+   "why": "A test still failed when its money was spent.",
+   "red": [
+    "test_a_book_comes_back"
+   ]
+  }
+ }
+}

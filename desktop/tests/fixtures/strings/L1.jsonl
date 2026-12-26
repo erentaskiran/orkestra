@@ -1,0 +1,49 @@
+{"k": "hello", "v": 1, "loop": 1}
+{"k": "unit", "t": 1798200400, "u": "L1/u1", "is": "start", "role": "brief", "stage": "brief"}
+{"k": "say", "t": 1798200405, "u": "L1/u1", "text": "I begin with the test."}
+{"k": "call", "t": 1798200425, "u": "L1/u1", "id": "e13", "do": "edit", "path": "test_library.py"}
+{"k": "done", "t": 1798200426, "u": "L1/u1", "id": "e13", "do": "edit", "ok": true, "s": 0.01, "add": 17, "del": 0, "diff": "@@ 0 1\n+\"\"\"Tests for the shelf of a small library.\"\"\"\n+import unittest\n+\n+from library import Shelf\n+\n+\n+class Lending(unittest.TestCase):\n+    def test_a_book_comes_back(self):\n+        shelf = Shelf([\"Emma\"])\n+        shelf.lend(\"Emma\", \"Ada\")\n+        shelf.take_back(\"Emma\")\n+        self.assertTrue(shelf.has(\"Emma\"))\n+\n+    def test_a_lent_book_is_not_there(self):\n+        shelf = Shelf([\"Emma\"])\n+        shelf.lend(\"Emma\", \"Ada\")\n+        self.assertFalse(shelf.has(\"Emma\"))"}
+{"k": "call", "t": 1798200436, "u": "L1/u1", "id": "r15", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798200440, "u": "L1/u1", "id": "r15", "do": "run", "ok": false, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798200440, "u": "L1/u1", "id": "r15", "by": "agent", "ran": 2, "bad": 2, "skip": 0, "names": ["tests.Lending.test_a_book_comes_back", "tests.Lending.test_a_lent_book_is_not_there"]}
+{"k": "unit", "t": 1798200443, "u": "L1/u1", "is": "end", "role": "brief", "stage": "brief", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200445, "u": "L1/u2", "is": "start", "role": "challenge", "stage": "challenge"}
+{"k": "call", "t": 1798200455, "u": "L1/u2", "id": "r210", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798200460, "u": "L1/u2", "id": "r210", "do": "run", "ok": true, "s": 5, "out": "Ran"}
+{"k": "test", "t": 1798200460, "u": "L1/u2", "id": "r210", "by": "agent", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798200463, "u": "L1/u2", "is": "end", "role": "challenge", "stage": "challenge", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200465, "u": "L1/u3", "is": "start", "role": "green", "stage": "green"}
+{"k": "call", "t": 1798200485, "u": "L1/u3", "id": "e315", "do": "edit", "path": "library.py"}
+{"k": "done", "t": 1798200486, "u": "L1/u3", "id": "e315", "do": "edit", "ok": true, "s": 0.01, "add": 14, "del": 0, "diff": "@@ 0 1\n+class Shelf:\n+    \"\"\"Books, and who has them.\"\"\"\n+\n+    def __init__(self, titles):\n+        self.lent = {title: None for title in titles}\n+\n+    def lend(self, title, to):\n+        self.lent[title] = to\n+\n+    def take_back(self, title):\n+        self.lent.pop(title)\n+\n+    def has(self, title):\n+        return title in self.lent"}
+{"k": "call", "t": 1798200496, "u": "L1/u3", "id": "r317", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798200500, "u": "L1/u3", "id": "r317", "do": "run", "ok": false, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798200500, "u": "L1/u3", "id": "r317", "by": "agent", "ran": 2, "bad": 2, "skip": 0, "names": ["tests.Lending.test_a_book_comes_back", "tests.Lending.test_a_lent_book_is_not_there"]}
+{"k": "call", "t": 1798200520, "u": "L1/u3", "id": "e320", "do": "edit", "path": "library.py"}
+{"k": "done", "t": 1798200521, "u": "L1/u3", "id": "e320", "do": "edit", "ok": true, "s": 0.01, "add": 2, "del": 2, "diff": "@@ 10 10\n     def take_back(self, title):\n-        self.lent.pop(title)\n+        self.lent[title] = None\n \n     def has(self, title):\n-        return title in self.lent\n+        return self.lent.get(title, \"\") is None"}
+{"k": "call", "t": 1798200531, "u": "L1/u3", "id": "r322", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798200535, "u": "L1/u3", "id": "r322", "do": "run", "ok": true, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798200535, "u": "L1/u3", "id": "r322", "by": "agent", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798200538, "u": "L1/u3", "is": "end", "role": "green", "stage": "green", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200540, "u": "L1/u4", "is": "start", "role": "verify", "stage": "verify"}
+{"k": "test", "t": 1798200555, "u": "L1/u4", "by": "ork", "step": "verify", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798200558, "u": "L1/u4", "is": "end", "role": "verify", "stage": "verify", "outcome": "ok", "usd": null}
+{"k": "unit", "t": 1798200560, "u": "L1/u5", "is": "start", "role": "review", "stage": "review"}
+{"k": "say", "t": 1798200565, "u": "L1/u5", "text": "A book that was never on the shelf cannot be lent."}
+{"k": "unit", "t": 1798200568, "u": "L1/u5", "is": "end", "role": "review", "stage": "review", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200570, "u": "L1/u6", "is": "start", "role": "green", "stage": "green"}
+{"k": "call", "t": 1798200590, "u": "L1/u6", "id": "e633", "do": "edit", "path": "library.py"}
+{"k": "done", "t": 1798200591, "u": "L1/u6", "id": "e633", "do": "edit", "ok": true, "s": 0.01, "add": 2, "del": 0, "diff": "@@ 7 7\n     def lend(self, title, to):\n+        if not self.has(title):\n+            raise KeyError(title)\n         self.lent[title] = to"}
+{"k": "call", "t": 1798200601, "u": "L1/u6", "id": "r635", "do": "run", "cmd": "python3 tests.py"}
+{"k": "done", "t": 1798200605, "u": "L1/u6", "id": "r635", "do": "run", "ok": true, "s": 4, "out": "Ran"}
+{"k": "test", "t": 1798200605, "u": "L1/u6", "id": "r635", "by": "agent", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798200608, "u": "L1/u6", "is": "end", "role": "green", "stage": "green", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200610, "u": "L1/u7", "is": "start", "role": "verify", "stage": "verify"}
+{"k": "test", "t": 1798200625, "u": "L1/u7", "by": "ork", "step": "verify", "ran": 2, "bad": 0, "skip": 0, "names": []}
+{"k": "unit", "t": 1798200628, "u": "L1/u7", "is": "end", "role": "verify", "stage": "verify", "outcome": "ok", "usd": null}
+{"k": "unit", "t": 1798200630, "u": "L1/u8", "is": "start", "role": "review", "stage": "review"}
+{"k": "unit", "t": 1798200633, "u": "L1/u8", "is": "end", "role": "review", "stage": "review", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200635, "u": "L1/u9", "is": "start", "role": "acceptance", "stage": "acceptance"}
+{"k": "unit", "t": 1798200638, "u": "L1/u9", "is": "end", "role": "acceptance", "stage": "acceptance", "outcome": "ok", "usd": 0.5}
+{"k": "unit", "t": 1798200640, "u": "L1/u10", "is": "start", "role": "land", "stage": "land"}
+{"k": "unit", "t": 1798200643, "u": "L1/u10", "is": "end", "role": "land", "stage": "land", "outcome": "ok", "usd": null}
+{"k": "end", "n": 49}
