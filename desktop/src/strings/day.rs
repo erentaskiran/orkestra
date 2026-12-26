@@ -149,26 +149,16 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
             pen.caps(keys, next, y, right, inks.caps());
         }
         y += size * 1.8;
-        let silent = |work: &Work| {
-            ended::outcome(work, day.hand).is_none()
-                && ended::reason(work, day.hand, day.at).is_none()
+        let reason = |work: &&Work| match day.hand.way(work.id) {
+            Some(_) => None,
+            None => Some(ended::reason(work, day.hand, day.at).map(|(why, _)| why)),
         };
-        let silent: Vec<bool> = ended.iter().map(|w| silent(w)).collect();
-        let unsaid = silent.iter().filter(|silent| **silent).count();
-        // Said once for all of them, and not below each.
-        let once = unsaid > 1;
-        if once {
-            let words = match unsaid == ended.len() {
-                true => "ork does not say why they ended.".to_owned(),
-                false => format!(
-                    "ork does not say why {} of them ended.",
-                    say::number(unsaid).to_lowercase()
-                ),
-            };
+        let (once, silent) = said_once(&ended.iter().map(reason).collect::<Vec<_>>());
+        for words in once {
             pen.words(&words, x, y, room, Type::voice(size, inks.mid));
             y += size * 1.9;
         }
-        let heights = silent.iter().map(|silent| match once && *silent {
+        let heights = silent.iter().map(|silent| match silent {
             true => size * 1.9,
             false => size * 3.4,
         });
@@ -215,11 +205,38 @@ pub fn beside(pen: &mut Pen, day: &Day, works: usize, sum: Sum) {
     if y < day.bottom - 10. * k {
         let words = match sum.merged {
             0 => "Nothing merged today.".to_owned(),
-            n => format!("{n} merged today, for ${:.0}.", sum.of_merged),
+            n => format!("{n} merged today."),
         };
         let words = format!("{words} Spent today, all works: ${:.0}.", sum.of_all);
         pen.words(&words, x, y, room, kind);
     }
+}
+
+/// The reasons that stand below more than one work, each as one sentence for all of them, and which
+/// works then have none of their own. The first None is a work that he starts again, the second one a
+/// work of which ork does not say why it ended.
+fn said_once(reasons: &[Option<Option<String>>]) -> (Vec<String>, Vec<bool>) {
+    let count = |why: &Option<String>| reasons.iter().flatten().filter(|w| *w == why).count();
+    let mut shared: Vec<&Option<String>> = Vec::new();
+    for why in reasons.iter().flatten() {
+        if count(why) > 1 && !shared.contains(&why) {
+            shared.push(why);
+        }
+    }
+    let sentence = |why: &&Option<String>| {
+        let some = (count(why) < reasons.len()).then(|| say::number(count(why)));
+        match (why, some) {
+            (None, None) => "ork does not say why they ended.".into(),
+            (None, Some(n)) => format!("ork does not say why {} of them ended.", n.to_lowercase()),
+            (Some(why), None) => format!("All of them: {why}"),
+            (Some(why), Some(n)) => format!("{n} of them: {why}"),
+        }
+    };
+    let once = shared.iter().map(sentence).collect();
+    let silent = reasons
+        .iter()
+        .map(|r| r.as_ref().is_some_and(|w| shared.contains(&w)));
+    (once, silent.collect())
 }
 
 /// Which rows have room, so that the chosen one is among them: how many are above, and how many fit.
@@ -268,8 +285,8 @@ fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, row: f32, in
         return;
     }
     let next = x + 18. * k;
-    let (words, color) = match ended::outcome(work, day.hand) {
-        Some(outcome) => (outcome.to_owned(), inks.mid),
+    let (words, color) = match day.hand.way(work.id) {
+        Some(way) => (ended::chosen(way).to_owned(), inks.mid),
         None => {
             pen.cross(x + 5. * k, below - size * 0.32, 4. * k, inks.red);
             (ended::ending(work, day.hand, day.at).0, inks.red)
@@ -282,6 +299,30 @@ fn one_ended(pen: &mut Pen, work: &Work, day: &Day, x: f32, y: f32, row: f32, in
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_of_several_works_is_said_once() {
+        let money = Some(Some("It used its 20 USD.".to_owned()));
+        let closed = Some(Some("Its pull request was closed.".to_owned()));
+        let said = |reasons: &[_]| said_once(reasons);
+        assert_eq!(
+            said(&[Some(None), money.clone(), None]),
+            (vec![], vec![false; 3])
+        );
+        assert_eq!(
+            said(&[money.clone(), money.clone()]).0,
+            ["All of them: It used its 20 USD."]
+        );
+        let (once, silent) = said(&[money.clone(), Some(None), closed, money, Some(None)]);
+        assert_eq!(
+            once,
+            [
+                "Two of them: It used its 20 USD.",
+                "ork does not say why two of them ended."
+            ]
+        );
+        assert_eq!(silent, [true, true, false, true, true]);
+    }
 
     #[test]
     fn the_chosen_row_is_always_in_sight() {

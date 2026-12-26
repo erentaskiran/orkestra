@@ -248,6 +248,7 @@ fn over(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, inks: Inks) {
     let merged = band.merged.is_some();
     let clock = format::clock(end);
     let why = || ending(work, moment.hand, moment.at).0;
+    let is_decided = moment.hand.is_decided(work);
     if !has_two_lines(band.height.at, k) {
         let size = size_of_low(band.height.at, k);
         let base = band.top.at + band.height.at / 2. + size * MIDDLE;
@@ -256,6 +257,7 @@ fn over(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, inks: Inks) {
         pen.words(&work.facts.title, x, base, title, kind.strong());
         let (words, next) = match merged {
             true => (format!("Merged {clock}"), x + title + 10. * k),
+            false if is_decided => (format!("Ended {clock}. {}", why()), x + title + 10. * k),
             false => {
                 pen.cross(
                     x + title + 16. * k,
@@ -278,6 +280,10 @@ fn over(pen: &mut Pen, band: &Band, work: &Work, moment: Moment, inks: Inks) {
         let next = x + pen.words(&format!("Merged {clock}"), x, base, room, kind) + 14. * k;
         let money = Type::code(text(14., k), inks.dim).strong();
         pen.words(&format::money(work.usd(end)), next, base, room, money);
+        return;
+    }
+    if is_decided {
+        pen.words(&format!("Ended {clock}. {}", why()), x, base, room, kind);
         return;
     }
     pen.cross(x + 6. * k, base - kind.size * 0.32, 4.5 * k, inks.red);

@@ -1026,13 +1026,38 @@ fn an_undecided_work_waits_longer_than_a_night() {
 }
 
 #[test]
-fn a_work_that_was_started_again_says_why_nobody_is_asked_about_it() {
-    let hand = in_mode(Mode::Rows);
+fn a_cancelled_work_waits_for_nobody() {
+    let mut hand = in_mode(Mode::Rows);
     let mut model = model();
-    model.work(4).facts.again = true;
-    assert!(hand.undecided(&model).is_empty());
-    let outcome = super::super::ended::outcome(hand.ended(&model)[0], &hand);
-    assert_eq!(outcome, Some("A later work took up its issue."));
+    let facts = &mut model.work(4).facts;
+    (facts.cancelled, facts.job) = (true, Some("library".into()));
+    assert!(facts.issue.is_some());
+    assert!(hand.ended(&model).is_empty() && hand.undecided(&model).is_empty());
+    let work = model.find(4).unwrap();
+    assert!(hand.failed(work), "it has a page of its own");
+    assert_eq!(ways(work, CAN), [Way::Again]);
+    let can = Can {
+        again: false,
+        ..CAN
+    };
+    assert!(ways(work, can).is_empty());
+
+    hand.view = View::One(4);
+    let world = World {
+        can,
+        ..after(&model, 1.)
+    };
+    for key in [
+        Key::X,
+        Key::Up,
+        Key::Down,
+        Key::Right,
+        Key::Digit(1),
+        Key::Enter,
+    ] {
+        assert_eq!(hand.press(key, &world), [], "{key:?}");
+    }
+    assert_eq!(hand.way(4), None);
 }
 
 #[test]

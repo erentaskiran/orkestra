@@ -175,6 +175,8 @@ pub struct Facts {
     pub since: Option<i64>,
     pub ended: Option<Time>,
     pub merged: bool,
+    /// Somebody ended it on purpose.
+    pub cancelled: bool,
     pub pull: Option<u32>,
     /// What its present step is for, as ork names it.
     pub role: Option<String>,

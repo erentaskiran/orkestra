@@ -10,9 +10,9 @@ use crate::model::{Day, Kind, Span, State};
 /// What a day has brought. One name for each sum of money.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sum {
-    /// Works that were merged in this time, and what they cost from their beginning on.
+    /// Works that were merged in this time. What they cost is no part of `of_all`, because they may have
+    /// begun on an earlier day.
     pub merged: usize,
-    pub of_merged: f64,
     /// What all works cost in this time, also those that ended or still run.
     pub of_all: f64,
 }
@@ -177,10 +177,8 @@ impl Past {
             .merged
             .iter()
             .filter(|g| from < g.ended && g.ended <= to);
-        let whole = |g: &Gone| cost(&g.spans, Time::NEG_INFINITY, g.ended);
         Sum {
-            merged: within.clone().count(),
-            of_merged: within.map(whole).sum::<f64>() + 0.,
+            merged: within.count(),
             of_all: cost(&self.spans, from, to) + self.unexplained(from, to),
         }
     }

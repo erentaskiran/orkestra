@@ -194,10 +194,11 @@ impl Feed for Client {
 }
 
 /// A work that is over stays for the day that the window shows, and one that was not merged until he
-/// decides. One that never began left nothing.
+/// decides. Whoever cancelled one has decided. One that never began left nothing.
 fn is_shown(day: &Day, work: &Work) -> bool {
     let began = work.spans.iter().any(|s| s.kind != Kind::Queue);
-    let undecided = || work.state == State::Cancelled && !begins_again(day, work);
+    let is_decided = matches!(work.state, State::Done | State::Cancelled);
+    let undecided = || !is_decided && !begins_again(day, work);
     (began || work.ended.is_none()) && (is_recent(day, work) || undecided())
 }
 
@@ -399,7 +400,11 @@ mod tests {
         let place = |state| move |w: &Work| w.state == state;
         let failed = day.works.iter().position(place(State::Cancelled)).unwrap();
         day.works[failed].issue = Some(700);
+        day.works[failed].ended = Some(day.now - 7. * 3600.);
+        assert!(is_shown(&day, &day.works[failed]), "it ended today");
         day.works[failed].ended = Some(day.now - 9. * 3600.);
+        assert!(!is_shown(&day, &day.works[failed]), "somebody ended it");
+        day.works[failed].state = State::Parked;
         assert!(is_shown(&day, &day.works[failed]), "he has not decided");
         let mut again = day.works[failed].clone();
         again.id += 1000;

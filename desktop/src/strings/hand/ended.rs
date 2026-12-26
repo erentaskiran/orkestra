@@ -6,7 +6,8 @@ use super::*;
 pub fn ways(work: &Work, can: Can) -> Vec<Way> {
     let again = can.again && work.facts.issue.is_some() && work.facts.job.is_some();
     let again = again.then_some(Way::Again);
-    again.into_iter().chain([Way::Close]).collect()
+    let close = (!work.facts.cancelled && !work.facts.again).then_some(Way::Close);
+    again.into_iter().chain(close).collect()
 }
 
 impl Hand {
@@ -15,20 +16,21 @@ impl Hand {
         work.failed(self.at) || !work.merged(self.at) && self.holds.ended(work.id, self.at)
     }
 
-    /// Works that have ended without a merge, the newest first: those of this day, and older ones for
-    /// which he has not chosen anything.
+    /// Works that ended by themselves without a merge, the newest first: those that wait for what he
+    /// chooses, and those of this day that he starts again.
     pub fn ended<'a>(&self, model: &'a Model) -> Vec<&'a Work> {
         let end = |w: &Work| self.holds.ended_at(w.id).or(w.facts.ended).unwrap_or(0.);
         let mine = |w: &&Work| {
             let stands = end(w) > self.at - DAY || self.waits_for_choice(w);
-            stands && self.failed(w) && self.way(w.id) != Some(Way::Close)
+            let is_mine = !self.is_decided(w) && self.way(w.id) != Some(Way::Close);
+            stands && self.failed(w) && is_mine
         };
         let mut works: Vec<&Work> = model.works.iter().filter(mine).collect();
         works.sort_by(|a, b| end(b).total_cmp(&end(a)));
         works
     }
 
-    /// Those among them that ended by themselves and wait for what he chooses.
+    /// Those among them that wait for what he chooses.
     pub fn undecided<'a>(&self, model: &'a Model) -> Vec<&'a Work> {
         let mut works = self.ended(model);
         works.retain(|w| self.waits_for_choice(w));
@@ -37,8 +39,13 @@ impl Hand {
 
     /// He has not decided what becomes of it.
     pub fn waits_for_choice(&self, work: &Work) -> bool {
+        self.way(work.id).is_none() && !self.is_decided(work)
+    }
+
+    /// Somebody ended it on purpose, or a later work took up its issue.
+    pub fn is_decided(&self, work: &Work) -> bool {
         let by_him = self.holds.ended_at(work.id).is_some();
-        self.way(work.id).is_none() && !by_him && !work.facts.again
+        work.facts.cancelled || work.facts.again || by_him
     }
 
     /// He has opened its page.
@@ -83,7 +90,14 @@ impl Hand {
                     self.say(world, "It is prepared. Enter does it.");
                 }
             }
-            None => self.say(world, format!("There are only {} ways.", ways.len())),
+            None => {
+                let words = match ways.len() {
+                    0 => "Nothing has to be decided here.".into(),
+                    1 => "There is only one way.".into(),
+                    n => format!("There are only {n} ways."),
+                };
+                self.say(world, words);
+            }
         }
     }
 
@@ -92,6 +106,9 @@ impl Hand {
             return;
         };
         let ways = ways(work, world.can);
+        if ways.is_empty() {
+            return self.say(world, "Nothing has to be decided here.");
+        }
         let many = ways.len() as i32;
         let ready = self.ready_way(work.id);
         let next = match ways.iter().position(|way| Some(*way) == ready) {
@@ -109,6 +126,9 @@ impl Hand {
         let Some(work) = in_day.or(self.failed_page(world)) else {
             return;
         };
+        if !ways(work, world.can).contains(&Way::Close) {
+            return self.say(world, "It is in no list, so nothing is put away.");
+        }
         if in_day.is_some() {
             let all = self.ended(world.model);
             let place = all.iter().position(|w| w.id == work.id).unwrap_or(0);

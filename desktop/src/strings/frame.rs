@@ -323,7 +323,7 @@ pub fn main_words(
     let kind = Type::voice(text(16., k), pen.look.mid.opacity(part));
     let words = match sum.merged {
         0 => "Nothing merged today.".into(),
-        n => format!("{n} merged today, for ${:.0}.", sum.of_merged),
+        n => format!("{n} merged today."),
     };
     let mut next = next + pen.words(&words, next, base, right - next, kind) + 10. * k;
     let left = x - GUTTER * k;

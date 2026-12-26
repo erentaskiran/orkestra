@@ -227,6 +227,7 @@ pub fn facts(day: &Day, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
         since: work.since,
         ended: work.ended,
         merged: work.state == State::Done,
+        cancelled: work.state == State::Cancelled,
         pull: work.pull,
         role: work.step.as_ref().map(|s| s.role.clone()),
         can_end: work.step.as_ref().and_then(|s| s.can_end),
@@ -245,6 +246,12 @@ pub fn facts(day: &Day, is_shown: impl Fn(&Work) -> bool) -> Vec<(u32, Facts)> {
 
 /// What ork says about its end. It may name the tests that failed without a sentence of its own.
 fn ending(work: &Work) -> Option<Ending> {
+    if work.state == State::Cancelled {
+        return Some(Ending {
+            why: "It was cancelled.".into(),
+            ..Ending::default()
+        });
+    }
     let failed = || match work.failing.len() as u32 + work.failing_more {
         0 => None,
         1 => Some("One test failed at its end.".into()),

@@ -74,16 +74,6 @@ pub fn chosen(way: Way) -> &'static str {
     }
 }
 
-/// What has become of it, when nobody has to decide that any more.
-pub fn outcome(work: &Work, hand: &Hand) -> Option<&'static str> {
-    let again = || {
-        work.facts
-            .again
-            .then_some("A later work took up its issue.")
-    };
-    hand.way(work.id).map(chosen).or_else(again)
-}
-
 #[expect(clippy::too_many_arguments, reason = "the place of the words")]
 pub fn page(
     pen: &mut Pen,
@@ -119,8 +109,11 @@ pub fn page(
     let large = text(22., k);
     let mut y = y + large * 1.75;
     let (why, red) = ending(work, moment.hand, moment.at);
-    pen.cross(x + 7. * k, y - large * 0.33, 6. * k, inks.red);
-    let next = x + 24. * k;
+    let mut next = x;
+    if !moment.hand.is_decided(work) {
+        pen.cross(x + 7. * k, y - large * 0.33, 6. * k, inks.red);
+        next += 24. * k;
+    }
     let kind = Type::voice(large, inks.ink).strong();
     let why = match why.strip_suffix('.') {
         Some(why) if !red.is_empty() => format!("{why}:"),
@@ -136,6 +129,9 @@ pub fn page(
 
     let line = moment.axis.line;
     let all = ways(work, moment.can);
+    if all.is_empty() {
+        return y;
+    }
     let ready = moment.hand.ready_way(work.id);
     let done = moment.hand.way(work.id);
     let (head, title) = (text(20., k), text(18., k));
