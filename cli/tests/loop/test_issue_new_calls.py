@@ -12,6 +12,8 @@ import harness
 from orkloop.state import core
 
 
+COLD_STARTS = 1, "ork issue --new reads the text from stdin, which self.ork cannot give"
+
 GUARD = """#!{python}
 import fcntl, os, sys
 with open({lock!r}, "w") as f:
