@@ -180,9 +180,10 @@ def locked(key="state", wait=True):
     cmd_land and cmd_close hold the repo lock across them. The state lock stops every loop and command, and a
     second flock on it in the same process waits for ever. So ask no forge and no remote while it is held: ask first,
     then take it, compare what decided again, and write. The one exception on purpose is `gh pr merge` with the
-    reading of its result (forge/pull.pr_merge)."""
+    reading of its result (forge/pull.pr_merge).
+    The file is opened for appending: truncating it would change it on the disk each time, several times a tick."""
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, lock_name(key)), "w") as f:
+    with open(os.path.join(STATE, lock_name(key)), "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
