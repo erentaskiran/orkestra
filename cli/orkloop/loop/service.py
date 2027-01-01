@@ -1,4 +1,5 @@
 """The runner service and its systemd user units (ork loop runner)."""
+import contextlib
 import os
 import re
 import shlex
@@ -138,7 +139,9 @@ def cmd_loop_runner(a):
 
 
 def run_ticks(once):
-    """One tick with once, else the service's start and then its ticks."""
+    """One tick with once, else the service's start and then its ticks. Between the ticks the service keeps one
+    connection to ork.db open: the last one that closes makes SQLite delete ork.db-wal and ork.db-shm, and the next one
+    makes them anew, which costs the disk about 30 KiB each time. Nothing reads through it, so it holds no transaction."""
     if once:
         tick.loop_tick()
         return
@@ -150,15 +153,13 @@ def run_ticks(once):
         c.commit()
         c.close()
     ready = False
-    while True:
-        tick.loop_tick()
-        if not ready:
-            sd_notify("READY=1")
-            ready = True
-        sd_notify("WATCHDOG=1")
-        c = schema.db()
-        try:
-            tick_s = float(loop_live(loop_profile(c), "loop.tick_s"))
-        finally:
-            c.close()
-        time.sleep(tick_s)
+    with contextlib.closing(schema.db()):
+        while True:
+            tick.loop_tick()
+            if not ready:
+                sd_notify("READY=1")
+                ready = True
+            sd_notify("WATCHDOG=1")
+            with contextlib.closing(schema.db()) as c:
+                tick_s = float(loop_live(loop_profile(c), "loop.tick_s"))
+            time.sleep(tick_s)

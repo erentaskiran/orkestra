@@ -233,11 +233,12 @@ class SnapshotState(Snapshot):
     def test_runner(self):
         dead = subprocess.Popen(["true"])
         dead.wait()
-        self.assertEqual(self.runner(os.getpid(), NOW - 10), (True, NOW - 600))
-        for pid, tick in ((dead.pid, NOW - 10), (os.getpid(), NOW - 301), (os.getpid(), None), (None, NOW)):
+        for tick in (NOW - 10, NOW - 360):
+            self.assertEqual(self.runner(os.getpid(), tick), (True, NOW - 600))
+        for pid, tick in ((dead.pid, NOW - 10), (os.getpid(), NOW - 361), (os.getpid(), None), (None, NOW)):
             self.assertEqual(self.runner(pid, tick), (False, 0))
         self.config("loop.tick_s", "200")
-        self.assertEqual(self.runner(os.getpid(), NOW - 301), (True, NOW - 600))
+        self.assertEqual(self.runner(os.getpid(), NOW - 361), (True, NOW - 600))
 
     def test_check_drain_and_notify(self):
         gate = mock.patch.object(check, "gate", side_effect=AssertionError("gate"))

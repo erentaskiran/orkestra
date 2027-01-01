@@ -113,6 +113,21 @@ for _ in range(2):
     print(c.execute("SELECT COUNT(*) FROM events WHERE kind='host-gap'").fetchone()[0])
     c.close()
 """
+ONE_RUNNER = """import json, sys
+sys.path.insert(0, sys.argv[1])
+import ork
+from orkloop.loop import alive, store
+from orkloop.state import schema
+known = []
+for at in json.loads(sys.argv[3]):
+    with open(sys.argv[2], "w") as f:
+        f.write(str(at))
+    c = schema.db()
+    alive.tick(c, store.loop_profile(c))
+    c.close()
+    known.append([alive.marked(), alive.last_tick()])
+print(json.dumps(known))
+"""
 NO_GAP = ("CREATE TRIGGER nogap BEFORE INSERT ON events WHEN NEW.kind='host-gap'"
           " BEGIN SELECT RAISE(ABORT, 'no gap'); END")
 
@@ -193,13 +208,13 @@ class Issue244MergeAlive(harness.SyncBase):
     def test_a_pause_does_not_park_a_refused_merge_wait(self):
         self.limit_5h()
         since = self.pending()
-        self.refuse(since)
+        self.refuse(since, alive.MARK_EVERY_S)
         self.later(10 * 3600)
         self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
         self.slow_ticks()
         for _ in range(4):
             self.later(3600)
-        self.later(3600 - 30)
+        self.later(3600 - alive.MARK_EVERY_S)
         self.assertEqual(self.loop_row()[:2], ("land", "waiting:admission"))
         self.later(1)
         self.assertEqual(self.loop_row()[:3], self.PARKED)
@@ -287,6 +302,32 @@ class Issue244MergeAlive(harness.SyncBase):
         self.advance(10)
         self.tick()
         self.assertEqual(self.gaps(), rows)
+
+    def ticks_in_one_runner(self, *at):
+        """Tick at each of the times in one process. For each the time in the file and the newest tick it knows."""
+        return json.loads(self.child(ONE_RUNNER, os.path.join(self.fake, "clock"), json.dumps(at)))
+
+    def test_the_file_is_written_once_a_minute_and_the_runner_knows_each_tick(self):
+        base = 1_000_000
+        self.assertEqual(self.ticks_in_one_runner(base, base + 10, base + 59, base + 60, base + 70, base + 130),
+                         [[base, base], [base, base + 10], [base, base + 59], [base + 60, base + 60],
+                          [base + 60, base + 70], [base + 130, base + 130]])
+        self.assertEqual(self.gaps(), [])
+
+    def test_a_sleep_begins_at_the_last_tick_and_an_off_time_at_the_time_in_the_file(self):
+        base = 1_000_000
+        self.ticks_in_one_runner(base, base + 50, base + 4000, base + 4050)
+        self.assertEqual(self.gaps(), [("runner", self.gap(base + 50, base + 4000))])
+        self.ticks_in_one_runner(base + 9000)
+        self.assertEqual(self.gaps()[1:], [("runner", self.gap(base + 4000, base + 9000))])
+
+    def test_another_process_counts_up_to_now_while_the_file_is_fresh(self):
+        base = 1_000_000
+        self.ticks_in_one_runner(base)
+        fresh = 2 * alive.MARK_EVERY_S
+        for later, counts in ((fresh - 1, fresh - 1), (fresh, 0)):
+            self.set_clock(base + later)
+            self.assertEqual(self.waited([], base - 100), [100 + counts], later)
 
     def test_the_stored_tick(self):
         self.tick()

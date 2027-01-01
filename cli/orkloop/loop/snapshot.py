@@ -395,7 +395,7 @@ def runner_since(c, prof, now):
         tick_s = float(store.loop_live(prof, "loop.tick_s"))
     except ValueError:
         tick_s = 0.0
-    if now - last > max(alive.MAX_TICK_S, 2 * tick_s):
+    if now - last > max(alive.MAX_TICK_S, 2 * tick_s) + alive.MARK_EVERY_S:
         return None
     return store.epoch(event["ts"]) or 0
 
